@@ -314,7 +314,7 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
  *  so the issue's key and title keep the rest, and a long agent name ends in an ellipsis
  *  inside it, the whole of it in the title. */
 function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(ask.last_reply?.author, ask.waiting_on);
   if (ask.waiting_on === "human" && ask.last_reply?.author.kind === "session") {
     return (
       <span className={`${pillClassName("label")} min-w-0 max-w-[40%]`} data-inbox-reply-chip="">
@@ -1263,8 +1263,8 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
-  // list below is a client-side partition of it, so an answered row leaves every surface at once.
+  // One inbox query, which only this page and its drawer read; the list below is a client-side
+  // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
@@ -1428,7 +1428,7 @@ function InboxBody({
     if (more === null) act(element);
     else more.reach(element, act);
   };
-  const agentText = useAgentText();
+  const agentText = useAgentText(filter.agent);
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
   // that pressed, which can go while the write is out: the column's head goes when the reader
   // moves the selection. A row whose write is out (`snoozing`) stays in the band the reader saw
@@ -1592,7 +1592,7 @@ function InboxBody({
   const agent = filter.agent;
   // The agent chip names the agent live, even when none of that agent's asks are in the
   // list while the narrowing is on.
-  useAgentRegistry(agent !== undefined);
+  useAgentRegistry({ sessions: [agent] });
   // An agent filter and `?section=needs-you` both narrow the list to asks, so neither lists a
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.

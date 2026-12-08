@@ -99,7 +99,7 @@ export function resolveAgent(ref: AgentRef, registry: RegistryTitles): ResolvedA
  *  nobody. */
 export function drawnSessionName(
   ref: SessionRef,
-  registry: AgentRegistry,
+  registry: RegistryTitles,
   words: PageWords | null
 ): { readonly name: string; readonly unnamed: boolean } {
   if (words === null) return { name: resolveAgent(ref, registry).name, unnamed: false };
@@ -195,6 +195,11 @@ export interface AgentStateWords {
 /** The state mark's own words, on every surface whose host gives none. */
 const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
 
+/** A session's state mark, with how long ago it was seen where the registry gives a time
+ *  (`AgentRegistry.lastSeen`): the full list gives one for every session, so a page reading it
+ *  draws `Running · seen …`; the states read gives one for an unresponsive session alone, so a
+ *  running session drawn from it reads `Running` with no seen time, and an unresponsive one
+ *  `Unresponsive · seen …` from either. */
 function AgentStateMark({
   lastSeen,
   state,
@@ -239,7 +244,9 @@ export function SessionAgentName({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const registry = useAgentRegistry(true);
+  const registry = useAgentRegistry({
+    sessions: ["actor" in subject ? subject.actor.id : subject.sessionId],
+  });
   const { attribution, sessionId } = resolveAgent(subject, registry);
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and

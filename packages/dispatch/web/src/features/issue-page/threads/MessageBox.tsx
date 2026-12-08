@@ -4,7 +4,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
-import type { Agent, DeliveryCapability, Message } from "../../../api/types";
+import type { DeliveryCapability, Message } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
@@ -15,8 +15,12 @@ import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
-import { useAgents } from "../../conversation/useAgents";
-import { registeredAgent } from "../../refs/agent-registry";
+import {
+  type AgentRow,
+  addressNames,
+  registeredAgent,
+  useAgentStates,
+} from "../../refs/agent-registry";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
@@ -48,11 +52,7 @@ function messageInput(body: string, address: MessageAddress): CreateMessageInput
   return { body: plan.body, delivery: plan.delivery, target: thread.target, ...reply };
 }
 
-/** The session the registry response `agents` lists for the delivery address `target`: the
- *  session a `session:` address names, or the holder of the role a `role:` address names, which
- *  is the session Dispatch delivers to (`role-holders.ts`). Undefined for a session it does not
- *  list, a role no session it lists holds, and an address of no party (`partyOfAddress`). */
-function listedRecipient(agents: readonly Agent[], target: string): Agent | undefined {
+function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow | undefined {
   const party = partyOfAddress(target);
   if (party?.kind === "agent-session") return registeredAgent(agents, party.session);
   if (party?.kind === "role") return roleHolders(agents).get(party.role);
@@ -77,13 +77,9 @@ function listedRecipient(agents: readonly Agent[], target: string): Agent | unde
  * thread's, writes a new thread: its write is named New thread and its refusal says the message
  * was not sent, where a reply's says the reply was not.
  *
- * Where the session the registry lists for the thread's target advertises no delivery mode
- * (`deliveryModesOf`), the box says before the send that a send to it records a failed attempt,
- * as `plainDelivery`'s contract and a message box on `main` (`MentionComposer`) say (R10), and
- * the send goes as it would without the warning. The box reads the registry the cache holds and
- * sends no read of it (R15): New thread's chooser reads it, and an opened record sends no read but
- * its read mark's. Only a current list says a party takes no message: a registry not read, a
- * failed read and a role no listed session holds say nothing of the modes a party takes.
+ * A failed or unread registry cannot prove a party takes no message. Only warn from a current
+ * row; the warning must not block sending. The box uses the page's source rather than starting
+ * another read beside it.
  */
 export function MessageBox({
   address,
@@ -117,9 +113,8 @@ export function MessageBox({
     return () => cancelListTabExit(node);
   }, []);
   const { sending } = useSending(sendKey);
-  // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
-  const { agents, current } = useAgents(false);
   const target = address?.thread?.target;
+  const { agents, current } = useAgentStates(addressNames([target]), false);
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
     recipient !== undefined && deliveryModesOf(recipient.capabilities ?? []).length === 0;

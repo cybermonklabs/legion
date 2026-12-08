@@ -1233,9 +1233,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
-		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
-		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
-		// access-log line, so the line records the 304 a reader holding that tag is answered
+		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
+		// read's, and each /api/v1 read's whose row names TaggedAtV1 - is the hash of the bytes
+		// sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the access-log
+		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
 	}

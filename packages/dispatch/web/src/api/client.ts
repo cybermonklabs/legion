@@ -1594,8 +1594,33 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  getInbox(project?: string) {
-    return this.read("/api/v1/inbox", {}, { project });
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
+   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
+   *  below. */
+  getInbox() {
+    return this.read("/api/v1/inbox", {});
+  }
+
+  /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
+   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
+  getAsksWaitingCount() {
+    return this.read("/api/v1/me/asks/waiting-count", {});
+  }
+
+  /** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks,
+   *  which the project page's Blocked on you draws. A project that does not exist is 404
+   *  `PROJECT_NOT_FOUND`. Needs the `person` scope. */
+  getProjectAsksWaitingCount(key: string) {
+    return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
+  }
+
+  /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
+   *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
+   *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
+   *  page count per session. Needs the `person` scope. */
+  getSessionAskCounts() {
+    return this.read("/api/v1/me/asks/by-session", {});
   }
 
   /** `PUT /api/v1/me/asks/{id}/snooze`: fold this inbox row away for the caller until
@@ -1619,8 +1644,24 @@ export class DispatchApiClient {
     return this.put("/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }, bounds);
   }
 
+  /** `GET /api/v1/agents`: every session the Envoy listener lists, each with what the Agents page,
+   *  the machines' pages and the pickers draw. Only a reader of every session reads it, and only
+   *  while it is open (`useAgentRows` in `features/refs/agent-registry.ts`). */
   listAgents() {
     return this.read("/api/v1/agents", {});
+  }
+
+  /** `GET /api/v1/agents/states`: the state of each session `sessions` names and of the session
+   *  holding each role `roles` names, one `id=` and one `role=` per value, 1 to 100 values in
+   *  all, ordered by session id. A live session's `last_seen` is null, so a heartbeat changes no
+   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. */
+  async listAgentStates(sessions: readonly string[], roles: readonly string[]) {
+    const page = await this.read(
+      "/api/v1/agents/states",
+      {},
+      { id: [...sessions], role: [...roles] }
+    );
+    return page.items ?? [];
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its

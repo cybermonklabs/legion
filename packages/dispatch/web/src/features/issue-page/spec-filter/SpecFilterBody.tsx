@@ -1084,7 +1084,7 @@ function Legend(): ReactNode {
  *  (`NodeRow.tsx`). Where the model holds no author it draws nothing: only the focused cell says
  *  so (`UnknownAuthor`). */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(actor);
   const kind = authorKind(actor);
   if (kind === "unknown") return null;
   const name = agentText.author(actor);

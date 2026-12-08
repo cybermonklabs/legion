@@ -73,7 +73,11 @@
         // packages/envoy/scripts/approve-check.sh.
         "packages/envoy/scripts/approve/scan.ts",
         // .github/workflows/ci-job-envoy-client.yaml.
-        "packages/envoy/scripts/approve/session.ts"
+        "packages/envoy/scripts/approve/session.ts",
+        // .github/workflows/ci-job-envoy-session-stall.yaml.
+        "packages/envoy/scripts/count-filters/run.ts",
+        // packages/envoy/scripts/count-filters/run.ts runs it in a child process.
+        "packages/envoy/scripts/count-filters/count-filters.ts"
       ]
     },
     "docs/site": {

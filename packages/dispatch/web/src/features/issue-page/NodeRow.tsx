@@ -770,7 +770,7 @@ export function RowMargin({
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const time = node.at === undefined ? "" : shortDay(node.at);
   const authored = author.kind !== "unknown";
-  const agentText = useAgentText();
+  const agentText = useAgentText(node, context);
   if (node.child !== undefined) {
     // A child issue's tag is its key, a link to its own page; its row names no author, no time
     // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
@@ -1320,7 +1320,7 @@ function NodeReference({
   // A post by its citation, its actors named by the page's rule as its row names them, and a
   // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
   // a block's first-line rule: a citation names a post and is no block's prose.
-  const { author } = useAgentText();
+  const { author } = useAgentText(chip, cited.get(chip.ref), ambiguous, gone, blockLine);
   const actors = { author, label: author };
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
   const citation =

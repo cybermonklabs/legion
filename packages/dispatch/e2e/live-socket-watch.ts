@@ -56,3 +56,16 @@ export function watchLiveSockets(page: Page): LiveSockets {
   });
   return sockets;
 }
+
+/** Every frame the page's sockets bring from now on, each as its text, so a row can read a given
+ *  event arrive: call it before the page opens one. It records every socket's frames, the live
+ *  socket's among them. */
+export function watchFrameTexts(page: Page): string[] {
+  const frames: string[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framereceived", ({ payload }) => {
+      frames.push(typeof payload === "string" ? payload : payload.toString("utf8"));
+    });
+  });
+  return frames;
+}

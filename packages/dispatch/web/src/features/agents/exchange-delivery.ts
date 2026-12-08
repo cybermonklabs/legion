@@ -7,7 +7,7 @@
  */
 
 import type {
-  Agent,
+  AgentStateRow,
   Message,
   MessageDelivery,
   MessageRead,
@@ -38,7 +38,7 @@ export function newestAttempt(
  *  agent takes it, else a BTW where it takes that, else its plain mode - an Aside to an agent
  *  that takes neither. */
 export function exchangeDelivery(
-  agent: Agent,
+  agent: Pick<AgentStateRow, "capabilities" | "session_id">,
   read: MessageRead
 ): NonNullable<ReplyTarget["thread"]> {
   const last = newestAttempt([read.message, ...(read.replies ?? [])]);
@@ -58,7 +58,11 @@ export function exchangeDelivery(
 
 /** What a reply to `node` in `read`'s exchange is addressed as: the quoted message, the
  *  conversation it belongs to (an issue, or none), and the delivery above. */
-export function agentReplyTo(agent: Agent, read: MessageRead, node: MessageWithTrees): AgentReply {
+export function agentReplyTo(
+  agent: Pick<AgentStateRow, "capabilities" | "session_id">,
+  read: MessageRead,
+  node: MessageWithTrees
+): AgentReply {
   return {
     issueKey: read.message.issue_key,
     target: {

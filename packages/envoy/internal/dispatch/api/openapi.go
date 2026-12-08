@@ -1537,10 +1537,11 @@ type openAPIAnswer struct {
 // that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
 // of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
 // refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
-// named the richer body alone would refuse every errorBody answered at it. A /api/v2 GET that the
-// conditional-read layer serves (apiRoute.tagsItsAnswers) and whose success is JSON at 200 answers
-// a 304 with no body too, whether the layer tags its answer or its handler sets an ETag of its own
-// (conditional_reads.go).
+// named the richer body alone would refuse every errorBody answered at it. A GET that the
+// conditional-read layer serves (apiRoute.tagsItsAnswers) - a /api/v2 one, or a /api/v1 one whose
+// row names TaggedAtV1 - and whose success is JSON at 200 answers a 304 with no body too, in the
+// document of its version, whether the layer tags its answer or its handler sets an ETag of its
+// own (conditional_reads.go).
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int

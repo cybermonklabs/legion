@@ -695,6 +695,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
@@ -716,6 +717,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
@@ -754,6 +756,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
 		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		// The same session, so the states read gets past its query to the listener it needs.
+		"GET /api/v1/agents/states": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		// A handoff id no seed writes: the read still reads the issue and its handoffs, and
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
@@ -764,6 +768,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/agents/states":     url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
 

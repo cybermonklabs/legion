@@ -674,6 +674,34 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((
   route.layers.includes("shoot-phone")
 );
 
+/** The route group of `route`: the first segment of the router path it stands for, so the pages
+ *  of one part of the dashboard share a row; the catch-all route `*` is a group of its own. */
+export function routeGroup(route: ReviewedRoute): string {
+  return route.pattern.split("/")[1] ?? route.pattern;
+}
+
+/** Every reviewed route of `reviewRoutes`, in rows of at most `perRow`, in the list's order: a
+ *  group's routes (`routeGroup`) share a row, consecutive groups share one while they fit, and a
+ *  group larger than a row is split into rows of its own, whose last part may share the next
+ *  group's row. No route is left out. */
+export function routeRows(perRow: number): ReviewedRoute[][] {
+  const groups = new Map<string, ReviewedRoute[]>();
+  for (const route of reviewedRoutes) {
+    const group = routeGroup(route);
+    groups.set(group, [...(groups.get(group) ?? []), route]);
+  }
+  const rows: ReviewedRoute[][] = [];
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.length; start += perRow) {
+      const part = group.slice(start, start + perRow);
+      const last = rows.at(-1);
+      if (last !== undefined && last.length + part.length <= perRow) last.push(...part);
+      else rows.push(part);
+    }
+  }
+  return rows;
+}
+
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
  *  A page that drew is a page whose first frame reached the screen. A page that settled is one
@@ -756,16 +784,18 @@ const INBOX_COUNT_QUIET_MS = 500;
 const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are the asks
- *  (`GET /api/v1/inbox`) counted for the viewer `/auth/whoami` names, the pending credential
- *  requests, and the unread total of `GET /api/v1/me/replies`. The writes are the viewer's own read
- *  state under `/api/v1/me/`: the broadcast page's read mark (`PUT /api/v1/me/agents/{session}/state`,
- *  `useMarkShownRepliesRead` in `web/src/features/agents/unread.ts`) is one, and the reads under
- *  that prefix answer the number too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its three parts: the
+ *  count of the asks waiting on the viewer (`GET /api/v1/me/asks/waiting-count`, asked once
+ *  `/auth/whoami` says the viewer is a person), the pending credential requests the viewer may
+ *  still decide, and the unread total of `GET /api/v1/me/replies`. No page's number reads the
+ *  Inbox's own list (`GET /api/v1/inbox`), which only the Inbox page and its drawer read. The
+ *  writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's read mark
+ *  (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix, the waiting
+ *  count among them, answer the number too. */
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
-    pathname === "/api/v1/inbox" ||
     pathname === "/api/v1/credential-requests" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")

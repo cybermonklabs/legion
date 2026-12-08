@@ -9,7 +9,7 @@ import { useAgentText } from "../refs/AgentName";
  *  name alone, never its `(for <owner>)` attribution) in a round (human) or square (session)
  *  tile. */
 export function Avatar({ actor }: { actor: Actor }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(actor);
   return (
     <span
       aria-hidden="true"

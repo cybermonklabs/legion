@@ -91,14 +91,17 @@ jobs:
       - name: Build contracts for the stall suites
         run: bun run build
         working-directory: packages/contracts
+      - name: Typecheck the count-filters HTTP driver
+        run: bunx --no-install tsc --noEmit -p packages/envoy/scripts/count-filters
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the eight Dispatch suites), the NATS auth service (the broker
-      # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
-      # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
-      # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
-      # beside rows that read real clocks; each suite then links what it builds from this run's
-      # build cache. A go build of more than one main package links each and writes no binary.
+      # hold: the Dispatch server (the live Dispatch suites and count-filters), the NATS auth
+      # service (the broker credential tests), the secrets broker, the cluster token issuer, the
+      # airlock's authority and fronts and agent-secrets (the three CI-result suites), and ci-report
+      # and spec-check (the fixture CI job's suite). It compiles each once, before any suite starts,
+      # so that no suite compiles one beside rows that read real clocks; each suite then links what
+      # it builds from this run's build cache. A go build of more than one main package links each
+      # and writes no binary.
       - name: Build once the Go commands the suites below build
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
@@ -354,6 +357,10 @@ jobs:
       - name: The role of a recorded result over the real CLI against a real Dispatch
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/result-role.live.test.ts ../../.github/scripts/bun_test_run.py result-role bun test src/__tests__/result-role.live.test.ts
         working-directory: packages/envoy-client
+      # Executes the actual web count rules over two callers' HTTP Inbox rows on an isolated
+      # real Dispatch with dev cookies. The shared launcher owns its database and cleanup.
+      - name: Count filters against the real Dispatch
+        run: .github/scripts/harness-pool.sh start packages/envoy/scripts/count-filters/run.ts bun packages/envoy/scripts/count-filters/run.ts
       # The verdict on the suites the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # suite that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
@@ -390,11 +397,12 @@ jobs:
       # the wait step above and reads one with no record as UNKNOWN. It reads each of the smoke's
       # rows as a case, from the case line before it to the `PASS:` or `FAIL:` line the smoke prints
       # as the row ends, its first from the smoke's start, the start of natsd and the
-      # listener included; and each Bun suite as one harness row, since no line of a Bun suite
-      # matches its case grammar. `always()`, so a cancelled or timed-out job keeps what was
-      # stamped before it ended. `continue-on-error`, since nothing the pool records may change
-      # what a test run decides: a failed upload is a red mark on this step alone, and the job and
-      # its ci-ok report keep the suites' verdict.
+      # listener included. The count-filters driver's `PASS:` and `FAIL:` lines also delimit its
+      # cases; each Bun test suite is one harness row, since none of its lines matches the case
+      # grammar. `always()`, so a cancelled or timed-out job keeps what was stamped before it ended.
+      # `continue-on-error`, since nothing the pool records may change what a test run decides: a
+      # failed upload is a red mark on this step alone, and the job and its ci-ok report keep the
+      # suites' verdict.
       - name: Upload the harness case times
         if: always()
         continue-on-error: true

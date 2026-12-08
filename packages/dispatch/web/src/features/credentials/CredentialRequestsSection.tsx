@@ -19,7 +19,7 @@ import {
   linkText,
   secondaryButtonCompact,
 } from "../../theme/shell-classes";
-import { useAgents } from "../conversation/useAgents";
+import { useAgentStates } from "../refs/agent-registry";
 import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -27,7 +27,6 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
 import { brokerPage } from "./logic/brokerPage";
 import { useMachineCodePage } from "./logic/capabilities";
-import { credentialSessionNamesAnyone } from "./logic/session";
 import { type CredentialRequests, credentialPendingQuery } from "./pending";
 
 const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
@@ -215,21 +214,17 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  every pending row before the expired ones. A Dispatch with no secrets broker lists none, so the
  *  whole section hides silently - the one deliberate quiet path; a failure is surfaced only when no
  *  list has ever loaded (a later poll failing keeps showing the last list it held,
- *  `useCredentialRequests`'s `status` stays `listed`). Calls `useAgents` once for every row in
- *  the list (before either early return, so the hook always runs), rather than once per
- *  `CredentialSessionLines` instance, for every row's directory and machine; the shell's one
- *  poller (`AgentRegistryPoller`) refreshes that list, so N listed rows never phase N polls of
- *  their own (LEGION-587's review, round 3). A Dispatch sign-in names no session, so its row shows
- *  its reason where another shows its session (`SignInReasonLine`). */
+ *  `useCredentialRequests`'s `status` stays `listed`). Share the session-state read across rows:
+ *  per-row intervals would multiply polls as rows mount. A Dispatch sign-in names no session,
+ *  so its row shows its reason instead (`SignInReasonLine`). */
 export function CredentialRequestsSection({
   credentials: { requests, status },
 }: {
   credentials: CredentialRequests;
 }): ReactNode {
-  const { agents, isError, isPending, refilling } = useAgents(
-    requests.some((row) => credentialSessionNamesAnyone(row.session)),
-    true
-  );
+  const { agents, isError, isPending, refilling } = useAgentStates({
+    sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
+  });
   if (status === "failed") {
     return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
   }

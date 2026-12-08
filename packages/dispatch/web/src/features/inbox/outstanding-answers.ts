@@ -1,4 +1,4 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutationState, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -12,19 +12,24 @@ import {
 } from "react";
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { inboxQuery, myAsksKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { SendStoppedError } from "../writes/keyed-write";
-import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeyedPress, type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
 
+/** The mutation key of every answer, decline, question back and reply, by whichever surface it is
+ *  pressed (`outstandingAnswerWrite`), which `useAsksTakenOut` reads the presses by. */
+const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
+
 /** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
- *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
- *  server has already recorded, whose ask has no open row there, or an Inbox Send, which waits
- *  for the server's read of the Inbox - and so kept nothing. */
-type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
+ *  puts them back, and when the write landed, which `useAsksTakenOut` reads. Undefined where the
+ *  write left the Inbox alone - a change to an answer the server has already recorded, whose ask
+ *  has no open row there, or an Inbox Send, which waits for the server's read of the Inbox - and
+ *  so kept nothing. */
+type InboxRowsBefore = { readonly rows: InboxRow[] | undefined; landedAt?: number } | undefined;
 
 /** What a press keeps from its `onMutate` to its answer: the rows it took out of the Inbox's
  *  read, and the press it began under (`pressOfWrite`), which a hold after its answer takes. */
@@ -94,10 +99,12 @@ export interface OutstandingAnswerWrite<TVariables> {
  * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
  * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
  * recorded answer, a question back, a reply, and an Inbox Send, whose row leaves with the read of
- * the Inbox after it - takes nothing out and holds no read. The write is inline: the surface
- * shows a refusal itself, over what the reader wrote, so the shell's indicator carries the write
- * only while it is out. Each press keeps the press it began under (`pressOfWrite`), which its
- * landing hands on.
+ * the Inbox after it - takes nothing out and holds no read. Every write of these reads the
+ * reader's ask counts again once it settles (`myAsksKey`): an answer, a decline or a question
+ * back moves whose turn the ask is, which the Inbox number counts, and the counts hold no row to
+ * take out at once. The write is inline: the surface shows a refusal itself, over what the reader
+ * wrote, so the shell's indicator carries the write only while it is out. Each press keeps the
+ * press it began under (`pressOfWrite`), which its landing hands on.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -110,6 +117,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       keys: removes(press) ? [inboxQuery().queryKey] : [],
     }),
     inline: true,
+    mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     method: (press) => surfaceOf(press).method,
     refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
@@ -133,8 +141,16 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       }
       surfaceOf(press).onError?.(error, press, before);
     },
-    onSettled: (_data, _error, press) => surfaceOf(press).onSettled?.(),
-    onSuccess: (data, press, attempt) => surfaceOf(press).onSuccess?.(data, press, attempt.focus),
+    onSettled: (_data, _error, press) => {
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      surfaceOf(press).onSettled?.();
+    },
+    // The press's own record keeps when it landed, so a list read before then is known to hold
+    // the ask as it stood before the answer (`useAsksTakenOut`).
+    onSuccess: (data, press, attempt) => {
+      if (attempt.before !== undefined) attempt.before.landedAt = Date.now();
+      return surfaceOf(press).onSuccess?.(data, press, attempt.focus);
+    },
   };
 }
 
@@ -275,6 +291,63 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
     }),
     [draw, made, writes]
   );
+}
+
+/** Whether a press of the reader's has taken `askId` out of a list of the reader's open asks
+ *  answered at `listedAt` (`useAsksTakenOut`). */
+export type AskTakenOut = (askId: string, listedAt: number) => boolean;
+
+/** One press that took its ask out of the Inbox's read, and when it landed: undefined while it is
+ *  still out. */
+interface TakenOutPress {
+  readonly askId: string;
+  readonly landedAt: number | undefined;
+}
+
+/**
+ * The test (`AskTakenOut`) of whether a press of the reader's has taken an ask out of the Inbox's
+ * read - an answer, a decline (`outstandingAnswerWrite`) - for a surface that lists the reader's
+ * open asks from another read, as the margin's Needs you does from its owner's list, answered at
+ * `listedAt`. The ask is out while its press is out, and after it lands until that read has
+ * answered again (a `listedAt` after the landing), as the Inbox's read is held until Dispatch has
+ * taken the press. Of two presses of one ask, one still out decides, else the latest landing. A
+ * press that took nothing out kept no rows (`AnswerAttempt.before`), so it is not one of them.
+ */
+export function useAsksTakenOut(): AskTakenOut {
+  const presses = useMutationState({
+    filters: {
+      exact: true,
+      mutationKey: OUTSTANDING_ANSWER_KEY,
+      predicate: ({ state }) => state.status === "pending" || state.status === "success",
+    },
+    select: ({ state }): TakenOutPress | undefined => {
+      const before = (state.context as AnswerAttempt | undefined)?.before;
+      const press = state.variables as KeyedPress<AskPress> | undefined;
+      if (before === undefined || press === undefined) return undefined;
+      return {
+        askId: press.variables.ask.id,
+        landedAt: state.status === "success" ? (before.landedAt ?? 0) : undefined,
+      };
+    },
+  });
+  // `useMutationState` hands back the array it held while every press reads as it did, so the
+  // test is made again only when a press starts, lands or goes.
+  return useMemo<AskTakenOut>(() => {
+    const landings = new Map<string, number | undefined>();
+    for (const press of presses) {
+      if (press === undefined) continue;
+      const held = landings.get(press.askId);
+      if (!landings.has(press.askId)) landings.set(press.askId, press.landedAt);
+      else if (held !== undefined && (press.landedAt === undefined || press.landedAt > held)) {
+        landings.set(press.askId, press.landedAt);
+      }
+    }
+    return (askId, listedAt) => {
+      if (!landings.has(askId)) return false;
+      const landed = landings.get(askId);
+      return landed === undefined || landed >= listedAt;
+    };
+  }, [presses]);
 }
 
 /** The reader's answers in the Inbox around a card (`useOutstandingAnswerWrites`). Each Inbox

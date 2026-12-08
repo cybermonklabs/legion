@@ -11,7 +11,6 @@ import {
 
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import type { Sending } from "../../hooks/useSending";
 import {
@@ -27,6 +26,7 @@ import { type HostDraft, MentionComposer } from "../conversation/MentionComposer
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
+import type { AgentRow } from "../refs/agent-registry";
 import { focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
@@ -78,7 +78,7 @@ export function AgentMessageComposer({
   standing = false,
   thread,
 }: {
-  agent: Agent;
+  agent: AgentRow;
   /** Holds the composer's Send through the server's answer (`MentionComposer`'s `heldSend`). */
   heldSend?: boolean;
   /** The row's hold on that send (`useSending(sendKey)`): while it is out the message is

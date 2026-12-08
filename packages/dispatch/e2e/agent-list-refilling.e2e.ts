@@ -24,28 +24,9 @@ import { openRefPicker } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The Envoy listener refuses its two list reads while its copy of a bucket cannot be served: 503,
-// `Retry-After` and code `refilling` (the fake's `refilling` state). Dispatch answers that as
-// ENVOY_REFILLING, and every view that reads the agent list or an owner's subscribers says the
-// list is refilling where it would otherwise say an agent is absent: no "No agents are connected",
-// no "may have ended", no "No reference matches" in the reference picker, no subscriber or
-// recipient count, no offline dot and no no_holder route marker. A listener that could not answer
-// at all (the fake's `down` state) is unreachable wording on the same views, never the refilling
-// notice.
-//
-// The Agents page and an agent's conversation page poll the list (the shell's 15 s,
-// `AGENT_REGISTRY_POLL_MS`; these rows' pages every `ROW_POLL_MS`, `pollAgentListEvery`), so they
-// move from a complete read to a refilling one in place, keeping the rows they had; assertions on
-// those two pages wait for that poll with `POLL_TIMEOUT`. The other views read again on a reload
-// or a Retry. A refused read surfaces only once the shared retry policy's two retries are out
-// (`web/src/main.tsx`), and a refusal that names a wait is left alone for it: Dispatch passes the
-// listener's `Retry-After` on with ENVOY_REFILLING (`agentsAnswer` below pins it, the real
-// listener's 5 and the rows' own 1), and each retry waits that long plus a random share of it
-// again (`queryRetryDelay`, `web/src/api/query-client.ts`). At the listener's 5 s a view's first
-// refilling read says so up to 20 s after the page made it; the rows set `ROW_RETRY_AFTER_SECONDS`
-// so each view's wait is up to 4 s. Every assertion that waits for one gives it `REFILL_TIMEOUT`.
-// Running-state marks are found by their accessible names (`Running`, `Not running`, `Running
-// state unknown`: `AgentName`'s mark).
+// A refused registry read cannot establish absence, whether it asked for states or the full list.
+// The shared retry policy waits Retry-After plus jitter before reporting failure. Use a one-second
+// Retry-After in these rows so the two retries fit REFILL_TIMEOUT instead of taking up to 20 s.
 
 const REFILLING = "The agent list is refilling. Try again in a moment.";
 // The agent list's cadence on these rows' pages.
@@ -131,13 +112,14 @@ async function expectPlannerFacts(page: Page): Promise<void> {
   await expect(footer.getByTestId("agent-footer-dir")).toHaveText("/srv/refill-planner");
 }
 
-/** What the server answers `GET /api/v1/agents`: its status, its `Retry-After` and its code. */
-async function agentsAnswer(): Promise<{
+const STATES_READ = `/api/v1/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
+
+async function agentsAnswer(path = "/api/v1/agents"): Promise<{
   code: unknown;
   retryAfter: string | null;
   status: number;
 }> {
-  const response = await fetch(new URL("/api/v1/agents", baseUrl), {
+  const response = await fetch(new URL(path, baseUrl), {
     headers: await userHeaders(),
   });
   const body = (await response.json()) as { code?: unknown };
@@ -422,19 +404,20 @@ test("an empty list that starts refilling never says nobody is connected", async
 test("a listener refilling from the first read shows every view refilling", async ({ browser }) => {
   test.setTimeout(120_000);
   const fixture = await seedRefillFixture([planner, watcher]);
-  // What every view below reads: Dispatch's own refilling answer, not an unreachable listener,
-  // with the listener's `Retry-After` passed on as it is - the real listener's 5, and then the
-  // rows' own 1, which the views below wait out. Dispatch serves the listener's answer from a copy
-  // at most 5 s old (`routeRosterTTL`, `readRouteRoster` in internal/dispatch/api/agents.go), so
-  // the second figure shows once that copy is read again.
+  // The harness disables roster caching, so changing Retry-After reaches the next read rather
+  // than waiting out the production cache's five-second TTL.
   await setListsState("refilling");
-  expect(await agentsAnswer()).toEqual({ code: "ENVOY_REFILLING", retryAfter: "5", status: 503 });
+  const refusedFirst = { code: "ENVOY_REFILLING", retryAfter: "5", status: 503 };
+  expect(await agentsAnswer()).toEqual(refusedFirst);
+  expect(await agentsAnswer(STATES_READ)).toEqual(refusedFirst);
   await setListsState("refilling", { retryAfterSeconds: ROW_RETRY_AFTER_SECONDS });
-  await expect.poll(agentsAnswer, { timeout: REFILL_TIMEOUT }).toEqual({
+  const refused = {
     code: "ENVOY_REFILLING",
     retryAfter: String(ROW_RETRY_AFTER_SECONDS),
     status: 503,
-  });
+  };
+  await expect.poll(() => agentsAnswer(), { timeout: REFILL_TIMEOUT }).toEqual(refused);
+  expect(await agentsAnswer(STATES_READ)).toEqual(refused);
   expect(await getIssue(fixture.issueKey)).toMatchObject({
     route_status: "unknown",
     route_status_reason: "refilling",
@@ -478,11 +461,9 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await expectPlannerFacts(livePage);
 
     await setListsState("down");
-    expect(await agentsAnswer()).toEqual({
-      code: "ENVOY_UNAVAILABLE",
-      retryAfter: null,
-      status: 503,
-    });
+    const unreachable = { code: "ENVOY_UNAVAILABLE", retryAfter: null, status: 503 };
+    expect(await agentsAnswer()).toEqual(unreachable);
+    expect(await agentsAnswer(STATES_READ)).toEqual(unreachable);
     expect(await getIssue(fixture.issueKey)).toMatchObject({
       route_status: "unknown",
       route_status_reason: "unreachable",

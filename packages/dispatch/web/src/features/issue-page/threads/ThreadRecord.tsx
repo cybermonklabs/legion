@@ -132,7 +132,7 @@ export function OpenedRecord({
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {
-  const names = useRowNames(issue.project);
+  const names = useRowNames(issue.project, [record]);
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);

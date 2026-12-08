@@ -6,9 +6,9 @@ import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import * as ts from "typescript";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -214,6 +214,7 @@ interface Stubs {
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
+  readonly listAgentStates: Mock<typeof api.listAgentStates>;
   readonly listArtifactReviews: Mock<typeof api.listArtifactReviews>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listIssues: Mock<typeof api.listIssues>;
@@ -246,6 +247,7 @@ beforeEach(() => {
     getReferences: spyOn(api, "getReferences"),
     githubRest: spyOn(api, "githubRest"),
     listAgents: spyOn(api, "listAgents"),
+    listAgentStates: spyOn(api, "listAgentStates"),
     listArtifactReviews: spyOn(api, "listArtifactReviews"),
     listIssueAsks: spyOn(api, "listIssueAsks"),
     listIssues: spyOn(api, "listIssues"),
@@ -326,10 +328,12 @@ function answerDefaults(): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
-  stubs.listAgents.mockResolvedValue([
+  const registry = [
     listed(LIVE_SESSION, "Implementer"),
     listed(STALLED_SESSION, "Reviewer", "unresponsive"),
-  ]);
+  ];
+  stubs.listAgents.mockResolvedValue(registry);
+  stubs.listAgentStates.mockImplementation(statesOf(registry));
   stubs.listArtifactReviews.mockResolvedValue(reviews);
   stubs.listIssueAsks.mockResolvedValue([]);
   stubs.listIssues.mockResolvedValue([]);
@@ -764,7 +768,7 @@ const MOUNTS: readonly Mount[] = [
   {
     name: "AgentName and ClaimChip, with no registry read",
     node: () => {
-      stubs.listAgents.mockRejectedValue(new Error("Envoy listener unreachable"));
+      stubs.listAgentStates.mockRejectedValue(new Error("Envoy listener unreachable"));
       return (
         <>
           <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
@@ -1465,10 +1469,8 @@ function titlesOf(elements: readonly Element[]): string[] {
   });
 }
 
-/** What `main`'s `title`s say again and again: a running and an unresponsive session's state
- *  mark three minutes after its heartbeat (`listed`), what a claim is, and why a route's
- *  vacancy may pass. */
-const RUNNING_READING = "Running · seen 3 minutes ago";
+// Live state rows carry no seen time; unresponsive rows retain their heartbeat.
+const RUNNING_READING = "Running";
 const UNRESPONSIVE_READING =
   "Unresponsive · seen 3 minutes ago · it has missed its heartbeats without ending: it keeps its roles and claims, and messages are stored for it";
 const CLAIM_EXPLAINS =
@@ -1476,12 +1478,7 @@ const CLAIM_EXPLAINS =
 const VACANCY =
   ", so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.";
 
-/**
- * Every `title` each mount carries on `main`, in document order, as `main`'s files write them
- * (read at the merge-base), and none for a mount whose files set none. The three mounts of
- * `MOUNTS` whose instants move with the clock are read here through their twins at fixed
- * instants.
- */
+// Fix clock-dependent mounts at known instants so tooltip comparisons do not depend on wall time.
 const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     mountNamed("CopyButton, copied and refused"),
@@ -1811,10 +1808,12 @@ function withLongReads(mount: Mount): Mount {
   return {
     ...mount,
     node: () => {
-      stubs.listAgents.mockResolvedValue([
+      const registry = [
         listed(LIVE_SESSION, LONG.liveTitle),
         listed(STALLED_SESSION, LONG.stalledTitle, "unresponsive"),
-      ]);
+      ];
+      stubs.listAgents.mockResolvedValue(registry);
+      stubs.listAgentStates.mockImplementation(statesOf(registry));
       const rows = priorities.priorities;
       if (rows === null) throw new Error("the fixture lists no priorities to lengthen");
       stubs.listPriorities.mockResolvedValue({
@@ -2724,7 +2723,6 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     ]);
   });
 
-  // `AgentName`'s state mark is named by its whole reading, not by its state alone.
   await readDrawn(agentsAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     expect(scope.getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual([

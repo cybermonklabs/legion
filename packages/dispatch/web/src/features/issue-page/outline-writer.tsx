@@ -21,7 +21,7 @@ import {
   type StatementAnchor,
   sameStatement,
 } from "../conversation/send-request";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -308,7 +308,7 @@ export function OutlineWriterProvider({
   const [statement, setStatement] = useState<StatementTarget | undefined>(
     () => store.get(sendKey)?.request.statement
   );
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const drawer = useMarginDrawer();
   // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
   // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its

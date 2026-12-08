@@ -44,7 +44,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   A control has no visible text at all where its icon or its place says what it does; it keeps its accessible name (`aria-label`).
   How to use the app is explained on a help page, not on the controls.
 
-- Show an agent only through `features/refs/AgentName.tsx`, or `useAgentText()` for a string; lint misses a namespace import (`import * as`), so review for it.
+- Show an agent only through `features/refs/AgentName.tsx`, or `useAgentText(stableSource)` for a string; lint misses a namespace import (`import * as`), so review for it.
 
 - Editor: never write a class into editor DOM (ProseMirror reads it as an edit); use `ProofEditorHandle` decorations.
   Fix editor gaps in `packages/proof-editor`.

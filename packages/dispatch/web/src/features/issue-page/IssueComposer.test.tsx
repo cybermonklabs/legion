@@ -5,7 +5,6 @@ import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import {
   endAsAReload,
   newQueryClient,
@@ -14,6 +13,7 @@ import {
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -38,6 +38,7 @@ import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
@@ -154,6 +155,20 @@ function renderPage(
 ) {
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   return { client, ...drawBoxPage(client, reads, place, root) };
+}
+
+async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {
+  answerRegistry([...agents], {
+    listAgentStates: api.listAgentStates as unknown as Mock<typeof api.listAgentStates>,
+    listAgents: api.listAgents as unknown as Mock<typeof api.listAgents>,
+  });
+  await act(async () => {
+    client.setQueryData(agentsQuery().queryKey, [...agents]);
+    for (const query of client.getQueryCache().findAll({ queryKey: ["agent-states"] })) {
+      const [, values] = query.queryKey as [string, readonly string[]];
+      seedChunk(client, values, agents);
+    }
+  });
 }
 
 /** Holds the page's frames: each `requestAnimationFrame` callback waits until `run`, which runs
@@ -2152,18 +2167,18 @@ test("the target line names an agent's state mark in the page's words, in each s
     ["unresponsive", [plannerAgent({ state: "unresponsive" })]],
     ["not-running", []],
   ] as const) {
-    act(() => page.client.setQueryData(["agents"], agents));
+    await listen(page.client, agents);
     named[state] = await markIn(state);
   }
-  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockRejectedValue(
+  (api.listAgentStates as unknown as Mock<typeof api.listAgentStates>).mockRejectedValue(
     new ApiError(502, { code: "ENVOY_UNREACHABLE", error: "Envoy listener unreachable" })
   );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  await act(() => page.client.refetchQueries({ queryKey: ["agent-states"] }));
   named.unknown = await markIn("unknown");
   const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
   expect(named).toEqual({
     "not-running": CONTROL_LABELS.not_running,
-    running: `${agent_running}${agent_seen}${JUST_NOW}`,
+    running: agent_running,
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
   });
@@ -3015,7 +3030,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const { delivery } = COMPOSER_ANSWER_WORDS;
   page = renderPage();
   const advertises = (capabilities: string[]) =>
-    act(() => page.client.setQueryData(["agents"], [plannerAgent({ capabilities })]));
+    listen(page.client, [plannerAgent({ capabilities })]);
   await advertises(["aside"]);
   await user.click(writeField());
   await user.paste(`${PLANNER_SEED} status please`);
@@ -3045,12 +3060,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // knows; and one of each, a cause of each kind.
   page = renderPage();
   const bothAdvertise = (planner: string[], builder: string[]) =>
-    act(() =>
-      page.client.setQueryData(
-        ["agents"],
-        [plannerAgent({ capabilities: planner }), builderAgent(builder)]
-      )
-    );
+    listen(page.client, [plannerAgent({ capabilities: planner }), builderAgent(builder)]);
   const both = `Planner${COMPOSER_ANSWER_WORDS.titles_joiner}Builder`;
   await bothAdvertise(["aside"], ["aside"]);
   await user.click(writeField());
@@ -3370,8 +3380,8 @@ async function offeredModeWarnings(): Promise<string[]> {
     const page = renderPage({}, messageOutline());
     act(() => {
       page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
-      page.client.setQueryData(["agents"], agents);
     });
+    await listen(page.client, agents);
     if (reply) {
       await page.press(user, "message-1", "r");
       await waitFor(() => expect(writeField()).toHaveFocus());

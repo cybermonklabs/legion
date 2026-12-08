@@ -114,12 +114,9 @@ test("a quote of an edited parent says so after its author, and a parent nobody 
   );
 });
 
-// dispatch://INFRA-5702/spec#b-r-reads: a quote of a session's post draws `AgentName`, whose session
-// form reads the live agents registry, unless the caller asks for the author to be named from the
-// registry the cache already holds (`agentNames="cache"`), which sends no agents read.
 test("a quote of a session's post names its author from the cache and reads no registry, where the caller asks", async () => {
   const session = { id: "planner-session", kind: "session" } as const;
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const draw = (agentNames?: "cache") =>
     render(
       <MemoryRouter>
@@ -135,12 +132,14 @@ test("a quote of a session's post names its author from the cache and reads no r
   try {
     const cached = draw("cache");
     await waitFor(() => expect(cached.container.textContent).toContain("Alpha."));
-    expect(listAgents, "the cached quote read the agents registry").not.toHaveBeenCalled();
+    expect(listAgentStates, "the cached quote read the agents registry").not.toHaveBeenCalled();
     cached.unmount();
     const live = draw();
-    await waitFor(() => expect(listAgents, "the live quote read no registry").toHaveBeenCalled());
+    await waitFor(() =>
+      expect(listAgentStates, "the live quote read no registry").toHaveBeenCalled()
+    );
     live.unmount();
   } finally {
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });

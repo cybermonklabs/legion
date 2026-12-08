@@ -1,0 +1,441 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+)
+
+// The full agents list must keep listener fields and heartbeat ordering independently of the
+// states read's smaller, heartbeat-stable representation.
+func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := sessionsListener(t, `[
+		{"session_id":"ses-stalled","title":"stalled","dir":"/w/s","machine_id":"box-s","host":"host-s","roles":["sre"],"capabilities":["steer"],"state":"unresponsive","last_seen":100},
+		{"session_id":"ses-b","title":"b","dir":"/w/b","machine_id":"box-b","roles":[],"capabilities":[],"state":"live","last_seen":300},
+		{"session_id":"ses-a","title":"a","dir":"/w/a","machine_id":"box-a","host":"host-a","roles":[],"capabilities":["aside"],"state":"live","last_seen":300,"tmux_place":`+tmuxPlaceWire+`},
+		{"session_id":"ses-c","title":"c","dir":"/w/c","machine_id":"box-c","host":"host-c","roles":[],"capabilities":[],"state":"live","last_seen":200}
+	]`)
+	handler := agentsHandler(t, listenerURL)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/agents: status %d: %s", response.Code, response.Body.String())
+	}
+	rows := decodeBody[[]map[string]any](t, response)
+	type listed struct {
+		id       string
+		lastSeen float64
+		state    string
+		host     string
+	}
+	want := []listed{
+		{"ses-a", 300, envoy.StateLive, "host-a"},
+		{"ses-b", 300, envoy.StateLive, "box-b"},
+		{"ses-c", 200, envoy.StateLive, "host-c"},
+		{"ses-stalled", 100, envoy.StateUnresponsive, "host-s"},
+	}
+	fields := []string{"capabilities", "dir", "host", "last_activity", "last_seen", "machine_id", "open_asks", "roles", "session_id", "state", "title"}
+	if len(rows) != len(want) {
+		t.Fatalf("GET /api/v1/agents lists %d rows, want %d: %s", len(rows), len(want), response.Body.String())
+	}
+	for index, row := range rows {
+		got := listed{}
+		got.id, _ = row["session_id"].(string)
+		got.lastSeen, _ = row["last_seen"].(float64)
+		got.state, _ = row["state"].(string)
+		got.host, _ = row["host"].(string)
+		if got != want[index] {
+			t.Errorf("row %d is %+v, want %+v (newest heartbeat first, then by session id, last_seen the listener's number)", index, got, want[index])
+		}
+		wantFields := fields
+		if got.id == "ses-a" {
+			wantFields = slices.Sorted(slices.Values(append(slices.Clone(fields), "tmux_place")))
+		}
+		if keys := slices.Sorted(maps.Keys(row)); !slices.Equal(keys, wantFields) {
+			t.Errorf("row %s carries %v, want %v", got.id, keys, wantFields)
+		}
+	}
+
+	paged := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=200", nil, "alice")
+	if paged.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/agents: status %d: %s", paged.Code, paged.Body.String())
+	}
+	if page := decodeBody[statesAnswer](t, paged); page.Total != len(rows) || !reflect.DeepEqual(page.Items, rows) {
+		t.Errorf("GET /api/v2/agents answers %+v, want the %d rows GET /api/v1/agents answers", page, len(rows))
+	}
+}
+
+// statesRig uses the stored roster rather than bypassing it. A listener change expires that
+// roster so the next read observes the change without waiting for routeRosterTTL.
+type statesRig struct {
+	handler  http.Handler
+	served   *server
+	listener *fakeListener
+}
+
+func newStatesRig(t *testing.T, sessions ...map[string]any) *statesRig {
+	t.Helper()
+	listenerURL, listener := newFakeListener(t, nil, sessions)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
+	return &statesRig{handler: handler, served: served, listener: listener}
+}
+
+func (rig *statesRig) change(t *testing.T, change func([]map[string]any) []map[string]any) {
+	t.Helper()
+	rig.listener.mu.Lock()
+	rig.listener.sessions = change(rig.listener.sessions)
+	rig.listener.mu.Unlock()
+	expireStoredRoster(t, rig.served)
+}
+
+func (rig *statesRig) read(t *testing.T, target, ifNoneMatch string) *httptest.ResponseRecorder {
+	t.Helper()
+	return listRead(t, rig.handler, target, listReadOptions{etag: ifNoneMatch})
+}
+
+// statesSeen is the moment the states tests' sessions last registered, fixed, so two reads of the
+// listener's list find the same rows.
+const statesSeen = int64(1_764_972_000_000)
+
+const statesRole = "role-states-t"
+
+func statesSession(id string, lastSeen int64, roles ...string) map[string]any {
+	return map[string]any{
+		"session_id": id, "title": "the session " + id, "dir": "/w/" + id, "machine_id": "listener-a",
+		"host": "host-" + id, "roles": append([]string{}, roles...), "capabilities": []string{"steer"},
+		"state": envoy.StateLive, "last_seen": lastSeen,
+	}
+}
+
+func sessionsWith(session map[string]any) func([]map[string]any) []map[string]any {
+	return func(sessions []map[string]any) []map[string]any { return append(sessions, session) }
+}
+
+func sessionsWithout(id string) func([]map[string]any) []map[string]any {
+	return func(sessions []map[string]any) []map[string]any {
+		return slices.DeleteFunc(sessions, func(session map[string]any) bool { return session["session_id"] == id })
+	}
+}
+
+func sessionSet(id, key string, value any) func([]map[string]any) []map[string]any {
+	return func(sessions []map[string]any) []map[string]any {
+		for _, session := range sessions {
+			if session["session_id"] == id {
+				session[key] = value
+			}
+		}
+		return sessions
+	}
+}
+
+// statesAnswer is a list envelope as a client reads it: GET /api/v1/agents/states's answer, and
+// GET /api/v2/agents's.
+type statesAnswer struct {
+	Items  []map[string]any `json:"items"`
+	Total  int              `json:"total"`
+	Limit  int              `json:"limit"`
+	Offset int              `json:"offset"`
+}
+
+func (answer statesAnswer) sessionIDs() []string {
+	ids := make([]string, len(answer.Items))
+	for index, item := range answer.Items {
+		ids[index], _ = item["session_id"].(string)
+	}
+	return ids
+}
+
+func (answer statesAnswer) item(id string) (map[string]any, bool) {
+	index := slices.IndexFunc(answer.Items, func(item map[string]any) bool { return item["session_id"] == id })
+	if index < 0 {
+		return nil, false
+	}
+	return answer.Items[index], true
+}
+
+// TestTheStatesReadIsTheSameBytesAcrossAHeartbeat: two live sessions a page names by id register
+// again 90 s on, well inside the listener's live window of five minutes, so each stays live. Once
+// the stored copy of the listener's sessions has refreshed, a read naming the first read's tag is
+// answered 304 with no body, and a plain read answers the first read's bytes. GET
+// /api/v1/agents, which carries each session's last_seen, answers other bytes from the same copy,
+// so the copy did refresh.
+func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
+	t.Parallel()
+	rig := newStatesRig(t, statesSession("ses-heart-a", statesSeen), statesSession("ses-heart-b", statesSeen+10_000))
+	const target = "/api/v1/agents/states?id=ses-heart-a&id=ses-heart-b"
+	first := rig.read(t, target, "")
+	tag := listETagOf(t, first, "GET "+target)
+	if ids := decodeBody[statesAnswer](t, first).sessionIDs(); !slices.Equal(ids, []string{"ses-heart-a", "ses-heart-b"}) {
+		t.Fatalf("UNKNOWN: GET %s lists %v, want both sessions, so the heartbeat reaches no item", target, ids)
+	}
+	listed := rig.read(t, "/api/v1/agents", "")
+
+	rig.change(t, func(sessions []map[string]any) []map[string]any {
+		for _, session := range sessions {
+			session["last_seen"] = session["last_seen"].(int64) + 90_000
+		}
+		return sessions
+	})
+	requireNotModified(t, rig.read(t, target, tag), tag, "GET "+target+" naming its tag after the heartbeat")
+	if plain := rig.read(t, target, ""); !bytes.Equal(plain.Body.Bytes(), first.Body.Bytes()) {
+		t.Errorf("GET %s answers other bytes after the heartbeat: %s", target, whereTheAnswerMoved(first.Body.Bytes(), plain.Body.Bytes()))
+	}
+	if relisted := rig.read(t, "/api/v1/agents", ""); bytes.Equal(relisted.Body.Bytes(), listed.Body.Bytes()) {
+		t.Fatalf("UNKNOWN: GET /api/v1/agents answers the bytes it answered before the heartbeat, %s, so the stored copy "+
+			"of the sessions did not refresh and the reads prove nothing", relisted.Body.String())
+	}
+}
+
+// TestTheStatesReadChangesOnlyWithItsSessions: a change to a session the read names by id, or to
+// the holder of a role it names, gives other bytes, so a read naming the tag of the answer before
+// the change is answered 200 with the new answer under another tag; a change to a session the read
+// does not name and that holds no named role gives the same bytes, so that read is answered 304.
+// Every row's change shows in GET /api/v1/agents, read from the same stored copy, so a row whose
+// copy did not refresh fails as UNKNOWN rather than passing on the old copy.
+func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
+	t.Parallel()
+	const (
+		named     = "/api/v1/agents/states?id=ses-named-a&id=ses-named-b"
+		roleAlone = "/api/v1/agents/states?role=" + statesRole
+	)
+	a := func() map[string]any { return statesSession("ses-named-a", statesSeen) }
+	b := func() map[string]any { return statesSession("ses-named-b", statesSeen) }
+	other := func() map[string]any { return statesSession("ses-other", statesSeen) }
+	holder := func(id string) map[string]any { return statesSession(id, statesSeen, statesRole) }
+	seeds := func(sessions ...func() map[string]any) func() []map[string]any {
+		return func() []map[string]any {
+			seeded := make([]map[string]any, len(sessions))
+			for index, session := range sessions {
+				seeded[index] = session()
+			}
+			return seeded
+		}
+	}
+	lists := func(ids ...string) func(*testing.T, statesAnswer) {
+		return func(t *testing.T, answer statesAnswer) {
+			t.Helper()
+			if got := answer.sessionIDs(); !slices.Equal(got, ids) {
+				t.Errorf("the new answer lists %v, want %v", got, ids)
+			}
+		}
+	}
+	holds := func(id, key string, value any) func(*testing.T, statesAnswer) {
+		return func(t *testing.T, answer statesAnswer) {
+			t.Helper()
+			if item, listed := answer.item(id); !listed || !reflect.DeepEqual(item[key], value) {
+				t.Errorf("the new answer's item of %s is %v, want %s %v", id, item, key, value)
+			}
+		}
+	}
+	rows := []struct {
+		name   string
+		target string
+		seed   func() []map[string]any
+		change func([]map[string]any) []map[string]any
+		// moves is whether the change reaches the answer; shows, where set, holds the new answer.
+		moves bool
+		shows func(*testing.T, statesAnswer)
+	}{
+		{name: "a named session joins", target: named, seed: seeds(a),
+			change: sessionsWith(b()), moves: true, shows: lists("ses-named-a", "ses-named-b")},
+		{name: "a named session leaves", target: named, seed: seeds(a, b),
+			change: sessionsWithout("ses-named-b"), moves: true, shows: lists("ses-named-a")},
+		{name: "a named session goes unresponsive", target: named, seed: seeds(a, b),
+			change: sessionSet("ses-named-b", "state", envoy.StateUnresponsive), moves: true,
+			shows: func(t *testing.T, answer statesAnswer) {
+				t.Helper()
+				holds("ses-named-b", "state", envoy.StateUnresponsive)(t, answer)
+				holds("ses-named-b", "last_seen", float64(statesSeen))(t, answer)
+				holds("ses-named-a", "last_seen", nil)(t, answer)
+			}},
+		{name: "a named session changes its title", target: named, seed: seeds(a, b),
+			change: sessionSet("ses-named-b", "title", "a new title"), moves: true, shows: holds("ses-named-b", "title", "a new title")},
+		{name: "a named session changes its roles", target: named, seed: seeds(a, b),
+			change: sessionSet("ses-named-b", "roles", []string{"reviewer"}), moves: true, shows: holds("ses-named-b", "roles", []any{"reviewer"})},
+		{name: "a named session changes its capabilities", target: named, seed: seeds(a, b),
+			change: sessionSet("ses-named-b", "capabilities", []string{"aside", "steer"}), moves: true,
+			shows: holds("ses-named-b", "capabilities", []any{"aside", "steer"})},
+		{name: "a named session changes its dir", target: named, seed: seeds(a, b),
+			change: sessionSet("ses-named-b", "dir", "/w/elsewhere"), moves: true, shows: holds("ses-named-b", "dir", "/w/elsewhere")},
+		{name: "a named session changes its host", target: named, seed: seeds(a, b),
+			change: sessionSet("ses-named-b", "host", "host-elsewhere"), moves: true, shows: holds("ses-named-b", "host", "host-elsewhere")},
+		{name: "a session takes up a named role", target: "/api/v1/agents/states?id=ses-named-a&role=" + statesRole, seed: seeds(a, other),
+			change: sessionSet("ses-other", "roles", []string{statesRole}), moves: true, shows: lists("ses-named-a", "ses-other")},
+		{name: "the holder of a role named alone is replaced", target: roleAlone,
+			seed: seeds(func() map[string]any { return holder("ses-holder-a") }),
+			change: func(sessions []map[string]any) []map[string]any {
+				return sessionsWith(holder("ses-holder-b"))(sessionsWithout("ses-holder-a")(sessions))
+			},
+			moves: true, shows: lists("ses-holder-b")},
+		{name: "the last holder of a role named alone leaves", target: roleAlone,
+			seed:   seeds(func() map[string]any { return holder("ses-holder-a") }, other),
+			change: sessionsWithout("ses-holder-a"), moves: true, shows: lists()},
+		{name: "a session the read does not name joins", target: named, seed: seeds(a, b), change: sessionsWith(other())},
+		{name: "a session the read does not name leaves", target: named, seed: seeds(a, b, other), change: sessionsWithout("ses-other")},
+		{name: "a session the read does not name goes unresponsive", target: named, seed: seeds(a, b, other),
+			change: sessionSet("ses-other", "state", envoy.StateUnresponsive)},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStatesRig(t, row.seed()...)
+			first := rig.read(t, row.target, "")
+			tag := listETagOf(t, first, "GET "+row.target)
+			listed := rig.read(t, "/api/v1/agents", "")
+
+			rig.change(t, row.change)
+			after := rig.read(t, row.target, tag)
+			if relisted := rig.read(t, "/api/v1/agents", ""); bytes.Equal(relisted.Body.Bytes(), listed.Body.Bytes()) {
+				t.Fatalf("UNKNOWN: GET /api/v1/agents answers the bytes it answered before the change, %s, so the stored copy "+
+					"of the sessions did not refresh and the row proves nothing", relisted.Body.String())
+			}
+			if !row.moves {
+				requireNotModified(t, after, tag, "GET "+row.target+" naming the tag it had before the change")
+				return
+			}
+			if after.Code != http.StatusOK || bytes.Equal(after.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("GET %s naming the tag %s it had before the change answered %d %s, want 200 and other bytes than %s",
+					row.target, tag, after.Code, after.Body.String(), first.Body.String())
+			}
+			if moved := after.Header().Get("ETag"); moved == tag || moved != bodyETag(after.Body.Bytes()) {
+				t.Errorf("GET %s after the change carries ETag %q, want %s, the SHA-256 of the bytes it sent, and not the %s it had before",
+					row.target, moved, bodyETag(after.Body.Bytes()), tag)
+			}
+			if row.shows != nil {
+				row.shows(t, decodeBody[statesAnswer](t, after))
+			}
+		})
+	}
+}
+
+// TestTheStatesReadOrdersBySessionID: three sessions whose last_seen order is not their id order
+// answer in id order, at /api/v1 and at /api/v2 alike, with the same bytes; a session named by id
+// that also holds a named role is listed once, and a session neither named nor holding a named role
+// is not listed. Each item carries the nine fields of a state row and no other, so neither
+// open_asks, last_activity nor the tmux_place the listener named reaches it; last_seen is null for
+// a live session and the listener's number for an unresponsive one, and host is machine_id where
+// the listener names none.
+func TestTheStatesReadOrdersBySessionID(t *testing.T) {
+	t.Parallel()
+	// Newest heartbeat first would answer ses-order-1, ses-order-3, ses-order-2.
+	one := statesSession("ses-order-1", statesSeen+300_000)
+	one["tmux_place"] = json.RawMessage(tmuxPlaceWire)
+	two := statesSession("ses-order-2", statesSeen+100_000, statesRole)
+	two["state"] = envoy.StateUnresponsive
+	three := statesSession("ses-order-3", statesSeen+200_000)
+	delete(three, "host")
+	unnamed := statesSession("ses-order-0", statesSeen+400_000)
+	rig := newStatesRig(t, three, one, unnamed, two)
+
+	query := url.Values{"id": {"ses-order-3", "ses-order-1", "ses-order-2"}, "role": {statesRole}}.Encode()
+	fields := []string{"capabilities", "dir", "host", "last_seen", "machine_id", "roles", "session_id", "state", "title"}
+	var answered []byte
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		target := prefix + "/agents/states?" + query
+		response := rig.read(t, target, "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d: %s", target, response.Code, response.Body.String())
+		}
+		answer := decodeBody[statesAnswer](t, response)
+		if ids := answer.sessionIDs(); !slices.Equal(ids, []string{"ses-order-1", "ses-order-2", "ses-order-3"}) || answer.Total != 3 {
+			t.Errorf("GET %s lists %v (total %d), want ses-order-1, ses-order-2, ses-order-3 once each (total 3)", target, ids, answer.Total)
+		}
+		if answer.Limit != 100 || answer.Offset != 0 {
+			t.Errorf("GET %s answers limit %d and offset %d, want 100 and 0", target, answer.Limit, answer.Offset)
+		}
+		for _, item := range answer.Items {
+			if keys := slices.Sorted(maps.Keys(item)); !slices.Equal(keys, fields) {
+				t.Errorf("GET %s answers the item %v, want the fields %v alone", target, item, fields)
+			}
+		}
+		for _, want := range []struct {
+			id, key string
+			value   any
+		}{
+			{"ses-order-1", "last_seen", nil},
+			{"ses-order-1", "state", envoy.StateLive},
+			{"ses-order-2", "last_seen", float64(statesSeen + 100_000)},
+			{"ses-order-2", "state", envoy.StateUnresponsive},
+			{"ses-order-2", "roles", []any{statesRole}},
+			{"ses-order-3", "host", "listener-a"},
+			{"ses-order-1", "host", "host-ses-order-1"},
+		} {
+			if item, listed := answer.item(want.id); !listed || !reflect.DeepEqual(item[want.key], want.value) {
+				t.Errorf("GET %s answers the item %v for %s, want %s %v", target, item, want.id, want.key, want.value)
+			}
+		}
+		if answered != nil && !bytes.Equal(answered, response.Body.Bytes()) {
+			t.Errorf("GET %s answers %s, and /api/v1 answered %s", target, response.Body.String(), answered)
+		}
+		answered = response.Body.Bytes()
+	}
+}
+
+// TestTheStatesReadRefusesABadQuery: at /api/v1 and at /api/v2, a read that names no value, more
+// than 100 values in all, an empty value, or a value longer than knownSessionIDMax is 400
+// INVALID_QUERY, its text opening with the parameter it names.
+func TestTheStatesReadRefusesABadQuery(t *testing.T) {
+	t.Parallel()
+	rig := newStatesRig(t, statesSession("ses-refused", statesSeen))
+	tooMany := url.Values{}
+	for index := range 51 {
+		tooMany.Add("id", fmt.Sprintf("ses-%d", index))
+	}
+	for index := range 50 {
+		tooMany.Add("role", fmt.Sprintf("role-%d", index))
+	}
+	long := strings.Repeat("s", knownSessionIDMax+1)
+	cases := []struct {
+		name, query, names string
+	}{
+		{"no value", "", "id or role "},
+		{"101 values", tooMany.Encode(), "id and role "},
+		{"an empty id", "id=ses-refused&id=", "id "},
+		{"an empty role", "id=ses-refused&role=", "role "},
+		{"an id too long", "id=" + long, "id "},
+		{"a role too long", "role=" + long, "role "},
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, refused := range cases {
+			target := prefix + "/agents/states"
+			if refused.query != "" {
+				target += "?" + refused.query
+			}
+			response := rig.read(t, target, "")
+			if response.Code != http.StatusBadRequest {
+				t.Errorf("%s: GET %s answered %d %s, want 400 INVALID_QUERY", refused.name, prefix+"/agents/states", response.Code, response.Body.String())
+				continue
+			}
+			if code, text := refusalOf(t, response); code != apicode.InvalidQuery.Name() || !strings.HasPrefix(text, refused.names) {
+				t.Errorf("%s: GET %s answered %s %q, want INVALID_QUERY naming %q", refused.name, prefix+"/agents/states", code, text, strings.TrimSpace(refused.names))
+			}
+		}
+	}
+}
+
+// TestTheStatesReadAnswersTheListenersRefusals: the states read reads the copy GET
+// /api/v1/agents lists, so it answers the same refusals: 503 ENVOY_UNAVAILABLE where Dispatch has
+// no listener configured, and 503 ENVOY_REFILLING with the listener's Retry-After while the
+// listener refills its list.
+func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
+	t.Parallel()
+	const target = "/api/v1/agents/states?id=ses-refused"
+	unconfigured := dispatchRequest(t, agentsHandler(t, ""), http.MethodGet, target, nil, "alice")
+	if unconfigured.Code != http.StatusServiceUnavailable || !strings.Contains(unconfigured.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
+		t.Errorf("GET %s with no listener configured answered %d %s, want 503 ENVOY_UNAVAILABLE", target, unconfigured.Code, unconfigured.Body.String())
+	}
+	refilling := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answerListRefilling(w, "7") }))
+	t.Cleanup(refilling.Close)
+	requireEnvoyRefilling(t, dispatchRequest(t, agentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
+}

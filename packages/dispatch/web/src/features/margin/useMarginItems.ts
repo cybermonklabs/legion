@@ -3,7 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { inboxQuery, userStateQuery } from "../../api/queries";
+import { userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -23,6 +23,7 @@ import type { CarriedBlockIds } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
@@ -326,6 +327,38 @@ function byPlacementThenNewest(left: Placed, right: Placed): number {
   return compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id);
 }
 
+/** An ask of an owner's own list, which on an issue's list carries its thread's newest reply. */
+type OwnerAsk = Ask & { readonly last_reply?: { readonly created_at: string } | null };
+
+/** One owner's open asks in the Inbox's order (`listInbox`'s `order by`, the server's
+ *  `api/inbox.go`): the priority their issue resolves to, which every ask of one owner shares and
+ *  so orders nothing here; then the person's turn before the agent's; then the newest activity
+ *  first, its thread's newest reply or else when it was asked; then the greater id. An issue's
+ *  list carries each ask's newest reply (`last_reply`); a document's carries none, so it is taken
+ *  from `comments`, the owner's whole comment list, which holds the replies to its asks (each
+ *  naming its ask in `ask_id`): the newest by `created_at` and then by id, as the server picks
+ *  `last_reply` (`newestReply`, the server's `api/ask_rows.go`). */
+function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): OwnerAsk[] {
+  const newest = new Map<string, Comment>();
+  for (const comment of comments) {
+    if (comment.ask_id === null) continue;
+    const held = newest.get(comment.ask_id);
+    const later = held === undefined ? 1 : compareTimestamps(comment.created_at, held.created_at);
+    if (later > 0 || (later === 0 && held !== undefined && comment.id > held.id)) {
+      newest.set(comment.ask_id, comment);
+    }
+  }
+  const activity = (ask: OwnerAsk) =>
+    ask.last_reply?.created_at ?? newest.get(ask.id)?.created_at ?? ask.created_at;
+  return [...asks].sort((left, right) => {
+    const turn = Number(left.waiting_on !== "human") - Number(right.waiting_on !== "human");
+    if (turn !== 0) return turn;
+    const moved = compareTimestamps(activity(right), activity(left));
+    if (moved !== 0) return moved;
+    return left.id === right.id ? 0 : left.id < right.id ? 1 : -1;
+  });
+}
+
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
@@ -340,6 +373,7 @@ export function useMarginItems(
     documentShown = false,
     held = NO_THREADS,
     issue,
+    issueClosed,
   }: {
     /** Whether the document whose margin this is has reported its layout: the issue page keeps
      *  its Spec editor mounted while the Conversation covers it, so without this the decisions
@@ -354,6 +388,10 @@ export function useMarginItems(
      *  answers one; undefined until the read answers. */
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
+    /** Whether the margin's issue is closed, from the issue read the margin already holds:
+     *  undefined for a document, and while that read has not answered, when only the open asks
+     *  anchored to the visible document are the issue's for certain. */
+    readonly issueClosed?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -364,20 +402,6 @@ export function useMarginItems(
       : owner?.kind === "document"
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
-  const asks = useQuery(inboxQuery());
-  const inboxOpenAsks = useMemo(
-    () =>
-      (asks.data ?? []).filter(
-        (ask) =>
-          ask.state === "open" &&
-          (owner?.kind === "issue"
-            ? ask.issue_key === owner.key
-            : owner?.kind === "document"
-              ? ask.artifact_id === owner.artifactId
-              : false)
-      ),
-    [asks.data, owner]
-  );
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({
     enabled: owner !== undefined,
@@ -453,15 +477,34 @@ export function useMarginItems(
       ];
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
-  const needsYou = useMemo(() => {
-    const openAsks = new Map<string, Ask>(inboxOpenAsks.map((ask) => [ask.id, ask]));
-    for (const ask of answeredAsks.asks) {
-      if (ask.state === "open") {
-        openAsks.set(ask.id, ask);
-      }
-    }
-    return [...openAsks.values()].filter((ask) => isInBlock(ask.anchor, blockFilterId));
-  }, [answeredAsks.asks, blockFilterId, inboxOpenAsks]);
+  // Needs-you cards use Inbox order, not anchor order. Closed issues have no Inbox entries,
+  // so their margin retains the visible document's order instead. An ask the reader's answer or
+  // decline has taken out of the Inbox leaves Needs you as it leaves the Inbox: while that press
+  // is out, and after it lands until the owner's list answers again. One of the visible
+  // document's asks stays where the reader is, and moves to the decided asks in place once its
+  // list holds it answered.
+  const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
+  const takenOut = useAsksTakenOut();
+  const listedAt = answeredAsks.updatedAt;
+  const needsYou = useMemo<Ask[]>(() => {
+    const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
+    if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
+    const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
+    return inInboxOrder(
+      answeredAsks.all.filter(
+        (ask) => shown(ask) && (visible.has(ask.id) || !takenOut(ask.id, listedAt))
+      ),
+      comments.data ?? []
+    );
+  }, [
+    answeredAsks.all,
+    answeredAsks.asks,
+    blockFilterId,
+    comments.data,
+    everyOpenAsk,
+    listedAt,
+    takenOut,
+  ]);
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>
@@ -652,7 +695,6 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    asksPending: asks.isPending,
     commentsError: comments.isError,
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],

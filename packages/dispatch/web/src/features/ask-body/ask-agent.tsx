@@ -27,7 +27,7 @@ export function AskAgent({
 }
 
 function CachedAgent({ actor, marks }: { actor: Actor; marks: TextMarks | undefined }): ReactNode {
-  return authored(marks, useAgentText().label(actor));
+  return authored(marks, useAgentText(actor).label(actor));
 }
 
 /** The actor sentence of a resolution (`AskResolutionLine`), as the ask body names its agent. */
@@ -46,7 +46,7 @@ export function AskResolutionActor({
 }
 
 function CachedResolution({ resolution }: { resolution: AskResolution }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(resolution);
   // The sentence alone: the record draws the reason after it itself, as it does after
   // `AskResolutionLine`.
   return askResolutionParts({ ...resolution, reason: "" })

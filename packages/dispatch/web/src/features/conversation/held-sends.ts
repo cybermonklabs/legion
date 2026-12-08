@@ -820,8 +820,15 @@ export class HeldSends {
    *  address, or at the one the reader carried it to (`carry`), so only a request to that address
    *  is its Retry (`sameAddress`): one from a composer its host has moved to another - another
    *  row's or thread's address, a Reply on a message - is refused too, and the refusal stands.
-   *  Inbox Compose can send at another address without changing an earlier request. */
-  send(mutationKey: MutationKey, request: SentRequest, visibleDraft = request.draft): boolean {
+   *  Inbox Compose can send at another address without changing an earlier request. An Inbox
+   *  send keeps `focus`, the press it began under: the one armed now, unless its composer read
+   *  something first (`useComposerSend`'s `prepare`), when it is the press Send was made with. */
+  send(
+    mutationKey: MutationKey,
+    request: SentRequest,
+    visibleDraft = request.draft,
+    focus: WritePress = pressOfWrite()
+  ): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && held.status !== "refused") return false;
     let wire: WriteRequest | undefined;
@@ -849,7 +856,7 @@ export class HeldSends {
       .run({
         detail: {
           draft: { ask: request.ask, draft: visibleDraft },
-          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : pressOfWrite(),
+          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : focus,
           mutationKey: sendName(mutationKey),
           request,
           restored: retry?.restored,

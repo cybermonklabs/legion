@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -31,6 +31,7 @@ import {
   textBoxes,
 } from "../../__tests__/list-picks";
 import { permutations } from "../../__tests__/permutations";
+import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -44,7 +45,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { dismissedThreadsQuery, inboxThreadsQuery, projectsQuery } from "../../api/queries";
+import {
+  asksWaitingCountQuery,
+  dismissedThreadsQuery,
+  inboxThreadsQuery,
+  projectsQuery,
+} from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   ApprovalGateLine,
@@ -890,21 +896,23 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
     route_status_reason: null,
     replies: [],
   }));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "m",
-      last_activity: null,
-      last_seen: Date.now(),
-      machine_id: "m",
-      open_asks: 2,
-      roles: [],
-      session_id: "session-1",
-      state: "live",
-      title: "Planner",
-    },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "m",
+        last_activity: null,
+        last_seen: Date.now(),
+        machine_id: "m",
+        open_asks: 2,
+        roles: [],
+        session_id: "session-1",
+        state: "live",
+        title: "Planner",
+      },
+    ])
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?agent=session-1&group=waiting-on"]}>
@@ -939,7 +947,7 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -962,7 +970,7 @@ test("an address with an agent and section=needs-you lists every ask of the agen
   const rows = [fromPlanner, plannerWaits];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const { unmount } = renderInbox([
     "/agents",
     "/?agent=session-1&section=needs-you&group=waiting-on",
@@ -986,7 +994,7 @@ test("an address with an agent and section=needs-you lists every ask of the agen
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/agents"));
   } finally {
     unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -1007,7 +1015,7 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     route_status_reason: null,
     replies: [],
   });
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const view = render(
     <MemoryRouter initialEntries={["/?agent=idle-session"]}>
       <QueryClientProvider
@@ -1030,29 +1038,30 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
 });
 
-/** The agent `?agent=session-1` names, as the registry lists it, by `title`. */
 function plannerAgents(title = "Planner") {
-  return spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "m",
-      last_activity: null,
-      last_seen: Date.now(),
-      machine_id: "m",
-      open_asks: 1,
-      roles: [],
-      session_id: "session-1",
-      state: "live",
-      title,
-    },
-  ]);
+  return spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "m",
+        last_activity: null,
+        last_seen: Date.now(),
+        machine_id: "m",
+        open_asks: 1,
+        roles: [],
+        session_id: "session-1",
+        state: "live",
+        title,
+      },
+    ])
+  );
 }
 
 /** Tailwind's own definitions of the utilities the chips line and the agent chip's box are laid
@@ -1074,7 +1083,7 @@ test("an agent title longer than the chips line draws the agent chip no wider th
   const fromPlanner = issueAsk({ id: "ask-planner", question: "Planner question" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([fromPlanner]);
   const getAsk = mockAskReads([fromPlanner]);
-  const listAgents = plannerAgents(title);
+  const listAgentStates = plannerAgents(title);
   const css = document.createElement("style");
   css.textContent = CHIP_WIDTH_CSS;
   document.head.appendChild(css);
@@ -1130,7 +1139,7 @@ test("an agent title longer than the chips line draws the agent chip no wider th
   } finally {
     view.unmount();
     css.remove();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -1141,7 +1150,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
-  const listAgents = plannerAgents();
+  const listAgentStates = plannerAgents();
   const narrowed = "/?agent=session-1&q=Planner&assignee=everyone&group=waiting-on&type=question";
   const { unmount } = renderInbox(["/agents", narrowed]);
   try {
@@ -1166,7 +1175,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(narrowed));
   } finally {
     unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -1177,7 +1186,7 @@ test("under a host that owns the filter, the agent chip's press tells the host a
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
-  const listAgents = plannerAgents();
+  const listAgentStates = plannerAgents();
   const changes: InboxRoute[] = [];
   const view = render(
     <MemoryRouter initialEntries={["/agents"]}>
@@ -1200,7 +1209,7 @@ test("under a host that owns the filter, the agent chip's press tells the host a
     expect(screen.getByTestId("location").textContent).toBe("/agents");
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -8775,6 +8784,7 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
     served = [second];
     return {
@@ -8783,10 +8793,16 @@ test("the reader's own answer takes its row off the list and selects the next on
       state: "answered",
     };
   });
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
+  // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
+  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
+    () => {}
+  );
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
+    const countReads = getAsksWaitingCount.mock.calls.length;
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
@@ -8796,10 +8812,14 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
+    // Counts hold no row to remove optimistically; the answer must refresh them too.
+    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
   } finally {
+    stopCountReader();
     unmount();
     narrow();
     answerAsk.mockRestore();
+    getAsksWaitingCount.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8824,10 +8844,17 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => refusal.promise);
-  const { unmount } = renderInbox();
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const { queryClient, unmount } = renderInbox();
+  // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
+  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
+    () => {}
+  );
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
+    const countReads = getAsksWaitingCount.mock.calls.length;
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
@@ -8859,6 +8886,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
+    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
 
     // The server records the same answer on the card's own Retry: that is when the row leaves
     // and the next visible row in list order is selected.
@@ -8880,9 +8908,11 @@ test("an answer the server refuses keeps its question in the column, and a retry
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(2);
   } finally {
+    stopCountReader();
     unmount();
     narrow();
     answerAsk.mockRestore();
+    getAsksWaitingCount.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

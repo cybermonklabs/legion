@@ -22,6 +22,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
+import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -40,11 +41,11 @@ import type {
   Agent,
   BroadcastCreated,
   CreateBroadcastInput,
-  InboxRow,
   IssueSummary,
   Message,
   MessageDelivery,
   MessageDeliveryMode,
+  SessionAskCount,
   UserAgentState,
   UserAgentStates,
 } from "../../api/types";
@@ -112,14 +113,14 @@ async function refuseBroadcast(): Promise<never> {
 const recentAttemptAt = new Date(Date.now() - 60_000).toISOString();
 
 /**
- * When the row running now began, which the sessions and asks below count back from. The page
+ * When the row running now began, which the sessions below count back from. The page
  * groups a session by its own clock as it draws (`agentGroup`: Active is Dispatch activity inside
  * two minutes), so a fixture dated once, as this file loads, ages while the file runs: a loaded
  * run reaches some rows more than a minute in, where the Planner's activity "a minute ago" is
- * past two minutes and the Planner reads as Idle. So each row dates them again: `agents` here,
- * and `inbox` in a hook of its own beside it, which runs after this one. A time whose reading a
- * row asserts to the minute - a `seen` label, or the two minutes that keep a session Active - is
- * dated with `ago` as the row builds it instead, as `staleAgent` and `deployerAgent` are.
+ * past two minutes and the Planner reads as Idle. So each row dates them again (`agents` here). A
+ * time whose reading a row asserts to the minute - a `seen` label, or the two minutes that keep a
+ * session Active - is dated with `ago` as the row builds it instead, as `staleAgent` and
+ * `deployerAgent` are.
  */
 let now: number;
 let agents: ReturnType<typeof datedAgents>;
@@ -169,52 +170,16 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
   return { agents: listed, current: true, refilling: false };
 }
 
-// The signed-in reader is `alice`, and a card's first number is their own work: these rows wait
-// on them, which is what the server answers in `waiting_on_person` for an ask nobody has handed
-// on whose issue is theirs.
-let inbox: InboxRow[];
-beforeEach(() => {
-  inbox = [1, 2].map((number) => ({
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "planner-session", kind: "session" },
-    block_id: null,
-    created_at: new Date(now - 60_000).toISOString(),
-    edited_at: null,
-    id: `ask-${number}`,
-    issue: { assignee: "alice", key: "CORE-1", title: "Core work" },
-    issue_key: "CORE-1",
-    waiting_on_person: "alice",
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: number,
-    options: [],
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-    },
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
-    snoozed_until: null,
-    question: "What should happen next?",
-    state: "open",
-    waiting_on: "human",
-    urgency: "med",
-  }));
-});
+const PLANNER_COUNTS: SessionAskCount = {
+  issue_keys: ["CORE-1"],
+  session_id: "planner-session",
+  waiting_on_agent: 0,
+  waiting_on_you: 2,
+};
+
+function oneAskFor(sessionId: string): SessionAskCount {
+  return { issue_keys: ["CORE-1"], session_id: sessionId, waiting_on_agent: 0, waiting_on_you: 1 };
+}
 
 function message(body: string, overrides: Partial<Message> = {}): Message {
   return {
@@ -250,7 +215,7 @@ function storedState(queryClient: QueryClient, session: string): UserAgentState 
 
 function renderAgents({
   agentState = {},
-  inboxRows = inbox,
+  sessions = [PLANNER_COUNTS],
   initialEntry = "/agents",
   listedAgents = agents,
   issues = [],
@@ -258,8 +223,10 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
-  /** The inbox read's answer, or a promise a test resolves itself to hold that read out. */
-  inboxRows?: InboxRow[] | Promise<InboxRow[]>;
+  /** What the by-session count read answers for each session, or a promise a test resolves
+   *  itself to hold that read out. The Inbox is not answered: a read of it reaches the network,
+   *  which fails the row. */
+  sessions?: SessionAskCount[] | Promise<{ sessions: SessionAskCount[] }>;
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
@@ -272,8 +239,12 @@ function renderAgents({
     kind: "user",
     login: "alice",
   });
-  const getInbox = spyOn(api, "getInbox").mockReturnValue(Promise.resolve(inboxRows));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue(listedAgents);
+  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
+    Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
+  );
+  // Answer states independently so calls to listAgents count only actual full-list reads.
+  const registry = answerRegistry(listedAgents);
+  const { listAgentStates, listAgents } = registry;
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
@@ -382,7 +353,7 @@ function renderAgents({
     createMessageDelivery,
     createMessage,
     getBroadcast,
-    getInbox,
+    getSessionAskCounts,
     getMyAgentState,
     /** Holds every agent-state read from here on, and answers the function that lets them go:
      *  it answers each with the state as it stands then, inside an awaited `act`, since each
@@ -398,6 +369,10 @@ function renderAgents({
     },
     listAgentMessages,
     listAgents,
+    /** The listener lists `answer` from now on, as both registry reads answer it. */
+    listen: (answer: ListenerAnswer) => {
+      answerRegistry(answer, registry);
+    },
     listIssues,
     listProjects,
     putAgentState,
@@ -421,7 +396,8 @@ function renderAgents({
       listIssues.mockRestore();
       listAgentMessages.mockRestore();
       listAgents.mockRestore();
-      getInbox.mockRestore();
+      listAgentStates.mockRestore();
+      getSessionAskCounts.mockRestore();
       whoAmI.mockRestore();
     },
     view,
@@ -429,11 +405,10 @@ function renderAgents({
   };
 }
 
-/** Reads the agent list again, as the poller's next tick would, inside `act`: the read's answer
- *  re-renders the page, and the update lands where the test can see it. */
 async function refetchAgents(queryClient: QueryClient): Promise<void> {
   await act(async () => {
     await queryClient.refetchQueries({ queryKey: ["agents"] });
+    await queryClient.refetchQueries({ queryKey: ["agent-states"] });
   });
 }
 
@@ -504,8 +479,8 @@ test("Agents lists live session activity and capability-aware actions", async ()
     await screen.findByRole("heading", { name: "Agents" });
     const pageRegion = screen.getByRole("region", { name: "Agents" });
     expect(within(pageRegion).getByText("Planner", { exact: true })).toBeTruthy();
-    // The pill counts the inbox, which is a read of its own: the heading is on the page as soon
-    // as the session list lands, a render or more before the questions the pill counts.
+    // The pill counts the by-session read, which is a read of its own: the heading is on the page
+    // as soon as the session list lands, a render or more before the counts the pill draws.
     expect(await within(pageRegion).findByText("Needs you 2", { exact: true })).toBeTruthy();
     expect(within(pageRegion).queryByText(/^Open asks/)).not.toBeInTheDocument();
     // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
@@ -679,43 +654,23 @@ test("Agents collapses every card by default and expands each one independently"
 });
 
 test("Agents counts a card's two numbers in their own right: the reader's own, and the session's", async () => {
-  // Planner: both of its open asks wait on the reader, on their own issue. Builder: six open
-  // asks - two the reader's, one on Bob's issue, one of the reader's they snoozed, and two whose
-  // next move is Builder's, one of them snoozed too. Reviewer: nothing open.
   const builder: Agent = {
     ...agents[0],
     open_asks: 6,
     session_id: "builder-session",
     title: "Builder",
   };
-  const builderAsk = (overrides: Partial<InboxRow>): InboxRow => ({
-    ...inbox[0],
-    author: { id: "builder-session", kind: "session" },
-    ...overrides,
-  });
   const page = renderAgents({
-    inboxRows: [
-      ...inbox,
-      builderAsk({ id: "builder-mine-1" }),
-      builderAsk({ id: "builder-mine-2" }),
-      builderAsk({
-        id: "builder-bobs",
-        issue: { assignee: "bob", key: "CORE-2", title: "Bob's work" },
-        issue_key: "CORE-2",
-        waiting_on_person: "bob",
-      }),
-      builderAsk({
-        id: "builder-snoozed",
-        snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
-      }),
-      builderAsk({ id: "builder-agents", waiting_on: "agent" }),
-      builderAsk({
-        id: "builder-agents-snoozed",
-        snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
-        waiting_on: "agent",
-      }),
-    ],
     listedAgents: [...agents, builder],
+    sessions: [
+      {
+        issue_keys: ["CORE-1", "CORE-2"],
+        session_id: "builder-session",
+        waiting_on_agent: 2,
+        waiting_on_you: 2,
+      },
+      PLANNER_COUNTS,
+    ],
   });
 
   try {
@@ -727,10 +682,8 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
-    // Bob's question is in neither number, and neither is the reader's own that they snoozed -
-    // which is what subtracting from `open_asks` used to charge to the agent. A snooze is the
-    // reader deferring a question, not a change of whose move it is, so the snoozed agent-turn
-    // question IS this session's second number, reached by opening `Later` in the list it links.
+    // Subtracting from open_asks would charge the reader's questions to the agent.
+    // Snoozed agent-turn asks still belong in the second number and under Later in its list.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
@@ -749,6 +702,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(
       within(reviewer).queryByText(/^(Needs you|Waiting on agent|Open asks)/)
     ).not.toBeInTheDocument();
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
     page.view.unmount();
     page.restore();
@@ -1086,11 +1040,11 @@ test("the composer's opened recipients are still open after an empty agent list 
     await user.click(within(recipients()).getByRole("button", { name: "+2, show all 12 agents" }));
     expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
 
-    page.listAgents.mockResolvedValue([]);
+    page.listen([]);
     await refetchAgents(page.queryClient);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Broadcast" })).toBeNull());
 
-    page.listAgents.mockResolvedValue(crowd);
+    page.listen(crowd);
     await refetchAgents(page.queryClient);
     await screen.findByRole("region", { name: "Broadcast" });
     expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
@@ -1294,10 +1248,7 @@ test("Agents lists a session with an open ask under Needs you alone, however lon
     last_seen: now - 2 * 60 * 60_000,
   };
   const page = renderAgents({
-    inboxRows: [
-      ...inbox,
-      { ...inbox[0], author: { id: "stale-session", kind: "session" }, id: "ask-stale" },
-    ],
+    sessions: [PLANNER_COUNTS, oneAskFor("stale-session")],
     listedAgents: [...agents, silentForHours],
   });
 
@@ -3355,7 +3306,7 @@ test("a pick of the mode a restored broadcast shows leaves it to be re-sent as r
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     const first = posted(page, 0);
 
-    page.listAgents.mockResolvedValue([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
+    page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
     await refetchAgents(page.queryClient);
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
@@ -3571,7 +3522,7 @@ test("a restored broadcast shows the mode it re-sends, even after the selection'
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
 
     // The Reviewer now takes BTW too, so the selection's own mode would be BTW.
-    page.listAgents.mockResolvedValue([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
+    page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
     await refetchAgents(page.queryClient);
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
@@ -3612,7 +3563,7 @@ test("a selected agent that went away does not change what Restore draft re-send
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     expect(posted(page, 0).session_ids).toEqual(["planner-session", "reviewer-session"]);
 
-    page.listAgents.mockResolvedValue([planner]);
+    page.listen([planner]);
     await refetchAgents(page.queryClient);
     await waitFor(() =>
       expect(
@@ -3697,7 +3648,7 @@ test("a selected agent that came back is shown as not in the restored send, and 
     expect(first.session_ids).toEqual(["planner-session"]);
 
     // The Reviewer now takes BTW: the live plan would reach it, the refused request does not.
-    page.listAgents.mockResolvedValue([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
+    page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
     await refetchAgents(page.queryClient);
     await restoreDraft(1);
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
@@ -3966,7 +3917,7 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
 
     // A current read without the Planner keeps it a recipient, named by its id with no reason:
     // it may be stopped rather than ended, which the server decides (INFRA-626).
-    page.listAgents.mockResolvedValue([reviewer]);
+    page.listen([reviewer]);
     await refetchAgents(page.queryClient);
     await waitFor(() => expect(chips()[0]).toBe("session:planner-… ✕"));
     expect(chips()[1]).toBe("Reviewer ✕");
@@ -3975,7 +3926,7 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     );
 
     // A refilling read keeps the Reviewer's row and says nothing of the Planner's absence.
-    page.listAgents.mockRejectedValue(refillingError());
+    page.listen(refillingError());
     await refetchAgents(page.queryClient);
     await screen.findByTestId("agent-list-refilling");
     expect(chips()[0]).toEndWith(
@@ -4023,9 +3974,9 @@ test("the composer names a recipient the agent list could not confirm, and its r
     const composer = () => within(region).getByRole("region", { name: "Broadcast" });
     // The last read that returned a list holds no Planner, and the next one fails: the list
     // cannot vouch for it, so the chip names it by its id.
-    page.listAgents.mockResolvedValue([agents[1]]);
+    page.listen([agents[1]]);
     await refetchAgents(page.queryClient);
-    page.listAgents.mockRejectedValue(refillingError());
+    page.listen(refillingError());
     await refetchAgents(page.queryClient);
     await screen.findByTestId("agent-list-refilling");
 
@@ -4581,7 +4532,7 @@ test("the header checkbox selects a row a collapsed group hides, and the group s
     session_id: "silent-session",
     title: "Silent",
   };
-  const page = renderAgents({ inboxRows: [], listedAgents: [planner, silent] });
+  const page = renderAgents({ listedAgents: [planner, silent], sessions: [] });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4662,7 +4613,7 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
   // The session's own question waits on the reader, so it is under Needs you before the reply
   // arrives and after it: the group holding it does not change under the hidden row.
   const page = renderAgents({
-    inboxRows: [{ ...inbox[0], author: { id: "stale-session", kind: "session" }, id: "ask-stale" }],
+    sessions: [oneAskFor("stale-session")],
     listedAgents: [staleAgent(), ...agents],
     messages: [asked],
   });
@@ -4802,7 +4753,7 @@ test("a registry poll that fails keeps every row and what it holds, and says so"
     const field = within(planner).getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
     await type(user, field, "Half a thought");
 
-    page.listAgents.mockRejectedValue(new Error("Envoy listener unreachable"));
+    page.listen(new Error("Envoy listener unreachable"));
     await refetchAgents(page.queryClient);
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Could not refresh agents: Envoy listener unreachable"
@@ -4832,7 +4783,7 @@ test("a refilling registry keeps every row, says it is refilling, and ends no se
     const planner = card(region, "Planner");
     await screen.findByRole("region", { name: "Replied, no longer connected" });
 
-    page.listAgents.mockRejectedValue(refillingError());
+    page.listen(refillingError());
     await refetchAgents(page.queryClient);
     expect((await screen.findByTestId("agent-list-refilling")).textContent).toBe(
       AGENT_LIST_REFILLING
@@ -4854,7 +4805,7 @@ test("a refilling registry never says no agents are connected", async () => {
 
   try {
     await screen.findByText("No agents are connected.");
-    page.listAgents.mockRejectedValue(refillingError());
+    page.listen(refillingError());
     await refetchAgents(page.queryClient);
     await screen.findByTestId("agent-list-refilling");
     expect(screen.queryByText("No agents are connected.")).toBeNull();
@@ -4867,7 +4818,7 @@ test("a refilling registry never says no agents are connected", async () => {
 
 test("a registry refilling from the first read shows the refilling notice, not an error", async () => {
   const page = renderAgents();
-  page.listAgents.mockRejectedValue(refillingError());
+  page.listen(refillingError());
 
   try {
     await screen.findByTestId("agent-list-refilling");
@@ -4885,11 +4836,11 @@ test("a registry refilling from the first read shows the refilling notice, not a
 // here: the refilling note, the header and the Agents region, and no loading skeleton.
 test("a registry refused as refilling at its first read keeps the note, the header and the region through a poll that never answers", async () => {
   const page = renderAgents();
-  page.listAgents.mockRejectedValue(refillingError());
+  page.listen(refillingError());
 
   try {
     await screen.findByTestId("agent-list-refilling");
-    page.listAgents.mockReturnValue(new Promise<Agent[]>(() => undefined));
+    page.listen(new Promise<Agent[]>(() => undefined));
     act(() => {
       void page.queryClient.refetchQueries({ exact: true, queryKey: ["agents"] });
     });
@@ -4911,7 +4862,7 @@ test("a registry refused as refilling at its first read keeps the note, the head
 
 test("before a first read of the agent list settles the page draws the loading skeleton", async () => {
   const page = renderAgents();
-  page.listAgents.mockReturnValue(new Promise<Agent[]>(() => undefined));
+  page.listen(new Promise<Agent[]>(() => undefined));
 
   try {
     await waitFor(() => expect(page.listAgents).toHaveBeenCalled());
@@ -4950,12 +4901,12 @@ test("a row back after its session left mid-send holds the send it left until it
       ).toBe(true)
     );
 
-    page.listAgents.mockResolvedValue([agents[1]]);
+    page.listen([agents[1]]);
     await refetchAgents(page.queryClient);
     await waitFor(() =>
       expect(within(region).queryByRole("heading", { name: "Planner" })).not.toBeInTheDocument()
     );
-    page.listAgents.mockResolvedValue(agents);
+    page.listen(agents);
     await refetchAgents(page.queryClient);
     const back = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     expect(back).not.toBe(planner);
@@ -6331,17 +6282,12 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
-// F2 item 3: the grouping, the group headings' counts and the row pills read `inbox.data ?? []`
-// and the agent state `?? {}`, so a page whose agents had answered counted every session as
-// needing nothing. A heading says how many rows it holds only once the reads that place a row
-// in its group have answered.
 test("a group heading draws no count until the reads that place a row in its group answer", async () => {
-  const held = Promise.withResolvers<InboxRow[]>();
-  const page = renderAgents({ inboxRows: held.promise });
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ sessions: held.promise });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
-    // The rows are listed: the agents read answered, and it is the inbox that is out.
     await within(region).findByRole("heading", { level: 2, name: "Planner" });
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
       expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();
@@ -6351,7 +6297,7 @@ test("a group heading draws no count until the reads that place a row in its gro
       ).toBeNull();
     }
 
-    held.resolve(inbox);
+    held.resolve({ sessions: [PLANNER_COUNTS] });
     await waitFor(() => expect(screen.getByTestId("agents-group-count-needs-you")).toBeDefined());
     expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
   } finally {
@@ -6369,14 +6315,14 @@ test("an agent's session ending under the focus hands it to no other agent's row
   const [alpha, bravo, charlie] = ["Alpha", "Bravo", "Charlie"].map((title) =>
     session({ last_seen: Date.now(), session_id: `${title.toLowerCase()}-session`, title })
   ) as [Agent, Agent, Agent];
-  const page = renderAgents({ inboxRows: [], listedAgents: [alpha, bravo, charlie] });
+  const page = renderAgents({ listedAgents: [alpha, bravo, charlie], sessions: [] });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const mark = within(region).getByRole("checkbox", { name: "Select Bravo for broadcast" });
     act(() => mark.focus());
 
-    page.listAgents.mockResolvedValue([alpha, charlie]);
+    page.listen([alpha, charlie]);
     await refetchAgents(page.queryClient);
     await waitFor(() => expect(mark).not.toBeInTheDocument());
     await afterFrameAndTasks();

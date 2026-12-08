@@ -31,10 +31,10 @@ afterEach(() => {
   restoreWindowFocus();
 });
 
-/** Every read the margin of an issue sends on its Comments tab with no pin: the inbox, the
- *  reader's state, the issue's comments and its asks (`useAnsweredAsks`). */
+/** Every read the margin of an issue sends on its Comments tab with no pin: the reader's state,
+ *  the issue's comments and its asks (`useAnsweredAsks`), whose open ones it shows. It reads no
+ *  Inbox: a read of `/api/v1/inbox` reaches the network, which fails the row. */
 interface MarginReads {
-  readonly getInbox: Mock<typeof api.getInbox>;
   readonly getMyState: Mock<typeof api.getMyState>;
   readonly listComments: Mock<typeof api.listComments>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
@@ -43,7 +43,6 @@ interface MarginReads {
 /** Each of the margin's reads, answered empty. */
 function stubMarginReads(): MarginReads {
   const reads: MarginReads = {
-    getInbox: spyOn(api, "getInbox").mockResolvedValue([]),
     getMyState: spyOn(api, "getMyState").mockResolvedValue({}),
     listComments: spyOn(api, "listComments").mockResolvedValue([]),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
@@ -117,8 +116,8 @@ const BESIDE = [
 // them the same way: a window focus past the app's 30 s staleness reads neither again. Beside the
 // shown spec it reads the decisions too, which the outline also reads under this key and keeps
 // fresh by events, and the same focus reads them again no more than it reads the asks and the
-// comments. The inbox and the reader's state keep the app's defaults there too, so their second
-// read shows the focus was handled.
+// comments. The reader's state keeps the app's defaults there too, so its second read shows the
+// focus was handled.
 test.each(BESIDE)(
   "in Details beside %s, a focus past 30 s sends no read of the margin's asks, comments or decisions",
   async (_beside, spec) => {
@@ -129,10 +128,7 @@ test.each(BESIDE)(
     try {
       await firstAnswers(client, reads, decisions);
       await focusPastStaleness(client);
-      await waitFor(() => {
-        expect(reads.getInbox).toHaveBeenCalledTimes(2);
-        expect(reads.getMyState).toHaveBeenCalledTimes(2);
-      });
+      await waitFor(() => expect(reads.getMyState).toHaveBeenCalledTimes(2));
       expect(reads.listIssueAsks).toHaveBeenCalledTimes(1);
       expect(reads.listComments).toHaveBeenCalledTimes(1);
       if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(1);
@@ -155,7 +151,6 @@ test.each(BESIDE)(
       await firstAnswers(client, reads, decisions);
       await focusPastStaleness(client);
       await waitFor(() => {
-        expect(reads.getInbox).toHaveBeenCalledTimes(2);
         expect(reads.getMyState).toHaveBeenCalledTimes(2);
         expect(reads.listIssueAsks).toHaveBeenCalledTimes(2);
         expect(reads.listComments).toHaveBeenCalledTimes(2);

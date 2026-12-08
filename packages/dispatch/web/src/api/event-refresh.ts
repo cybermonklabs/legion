@@ -12,6 +12,7 @@ import {
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
+  myAsksKey,
   myRepliesKey,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
@@ -59,6 +60,22 @@ import { isViewer } from "./write-events";
 const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
+
+/** The reader's ask counts (`myAsksKey`): the asks waiting on them over the whole Inbox and over
+ *  one project, and each session's counts. They hold no row, so no test of cached rows decides
+ *  them (`inboxRowsOf`, `inboxRowsDecidedByDefault`), and each rule below that can move one of
+ *  them refreshes the whole prefix: an ask event, a reply in an ask's thread, a review of an
+ *  approval request, a decision block's repair, an issue's close or reopen, an assignee or a
+ *  project default moved from or to the viewer, the viewer's snooze, and an issue event of a type
+ *  no branch routes. */
+const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
+
+/** The Inbox and the reader's ask counts, pushed together, in this order, for document events
+ *  that move Inbox rows, a project-default move that moves the viewer's threads, the viewer's
+ *  snooze, a decision block's repair or invalidation, a reply in an ask's issue thread, and an
+ *  issue event no branch routes. The ask and review rules push `ASK_COUNTS` beside their own
+ *  Inbox target (`inboxRowsOf(key)` or `{ queryKey: inboxKey }`), not this pair. */
+const INBOX_AND_ASK_COUNTS: readonly RefreshTarget[] = [{ queryKey: inboxKey }, ASK_COUNTS];
 
 /** An id as Dispatch stores it and every read of it writes it, a post's or a document's: a uuid,
  *  canonical and in lower case. */
@@ -270,7 +287,8 @@ function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
     : { ...target, when: (_data, query) => !answeredNotFound(query) };
 }
 
-/** Every Inbox read (the Inbox and a project's) that holds a row of issue `key`'s open asks. */
+/** The Inbox read (`inboxQuery`), when it holds a row of issue `key`'s open asks that `matches`
+ *  passes, where a test is given. */
 function inboxRowsOf(key: string, matches?: (row: InboxRow) => boolean): RefreshTarget {
   return {
     queryKey: inboxKey,
@@ -869,13 +887,19 @@ function movesInboxThreads(event: DispatchEvent, viewer: string | undefined): bo
   if (INBOX_THREAD_WRITES[event.type] !== true && !issueWrite) {
     return false;
   }
-  const logins = payloadStrings(event, "thread_logins");
-  if (logins === undefined) {
-    if (event.type !== "issue.updated") return true;
+  if (event.type === "issue.updated" && payloadStrings(event, "thread_logins") === undefined) {
     const changes = issueChanges(event);
     return changes === undefined || changes.has("status") || changes.has("assignee");
   }
-  if (viewer === undefined) {
+  return namesViewer(event, viewer);
+}
+
+/** Whether a write moved the viewer's rows by whom it names (`thread_logins`): it names them, or
+ *  they wrote it. Every viewer's, where it names nobody (an event an older server wrote) or the
+ *  viewer is not known yet. */
+function namesViewer(event: DispatchEvent, viewer: string | undefined): boolean {
+  const logins = payloadStrings(event, "thread_logins");
+  if (logins === undefined || viewer === undefined) {
     return true;
   }
   return (
@@ -941,7 +965,8 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
-  project: string | undefined
+  project: string | undefined,
+  viewer: string | undefined
 ): RefreshTarget[] {
   const changes = issueChanges(event);
   const moved = (field: string) => changes === undefined || changes.has(field);
@@ -1006,6 +1031,18 @@ function issueWriteTargets(
     ) {
       targets.push(inboxRowsOf(key));
     }
+  }
+  // The ask counts list an open ask only while its issue is open, so a close and a reopen move
+  // every reader's, each session's entry among them. An assignee move hands the open asks nobody
+  // handed on from the old assignee to the new one, both of whom the server names in
+  // `thread_logins`, so it moves only theirs (`namesViewer`). A move of the title, the status or
+  // the priority alone moves none: the Inbox lists an ask by its issue's `closed_at`, not its
+  // status. A new issue has no ask.
+  if (
+    !created &&
+    (closed || moved("closed_at") || (moved("assignee") && namesViewer(event, viewer)))
+  ) {
+    targets.push(ASK_COUNTS);
   }
 
   // The Reply-thread card draws a question's Asked-of badge from its thread (`["ask-thread", id]`,
@@ -1381,7 +1418,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     appendCommentReads(targets, event);
   }
   if (movesInboxRows(event)) {
-    targets.push({ queryKey: inboxKey });
+    targets.push(...INBOX_AND_ASK_COUNTS);
   }
   if (movesOpenAsks(event)) {
     targets.push({ queryKey: projectsKey });
@@ -1464,7 +1501,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       askThreadsDecidedByDefault(event.payload.project),
     ];
     if (movesInboxThreads(event, viewer)) {
-      targets.push({ queryKey: inboxKey }, { queryKey: myRepliesKey });
+      targets.push(...INBOX_AND_ASK_COUNTS, { queryKey: myRepliesKey });
     }
     return targets;
   }
@@ -1499,7 +1536,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ exact: true, queryKey: pinnedKey });
     }
     if (changed?.includes("snoozed") === true) {
-      targets.push({ queryKey: inboxKey });
+      targets.push(...INBOX_AND_ASK_COUNTS);
     }
     return targets;
   }
@@ -1621,7 +1658,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.updated" ||
     event.type === "issue.closed"
   ) {
-    targets.push(...issueWriteTargets(event, key, project));
+    targets.push(...issueWriteTargets(event, key, project, viewer));
     return targets;
   }
   if (
@@ -1720,7 +1757,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
       { queryKey: ["asks", key] },
-      inboxRowsOf(key)
+      inboxRowsOf(key),
+      // A review can settle its request, which moves the counts: they hold no row to test.
+      ASK_COUNTS
     );
     if (event.payload.ask_id !== null) {
       targets.push(
@@ -1754,9 +1793,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (isAskEvent(event)) {
     // Opening a request can bring an ask into a read that has no row for its issue yet. A
-    // resolution of an approval request only changes reads that already hold that issue.
+    // resolution of an approval request only changes reads that already hold that issue. Every
+    // ask event can move the reader's counts, which hold no row to test.
     targets.push(
-      event.type === "ask.resolved" && approvalGateMoved ? inboxRowsOf(key) : { queryKey: inboxKey }
+      event.type === "ask.resolved" && approvalGateMoved
+        ? inboxRowsOf(key)
+        : { queryKey: inboxKey },
+      ASK_COUNTS
     );
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
@@ -1782,7 +1825,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["asks", key] },
       { queryKey: projectsKey },
-      { queryKey: inboxKey },
+      ...INBOX_AND_ASK_COUNTS,
       pinnedRow(key)
     );
     return targets;
@@ -1793,7 +1836,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // block reads its turn from that list rather than from the Inbox. The Conversation's card
     // for that ask carries the reply itself.
     if (payloadString(event, "ask_id") !== undefined) {
-      targets.push({ queryKey: ["asks", key] }, { queryKey: inboxKey });
+      targets.push({ queryKey: ["asks", key] }, ...INBOX_AND_ASK_COUNTS);
     }
     const document = eventDocument(event);
     if (document !== undefined) {
@@ -1860,7 +1903,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   // The branches above name every type an issue owns, so only a type added later reaches here,
   // and it refreshes what any issue write could have moved.
-  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, { queryKey: inboxKey });
+  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
   return targets;
 }
 

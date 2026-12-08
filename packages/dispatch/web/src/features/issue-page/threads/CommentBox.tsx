@@ -6,7 +6,6 @@ import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
 import { saveCommentEdit } from "../../conversation/send-request";
-import { useReachedAgents } from "../../dashboard/ThreadItem";
 
 /** Nothing to do where the composer would close: a box of Threads goes by its host's state. */
 const noClose = (): void => {};
@@ -50,44 +49,35 @@ export function CommentBox({
   readonly sendKey: MutationKey;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const { agents, reach } = useReachedAgents();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const replyTo = useMemo<ReplyTarget>(
     () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind }),
     [parent.author, parent.id, parentKind]
   );
   return (
-    <fieldset
-      className="m-0 min-w-0 border-0 p-0"
-      onFocus={reach}
-      onPointerEnter={reach}
-      onTouchStart={reach}
-    >
-      <MentionComposer
-        agentNames="cache"
-        agents={agents}
-        box="threads-reply"
-        closed={closed}
-        inline
-        mutationKey={sendKey}
-        onCancelReply={onLeave}
-        onClose={noClose}
-        onSent={() => {
-          // Threads' pages stand under these prefixes, so the record draws the
-          // reply where it was sent; the reader's own write moves their unread threads too.
-          void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-          if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
-            void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
-          void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-          onLeave?.();
-        }}
-        owner={owner}
-        palette="page"
-        replyParent={parent}
-        replyTo={replyTo}
-        standing={onLeave === undefined}
-      />
-    </fieldset>
+    <MentionComposer
+      agentNames="cache"
+      box="threads-reply"
+      closed={closed}
+      inline
+      mutationKey={sendKey}
+      onCancelReply={onLeave}
+      onClose={noClose}
+      onSent={() => {
+        // Threads' pages stand under these prefixes, so the record draws the
+        // reply where it was sent; the reader's own write moves their unread threads too.
+        void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+        if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
+          void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
+        void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+        onLeave?.();
+      }}
+      owner={owner}
+      palette="page"
+      replyParent={parent}
+      replyTo={replyTo}
+      standing={onLeave === undefined}
+    />
   );
 }
 

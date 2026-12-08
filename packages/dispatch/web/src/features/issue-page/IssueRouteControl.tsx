@@ -48,10 +48,10 @@ export function IssueRouteControl({
   onEdit: () => void;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const agentText = useAgentText();
   // The route the control names and judges: the draft, so a route being saved reads at once; on
   // a closed issue, the saved route.
   const route = isClosed ? (issue.route ?? "") : writes.drafts.route;
+  const agentText = useAgentText(route);
   const routeSession = sessionOfAddress(route);
   const routeLabel = `Messages default to ${
     route === ""

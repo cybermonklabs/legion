@@ -7356,14 +7356,15 @@ Each item below names a rule, then what a caller meets.
 
   An unknown path under `/api/v2` is a JSON 404 `{"code":"NO_ROUTE","error":"no route for GET /api/v2/issue","hint":"GET /api/v2 lists every route"}`.
 
-Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a conditional read (`internal/dispatch/api/conditional_reads.go`).
+Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a conditional read (`internal/dispatch/api/conditional_reads.go`), and so is each `/api/v1` read whose row says why it is one too (`routeShape.TaggedAtV1`): `GET /api/v1/agents`, `GET /api/v1/agents/states`, `GET /api/v1/inbox`, `GET /api/v1/credential-requests`, `GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`.
 Its `200` carries a strong `ETag`, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and `Cache-Control: private, no-cache` unless its route sets a `Cache-Control` of its own.
-On `/api/v2`, `If-None-Match` is read as RFC 9110 section 13.1.2 reads it: a list of tags compared weakly (`W/"x"` matches `"x"`), or `*`, and a field that does not parse matches nothing.
+On `/api/v2` and on those `/api/v1` reads, `If-None-Match` is read as RFC 9110 section 13.1.2 reads it: a list of tags compared weakly (`W/"x"` matches `"x"`), or `*`, and a field that does not parse matches nothing.
 A read whose `If-None-Match` matches is answered `304` with no body, carrying the same `ETag`, `Cache-Control` and `Vary` as the `200` and no `Content-Type`, `Content-Encoding` or `Content-Length`.
 A route that sets its own `ETag` keeps it: the comment lists of an issue and of a document and an issue's events read their validators from metadata before they read their rows, an issue's references and `GET /api/v2/reference-targets` hash their own answer once they have read it, and these five answer their own `304`.
 `GET /api/v2/artifacts/{id}/versions/{number}` tags a file's or an image's bytes, inline or with `download=true`, and a document's Markdown download with the quoted hex SHA-256 of the stored SHA-256, or of the Markdown, a newline, the file name that `Content-Disposition` names, a newline and the `Content-Type` the `200` sends, so a rename moves the tag, as does a change of that type, such as a JavaScript type answered as `text/plain; charset=utf-8`, and answers its own `304` with the `ETag` and `Cache-Control` of its `200` and no `Content-Type`, `Content-Length` or `Content-Disposition`; a document version's JSON is tagged as every other answer is.
 A row whose answer carries no `ETag` names why in its shape (`routeShape.NoETag`): `GET /api/v2/agents/{session_id}/answers`, `/api/v2/asks`, `/api/v2/me/threads`, `/api/v2/delivery/timeline`, `/api/v2/delivery/measures`, `/api/v2/delivery/pipeline`, `/api/v2/projects/{key}/legion/board`, `/api/v2/search-results` and `/api/v2/search-coverage`.
-A `/api/v1` answer carries none of this: the five list routes keep their own `ETag`s and answer `304` only where the first `If-None-Match` field line is exactly the tag, and a file version keeps its bare stored hash and answers no `304`.
+On a `/api/v1` read whose row names `TaggedAtV1`, a request that sends no `If-None-Match` is answered the same `200` and the same bytes as before it was a conditional read, with the `ETag` and the `Cache-Control` beside them, so a client that keeps no tag reads it as it did.
+Every other `/api/v1` answer carries none of this: the five list routes keep their own `ETag`s and answer `304` only where the first `If-None-Match` field line is exactly the tag, and a file version keeps its bare stored hash and answers no `304`.
 A version read with its blocks, `include=blocks` and `/api/v1`'s `blocks=true`, gives each block the same id on each read (the id its stored text names, or one named from the stored text and the block's place, `docs.VersionRenderingBlocks`), so an unchanged version with `include=blocks` answers `304`; for the same reason, `GET /api/v1/issues/{key}/artifacts/{slug}/blocks` and `GET /api/v1/projects/{key}/artifacts/{slug}/blocks` read at a past time (`as_of`) give a typed block whose stored text names no id the same id on each read.
 
 A `/api/v1` route's answer, and an unknown `/api/v1` path's, carries `Deprecation: @<unix seconds>` (RFC 9745), dated by the constant `apiV1DeprecatedAt`, the day the change that added `/api/v2` was finished, which can be some days before the release that carries it;
@@ -7778,6 +7779,25 @@ Each item below names a path with its method and identity, then its purpose.
   `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
 
+- `/api/v1/me/asks/waiting-count` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The number of open asks waiting on the caller, `{count}`, and no ask row: the asks `GET /api/v1/inbox` lists whose turn is a person's (`waiting_on` `human`), that the caller has not snoozed past now by the server's clock, and whose person is the caller, the person `assignee=me` keeps; it is the rule the web app's `waitingOnYou` applies to the Inbox's rows.
+  The Inbox number of the sidebar and the compact header adds to it the caller's credential requests that await a decision (`/api/v1/credential-requests?approver=me`) and their unread threads (`/api/v1/me/replies`).
+  A snooze that ends moves the count at the next read.
+  It is a conditional read, so a page that names the tag of the count it holds is answered `304` until the count changes, and `GET /api/v2/me/asks/waiting-count` answers the same.
+
+- `/api/v1/projects/{key}/asks/waiting-count` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The same count over one project's asks, the asks `GET /api/v1/inbox?project={key}` lists, which the project page's Blocked on you draws; `404 PROJECT_NOT_FOUND` for a project that does not exist.
+  It is a path of its own because `/api/v2` takes a `project` filter only on a top-level list across projects.
+  It is a conditional read, and `GET /api/v2/projects/{key}/asks/waiting-count` answers the same.
+
+- `/api/v1/me/asks/by-session` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The counts the Agents page and a machine page draw for each session, `{sessions: [{session_id, waiting_on_you, waiting_on_agent, issue_keys}]}`: one entry for each session that wrote an ask `GET /api/v1/inbox` lists, ordered by `session_id`, with its asks waiting on the caller (the rule of `/api/v1/me/asks/waiting-count`), its asks whose turn is the agent's (whoever they wait on, snoozed or not) and the distinct keys of its asks' issues, ascending.
+  An ask a person wrote is in no entry, an ask on a project document names no key, and the answer holds no ask row and no text.
+  It is a conditional read, and `GET /api/v2/me/asks/by-session` answers the same.
+
 - `/api/v1/me/answers?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   List the caller's answers and replies on asks, newest first.
@@ -7844,6 +7864,17 @@ Each item below names a path with its method and identity, then its purpose.
   List live Envoy sessions (`session_id`, `title`, `dir`, `machine_id`, `roles`, `capabilities`, `last_seen`), newest first, from Dispatch's copy of the listener's session list, at most 5 s old;
   `503 ENVOY_REFILLING` with the listener's `Retry-After` (5 when it sends none) while the listener refuses its list as refilling (it cannot stand behind its copy of the sessions yet), and `503 ENVOY_UNAVAILABLE` when the listener cannot be reached, each for up to 5 s after that listener read without asking the listener again.
   Neither is an empty list: a client reads neither as "no agents".
+
+- `/api/v1/agents/states?id=&role=` (GET; cookie, trusted header, or bearer)
+
+  The state of each session a page draws, from the copy of the listener's session list that `GET /api/v1/agents` lists, at most 5 s old: each session whose id an `id` names and the session that holds each role a `role` names (a role's claim names one session), each once, ordered by `session_id`.
+  `id` and `role` each repeat, 1 to 100 values in all; no value, more than 100, an empty value, or one longer than 2048 bytes is `400 INVALID_QUERY` naming the parameter.
+  Each item holds `session_id`, `title`, `dir`, `machine_id`, `host` (`machine_id` where the listener names no host), `roles`, `capabilities`, `state` (`live` or `unresponsive`, as the listener judges the session's last registration) and `last_seen`: `null` for a live session and the listener's epoch milliseconds for an unresponsive one, so a heartbeat changes no answer.
+  It carries no `open_asks`, `last_activity` or `tmux_place`, which `GET /api/v1/agents` answers.
+  A named id the copy does not list has no item: that session is not running.
+  The answer is `{items, total, limit, offset}`, `limit` 1 to 100 (default 100, so one page holds every answer), and `GET /api/v2/agents/states` answers the same.
+  It is a conditional read, so a page that names the tag of the answer it holds is answered `304` until one of the sessions or roles it names changes.
+  It answers the listener's refusals as `GET /api/v1/agents` does.
 
 - `/api/v1/agents/known?id=&id=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 

@@ -10,8 +10,8 @@ import type { ReactNode } from "react";
 
 import { settle } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { api } from "../../api/client";
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { ApiError, api } from "../../api/client";
+import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, InboxRow } from "../../api/types";
 import { issueAsk } from "./inbox-fixture";
@@ -172,6 +172,54 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
   } finally {
     unmount();
     getInbox.mockRestore();
+    handAskTo.mockRestore();
+  }
+});
+
+// The reader's ask counts hold no row a hand-on could
+// patch on its press, so the Inbox number moves on the hand-on's own answer as well as on its
+// `ask.asked_of` event. A hand-on reads the counts again once it settles, taken or refused, and not
+// while it is out.
+test("a settled hand-on reads the reader's ask counts again, taken or refused", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const ask = issueAsk({ id: "ask-1" });
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const handOn = Promise.withResolvers<InboxRow>();
+  const handAskTo = spyOn(api, "handAskTo")
+    .mockReturnValueOnce(handOn.promise)
+    .mockRejectedValueOnce(
+      new ApiError(400, { code: "ASKED_OF_UNKNOWN", error: "no such person" })
+    );
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result, unmount } = renderHook(
+    () => ({ count: useQuery(asksWaitingCountQuery()).data, handOn: useAskHandOn(ask) }),
+    { wrapper }
+  );
+  try {
+    await waitFor(() => expect(result.current.count).toBe(1));
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.handOn.submit("bob"));
+    await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      handOn.resolve({ ...ask, asked_of: "bob", waiting_on_person: "bob" });
+      await settle();
+    });
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(2));
+
+    act(() => result.current.handOn.submit("carol"));
+    await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(3));
+  } finally {
+    unmount();
+    getAsksWaitingCount.mockRestore();
     handAskTo.mockRestore();
   }
 });

@@ -50,6 +50,8 @@ PROGRAMS = [
     # credential and Dispatch client, so the job that typechecks envoy-client typechecks it too.
     ("envoy_client", "packages/envoy/scripts/approve",
      at("envoy-client", "Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)")),
+    ("envoy_session_stall", "packages/envoy/scripts/count-filters",
+     at("envoy-session-stall", "Typecheck the count-filters HTTP driver")),
     ("envoy_go_build", "packages/envoy/internal/dispatch/pmdoc/gen",
      at("envoy-go-build", "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)")),
     ("broker_client", "packages/cipher-client", at("broker-client", "Typecheck the broker client")),
@@ -134,6 +136,9 @@ BUNDLES = [
 #            compile or load
 #   why      why `sources`' files are this job's reads of the tree, carried by every refusal
 LISTED = [
+    ("envoy_session_stall", "packages/dispatch/web/src", ("envoy_session_stall",),
+     "the count-filters HTTP driver executes the actual browser rules over each caller's Inbox rows; "
+     "its typecheck lists those rules and their imports, so changes to either select the server-stack job"),
     ("dispatch_ui", "packages/contracts/src", ("dispatch_ui",),
      "the dashboard's and the proof editor's typechecks, tests and SPA build compile the contracts modules "
      "their five programs import and what those import, and no other: the SPA build resolves each entry the dashboard imports "

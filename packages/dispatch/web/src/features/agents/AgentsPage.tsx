@@ -14,12 +14,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import {
-  agentMessagesQuery,
-  inboxQuery,
-  userAgentStateQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
@@ -71,12 +66,12 @@ import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
-import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
+import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -102,10 +97,9 @@ import {
   filterOptions,
   matchesFilters,
   searchWords,
-  sessionIssueKeys,
   useAgentFilters,
 } from "./agent-search";
-import { tallyBySession } from "./ask-tally";
+import { sessionTallies } from "./ask-tally";
 import { deliveryAttempts } from "./attempts";
 import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
@@ -124,6 +118,25 @@ import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpe
  *  `AgentName`, which names it by its current registry title. */
 function rowTarget(agent: Agent): AgentPart {
   return { sessionId: agent.session_id, storedTitle: agent.title };
+}
+
+/** A delivery retry stays pending through the bounded read that draws its new attempt, so the
+ *  pressed control keeps its focus until that read takes it away. */
+function useAgentDeliveryRetry(
+  agent: Agent,
+  messageId: string,
+  holdThroughRead: (press: WritePress) => Promise<void>
+) {
+  const text = useAgentText(agent.session_id);
+  const label = text.sessionText(agent.session_id, agent.title);
+  return useKeyedWrite({
+    label: (delivery: MessageDeliveryMode) =>
+      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
+    method: "POST",
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+  });
 }
 
 function AgentExchangeReply({
@@ -145,22 +158,7 @@ function AgentExchangeReply({
   reply: MessageWithTrees;
   replyDisabled: boolean;
 }): ReactNode {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt: Retry and the mode changes stay held
-    // (`DeliveryRetry`), so the pressed one keeps the focus until that read takes them away. The
-    // read settles either way, and a failed one lets them go. A read that has not settled by the
-    // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
-    // them go then, and the conversation says why it is not read yet (`useReadBound`). The hold
-    // is the press's the retry began under (`pressOfWrite`).
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
+  const retry = useAgentDeliveryRetry(agent, reply.id, holdThroughRead);
   const replies = read.replies ?? [];
   const parent = [read.message, ...replies].find((item) => item.id === reply.in_reply_to);
   const answer = replies.find(
@@ -242,18 +240,7 @@ function AgentTargetedMessage({
   read: MessageRead;
   replyDisabled: boolean;
 }): ReactNode {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt, as a reply's retry is, and bounded
-    // the same way.
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(read.message.id, delivery, bounds),
-  });
+  const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
@@ -379,7 +366,7 @@ function AgentMessageList({
     agent.session_id,
     !open || messages.isPending || agentState.isPending ? undefined : rendered
   );
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
   // The cutoff is the newest visible message's own timestamp, not the browser clock: both are
   // compared against `created_at` (the server's clock), so a slow browser clock would otherwise
@@ -599,7 +586,7 @@ function AgentRow({
    *  rather than as what is left of `open_asks`. */
   waitingOnAgent: number;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machineAndDir = `${agent.host} · ${agent.dir}`;
@@ -1058,7 +1045,7 @@ function SelectionHeader({
   onToggle,
   selected,
 }: {
-  /** Whether the latest read of `listed` succeeded, so that it says who is absent (`useAgents`). */
+  /** Whether the latest read of `listed` succeeded, so that it says who is absent (`useAgentRows`). */
   current: boolean;
   listed: readonly Agent[];
   matching: readonly Agent[];
@@ -1321,14 +1308,12 @@ function WindowedList({
  */
 export function AgentsPage(): ReactNode {
   useDocumentTitle("Agents · Dispatch");
-  const { agents, current, error, isError, isPending, refilling } = useAgents(true, true);
+  const { agents, current, error, isError, isPending, refilling } = useAgentRows();
   // Which side of Tailwind's `md` the page is on, read once for the list rather than once per
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  const inbox = useQuery(inboxQuery());
-  // Until `/auth/whoami` answers, no question is counted as the reader's.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const sessionCounts = useSessionAskCounts();
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
   // in the person's other browsers at once.
@@ -1339,33 +1324,14 @@ export function AgentsPage(): ReactNode {
   // Needs you beside the asks that wait on them.
   const agentStateRead = useQuery(userAgentStateQuery());
   const agentStates = agentStateRead.data ?? {};
-  // Whether the grouping is the answered one. Until the inbox, the sign-in and the agent state
-  // have each answered, no session can be put in Needs you, so each group heading is drawn
-  // without its count rather than with one taken from a read that has not come in (or whose
-  // first read failed). Every row pill is absent at zero, so none of them draws a number from
-  // such a read either.
-  const groupingAnswered =
-    inbox.data !== undefined && viewer !== undefined && agentStateRead.data !== undefined;
-  // The first card number: the reader's own work with this session - a question whose next move
-  // is a person's and which waits on them. One meaning for every count of what waits on
-  // the reader, wherever it is shown.
-  const needsYouBySession = useMemo(
-    () => tallyBySession(waitingOnYou(inbox.data ?? [], viewer)),
-    [inbox.data, viewer]
-  );
-  // The second card number, counted in its own right rather than as what is left of `open_asks`:
-  // questions whose next move is the session's, on anybody's issue, snoozes ignored. A snooze is
-  // the reader deferring a question, not a change of whose move it is, so a snoozed agent-turn
-  // question is counted here and the list this pill opens holds it folded under `Later`. What
-  // the subtraction this replaces got wrong is the other direction: it charged this session with
-  // every question of the reader's they had snoozed, and with every other person's.
-  const waitingOnAgentBySession = useMemo(
-    () => tallyBySession(inbox.data ?? [], (ask) => ask.waiting_on === "agent"),
-    [inbox.data]
-  );
-  // Every issue key an OPEN ask by each session names (`sessionIssueKeys`), for the search box's
-  // "issue key" field.
-  const issueKeysBySession = useMemo(() => sessionIssueKeys(inbox.data ?? []), [inbox.data]);
+  // Unanswered counts cannot place sessions in Needs you, so do not present group sizes yet.
+  const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
+  // Count agent-turn asks independently: subtracting from open_asks would charge the reader's
+  // questions to the agent. Snoozing defers the reader's work, not whose turn it is.
+  const tallies = useMemo(() => sessionTallies(sessionCounts ?? []), [sessionCounts]);
+  const needsYouBySession = tallies.waitingOnYou;
+  const waitingOnAgentBySession = tallies.waitingOnAgent;
+  const issueKeysBySession = tallies.issueKeys;
   // The whole narrowing is the page's address, owned by `agent-search.ts`: the free-text query
   // (`?q=`), the groups (`?group=`), the machines (`?machine=`) and the roles (`?role=`), each
   // absent until the reader picks something. A link in from the machines page of
@@ -1623,8 +1589,6 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  // The skeleton holds only until a first read of the list settles (`useAgents`): a poll that is
-  // out keeps the page the last read settled, its header, its rows and its note of a failure.
   if (isPending) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list

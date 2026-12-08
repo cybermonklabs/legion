@@ -41,5 +41,7 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
     asks,
     error: query.isError ? query : undefined,
     pending: query.isPending,
+    /** When the list last answered, a client time (`dataUpdatedAt`), 0 before any answer. */
+    updatedAt: query.dataUpdatedAt,
   };
 }

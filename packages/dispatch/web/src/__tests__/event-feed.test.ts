@@ -192,7 +192,6 @@ const READS = {
   priorityHistory: { key: priorityHistoryQuery("linkage-closure").queryKey },
   prioritySummary: { key: prioritySummaryQuery().queryKey },
   projectDefaultAssignees: { key: projectDefaultAssigneesQuery().queryKey },
-  projectInbox: { key: ["inbox", "CORE"] },
   projectList: { key: projectIssuesQuery("CORE", []).queryKey },
   projects: { key: projectsQuery().queryKey },
   // The names `referenceTargetsQuery` keeps under the set of references it was asked for.
@@ -335,7 +334,7 @@ function dataFor(name: ReadName, page: PageOptions): unknown {
   if (name === "pinned") {
     return page.pinned ? [{ key: "CORE-1" }] : [{ key: "CORE-5" }];
   }
-  if (name === "inbox" || name === "projectInbox") {
+  if (name === "inbox") {
     if (page.inboxRows !== undefined) return page.inboxRows;
     return page.inboxHolds
       ? [
@@ -472,7 +471,6 @@ const rules: Record<string, Rule> = {
         "agentsPicker",
         "pinned",
         "inbox",
-        "projectInbox",
         "parent",
         "grandparent",
         "referencesTab",
@@ -500,7 +498,7 @@ const rules: Record<string, Rule> = {
       event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
       page: { inboxHolds: false, pinned: false, threadsHold: false, treeLists: "nowhere" },
       refreshes: ["summary"],
-      spares: ["pinned", "inbox", "projectInbox", "inboxThreads", "architecture", "components"],
+      spares: ["pinned", "inbox", "inboxThreads", "architecture", "components"],
     },
   "a retitle refreshes the Architecture page that lists the issue as unassigned": {
     event: event("issue.updated", issue({ ancestors: [], changed: ["title"] })),
@@ -533,7 +531,6 @@ const rules: Record<string, Rule> = {
       ],
       spares: [
         "inbox",
-        "projectInbox",
         "projects",
         "unrelatedDetail",
         "replies",
@@ -562,7 +559,6 @@ const rules: Record<string, Rule> = {
       "summary",
       "pinned",
       "inbox",
-      "projectInbox",
       "projects",
       "components",
       "architecture",
@@ -584,7 +580,7 @@ const rules: Record<string, Rule> = {
     page: { inboxHolds: false },
     // The close is the merge's end, which the merge step's record comes with.
     refreshes: ["detail", "parent", "summary", "projects", "replies", "agentsPicker", "steps"],
-    spares: ["inbox", "projectInbox", "unrelatedDetail", "otherSteps"],
+    spares: ["inbox", "unrelatedDetail", "otherSteps"],
   },
   "a close that moves someone else's Replies leaves the viewer's alone": {
     event: event(
@@ -723,7 +719,7 @@ const rules: Record<string, Rule> = {
     event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
     page: { inboxHolds: false },
     refreshes: ["detail", "replies"],
-    spares: ["inbox", "projectInbox", "summary", "pinned"],
+    spares: ["inbox", "summary", "pinned"],
   },
   "an assignee move naming the viewer leaves an Inbox that lists no row of the issue alone": {
     event: event(
@@ -732,7 +728,7 @@ const rules: Record<string, Rule> = {
     ),
     page: { inboxHolds: false },
     refreshes: ["detail", "replies"],
-    spares: ["inbox", "projectInbox", "summary", "pinned"],
+    spares: ["inbox", "summary", "pinned"],
   },
   "an assignee move between two other people leaves an Inbox that lists no row of the issue alone":
     {
@@ -742,7 +738,7 @@ const rules: Record<string, Rule> = {
       ),
       page: { inboxHolds: false, threadsHold: false },
       refreshes: ["detail"],
-      spares: ["inbox", "projectInbox", "replies", "inboxThreads"],
+      spares: ["inbox", "replies", "inboxThreads"],
     },
   "a blocker change refreshes the detail of each blocker it names, whose Referenced by count moved":
     {
@@ -779,7 +775,6 @@ const rules: Record<string, Rule> = {
       refreshes: ["detail", "parent", "projectList", "labelledProjectList"],
       spares: [
         "inbox",
-        "projectInbox",
         "inboxThreads",
         "replies",
         "unrelatedDetail",
@@ -940,11 +935,11 @@ const rules: Record<string, Rule> = {
       thread_logins: [],
     }),
     refreshes: ["comment", "rootComment", "comments"],
-    spares: ["inbox", "projectInbox", "ask", "asks", "answers", "replies", "steps"],
+    spares: ["inbox", "ask", "asks", "answers", "replies", "steps"],
   },
   "a reply on an ask refreshes the ask, its Inbox row and the answers page": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
-    refreshes: ["ask", "inbox", "projectInbox", "asks", "answers"],
+    refreshes: ["ask", "inbox", "asks", "answers"],
     spares: ["projects", "pinned"],
   },
   "an ask opening refreshes the Inbox, the project counts and the pinned row": {
@@ -980,7 +975,7 @@ const rules: Record<string, Rule> = {
     }),
     page: { inboxHolds: false },
     refreshes: ["otherAsk"],
-    spares: ["inbox", "projectInbox"],
+    spares: ["inbox"],
   },
   "a citation of a project document's ask refreshes that ask's panel": {
     event: event("comment.edited", {
@@ -1087,16 +1082,7 @@ const rules: Record<string, Rule> = {
       "unrelatedDetail",
       "unrelatedPanel",
     ],
-    spares: [
-      "parent",
-      "issuePanel",
-      "inbox",
-      "projectInbox",
-      "asks",
-      "askPanel",
-      "docAsks",
-      "specBlock",
-    ],
+    spares: ["parent", "issuePanel", "inbox", "asks", "askPanel", "docAsks", "specBlock"],
   },
   "an event that cut only issues refreshes every issue detail and issue panel": {
     event: event("message.created", {
@@ -1121,16 +1107,7 @@ const rules: Record<string, Rule> = {
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["ask"],
     }),
-    refreshes: [
-      "ask",
-      "otherAsk",
-      "asks",
-      "docAsks",
-      "inbox",
-      "projectInbox",
-      "askPanel",
-      "docAskPanel",
-    ],
+    refreshes: ["ask", "otherAsk", "asks", "docAsks", "inbox", "askPanel", "docAskPanel"],
     spares: ["unrelatedDetail", "parent", "issuePanel", "documentPanel", "docBlocks", "specBlock"],
   },
   "an event that cut only blocks refreshes every block read of a document and every document panel, and no block of a comment or message":
@@ -1169,7 +1146,7 @@ const rules: Record<string, Rule> = {
       { issue_key: null }
     ),
     refreshes: ["userState", "pinned"],
-    spares: ["inbox", "projectInbox", "detail"],
+    spares: ["inbox", "detail"],
   },
   "the viewer's read mark in another tab leaves the pinned list alone": {
     event: event(
@@ -1191,7 +1168,7 @@ const rules: Record<string, Rule> = {
       { changed: ["snoozed"], login: "alice" },
       { issue_key: null }
     ),
-    refreshes: ["userState", "inbox", "projectInbox"],
+    refreshes: ["userState", "inbox"],
     spares: ["pinned", "detail", "replies"],
   },
   "the viewer's snooze refreshes the Inbox reads whatever rows they hold": {
@@ -1201,13 +1178,13 @@ const rules: Record<string, Rule> = {
       { issue_key: null }
     ),
     page: { inboxHolds: false },
-    refreshes: ["userState", "inbox", "projectInbox"],
+    refreshes: ["userState", "inbox"],
     spares: ["pinned"],
   },
   "another person's snooze refreshes nothing": {
     event: event("user_state.updated", { changed: ["snoozed"], login: "bob" }, { issue_key: null }),
     refreshes: [],
-    spares: ["userState", "inbox", "projectInbox"],
+    spares: ["userState", "inbox"],
   },
   "another person's state write refreshes nothing": {
     event: event(
@@ -1492,7 +1469,7 @@ const rules: Record<string, Rule> = {
         { assignee: "alice", project: "CORE", thread_logins: ["alice", "bob"] },
         { issue_key: null }
       ),
-      refreshes: ["projectDefaultAssignees", "inbox", "projectInbox", "inboxThreads", "replies"],
+      refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies"],
       spares: ["detail", "projects", "projectList", "summary"],
     },
   // A reader the event does not name still holds, in her one unfiltered Inbox read, every open
@@ -1517,7 +1494,7 @@ const rules: Record<string, Rule> = {
           },
         ],
       },
-      refreshes: ["projectDefaultAssignees", "inbox", "projectInbox"],
+      refreshes: ["projectDefaultAssignees", "inbox"],
       spares: ["inboxThreads", "replies", "detail"],
     },
   "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question on one of its documents":
@@ -1538,7 +1515,7 @@ const rules: Record<string, Rule> = {
           },
         ],
       },
-      refreshes: ["projectDefaultAssignees", "inbox", "projectInbox"],
+      refreshes: ["projectDefaultAssignees", "inbox"],
       spares: ["inboxThreads", "replies", "detail"],
     },
   // Every question here waits on a step above the default, or belongs to another project, so the
@@ -1590,7 +1567,7 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees"],
-      spares: ["inbox", "projectInbox", "inboxThreads", "replies", "detail"],
+      spares: ["inbox", "inboxThreads", "replies", "detail"],
     },
   // The issue page and the document page draw the same Asked-of badge from their own ask lists,
   // each row with the person the server resolved for it: a list of the project holding a
@@ -1716,7 +1693,7 @@ const rules: Record<string, Rule> = {
   "a delete of a comment on no ask leaves the answers page and every ask read alone": {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment", "comments"],
-    spares: ["answers", "asks", "inbox", "projectInbox"],
+    spares: ["answers", "asks", "inbox"],
   },
 };
 
@@ -1834,7 +1811,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
   [
     "the issue's ask lists and the Inbox rows of the ask the comment replies on",
     commentCorrections,
-    ["asks", "askThreads", "inbox", "projectInbox"],
+    ["asks", "askThreads", "inbox"],
   ],
   ["the document the comment is anchored in", commentCorrections, ["specDocument"]],
   [

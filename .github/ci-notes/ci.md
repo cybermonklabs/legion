@@ -3400,8 +3400,8 @@ env). In envoy-go-checks they are queued right after the Go cache restore and th
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
 the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
-fourteen stack suites the same way, after the contracts build they all import and the build of the
-Go commands they build that the go-envoy entry does not hold
+fourteen stack suites and the count-filters HTTP driver the same way, after the contracts build
+they all import and the build of the Go commands they build that the go-envoy entry does not hold
 (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack). text-checks,
 envoy-go-build and lint queue their independent commands the same way, and each job's note says
 which and why:
@@ -4547,6 +4547,19 @@ so it needs a PostgreSQL and a Go, which this job is the only envoy-client lane 
 envoy-client job sets up neither, so a suite gated on LEGION_E2E_DISPATCH_STACK would skip
 there for ever. The filter envoy_session_stall already selects packages/envoy/** and
 packages/envoy-client/**, so the suite brings no new path into this job's closure.
+
+The count-filters HTTP driver (`packages/envoy/scripts/count-filters/run.ts`) runs in this same
+job's existing harness pool, in the step "Count filters against the real Dispatch".
+It starts the shared Dispatch launcher with cookie identity and dev sign-in, runs the driver
+against that isolated server and database, propagates its exit status, and stops the stack even
+when the driver fails.
+No browser or fake roster is needed.
+The job typechecks its own TypeScript program after the contracts build.
+`ci_ts_programs.py` lists that program and derives the filter's reads of
+`packages/dispatch/web/src` from its imports, so a change to `waitingOnYou`, `tallyBySession`,
+`sessionIssueKeys` or a dependency selects this job as well as a change to the moved driver.
+The pool entry is `packages/envoy/scripts/count-filters/run.ts`; the existing wait step judges
+its verdict and includes its complete `RECORD:` and `PASS:` lines in the job's log.
 
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,

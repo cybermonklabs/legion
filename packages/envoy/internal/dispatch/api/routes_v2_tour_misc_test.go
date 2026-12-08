@@ -45,6 +45,12 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
+			// The tour's recipient session by id and a role no session holds; the tour's listener
+			// lists no session, so the read answers no item.
+			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}, "role": {"tour-role"}}),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				from, to := window()
