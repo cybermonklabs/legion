@@ -117,6 +117,16 @@ stop_one() {
         kill -KILL "$pid" 2>/dev/null || true
         echo "::warning::setup-bazel: $name did not stop within $seconds s" >&2
         status=1
+        # KILL requests exit; it does not wait for sockets and the process identity to disappear.
+        # Keep the PID state if even forced termination cannot be observed within another 5 s.
+        deadline=$((SECONDS + 5))
+        while owned "$pid" "$stamp"; do
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "::error::setup-bazel: $name still runs after KILL; keeping its process state" >&2
+            return 1
+          fi
+          sleep 0.2
+        done
         break
       fi
       sleep 0.2

@@ -14,8 +14,9 @@
 #                      has no node_modules, the install's is placed there first, as
 #                      bazel/bun/runner.sh places it in its copy (the top level copied, its store
 #                      linked, and each workspace's own), under a lock, so the targets that start
-#                      at once place it once. A checkout that has node_modules (a developer's own
-#                      install) keeps them.
+#                      at once place it once. Staging is beside the checkout, on the same
+#                      filesystem, so repository walks cannot enter a directory being moved.
+#                      A checkout that has node_modules (a developer's own install) keeps them.
 # A test whose env names none of them runs with its environment as Bazel made it. A second
 # run-under command a CI step names follows this one (`--run_under='//bazel/tools:with_tools
 # <command>'`), and runs with the tools in place.
@@ -58,7 +59,13 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
   exec 9>/tmp/legion-checkout-install.lock
   flock 9
   if [ ! -e "$root/node_modules" ]; then
-    staged=$(mktemp -d "$root/.node_modules.XXXXXX")
+    # A sibling stays outside repository walks; refuse a mount boundary rather than let mv copy.
+    if [ "$(stat -c %d "$root")" != "$(stat -c %d "$root/..")" ]; then
+      echo "with-tools.sh: the checkout and its parent must share a filesystem for atomic installation" >&2
+      exit 2
+    fi
+    staged=$(mktemp -d "$root/../.node_modules.XXXXXX")
+    trap 'rm -rf "$staged"' EXIT
     ln -s "$deps/node_modules/.bun" "$staged/.bun"
     for entry in "$deps"/node_modules/* "$deps"/node_modules/.[!.]*; do
       [ -e "$entry" ] || [ -L "$entry" ] || continue
@@ -71,6 +78,7 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
       fi
     done < "$deps/workspaces.txt"
     mv "$staged" "$root/node_modules"
+    trap - EXIT
   fi
   exec 9>&-
 fi
