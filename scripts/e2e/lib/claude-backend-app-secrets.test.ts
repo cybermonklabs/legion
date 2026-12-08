@@ -117,6 +117,7 @@ beforeAll(() => {
   // The stand-ins the prerequisites need only find: each prints nothing and exits 0.
   const quiet = ["go", "docker", "ss", "tmux", "mise", "gh", "jj", "pgrep", "claude", "python3"];
   for (const name of quiet) stub(name, "exit 0");
+  stub("openssl", "exit 0");
   // Anthropic accepts the model key.
   stub("curl", "printf 200");
   // The box's own store holds no App credential, and records that it was asked.

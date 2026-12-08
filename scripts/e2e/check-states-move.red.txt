@@ -34,8 +34,8 @@ go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryC
 go packages/daemon/internal/record ^TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices$ packages/daemon/internal/record/store_test.go
 # Every other added test, each whose assertions change, and each live case whose requests or inputs
 # change, directly or through a helper, by package directory, in source order.
-# These HEAD harness copies add prebuilt-input handling at BASE; no production program, plugin
-# source or tool pin is copied. The prebuilt record binds each copy to the registered HEAD tree.
+# These HEAD copies add prebuilt-input handling and the GitHub fixture at BASE; no production
+# program, plugin source or tool pin is copied. The prebuilt record binds each to the registered HEAD tree.
 e2e scripts/e2e/claude-backend-tmux.sh admission,claude-implementer-second-step scripts/e2e/claude-backend-tmux.sh scripts/e2e/lib/built-from.sh scripts/e2e/lib/dispatch-identity.sh scripts/e2e/lib/install-plugin-profile.sh packages/dispatch/e2e/fake-github.ts packages/dispatch/e2e/harness-ports.ts packages/dispatch/e2e/harness-embedder.ts packages/dispatch/e2e/harness-processes.ts packages/dispatch/e2e/harness-real-broker.ts packages/dispatch/e2e/harness-signin.ts packages/dispatch/e2e/harness-broker.ts
 bun . ^the\scontrol's\sseam\sfiles\sare\swritten\swhere\sthe\sbase\sdefines\sno\sseam$ scripts/e2e/lib/approved-version-news-verdicts.test.ts scripts/e2e/lib/approved-version-news-control-pass.go.txt
 bun . ^the\scontrol's\sseam\sfiles\sare\snot\swritten\swhere\sthe\sbase\sdefines\sall\sfour\sseams$ scripts/e2e/lib/approved-version-news-verdicts.test.ts

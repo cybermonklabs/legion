@@ -343,7 +343,8 @@ trap 'exit 143' TERM
 
 # ---- the rig's Postgres and NATS, and the Claude Code and Oh My Pi it runs -----------------------
 # start_postgres and start_nats start the rig's Postgres and NATS, stop_rig_services stops them, and
-# db_value reads the daemon's database; each picks its way by whether docker is on PATH. With docker
+# db_value reads the daemon's database by default, or dispatch when named.
+# Each picks its way by whether docker is on PATH. With docker
 # they are containers. With none, as in a Legion issue pod, Postgres is a private cluster of the
 # pod's legion-testpg in $work and NATS a `go run` of nats-server. Either way start_postgres sets
 # pg_url, from which write_legion_config and start_dispatch build their DSNs.
@@ -601,10 +602,11 @@ note_github_route() {
 }
 
 # ---- the scratch services ------------------------------------------------------------------------
-# Each serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
-# start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts. Each
-# runs on rig_path, set by its env, so no service, and no pane of the daemon's, finds the driver's
-# proof-human gh (route_proof_human_gh).
+# The listener and Dispatch take held ports (lib/rig.sh's start_held).
+# The daemon's port has a keeper so legion.yaml can name it before the daemon starts.
+# Fake GitHub starts through start_process, binds port 0 and reports its port.
+# The services use rig_path, with realbin first for fake GitHub and the daemon.
+# No service or daemon pane finds the driver's proof-human gh (route_proof_human_gh).
 start_dispatch_github() {
   # Like verification-results.sh: an unregistered RSA App, used only against the loopback fake.
   # The driver never reads the PEM into a variable, argv or evidence; Dispatch's child reads it.
