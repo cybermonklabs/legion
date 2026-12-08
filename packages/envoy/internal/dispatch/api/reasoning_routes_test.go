@@ -27,6 +27,7 @@ type reasoningRig struct {
 	t        *testing.T
 	handler  http.Handler
 	database *store.Store
+	deps     Deps
 	issue    string
 	// spec, requirement, paragraph and check are dispatch:// addresses; requirementNode is the
 	// requirement's store id, which a tuple names it by.
@@ -36,10 +37,10 @@ type reasoningRig struct {
 
 func newReasoningRig(t *testing.T) reasoningRig {
 	t.Helper()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
-	rig := reasoningRig{t: t, handler: handler, database: database, issue: issue.Key}
+	rig := reasoningRig{t: t, handler: handler, database: database, deps: deps, issue: issue.Key}
 	rig.spec = "dispatch://" + issue.Key + "/spec"
 	rig.requirement = refs.BlockRef(rig.spec, "r1")
 	rig.paragraph = refs.BlockRef(rig.spec, firstBlockOf(t, handler, issue.PrimaryArtifactID))

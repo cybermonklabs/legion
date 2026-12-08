@@ -12,15 +12,13 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// busyRefusalTarget leaves room for request setup without waiting behind the searches in flight.
-const busyRefusalTarget = 50 * time.Millisecond
 
 // heldSearchEmbedder holds each query embedding until release is closed or receives a value,
 // which lets one held embedding answer. entered receives each query embedding's text as it
@@ -69,20 +67,52 @@ func newHeldSearchEmbedder() *heldSearchEmbedder {
 // requireEntered fails the test unless the next query embedding to start is of want.
 func requireEntered(t *testing.T, e *heldSearchEmbedder, what, want string) {
 	t.Helper()
-	select {
-	case text := <-e.entered:
-		if text != want {
-			t.Fatalf("%s: the embedder was asked for %q, want %q", what, text, want)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("%s: no embedding of %q started", what, want)
+	text := testwait.Receive(t, what+": the embedding of "+want+" to start", e.entered)
+	if text != want {
+		t.Fatalf("%s: the embedder was asked for %q, want %q", what, text, want)
 	}
+}
+
+// awaitSextantEntry waits until the embedder is asked for the sextant search's embedding. It fails
+// the test with wrongText when the embedder is asked for another text first (formatted with that
+// text, %q), and with earlyText when a search answers on answers first (formatted with the
+// answer's status and body, %d %s). what names the entry the wait is for.
+func awaitSextantEntry(t *testing.T, e *heldSearchEmbedder, answers <-chan *httptest.ResponseRecorder, what, wrongText, earlyText string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case text := <-e.entered:
+			if text != "sextant" {
+				t.Fatalf(wrongText, text)
+			}
+			return text, true
+		case response := <-answers:
+			t.Fatalf(earlyText, response.Code, response.Body)
+		default:
+		}
+		return "no embedding of sextant started", false
+	})
+}
+
+// releaseOneEmbedding waits until one of e's held embeddings takes a release, which lets that one
+// answer. The send never blocks, so a wait that gives up leaves no sender behind for a releaseAll
+// to close the channel under.
+func releaseOneEmbedding(t *testing.T, e *heldSearchEmbedder) {
+	t.Helper()
+	testwait.Until(t, "a held search to take the release of one embedding", func() (string, bool) {
+		select {
+		case e.release <- struct{}{}:
+			return "one embedding released", true
+		default:
+			return "no held search took the release", false
+		}
+	})
 }
 
 // heldSearches is a server whose four meaning slots are each held by a search waiting in the
 // embedder. held receives each held search's answer, and releaseAll lets every embedding answer,
-// those held now and any later one. Each held search gives its slot back by itself at
-// searchEmbedTimeout (3 s), when its embedding times out, so a test must finish within it.
+// those held now and any later one. The server's held clock keeps embedding allowances from
+// giving slots back before the test releases them.
 type heldSearches struct {
 	embedder   *heldSearchEmbedder
 	handler    http.Handler
@@ -95,7 +125,7 @@ type heldSearches struct {
 func holdMeaningSlots(t *testing.T) heldSearches {
 	t.Helper()
 	e := newHeldSearchEmbedder()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held()})
 	hold := heldSearches{
 		embedder:   e,
 		handler:    handler,
@@ -116,16 +146,8 @@ func startHeldSearches(t *testing.T, handler http.Handler, e *heldSearchEmbedder
 		go func() { held <- searchRequest(t, handler, "q=sextant") }()
 	}
 	for range 4 {
-		select {
-		case text := <-e.entered:
-			if text != "sextant" {
-				t.Fatalf("the embedder was asked for %q, want the held searches' sextant", text)
-			}
-		case response := <-held:
-			t.Fatalf("a search meant to hold a slot answered %d %s", response.Code, response.Body)
-		case <-time.After(2 * time.Second):
-			t.Fatal("four searches did not reach the embedder")
-		}
+		awaitSextantEntry(t, e, held, "four searches to reach the embedder",
+			"the embedder was asked for %q, want the held searches' sextant", "a search meant to hold a slot answered %d %s")
 	}
 }
 
@@ -140,40 +162,41 @@ func requireBusy(t *testing.T, what string, response *httptest.ResponseRecorder)
 	}
 }
 
-// With four meaning searches held in the embedder, a fifth is refused without waiting: its
-// answer arrives while the four still hold their slots, and within the refusal target. The
-// related-item check's work waits for a slot instead, within its own deadline.
+// With four meaning searches held in the embedder, a fifth is refused without waiting: its answer
+// arrives while the four still hold their slots. The server runs on a held clock, so no embedding
+// allowance gives a slot back: a fifth search that waited for a slot could not answer at all, and
+// its wait on the shared slots fails the test at once. That is what shows the refusal is prompt.
+// This proves no slot wait, not a real-time latency target: unlike a 50 ms wall-clock assertion,
+// it does not catch a short real-time sleep before an otherwise correct refusal. If the request
+// neither answers nor queues, only the shared wait can diagnose it, at the binary's deadline
+// minus its cleanup margin. The related-item check waits for a slot within its own deadline.
 func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	// Not parallel: captureLog swaps the default logger.
 	hold := holdMeaningSlots(t)
-	type timedAnswer struct {
-		response *httptest.ResponseRecorder
-		took     time.Duration
-	}
-	fifth := make(chan timedAnswer, 1)
-	go func() {
-		started := time.Now()
-		response := searchRequest(t, hold.handler, "q=sextant")
-		fifth <- timedAnswer{response: response, took: time.Since(started)}
-	}()
-	select {
-	case <-hold.embedder.entered:
-		t.Fatal("fifth search started a meaning request instead of returning SEARCH_BUSY")
-	case answer := <-fifth:
-		requireBusy(t, "the fifth search", answer.response)
-		// None of the four has answered, so each still held its slot when the fifth was refused:
-		// the refusal is the limit's, not the end of a held search's embedding timeout.
+	fifth := make(chan *httptest.ResponseRecorder, 1)
+	go func() { fifth <- searchRequest(t, hold.handler, "q=sextant") }()
+	answer := testwait.Until(t, "the fifth search to answer SEARCH_BUSY without waiting", func() (*httptest.ResponseRecorder, bool) {
 		select {
-		case response := <-hold.held:
-			t.Fatalf("a held search answered %d before the refusal was read, so the four slots were not all held", response.Code)
+		case text := <-hold.embedder.entered:
+			t.Fatalf("fifth search started a meaning request (%q) instead of returning SEARCH_BUSY", text)
+		case response := <-fifth:
+			return response, true
 		default:
 		}
-		t.Logf("the fifth search was refused in %s, target %s", answer.took, busyRefusalTarget)
-		if answer.took > busyRefusalTarget {
-			t.Errorf("the fifth search was refused in %s, past the %s target", answer.took, busyRefusalTarget)
+		// A fifth search that waited for a slot would queue on the shared slots, where under the
+		// held clock it would wait for good: the test fails at once, not at the shared wait's bound.
+		if placeIsQueued(hold.srv.meaningSearchSlots().shared) {
+			t.Fatal("fifth search waited instead of returning SEARCH_BUSY")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("fifth search waited instead of returning SEARCH_BUSY")
+		return nil, false
+	})
+	requireBusy(t, "the fifth search", answer)
+	// None of the four has answered, so each still held its slot when the fifth was refused:
+	// the refusal is the limit's, not the end of a held search's embedding timeout.
+	select {
+	case response := <-hold.held:
+		t.Fatalf("a held search answered %d before the refusal was read, so the four slots were not all held", response.Code)
+	default:
 	}
 	logged := captureLog(t)
 	requireBusy(t, "the v2 search", searchRequestOn(t, hold.handler, "/api/v2/search-results", "q=sextant"))
@@ -207,7 +230,7 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	}
 	hold.releaseAll()
 	for range 4 {
-		response := <-hold.held
+		response := testwait.Receive(t, "an admitted search to answer once released", hold.held)
 		if response.Code != http.StatusOK {
 			t.Fatalf("admitted search failed: %d %s", response.Code, response.Body)
 		}
@@ -220,34 +243,20 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 // A search that ends gives back its own slot and no other: with three searches still held, the
 // next meaning search reaches the embedder, and the one after it is refused again.
 func TestSearchBusyFreesItsPlace(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
-	// so the steps below must not wait behind a loaded pool.
+	t.Parallel()
 	hold := holdMeaningSlots(t)
-	select {
-	case hold.embedder.release <- struct{}{}:
-	case <-time.After(2 * time.Second):
-		t.Fatal("no held search took the release of one embedding")
-	}
-	select {
-	case response := <-hold.held:
-		if response.Code != http.StatusOK {
-			t.Fatalf("the released search answered %d %s, want 200", response.Code, response.Body)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the released search did not answer")
+	releaseOneEmbedding(t, hold.embedder)
+	if response := testwait.Receive(t, "the released search to answer", hold.held); response.Code != http.StatusOK {
+		t.Fatalf("the released search answered %d %s, want 200", response.Code, response.Body)
 	}
 	go func() { hold.held <- searchRequest(t, hold.handler, "q=sextant") }()
-	select {
-	case <-hold.embedder.entered:
-	case response := <-hold.held:
-		t.Fatalf("with three searches held, the next search answered %d %s instead of reaching the embedder", response.Code, response.Body)
-	case <-time.After(2 * time.Second):
-		t.Fatal("with three searches held, the next search did not reach the embedder")
-	}
+	awaitSextantEntry(t, hold.embedder, hold.held, "the next search to reach the embedder while three searches are held",
+		"the replacement search embedded %q, want sextant",
+		"with three searches held, the next search answered %d %s instead of reaching the embedder")
 	requireBusy(t, "with four searches held again, a search", searchRequest(t, hold.handler, "q=sextant"))
 	hold.releaseAll()
 	for range 4 {
-		if response := <-hold.held; response.Code != http.StatusOK {
+		if response := testwait.Receive(t, "a held search to answer once released", hold.held); response.Code != http.StatusOK {
 			t.Fatalf("a held search answered %d %s once released, want 200", response.Code, response.Body)
 		}
 	}
@@ -258,10 +267,10 @@ func TestSearchBusyFreesItsPlace(t *testing.T) {
 // for a slot while four searches hold them all, and runs its meaning statement once one of the
 // searches gives its slot back.
 func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout.
+	t.Parallel()
 	e := newHeldSearchEmbedder()
 	e.pass = "astrolabe"
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SLOT")
 	slots := srv.meaningSearchSlots().shared
 	pick := &relatedPick{ready: make(chan struct{})}
@@ -279,9 +288,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 
 	// The embedding has answered and stage 1 has picked nothing: all four slots come free only
 	// once the stage gives its slot back.
-	free, endFree := context.WithTimeout(t.Context(), 2*time.Second)
-	defer endFree()
-	if err := slots.Acquire(free, 4); err != nil {
+	if err := slots.Acquire(testwait.Context(t), 4); err != nil {
 		t.Fatalf("the meaning stage kept its slot while it waited for the terms: %v", err)
 	}
 	slots.Release(4)
@@ -303,22 +310,13 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 		t.Fatalf("with all four slots held, the stage answered reason %q instead of waiting for a slot", stage.reason)
 	default:
 	}
-	select {
-	case e.release <- struct{}{}:
-	case <-time.After(2 * time.Second):
-		t.Fatal("no held search took the release of one embedding")
-	}
-	select {
-	case stage := <-answered:
-		if stage.reason != "" {
-			t.Errorf("once a slot came free, the stage answered reason %q, want its meaning statement's answer", stage.reason)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the stage did not answer once a slot came free")
+	releaseOneEmbedding(t, e)
+	if stage := testwait.Receive(t, "the stage to answer once a slot came free", answered); stage.reason != "" {
+		t.Errorf("once a slot came free, the stage answered reason %q, want its meaning statement's answer", stage.reason)
 	}
 	releaseAll()
 	for range 4 {
-		if response := <-held; response.Code != http.StatusOK {
+		if response := testwait.Receive(t, "a held search to answer once released", held); response.Code != http.StatusOK {
 			t.Fatalf("a held search answered %d %s, want 200", response.Code, response.Body)
 		}
 	}
@@ -327,12 +325,12 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 
 // One document edit's five new questions share the internal places: three meaning stages run at
 // once, an interactive search still takes the fourth slot, and the other two stages wait for a
-// place within their meaning allowance, so all five search by meaning.
+// place, so all five search by meaning. The held clock keeps their allowances live: this test
+// checks place ownership and ordering, not allowance expiration.
 func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
-	// Not parallel: each check's meaning allowance runs from its start, and the steps below must
-	// finish inside it.
+	t.Parallel()
 	e := newHeldSearchEmbedder()
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "FANO")
 	document := createProjectDocument(t, handler, "FANO", "plan.md", "# Plan\n\nLedger notes for the quarter.\n")
 	refreshTermStats(t, database, "FANO")
@@ -358,43 +356,21 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	t.Cleanup(func() { <-finished })
 	t.Cleanup(releaseAll)
 	for range 3 {
-		select {
-		case text := <-e.entered:
-			if !questions[text] {
-				t.Fatalf("the embedder was asked for %q, want one of the edit's questions", text)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("three of the edit's questions did not reach the embedder")
+		text := testwait.Receive(t, "three of the edit's questions to reach the embedder", e.entered)
+		if !questions[text] {
+			t.Fatalf("the embedder was asked for %q, want one of the edit's questions", text)
 		}
 	}
 	searched := make(chan *httptest.ResponseRecorder, 1)
 	go func() { searched <- searchRequest(t, handler, "q=sextant") }()
-	select {
-	case text := <-e.entered:
-		if text != "sextant" {
-			t.Fatalf("a fourth question's meaning stage (%q) took the slot an interactive search needs", text)
-		}
-	case response := <-searched:
-		t.Fatalf("with three of one edit's questions in the embedder, an interactive search answered %d %s instead of running",
-			response.Code, response.Body)
-	case <-time.After(2 * time.Second):
-		t.Fatal("with three of one edit's questions in the embedder, an interactive search did not reach the embedder")
-	}
+	awaitSextantEntry(t, e, searched, "an interactive search to reach the embedder while three of one edit's questions are in it",
+		"a fourth question's meaning stage (%q) took the slot an interactive search needs",
+		"with three of one edit's questions in the embedder, an interactive search answered %d %s instead of running")
 	releaseAll()
-	select {
-	case response := <-searched:
-		if response.Code != http.StatusOK {
-			t.Fatalf("the interactive search answered %d %s once released, want 200", response.Code, response.Body)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the interactive search did not answer once released")
+	if response := testwait.Receive(t, "the interactive search to answer once released", searched); response.Code != http.StatusOK {
+		t.Fatalf("the interactive search answered %d %s once released, want 200", response.Code, response.Body)
 	}
-	var checks []decisionBlockCheck
-	select {
-	case checks = <-checked:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the edit's checks did not answer")
-	}
+	checks := testwait.Receive(t, "the edit's checks to answer", checked)
 	for _, check := range checks {
 		if check.Suggestions == nil || check.Suggestions.Search != relatedMeaningAndKeywords {
 			t.Errorf("block %s answered %+v, want a search by meaning and keywords: its stage should wait for a place within its allowance",

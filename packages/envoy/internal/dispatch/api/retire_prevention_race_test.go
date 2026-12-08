@@ -5,11 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding retires the document of
@@ -17,9 +18,9 @@ import (
 // check through the pointer route meanwhile, and then commits the retirement. A retired document's
 // checks are run by nobody, so no prevented_by may point at one (spec requirement r-constraint-risk):
 // whichever write commits second must see the other, and the risk must hold no prevented_by to the
-// check once both are done. The pointer route locks only the risk's issue and reads the document's
-// retired_at with no lock, and the retirement reads the check's prevented_by tuples before the
-// append commits, so both commit and the tuple is left standing at a check nobody runs.
+// check once both are done. The pointer route takes the check document's owner lock before reading
+// its retirement. Without that lock, the append could read the document standing while retirement
+// reads no tuple, and both writes could commit with a tuple pointing at a retired check.
 func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
@@ -33,6 +34,9 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 	}
 	risk := decodeBody[riskWritten](t, written)
 	document := rig.otherIssueDocumentID
+	appendHandler, appendPID := oneConnectionHandler(t, rig.deps)
+	appending := rig.reasoningRig
+	appending.handler = appendHandler
 
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -46,24 +50,22 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- rig.post(nodePath(risk.Address, "pointers"), map[string]any{
+		answered <- appending.post(nodePath(risk.Address, "pointers"), map[string]any{
 			"kind": graphstore.TuplePreventedBy, "action": "append", "to": rig.otherIssueCheck,
 		}, "alice")
 	}()
-	var appended *httptest.ResponseRecorder
-	select {
-	case appended = <-answered:
-	case <-time.After(3 * time.Second):
+	// Watch the append's own backend, not a settlement or any other waiter on this owner lock.
+	// Only its queue entry proves the append reached the lock before retirement commits.
+	appended, early := storetest.WaitForQueuedBehind(t, tx, appendPID, answered)
+	if early {
+		t.Errorf("the append to %s answered %d %s while the retirement of its check's document was still open, want it held at the owner lock of the check's document",
+			rig.otherIssueCheck, appended.Code, appended.Body.String())
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the retirement: %v", err)
 	}
 	if appended == nil {
-		select {
-		case appended = <-answered:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the append to %s did not answer within 30 s of the retirement's commit", rig.otherIssueCheck)
-		}
+		appended = testwait.Receive(t, "the append to "+rig.otherIssueCheck+" to answer after the retirement's commit", answered)
 	}
 	t.Logf("the append to %s while its document was being retired: status=%d body=%s",
 		rig.otherIssueCheck, appended.Code, appended.Body.String())

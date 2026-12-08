@@ -737,10 +737,7 @@ func TestTheStopRouteWithNoRelayIsStreamUnavailable(t *testing.T) {
 
 func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	t.Parallel()
-	const (
-		currentTurn = "running"
-		busTimeout  = 5 * time.Second
-	)
+	const currentTurn = "running"
 	uri, dispatch, seeds := agentstreamtest.Hub(t, interruptTestSession)
 	agentstreamtest.StandIn(t, uri, seeds[interruptTestSession], interruptTestSession, currentTurn)
 	source := agentstream.NewNATS(dispatch)
@@ -762,8 +759,7 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	}
 	expectReplay := func(phase string, seq int, turnID string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), busTimeout)
-		defer cancel()
+		ctx := testwait.Context(t)
 		frame, err := source.Replay(ctx, interruptTestSession)
 		if err != nil {
 			t.Fatalf("%s replay: %v", phase, err)
@@ -795,12 +791,8 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	if err := source.Watch(interruptTestSession); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case frame := <-live:
-		expectTurn("live", frame, 1, currentTurn)
-	case <-time.After(busTimeout):
-		t.Fatal("timed out waiting for the stand-in's live turn frame")
-	}
+	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
+	expectTurn("live", frame, 1, currentTurn)
 
 	expectReplay("before Stop", 2, currentTurn)
 	expectInterrupt(t, postInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")

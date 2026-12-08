@@ -7,13 +7,15 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() { addTourSteps("steps", stepsTourSteps) }
@@ -252,6 +254,29 @@ func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourReques
 	return request
 }
 
+// answeredWhileHeld waits for the equal write sent on answered to answer while holding holds its
+// record's row. An equal write takes no lock of that row, so a backend queued behind holding is a
+// write that took it: the wait then fails at once with waited, where the shared wait would fail
+// only at its bound. what names the answer the wait is for.
+func answeredWhileHeld(t *testing.T, holding pgx.Tx, answered <-chan *httptest.ResponseRecorder, what, waited string) *httptest.ResponseRecorder {
+	t.Helper()
+	return testwait.Until(t, what, func() (*httptest.ResponseRecorder, bool) {
+		select {
+		case response := <-answered:
+			return response, true
+		default:
+		}
+		queued, err := storetest.LockWaiters(t.Context(), holding)
+		if err != nil {
+			t.Fatalf("read what waits on the held row: %v", err)
+		}
+		if queued > 0 {
+			t.Fatal(waited)
+		}
+		return nil, false
+	})
+}
+
 // TestV2StepWriteOfWhatTheRecordHoldsWritesNothing: a write of a run every field of which the
 // record already holds as sent is the no-op PUT of decision 8. It answers the record as it stands
 // and makes no write: it answers while another transaction holds the run's row, which a write's
@@ -280,19 +305,15 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	again := tour.request(t, route, stepWriteOf(issue, run, tourStepStart()), "")
 	go func() { answered <- tour.serve(again) }()
-	select {
-	case response := <-answered:
-		if response.Code != http.StatusOK {
-			t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
-		}
-		if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
-			answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
-			t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
-		}
-	case <-time.After(10 * time.Second):
-		_ = holding.Rollback(t.Context())
-		<-answered
-		t.Fatal("the start again waited on the lock of the run's row: it wrote, where an equal write writes nothing")
+	response := answeredWhileHeld(t, holding, answered,
+		"the start again, an equal write that writes nothing, to answer while another transaction holds the run's row",
+		"the start again waited on the lock of the run's row: it wrote, where an equal write writes nothing")
+	if response.Code != http.StatusOK {
+		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
+	}
+	if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
+		answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
+		t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
 	}
 	if err := holding.Rollback(t.Context()); err != nil {
 		t.Fatalf("release the run's row: %v", err)
@@ -371,20 +392,23 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 			}},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			release := holdLock(t, tour.database, `select id from workflow_nodes where kind = $1 and id = $2 for update`,
-				again.kind, again.id)
+			holding, err := tour.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the transaction that holds %s's row: %v", again.name, err)
+			}
+			defer holding.Rollback(t.Context())
+			if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`,
+				again.kind, again.id); err != nil {
+				t.Fatalf("lock %s's row: %v", again.name, err)
+			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")
 			go func() { answered <- tour.serve(sending) }()
-			select {
-			case response := <-answered:
-				if response.Code != http.StatusOK || !again.stands(t, response) {
-					t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
-				}
-			case <-time.After(10 * time.Second):
-				release()
-				<-answered
-				t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", again.name)
+			response := answeredWhileHeld(t, holding, answered,
+				again.name+", an equal write that writes nothing, to answer while another transaction holds the record's row",
+				again.name+" waited on the lock of the record's row: it wrote, where an equal write writes nothing")
+			if response.Code != http.StatusOK || !again.stands(t, response) {
+				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
 			}
 		})
 	}

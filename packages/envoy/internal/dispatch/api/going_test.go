@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // goingRig is the record under test: a server on the harness's database, called directly. These
@@ -454,13 +455,8 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	if err := deleting.Commit(ctx); err != nil {
 		t.Fatalf("commit the delete: %v", err)
 	}
-	select {
-	case err := <-swept:
-		if err != nil {
-			t.Fatalf("the sweep failed over one run deleted under it: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the sweep did not finish within 30s of the delete committing")
+	if err := testwait.Receive(t, "the sweep to finish after the delete committed", swept); err != nil {
+		t.Fatalf("the sweep failed over one run deleted under it: %v", err)
 	}
 
 	ending := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
