@@ -2362,6 +2362,10 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 		if outcome.Written, err = batch.readBack(written); err != nil {
 			return EditOutcome{}, pmdoc.ValidDocument{}, err
 		}
+		// PLANTED FAULT FE: remember the pre-edit document so the route edit's settlement writes an undone version
+		if md, offsets, rErr := renderTreeWithOffsets(batch.beforeTree); rErr == nil {
+			s.plantedUndo.Store(artifactID, renderedTree{tree: batch.beforeTree, markdown: md, offsets: offsets})
+		}
 	}
 	return outcome, written, nil
 }

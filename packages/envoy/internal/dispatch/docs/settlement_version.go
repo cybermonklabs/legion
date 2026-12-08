@@ -98,6 +98,12 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	versioning := contentChanged && !st.latest.holds(markdown)
+	// PLANTED FAULT FE: undo a route edit by writing one more version with the pre-edit text in the settlement transaction before doc_settlements_pending is cleared
+	if raw, ok := s.plantedUndo.LoadAndDelete(room); ok {
+		undone := raw.(renderedTree)
+		st.versioned, markdown, offsets = undone.tree, undone.markdown, undone.offsets
+		versioning = true
+	}
 	// A retired document (RetireDocument) takes no new version: no list holds it and no reader
 	// looks for text in it. Whether it is retired is the read beside the owner's lock this
 	// settlement took (lockArtifactOwner, artifactOwner.Retired), the lock the retirement takes
