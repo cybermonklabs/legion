@@ -375,6 +375,31 @@ At the merge base, set `BASE_DIR` to the directory you run it from, and set `FOR
 The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
+While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A page that does not answer within 5 s fails the click as a renderer that stopped answering.
+The probe gets 5 s because a page can still be running its own first render before the click.
+
+When the real click stalls, a probe bounded to 1 s distinguishes an unresponsive renderer from an unfinished click.
+`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
+It reads that state in windows of 1 s, and starts a new window while less than the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) has passed since the click.
+After each window that misses the state, it probes the renderer again, so the last window and its probe can end after 15 s.
+
+`setExpanded` clicks only when the control does not already show the requested state.
+Its first read of that state waits in the same 1 s windows with the same 5 s renderer probe as the trial click, so a renderer that stopped before that read fails as a renderer that stopped answering.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
+`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
+
+`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+From the repository root, build the prerequisites, then run that file:
+
+```bash
+cd packages/dispatch
+bun run build:contracts
+bun run build:web
+bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
+```
+
 ## Projects
 
 The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
