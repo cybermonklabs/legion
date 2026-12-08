@@ -55,6 +55,8 @@ type ghRelays struct {
 	stderr io.Writer
 	cache  *ghRelayCache
 	call   *ghCallRecord
+	// until is fork-runs' cutoff, set before any relay starts; zero leaves other calls unbounded.
+	until time.Time
 
 	mu       sync.Mutex
 	dir      string
@@ -223,7 +225,13 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 }
 
 func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
-	upstream := request.Clone(request.Context())
+	ctx := request.Context()
+	if !r.owner.until.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, r.owner.until)
+		defer cancel()
+	}
+	upstream := request.Clone(ctx)
 	upstream.RequestURI = ""
 	upstream.URL.Scheme, upstream.URL.Host = "https", request.Host
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
@@ -246,7 +254,14 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	// The controller's journal records the attempt before it is sent and its answer's headers as
 	// they arrive, the upstream status itself: a 304 the cache answers gh with its stored 200
 	// for is recorded as the 304 GitHub sent. With no unit, journaled is nil and records nothing.
-	journaled := r.owner.call.journal.start("gh", upstream.Method, upstream.URL)
+	// Its wait for the unit's lock ends with the request's context, which ends when the client
+	// gives the request up, as `legion fork-runs` does at its --until (forkRunsRead.fetch): an
+	// attempt whose admission outlasts its client is neither recorded nor sent.
+	journaled, err := r.owner.call.journal.start(upstream.Context(), "gh", upstream.Method, upstream.URL)
+	if err != nil {
+		reservation.finish(0)
+		panic(http.ErrAbortHandler)
+	}
 	response, err := r.transport.RoundTrip(upstream)
 	if err == nil {
 		journaled.answered(time.Now(), response.StatusCode, response.Header)
