@@ -922,6 +922,105 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "saying it checked nothing" "$(contains "$out" 'read no workflow file and no composite action')"
 
+# Each body is checked through the CLI, not by extracting the embedded Python. The consumer's
+# output decides whether a completed capture is safe; a here-string is input, not an assignment.
+echo "case: completed captures and input consumers that write to the log are refused"
+capture_case=0
+while IFS= read -r body; do
+  capture_case=$((capture_case + 1))
+  root=$(fixture "capture-consumer-$capture_case" "$body")
+  run_check "$root"
+  check "$body refuses output after the inner guard" "$(is "$status" 1)"
+  check "$body names that guard" "$(contains "$out" 'ci_log_guard_stderr blocks only stderr')"
+  check "$body counts just that guard" "$(contains "$out" '^::error::check-log-guard: 1 problem(s)$')"
+done <<'SH'
+printf -- '%s\n' "$(ci_log_guard_stderr curl -sS https://example.invalid/printf)"
+printf '%s\n' "$(ci_log_guard_stderr curl -sS https://example.invalid/printf-plain)"
+echo `ci_log_guard_stderr curl -sS https://example.invalid/backtick`
+printf -- '%s\n' `ci_log_guard_stderr curl -sS https://example.invalid/backtick-printf`
+cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/cat)"
+tee kept.txt <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/tee)"
+jq -Rr . <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/jq)"
+cat < <(ci_log_guard_stderr curl -sS https://example.invalid/process-input)
+tee kept.txt <(ci_log_guard_stderr curl -sS https://example.invalid/process-tee)
+jq -Rr . <(ci_log_guard_stderr curl -sS https://example.invalid/process-jq)
+tools/read < <(ci_log_guard_stderr curl -sS https://example.invalid/not-a-builtin)
+read -r -p <(ci_log_guard_stderr curl -sS https://example.invalid/not-input) value
+cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/dup)" >&2
+cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/last-dup)" > kept.txt >&2
+cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/pipe)" | tee kept.txt
+echo "$(cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/nested)")"
+SH
+
+echo "case: retaining builtins keep captured input rather than copy it to the log"
+root=$(fixture retaining-capture-input "$(cat <<'SH'
+read -r value < <(ci_log_guard_stderr curl -sS https://example.invalid/read-process)
+mapfile -t values < <(ci_log_guard_stderr curl -sS https://example.invalid/mapfile-process)
+readarray -t values < <(ci_log_guard_stderr curl -sS https://example.invalid/readarray-process)
+read -r value <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/read-here)"
+mapfile -t values <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/mapfile-here)"
+readarray -t values <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/readarray-here)"
+< <(ci_log_guard_stderr curl -sS https://example.invalid/read-prefix) read -r value
+<<< "$(ci_log_guard_stderr curl -sS https://example.invalid/mapfile-prefix)" mapfile -t values
+SH
+)")
+run_check "$root"
+check "all retaining inputs pass" "$(is "$status" 0)"
+check "and have no unguarded client" "$(contains "$out" ' 0 unguarded network commands')"
+
+echo "case: backticks and dollar captures sent to files have the same safe consumers"
+root=$(fixture retained-capture-consumers "$(cat <<'SH'
+echo `ci_log_guard_stderr curl -sS https://example.invalid/backtick-file` > kept.txt
+echo "$(ci_log_guard_stderr curl -sS https://example.invalid/dollar-file)" > kept.txt
+echo `ci_log_guard_stderr curl -sS https://example.invalid/backtick-output` >> "$GITHUB_OUTPUT"
+echo "$(ci_log_guard_stderr curl -sS https://example.invalid/dollar-output)" >> "$GITHUB_OUTPUT"
+> kept.txt echo `ci_log_guard_stderr curl -sS https://example.invalid/backtick-prefix`
+printf -- '%s\n' `ci_log_guard_stderr curl -sS https://example.invalid/backtick-printf-file` > kept.txt
+printf -- '%s\n' "$(ci_log_guard_stderr curl -sS https://example.invalid/dollar-printf-file)" > kept.txt
+cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/here-file)" > kept.txt
+cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/here-last-file)" >&2 > kept.txt
+cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/here-pipe-file)" | sort > kept.txt
+value="$(cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/nested-variable)")"
+value=`ci_log_guard_stderr curl -sS https://example.invalid/backtick-variable`
+echo "$(printf -- '%s\n' "$(ci_log_guard_stderr curl -sS https://example.invalid/nested-file)")" > kept.txt
+ci_log_guard cat <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/sequential-here)"
+ci_log_guard printf -- '%s\n' "$(ci_log_guard_stderr curl -sS https://example.invalid/sequential-argument)"
+SH
+)")
+run_check "$root"
+check "all retained and sequential captures pass" "$(is "$status" 0)"
+check "and have no unguarded client" "$(contains "$out" ' 0 unguarded network commands')"
+
+echo "case: concurrent process substitution under a guard is still refused"
+for body in \
+  'ci_log_guard cat <(ci_log_guard_stderr curl -sS https://example.invalid/concurrent-argument)' \
+  'ci_log_guard cat < <(ci_log_guard_stderr curl -sS https://example.invalid/concurrent-input)'; do
+  capture_case=$((capture_case + 1))
+  root=$(fixture "concurrent-capture-$capture_case" "$body")
+  run_check "$root"
+  check "$body refuses interleaved guards" "$(is "$status" 1)"
+done
+
+echo "case: array input callbacks can print the captured bytes and are not retaining consumers"
+root=$(fixture capture-input-callbacks "$(cat <<'SH'
+mapfile -t -c 1 -C echo values < <(ci_log_guard_stderr curl -sS https://example.invalid/mapfile-callback)
+readarray -tC echo -c 1 values <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/readarray-callback)"
+SH
+)")
+run_check "$root"
+check "callbacks that can print input fail" "$(is "$status" 1)"
+check "and name both guards" \
+  "$(is "$(grep -c 'ci_log_guard_stderr blocks only stderr' <<<"$out")" 2)"
+check "and count only those guards" "$(contains "$out" '^::error::check-log-guard: 2 problem(s)$')"
+
+root=$(fixture capture-input-not-callbacks "$(cat <<'SH'
+mapfile -t -d "-C" values <<< "$(ci_log_guard_stderr curl -sS https://example.invalid/callback-delimiter)"
+readarray -td-C values <<< "-C$(ci_log_guard_stderr curl -sS https://example.invalid/callback-shaped-input)"
+SH
+)")
+run_check "$root"
+check "callback-shaped delimiters and input remain retained" "$(is "$status" 0)"
+
 echo "case: a stderr-only guard in output copied back to the log is not a safe capture"
 for body in \
   'echo "$(ci_log_guard_stderr curl -sS https://example.invalid)"' \

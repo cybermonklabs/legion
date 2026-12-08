@@ -28,8 +28,11 @@
 # reached through a runner that runs a program (`xargs ci_log_guard …`, `env … ci_log_guard …`) is
 # refused too: the guards are shell functions, so such a step cannot run (guard_behind_runner).
 # A stderr-only helper also needs its stdout kept out of the log. Assignments and files retain it.
-# A capture that echo or printf prints, or that a command reads through <(…), is held to that
-# consumer's output after the inner guard has resumed workflow commands.
+# A capture that echo or printf prints, or that a command reads through <(…) or <<<, is held to
+# that consumer's output outside the inner guard. A retaining builtin's input stays out of the log.
+# A process substitution runs concurrently with its consumer, so a guard around that consumer is
+# refused: its stop-commands state can interleave with the inner guard's. Command substitution and
+# here-string expansion finish before the consumer runs and do not have that concurrency.
 #
 # A script a step runs is the command word of a command it does not route (through a runner, an
 # interpreter such as `bash x.sh` or `. x.sh`, or eval) that names a file of this repository ending
@@ -115,8 +118,8 @@ GROUP = re.compile(r"\{[ \t]*([^{}]*);[ \t]*\}[ \t]*2>&1[ \t]*\|[ \t]*ci_log_gua
                    r"(?:[ \t]*\|\|[ \t]*[A-Za-z_][A-Za-z0-9_]*=[^\s;&|<>()$`'\"]*)?")
 # A call of ci_log_guard_stderr or of one of GH_READ. Its stdout stays out of the log when its
 # command redirects it (stdout_safe), or a capture retains it. A capture printed by echo/printf,
-# or read through <(…), is judged by the enclosing command's output after the guard's block, not
-# by the presence of the capture alone (capture_safe).
+# or read through <(…) or <<<, is judged by the enclosing command's output, not by the presence of
+# the capture alone (capture_safe).
 STDERR_CALL = re.compile(r"(?<![\w-])(?:ci_log_guard_stderr|gh_wait_reset|gh_read)[ \t]+")
 SHELLS = {None, "bash", "sh"}
 # The two expressions a step names the repository root and a composite action's own directory
@@ -396,7 +399,7 @@ def stdout_safe(line: str, start: int, frames: list, after_guard: bool = False) 
         ch, nxt = line[i], line[i + 1:i + 2]
         if ch == "#" and _word_start(line, i):
             break
-        if ch in ";)`" or (ch == "}" and _word_start(line, i)):
+        if ch in ";)" or (ch == "`" and frames and frames[-1][0] == "`") or (ch == "}" and _word_start(line, i)):
             break
         if ch == "|":
             if nxt == "|" or line[i - 1:i] == "|":
@@ -460,12 +463,12 @@ def _command_start(line: str, upto: int, frames: list) -> int:
 
 
 def capture_safe(line: str, frame: tuple, frames: list) -> bool:
-    """Whether a capture's bytes stay out of the log. Read its consumer with the existing command
-    scanner, marking the capture's value rather than reading its commands a second time.
-    Assignments retain that value; echo/printf print their words (printed_text), and a process
-    substitution's consumer reads its bytes. A consumer that emits those bytes is held to its own
-    stdout, after the inner guard has closed. As with the rest of this reader, only the current
-    line is visible: a capture whose close is on a later line keeps the existing captured reading."""
+    """Whether a capture's bytes stay out of the log. Read its consumer with `commands`, marking
+    the capture's value rather than reading its commands a second time.
+    Assignments and retaining builtins' input keep that value; echo/printf print their words
+    (printed_text), and a process substitution or here-string supplies its consumer's input.
+    A consumer that emits those bytes is held to its own stdout outside the inner guard.
+    Only the current line is visible: a capture whose close is on a later line is read as retained."""
     end = _close_of(line, frame)
     if end < 0:
         return True
@@ -473,29 +476,65 @@ def capture_safe(line: str, frame: tuple, frames: list) -> bool:
     while marker in line:
         marker += "_"
     process = line[frame[1]] == "<"
+    input_marker = marker + "_input"
 
     class CaptureScanner(RawScanner):
         def end_word(self) -> None:
-            # The bytes of `cat < <(…)` are input too, although an ordinary command scanner drops
-            # redirection targets. Keep this marked target only; all shell parsing stays Scanner's.
-            if process and marker in self.word:
+            # Keep marked input as metadata, including a here-string's word and the redirection
+            # target of `cat < <(…)`. Scanner still reads every quote, word and redirection.
+            if marker in self.word and (self.redirect_target == "herestring" or (process and self.redirect_target)):
+                self.word = self.word.replace(marker, input_marker)
                 self.redirect_target = False
             super().end_word()
+
+        def record(self, words: list) -> None:
+            # An input redirection may precede the command word. Remove its metadata before
+            # RawScanner reads through runners and shell strings, then attach it to those commands.
+            inputs = [word for word in words if input_marker in word]
+            start = len(self.commands)
+            super().record([word for word in words if input_marker not in word])
+            for _, command in self.commands[start:]:
+                command.extend(inputs)
 
     marked = line[:frame[1]] + marker + line[end:]
     for routed, words in commands(marked, CaptureScanner):
         if routed:
+            # Unlike a command substitution or here-string, <(…) runs beside this guard.
+            # Their stop-commands states can interleave even when the consumer is guarded.
             if process and any(marker in word for word in words):
                 return False
             continue
+        input_read = any(input_marker in word for word in words)
         for command in run_commands(words):
+            # Only input is retained. A builtin's name alone says nothing about an argument.
+            if input_read and command[0] in ("read", "mapfile", "readarray"):
+                # mapfile/readarray callbacks receive each input line and may print it.
+                # Skip option values so a delimiter such as "-C" is not read as a callback.
+                retaining = True
+                if command[0] != "read":
+                    options = iter(command[1:])
+                    for option in options:
+                        if input_marker in option:
+                            continue
+                        if option in ("-", "--") or not option.startswith("-"):
+                            break
+                        for at, flag in enumerate(option[1:], 1):
+                            if flag == "C":
+                                retaining = False
+                            if flag in "dnOsuCc":
+                                if at == len(option) - 1:
+                                    next(options, None)
+                                break
+                if retaining:
+                    continue
             if named_program(command[0], {"echo", "printf"}):
                 command = [command[0].rsplit("/", 1)[-1]] + command[1:]
-            if marker in printed_text(command) or (process and any(marker in word for word in command)):
+                if command[0] == "printf" and command[1:2] == ["--"]:
+                    command = command[:1] + command[2:]
+            if marker in printed_text(command) or input_read or (process and any(marker in word for word in command)):
                 start = _command_start(line, frame[1], frames)
                 return stdout_safe(line, start, frames, after_guard=True)
     return True
-
 
 
 # The assignment word just before an array's `(`: `a=`, `a+=`, `a[1]=`, at a word's start.
@@ -804,7 +843,8 @@ if MODE == "unresolved":
 problems = unloaded + [f"::error file={file}::{subject(file, job, label)} runs `{line}`: {helper} blocks only "
                        f"stderr. This command's stdout reaches the log outside the block, directly or through "
                        f"a capture's consumer. Keep its stdout in a variable or file. Use `ci_log_guard …` "
-                       f"around the command that prints it."
+                       f"around the command that prints it. For process substitution, retain the input first: "
+                       f"concurrent guards can interleave the runner's stop-commands state."
                        for file, job, label, helper, line in loose]
 problems += [f"::error file={file}::{subject(file, job, label)} runs `{line}`: {runner} runs a program, and "
              f"ci_log_guard and ci_log_guard_stderr are shell functions ci-log-guard.sh defines, so {runner} "

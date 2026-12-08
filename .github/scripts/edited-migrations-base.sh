@@ -197,7 +197,7 @@ branch_base_ready() {
   return 1
 }
 main_merge_base() {
-  ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
+  ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main"
   main_sha=$(git rev-parse "$main")
   deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
   echo "edited-migrations base: $base, the merge base of $label $sha with main $main_sha: $why" >&2
