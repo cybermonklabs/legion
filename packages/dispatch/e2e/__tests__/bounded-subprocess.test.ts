@@ -263,9 +263,10 @@ function boundNamed(bound: BoundName, countedFrom?: string): string {
 }
 
 /** The first line of the failure of a child that `runBounded` stopped under `bound` and `after`,
- *  which names the bound that stopped it (`boundNamed`), and each process of that child's still
- *  listed once the short bound has let the killed ones leave the table (`whether`), each then
- *  killed. The child, a bash, writes each of `writes` to its stderr in a write of its own, a moment
+ *  which names the bound that stopped it (`boundNamed`) and how long after its start the child
+ *  was killed, and each process of that child's still listed once the short bound has let the
+ *  killed ones leave the table (`whether`), each then killed. The child, a bash, writes nothing
+ *  for `silentMs`, then writes each of `writes` to its stderr in a write of its own, a moment
  *  apart, so each can reach this process in a read of its own, and then waits on a `sleep` it
  *  started for `rowMs`, its row's limit, plus a fraction no other process sleeps for: only a bound
  *  ends the child, the row finds the child and its sleep by their command lines (`holding`), and a
@@ -274,15 +275,18 @@ async function stoppedChild(
   rowMs: number,
   bound: BoundName,
   after: StderrBound,
-  writes: readonly string[]
+  writes: readonly string[],
+  silentMs = 0
 ): Promise<{ readonly first: string; readonly survivors: readonly string[] }> {
   const seconds = `${rowMs / 1000}.${randomInt(10_000_000, 100_000_000)}`;
+  // A child given a silence sleeps through it first; any other starts writing at once.
+  const silence = silentMs === 0 ? "" : `sleep ${silentMs / 1000}; `;
   try {
     const failure = await runBounded({
       argv: [
         "bash",
         "-c",
-        'for text in "$@"; do printf %s "$text" >&2; sleep 0.2; done; echo >&2; ' +
+        `${silence}for text in "$@"; do printf %s "$text" >&2; sleep 0.2; done; echo >&2; ` +
           `sleep ${seconds} & wait`,
         "stuck",
         ...writes,
@@ -310,18 +314,32 @@ async function stoppedChild(
 // stderr, where the earlier of the two deadlines stops the child. Each row below reads which bound
 // stopped a child that only a bound ends, by its name and by whether it was counted from the line,
 // and that the kill took the child and the sleep it started. Here the line comes in two halves, a
-// moment apart, and its bound is the shorter one.
+// moment apart, and its bound is the shorter one. The child first writes nothing for as long as
+// that bound lasts: a bound counted from the child's start would have passed before the line came,
+// and the kill would follow the line at once, while one counted from the line puts the kill a
+// whole bound after it.
 test(
   "a stuck child that writes the after line is stopped at the after bound, counted from that line",
   async () => {
     const line = `after-line-${randomUUID()}`;
+    const silentMs = bounds.stuckOnPurpose;
     const { first, survivors } = await stoppedChild(
       rowLimit("short", "short"),
       "short",
       { line, bound: "stuckOnPurpose" },
-      [line.slice(0, 12), line.slice(12)]
+      [line.slice(0, 12), line.slice(12)],
+      silentMs
     );
     expect(first, "the bound that stopped the child").toContain(boundNamed("stuckOnPurpose", line));
+    // The failure's first line says how long after its start the child was killed, counted from
+    // before the spawn to after the kill. The line is whole no sooner than `silentMs` and the
+    // moment between its halves after the spawn, so the bound counted from the line ends later
+    // than `silentMs` and that bound after the start. A busy machine's kill reads the process
+    // table for seconds, so this time has a floor and no ceiling.
+    const killedAfter = Number(/ killed after (\d+) ms$/.exec(first)?.[1]);
+    expect(killedAfter, "how long after its start the child was killed").toBeGreaterThanOrEqual(
+      silentMs + bounds.stuckOnPurpose
+    );
     expect(survivors, "the child's processes, still listed after the short bound").toEqual([]);
   },
   // The child, whose start bound is short, then the wait for its processes to leave the table,
@@ -366,6 +384,31 @@ test(
   // deadline replaced the start bound's; then the wait for its processes to leave the table, which
   // the short bound ends.
   rowLimit("stuckOnPurpose", "short", "short")
+);
+
+// An empty `after` line would match whatever the child first writes to its stderr, so
+// `runBounded` refuses one before it starts the child. The child named is a path in a directory
+// nothing makes, so a spawn tried before that refusal would fail on the path instead, and the
+// row would read that failure rather than the refusal.
+test(
+  "an empty after line is refused before the child starts",
+  async () => {
+    const absent = join(tmpdir(), `bounded-subprocess-${randomUUID()}`, "never-run");
+    const refusal = await runBounded({
+      argv: [absent],
+      bound: "short",
+      after: { line: "", bound: "short" },
+      from: import.meta.url,
+    }).then(
+      ({ code }) => `the child ran, and exited ${code}`,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    expect(refusal, "the refusal of the empty after line").toBe(
+      "runBounded: after.line must not be empty"
+    );
+  },
+  // The child its options name, under the short bound, though the refusal starts none.
+  rowLimit("short")
 );
 
 /** The pid, start and token of the child of every scripted kill below. A table lists its pid

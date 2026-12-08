@@ -140,8 +140,9 @@
  * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a run
  * of the edge check after 9 minutes, and
  * the two-stack build after 30 minutes.
- * The public T5 diagnostic child also gets 5 s from the T5 window line on stderr
- * (`publicT5Diagnostic`); `publicRun` still stops it if that bound comes first.
+ * The public T5 diagnostic child has two deadlines, and the earlier of the two stops it: the
+ * `publicRun` bound, 4 minutes from its start, and, once its stderr first holds the T5 window
+ * line, the `publicT5Diagnostic` bound, 5 s from that line.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
@@ -1139,6 +1140,8 @@ interface BoundedRun {
 
 /** A second bound that starts when the given text first appears in a stderr line. */
 export interface StderrBound {
+  /** The text to wait for, which is never empty: `runBounded` refuses an empty one before it
+   *  starts the child. */
   readonly line: string;
   readonly bound: BoundName;
 }

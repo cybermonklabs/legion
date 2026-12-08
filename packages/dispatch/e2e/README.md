@@ -406,6 +406,8 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 The held-relay diagnostic in `e2e/__tests__/outside-agent-public.test.ts` keeps `publicRun`'s 240 s guard over startup and the whole child run.
 Its 5 s `publicT5Diagnostic` guard starts when stderr first contains `outside-agent-public: T5: window open for up to`; the earlier deadline stops the child.
 If that text never arrives, `publicRun` still stops the child and reports the timeout.
+At a base whose `runBounded` has no `after` option, which starts that 5 s guard, `e2e/tools/forced-bounded-diagnostic.sh` can give no verdict.
+There `publicRun` stops the copied public row's leg, and the row fails on the guard its timeout names, so where the generic row passes, the script exits 2.
 
 ## Projects
 
