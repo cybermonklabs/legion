@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1489,7 +1488,7 @@ func (w *issueReadsWriter) writeItemIndex(ctx context.Context) error {
 func (w *issueReadsWriter) writeSteps(ctx context.Context) error {
 	for _, s := range w.writes.Steps {
 		project, _, _ := strings.Cut(s.Issue, "-")
-		actor := sessionActor(oauthwire.LegionDaemonSessionPrefix + project)
+		actor := sessionActor(replayDaemonPrefix + project)
 		generation := int64(1)
 		tasks := make([]map[string]any, 0, len(s.Tasks))
 		for _, t := range s.Tasks {
