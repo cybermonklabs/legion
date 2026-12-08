@@ -217,6 +217,10 @@ It also rejects an unfinished walk at its press bound.
 Each row prints a `FOCUS` line and attaches its element readings.
 `e2e/focus-obscured.stub.e2e.ts` checks the instrument with controlled covers, clipping and focus transitions.
 
+An ask-card menu item's accessible name includes its visible shortcut hint; `aria-keyshortcuts` also gives the key binding.
+The definition popover is non-modal: Tab reaches its links, then leaves and closes it.
+An asker popup with no recipients keeps its own keyboard focus visible.
+
 The scan and focus rows run in the full browser lane, not the pull-request selection.
 For a changed file, run the scan with `bun run e2e -- e2e/accessibility.e2e.ts --project=chromium`, the focus walk with `bun run e2e -- e2e/focus-not-obscured.e2e.ts --project=chromium`, and the instrument with `bun run e2e -- e2e/focus-obscured.stub.e2e.ts --project=stub`.
 The `lane:dispatch_browser` label requests the full lane on the next push.
