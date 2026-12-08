@@ -1,0 +1,54 @@
+{
+  "tested_head": "b6dbee0536a958662c861b4906e2400ed779dbfa",
+  "main_base": "b187459fa44e9a6d4629ae8b374318b5514a06ef",
+  "proof_only": true,
+  "not_for_merge": true,
+  "image": {
+    "ref": "ghcr.io/cybermonklabs/legion-worker@sha256:b3e12a3e5d024c416f4ed74d0c3fc7c8fb0ee88182fe0bc910eb41a6fbfd52a4",
+    "build_run": 47982024492,
+    "build_job": 147193367502,
+    "build_event": "workflow_dispatch",
+    "build_branch": "legion/INFRA-8352",
+    "rebuild": false
+  },
+  "reviewed_sources": {
+    "lib.sh": "99e6a3d16e116dd0d62259c54fb8f6c4d6a2c9eb",
+    "ansi.py": "99e6a3d16e116dd0d62259c54fb8f6c4d6a2c9eb",
+    "prepare-lint.sh": "99e6a3d16e116dd0d62259c54fb8f6c4d6a2c9eb",
+    "workflow-step.py": "99e6a3d16e116dd0d62259c54fb8f6c4d6a2c9eb",
+    "linux.sh": "99e6a3d16e116dd0d62259c54fb8f6c4d6a2c9eb (selected list-a/nofetch/common helpers; independent assertions added)",
+    "in-image.sh": "6ab1278fbc69917e5b28e572837511ffc9df743f",
+    "worker-image.sh": "new independent wrapper around reviewed in-image.sh; existing immutable digest"
+  },
+  "adaptations": [
+    "Install --locked at B; record unchanged B HEAD and lock bytes.",
+    "Retain all-task status and each real tool output on both unchanged runs.",
+    "Restore outputs=[] after the skipped-verdict mutation and require a fresh pass.",
+    "Assert every unaffected task passed in each preparation-removal case.",
+    "Assert boundary check/prove/lint/aggregate status lines in prepared network-cut runs.",
+    "Add CI mode-unset negative control.",
+    "Reuse exact-H image by immutable digest, independently inspect revision, do not dispatch a build.",
+    "Run image container with explicit CPU/memory bounds and temporary paths under TMPDIR."
+  ],
+  "files": {
+    "workflow-step.py": "8f25561e3b102301595dcdcb93a00429745cdc4e4442401eae9687686e39a0d8",
+    "worker-image.sh": "43be9fff6887fcd2f65b5b72d8688b038113871c1ff5c1f00b480c447fc2473e",
+    "in-image.sh": "b49b8f0a7696d0aa9d9d7ccfa588a40634ff27262b073ca250ba5c188ebc7cef",
+    "ansi.py": "72427786992e2c0cfea05a72e8008837087238cc79ea1fea082dd0d4a1f55857",
+    "prepare-lint.sh": "d9898d8e2d65a49428b891967b2b6fbe1efd1dc5adf3cadf658325ac413dfd82",
+    "linux.sh": "44a816fdb77e3d0dd4b9eafabcaac345db608ab4b2cff72231c2933892573bcd",
+    "lib.sh": "ca8a844e086baf822c1fd36d442125fe6af143a69cfa3bf623193da298c52076"
+  },
+  "native_reuse": [
+    "Git partial fetch and lazy-blob preparation",
+    "H ci-job-lint.yaml run steps through workflow-step.py",
+    "H setup-bun and install-mise tools:locked actions",
+    "Pinned setup-go and go-notices restore",
+    "Real mise check:fast and ci:lint task graphs",
+    "Real dispatch-modules check/prove/patterns and golangci-lint",
+    "H install-plugin-profile.sh and pack-plugin.sh",
+    "H real_bin_path and process-tree native resolver",
+    "Skill-rig mise where/x command forms",
+    "Exact install lines from claude-backend-tmux.sh and record-casts.sh"
+  ]
+}
