@@ -439,7 +439,20 @@ func TestAPurgedPrivateProjectsBucketAnswersUnknownNeverPublic(t *testing.T) {
 		rig.requireRoutesPublic(t, "with the empty key list")
 
 		rig.purge(t)
+		// Rewatch keeps the watcher, but its BeginRead advances the span before open returns.
+		rig.view.mu.Lock()
+		watcher, span := rig.view.watcher, rig.view.span
+		rig.view.mu.Unlock()
 		rig.view.open()
+		rig.view.mu.Lock()
+		began := watcher != nil && rig.view.watcher == watcher && rig.view.span > span
+		rig.view.mu.Unlock()
+		if !began {
+			t.Fatal("the running view did not begin a new read on the same watcher after the purge")
+		}
+		if err := watcher.WaitFollowing(testwait.Context(t)); err != nil {
+			t.Fatalf("complete the running view's read of the purged stream: %v", err)
+		}
 		awaitPurgeAnswer(t, rig.view, gatePublic, projectUnknown, "once the running view has read the purged stream whole")
 		awaitPurgeLimit(t, rig.view, purgeLimited, limitUnknown, "once the running view has read the purged stream whole")
 		publicRefusal := rig.requireRefusedSend(t, "a send naming PUB once the running view has read the purged stream", gatePublic)
