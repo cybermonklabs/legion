@@ -1,12 +1,5 @@
 package idtoken
 
-// TestRedTeamGoogleIdentityJSONSerialization proves that VerifyGoogleIdentity takes no claim
-// from a token's text outside its signed payload. A token signed for the attacker's own account,
-// sent again as a flattened JWS JSON object with one more member whose two dots frame a forged
-// claim set, must not verify as another account. go-jose's ParseSigned verifies the JWS JSON
-// serialization too, so VerifyGoogleIdentity reads every claim from the verified payload and
-// verifies only the compact serialization. Where it does not, the test fails with EXPLOIT.
-
 import (
 	"context"
 	"encoding/base64"
@@ -17,6 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
+// TestRedTeamGoogleIdentityJSONSerialization proves that VerifyGoogleIdentity takes no claim
+// from a token's text outside its signed payload. A token signed for the attacker's own account,
+// sent again as a flattened JWS JSON object with one more member whose two dots frame a forged
+// claim set, must not verify as another account. go-jose's ParseSigned verifies the JWS JSON
+// serialization too, so VerifyGoogleIdentity reads every claim from the verified payload and
+// verifies only the compact serialization. Where it does not, the test fails with EXPLOIT.
 func TestRedTeamGoogleIdentityJSONSerialization(t *testing.T) {
 	const attacker = "attacker@attacker-project.iam.gserviceaccount.com"
 	issuer := oidctest.New(t)

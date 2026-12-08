@@ -3758,8 +3758,8 @@ that head is failure already.
 A workflow_dispatch run of a ref other than main tests that ref's own tree, while a pull
 request's run tests the merge of the branch with its base. Both put their check runs on the
 same commit, the branch's head, which is the pull request's head, so under the plain names that
-commit would carry two ci-ok check runs with two verdicts over two trees, and a pr-title that the
-dispatched run skips. GitHub's own reading of the pull request does not take the dispatched
+commit would carry two ci-ok check runs with two verdicts over two trees, and a pr-title whose
+steps the dispatched run skips. GitHub's own reading of the pull request does not take the dispatched
 run's. The commit's statusCheckRollup includes the pull_request runs' check runs, not the
 dispatched run's. This follows
 GitHub's documented rule (docs.github.com, "Troubleshooting
@@ -3769,7 +3769,7 @@ check). A reader that takes the commit's check runs by name does:
 `commits/<sha>/check-runs?check_name=ci-ok` lists both, the dispatched run's first, and a
 record that keeps one check run per name and lets the higher id replace the lower, as
 packages/envoy/internal/cistore's does (cistore.go's check-run update), would hold the
-dispatched run's success as the head's ci-ok, and its skipped pr-title as the head's pr-title.
+dispatched run's success as the head's ci-ok, and its pr-title, which checked nothing, as the head's pr-title.
 
 An off-main dispatch or a dispatch at deep depth names the `ci-ok` job `ci-ok (dispatch)`.
 It skips "Set every other ci-ok on this head to this job's conclusion" so a limited verdict
@@ -3783,10 +3783,12 @@ and pr-title on every other run. A draft's run
 skips it, leaves its name unevaluated, and its check run carries the text of the expression,
 `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the conclusion skipped:
 check run 136755360755 of draft scratch run 44874260916, whose own ci-ok, 136755360774,
-concluded failure (read 2026-11-21). A dispatch's run that skips it leaves the same (check run
-136745386648 of scratch dispatch run 44871030917),
-and a check run named by an expression's literal text reads as a defect on the head, so the job's
-`if:` admits workflow_dispatch and its steps check nothing there (#5231). Either way it is not named
+concluded failure (read 2026-11-21). A dispatch runs the job as `pr-title (dispatch)`, not as
+the required pr-title. Its steps check nothing on a dispatch: the checkout and the checking step
+run on neither a dispatch nor a scheduled run. If the job's `if:` skipped a dispatch, its check
+run would carry the expression's text too, as check run 136745386648 of scratch dispatch run
+44871030917 did. A check run named by an expression's literal text reads as a defect on the
+head, so the job's `if:` admits workflow_dispatch (#5231). A draft's skipped check run is not named
 pr-title, so a draft's head carries no pr-title from this file, and
 marking the pull request ready starts the run that checks it. (pr-title.yaml, which runs on an
 edit of a pull request, draft or not, still posts its own.) pr-title needs no job, so its name
