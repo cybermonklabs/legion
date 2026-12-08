@@ -29,7 +29,6 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
   A package whose code under test reads the process's home sets `fixtureenv.Home` on the process and gives its fixtures that same home (`packages/daemon/internal/workspace`'s `setupEnvironment`).
   Isolated keeps no test input either, so a fixture that needs one appends it after.
 
-- `.github/scripts/check-ci-filters.test.sh`'s `check_merge_group_base` creates a working repository and a bare origin in one `TemporaryDirectory`.
-  Immediately after each initialization, it sets repository-local `gc.auto=0` and `maintenance.auto=false`, before any commit, push or fetch in that repository.
-  Git's background maintenance can continue writing after the command that started it returns.
-  These settings prevent automatic maintenance from racing teardown of the fixture's temporary repositories.
+- A test that writes into and then removes a temporary Git repository must disable repository-local automatic maintenance.
+  Set repository-local `gc.auto=0` and `maintenance.auto=false` immediately after `init` and before the first write.
+  Detached automatic maintenance can continue writing after its originating command returns and race temporary-repository removal.

@@ -235,6 +235,8 @@ def check_merge_group_base(repo):
             raise AssertionError(f"merge group: this case needs {', '.join(sorted(missing))} in the manifest")
         manifest_path.write_text(json.dumps(manifest) + "\n")
         git(work, "init", "-q", "-b", "main")
+        # Detached automatic maintenance can continue writing after its originating command returns
+        # and race temporary-repository removal.
         git(work, "config", "gc.auto", "0")
         git(work, "config", "maintenance.auto", "false")
         git(work, "add", "-A")
