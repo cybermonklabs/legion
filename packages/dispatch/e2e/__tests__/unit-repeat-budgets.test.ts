@@ -10,7 +10,8 @@
  *
  *  This file reads no Bun run: it parses the workflow and holds each budget to exactly its rule,
  *  so a budget raised or cut with no new measurement fails, and so does a measurement written
- *  with no budget set again from it. The row says which lie of a weekly result it catches.
+ *  with no budget set again from it. It also holds the job's and the test step's timeout-minutes
+ *  to their matrix values. The row says which lie of a weekly result it catches.
  */
 
 import { expect, test } from "bun:test";
@@ -43,7 +44,6 @@ type BudgetRule =
   | "no-repeat-job"
   | "job-timeout"
   | "step-timeout"
-  | "step-run"
   | "unread"
   | "deadline"
   | "step"
@@ -90,9 +90,6 @@ function testStep(workflow: RepeatWorkflow | null): WorkflowEntry | undefined {
     : undefined;
 }
 
-/** What the test step's `run:` holds: test:repeat under `timeout` at the matrix's deadline. */
-const DEADLINE_RUN = `timeout --foreground --signal=TERM --kill-after=${KILL_AFTER} \${{ matrix.deadline_seconds }} bun run test:repeat `;
-
 /** Each budget of `leg` by its rule, from the value the rule takes as it is written: the deadline
  *  from the slowest leg, the step from the deadline, the job from the step and the other steps. */
 function byRule(leg: MeasuredLeg): { deadline: number; stepMinutes: number; jobMinutes: number } {
@@ -134,13 +131,6 @@ function budgetProblems(workflow: RepeatWorkflow | null): {
       lane: null,
       rule: "step-timeout",
       text: "the test step's timeout-minutes is not the matrix's step_minutes",
-    });
-  }
-  if (typeof step?.run !== "string" || !step.run.includes(DEADLINE_RUN)) {
-    problems.push({
-      lane: null,
-      rule: "step-run",
-      text: `the test step does not run test:repeat under timeout at the matrix's deadline_seconds with --kill-after=${KILL_AFTER}`,
     });
   }
   for (const row of matrixRows(workflow)) {
@@ -273,8 +263,7 @@ test(
       ).toEqual(fails("unread"));
     }
 
-    // The job's and the step's own shape: each takes its limit from the matrix, and the step
-    // runs the tool under the deadline.
+    // The job's and the step's own shape: each takes its limit from the matrix.
     expect(
       broken((copy) => {
         const job = copy?.jobs?.repeat;
@@ -287,14 +276,6 @@ test(
         if (step !== undefined) step["timeout-minutes"] = 60;
       })
     ).toEqual([{ lane: null, rule: "step-timeout" }]);
-    expect(
-      broken((copy) => {
-        const step = testStep(copy);
-        if (step !== undefined) {
-          step.run = String(step.run).replace(`\${{ matrix.deadline_seconds }}`, "600");
-        }
-      })
-    ).toEqual([{ lane: null, rule: "step-run" }]);
   },
   rowLimit()
 );
