@@ -282,13 +282,22 @@ def check_folded_keys(path: Path, root: object) -> None:
                     continue
                 key = f"the mapping key '{name.value}'" if isinstance(name, yaml.ScalarNode) else "a mapping key"
                 if first is not None:
-                    again = f"'{node.value[first][0].value}' of line {key_mark(node, first)[0].line + 1} again"
+                    first_key = node.value[first][0].value
+                    again = f"'{first_key}' of line {key_mark(node, first)[0].line + 1} again"
                 if alias is not None and first is not None:
-                    said = (
-                        f"{key}, written as the alias *{alias}, is the key {again}. GitHub's workflow "
-                        f"parser refuses a mapping key written as an alias, while YAML keeps the last "
-                        f"of the two and reports nothing."
-                    )
+                    said = f"{key}, written as the alias *{alias}, is the key {again}"
+                    if name.value == first_key:
+                        said += (
+                            ". GitHub's workflow parser refuses a mapping key written as an alias, while "
+                            "YAML keeps the last of the two and reports nothing."
+                        )
+                    else:
+                        # The alias names a key or a value of another spelling, anchored elsewhere.
+                        said += (
+                            " after upper-casing. GitHub's workflow parser refuses a mapping key written "
+                            "as an alias and compares keys without regard to case, while YAML reads the "
+                            "two as different keys and reports nothing."
+                        )
                 elif alias is not None:
                     said = (
                         f"{key} is written as the alias *{alias}. GitHub's workflow parser refuses a "
@@ -296,10 +305,11 @@ def check_folded_keys(path: Path, root: object) -> None:
                         f"names."
                     )
                 else:
+                    kept = "keeps the last of the two" if name.value == first_key else "keeps both as distinct keys"
                     said = (
                         f"{key} is the key {again} after upper-casing. GitHub's workflow parser "
-                        f"compares keys without regard to case and refuses the file, while YAML keeps "
-                        f"the last of the two and reports nothing."
+                        f"compares keys without regard to case and refuses the file, while YAML {kept} "
+                        f"and reports nothing."
                     )
                 line = mark.line + 1
                 problem(path, f"{path}:{line}: {said}" + limits(path), line=line)

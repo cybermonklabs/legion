@@ -2,8 +2,9 @@
 them: a walk of the repository's files, a path glob as a regex, an ordered pattern list where `!`
 negates, a dorny/paths-filter filter under its predicate quantifier, and a workflow's events; the
 YAML those filters are written in, read as strictly as those readers read it: a mapping's repeated
-keys, the line each key is written on and the alias it is written as (KeyMarkLoader, which rule 4
-of check-workflow-files.sh reads), a loader that refuses a file holding one, and the composed-node
+keys (repeated_keys), a loader that only records the line each key is written on and the alias it
+is written as (KeyMarkLoader, whose record rule 4 of check-workflow-files.sh reads), the loader
+built on it that refuses a file holding a repeated key (UniqueKeyLoader), and the composed-node
 readers (mapping_get, scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7
 (postgres_service_steps.py) and rule 10 (bun_test_steps.py) import those readers themselves. And
 what a Docker build's context holds: a `.dockerignore` read
@@ -361,12 +362,9 @@ class KeyMarkLoader(yaml.SafeLoader):
 
 def key_mark(node: yaml.MappingNode, position: int) -> tuple[yaml.Mark, str | None]:
     """Where the key at `position` of a mapping is written, and the alias it is written as or None:
-    the record KeyMarkLoader kept while it composed the node, or the key node's own mark for a node
-    another loader composed."""
-    marks = node.__dict__.get("key_marks")
-    if marks is not None and len(marks) == len(node.value):
-        return marks[position]
-    return node.value[position][0].start_mark, None
+    the record KeyMarkLoader kept while it composed the node. The node must be one that
+    KeyMarkLoader, or a loader built on it, composed: no other node holds the record."""
+    return node.__dict__["key_marks"][position]
 
 
 def written_key(name: yaml.ScalarNode) -> str | None:

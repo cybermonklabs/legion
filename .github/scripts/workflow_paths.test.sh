@@ -85,7 +85,7 @@ unique_load() {
 try:
     print(json.dumps(yaml.load(sys.argv[1], Loader=wp.UniqueKeyLoader), sort_keys=True))
 except yaml.YAMLError as error:
-    print("refused:", " ".join(str(error).split()))' "$1"
+    print("refused:", wp.one_line(error))' "$1"
 }
 
 echo "case: ** spans directories, * and ? stay inside one"
