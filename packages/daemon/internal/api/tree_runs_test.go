@@ -88,7 +88,7 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}

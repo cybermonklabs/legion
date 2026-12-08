@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // heldBeneath is the open issue beneath the parent holdForChildren holds for its children.
@@ -56,7 +55,7 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 		for _, put := range []func() error{
 			func() error { return records.DeletePlan(ctx, tx, key, stored.Generation) },
 			func() error { return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps) },
-			func() error { _, err := seedIssueAt(ctx, tx, records, *stored, at); return err },
+			func() error { return seedIssueAt(ctx, tx, records, *stored, at) },
 		} {
 			if err := put(); err != nil {
 				t.Fatalf("seed the plan of %s: %v", key, err)
@@ -122,9 +121,9 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // that has run comes back with no task, as each held member's does today. Nor does its step start
 // again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
 // stays so until a later version of the plan starts the task again, and a parent held for its
-// children has started no retro (workflow's StartStepRecord). The twin is the same tree with no
-// plan rows: its member held from testing by a failed claim and its member in retro each start
-// their step again, and the one in retro gets its implementer's phase work, as today.
+// children has started no retro (workflow's StartStepRecord). The twin is the same tree on the
+// default plan its seed writes: its member held from testing by a failed claim and its member in
+// retro each start their step again, and the one in retro gets its implementer's phase work, as today.
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
 	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
@@ -161,7 +160,7 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		}
 	})
 
-	t.Run("the same tree with no plan rows, as today", func(t *testing.T) {
+	t.Run("the same tree on the default plan its seed writes, as today", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)
@@ -229,26 +228,9 @@ func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testi
 			}
 			assertHeld("before promotion")
 			root := issue(t, pool, key)
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				ctx = admission.OpenFact(ctx)
-				issues, _, _, err := admission.reread(ctx, tx)
-				if err != nil {
-					return err
-				}
-				if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
-					return err
-				}
-				return admission.SettleFact(ctx, tx)
-			}); err != nil {
-				t.Fatalf("promote %s with its unknown-origin hold: %v", key, err)
-			}
+			promoteMembers(t, pool, admission, root)
 			assertHeld("after promotion")
-			var notices []record.Notice
-			for _, effect := range effects(t, pool) {
-				if notice, ok := effect.payload.(record.Notice); ok && effect.issue == key && notice.Kind == "held" {
-					notices = append(notices, notice)
-				}
-			}
+			notices := gateNotices(t, pool, key, "held")
 			if want := []record.Notice{{Kind: "held", Phase: phase.Held}}; !reflect.DeepEqual(notices, want) {
 				t.Fatalf("the promotion's held notices of %s = %+v, want %+v: no role, actor or origin invented", key, notices, want)
 			}

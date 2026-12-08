@@ -76,17 +76,27 @@ func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 					}
 				}
 			}
-			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, issue.Generation, step.Task), step.Place, record.RunStart{Claim: token, StartedAt: at,
-				Entry: record.RunEntry{Entry: entry},
-				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: issue.Generation, StartedAt: &at}
-				}}); err != nil {
-				t.Fatalf("start the %s's step of %s under %s: %v", role, key, token, err)
-			}
+			startStepRun(t, tx, records, key, issue.Generation, step.Task, step.Place, token, record.RunEntry{Entry: entry}, at)
 			return
 		}
 		t.Fatalf("%s runs no step of the %s: %+v", key, role, issue.Running)
 	})
+}
+
+// startStepRun starts the run of task of key at generation, at place, in tx, under token, raising
+// entry, at at, with the step record its start keeps (record.Store.StartRun, record.StepRecord),
+// as the daemon's start writes it: the record names token as the step's agent.
+func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, generation uint64, task string, place record.TaskPlace,
+	token claim.Token, entry record.RunEntry, at time.Time,
+) {
+	t.Helper()
+	if _, err := records.StartRun(context.Background(), tx, storedTaskID(t, tx, records, key, generation, task), place, record.RunStart{Claim: token,
+		StartedAt: at, Entry: entry,
+		Record: func(record.StepRef) record.StepRecord {
+			return record.StepRecord{Task: task, Step: place.Position, Kind: place.Kind, Agent: string(token), Generation: generation, StartedAt: &at}
+		}}); err != nil {
+		t.Fatalf("start the run of task %s of %s at %+v under %s: %v", task, key, place, token, err)
+	}
 }
 
 // A slot holder testing on `implementer:a tester:a reviewer` is read as the claim of its step's

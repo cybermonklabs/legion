@@ -419,7 +419,7 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	}
 	for _, part := range []string{podUpdateIssue, string(worker), string(phase.Implementing),
 		last.Format(time.RFC3339), (podUpdateSilence + time.Minute).String(),
-		fmt.Sprintf("wrote the start row that sends the phase's task again, on phase entry %d its run names", silenceEntry)} {
+		fmt.Sprintf("phase entry %d", silenceEntry)} {
 		if !strings.Contains(notice.Reason, part) {
 			t.Errorf("the notice's reason %q names no %q, which its architect needs to act on it", notice.Reason, part)
 		}

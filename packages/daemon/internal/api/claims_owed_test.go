@@ -1252,18 +1252,10 @@ func TestACompletionWorkerReadsOnlyItsGenerationsRun(t *testing.T) {
 					return err
 				}
 				if generation == 2 {
-					// The new generation stands at testing before its first start: persist its
-					// plan and standing directly, without SeedAt opening a tester run.
-					version := stored.Version
-					version.Generation = generation
-					task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: version.Version,
-						BlockText: stored.Tasks[0].BlockText, State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
-					steps := stored.Steps[task.Task]
-					for i := range steps {
-						steps[i].Generation = generation
-					}
-					if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+					// The new generation stands at testing before its first start: carry its plan
+					// with its task where it stood (record.Store.CarryPlan) and persist its standing
+					// directly, without SeedAt opening a tester run.
+					if err := records.CarryPlan(ctx, tx, key, issue.Generation, generation, true); err != nil {
 						return err
 					}
 					issue.Generation = generation
@@ -1280,8 +1272,8 @@ func TestACompletionWorkerReadsOnlyItsGenerationsRun(t *testing.T) {
 					return err
 				}
 				task := stored.Tasks[0]
-				position := completionPosition{issue: issue, phase: issue.Phase, task: task.Task, at: task.Place,
-					steps: stored.Steps[task.Task], merges: true, entries: entries}
+				position := positionOf(issue)
+				position.task, position.at, position.steps, position.merges, position.entries = task.Task, task.Place, stored.Steps[task.Task], true, entries
 				if entry := position.roleEntry(claim.RoleTester); entry.Ref.Generation() != 1 || entry.Claim != keyed {
 					t.Fatalf("the tester's entry at generation %d = %+v, want generation 1's run under %s", generation, entry, keyed)
 				}

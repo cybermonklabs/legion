@@ -91,7 +91,8 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 			return err
 		}
 		for _, at := range seed.at {
-			task := storedTaskID(t, tx, records, key, 1, at.task)
+			row, _ := stored.TaskOf(at.task)
+			task := row.ID
 			place := record.TaskPlace{Kind: record.PlaceStep, Position: at.place}
 			if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
 				return err

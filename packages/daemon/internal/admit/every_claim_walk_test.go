@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -146,19 +145,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 	}
 	putClaimRow(t, pool, rmRoot, member, second, claim.RoleImplementer, 1, "suspended")
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		ctx = admission.OpenFact(ctx)
-		issues, _, _, err := admission.reread(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
-			return err
-		}
-		return admission.SettleFact(ctx, tx)
-	}); err != nil {
-		t.Fatalf("promote the members of %s: %v", rmRoot, err)
-	}
+	promoteMembers(t, pool, admission, root)
 	starts := memberStartRequests(t, pool, member)
 	if secondStarts := startsNaming(t, starts, member, second); len(secondStarts) != 1 || !secondStarts[0].ResumeTask {
 		t.Fatalf("the second claim %s got starts %+v, want one StartPromotedWorker resume: it works the implementer's step (the step's open run, promotedWorker)", second, secondStarts)

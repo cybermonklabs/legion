@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,13 +14,14 @@ import (
 )
 
 // convergeGeneration is the generation every tree of this file runs at. One is enough: what the
-// convergence reads is the entry a role's phases row names against the entry its claim was
-// given, and both are counted within one generation.
+// convergence reads is the entry a role stands on, a phase worker's its run's, against the entry
+// its claim was given, and both are counted within one generation.
 const convergeGeneration = 1
 
 // convergeRow is one shape the convergence is asked about: a running tree, a member of it
-// standing in a worker phase and holding a slot, the role's phases row at seededEntry naming the
-// work of it, and the claim as the one field this row is about leaves it.
+// standing in a worker phase and holding a slot, the role standing on seededEntry with the work of
+// it, a phase worker on the entry its run stands on, and the claim as the one field this row is
+// about leaves it.
 //
 // A row the convergence sends the work of that entry sets started. A row it leaves alone names a
 // flip as well: the same fixture under keys of its own with that one field changed, which must be
@@ -73,7 +73,7 @@ func convergeRows() []convergeRow {
 		{
 			name: "a role the daemon holds no claim of", root: "LEGION-902", key: "LEGION-903", stands: phase.Testing,
 			started: true,
-			why:     "a role with no claim row was given nothing, so it is behind every entry its phases row names, and the start creates the claim (workflow.StartOrOwe)",
+			why:     "a role with no claim row was given nothing, so it is behind every entry its run stands on, and the start creates the claim (workflow.StartOrOwe)",
 		},
 		{
 			name: "a released claim behind its entry", root: "LEGION-904", key: "LEGION-905", stands: phase.Testing,
@@ -129,7 +129,7 @@ func convergeRows() []convergeRow {
 			// work is, read here in the phase that used to be the exception.
 			name: "a member in merging, the phase that was the exception", root: "LEGION-940", key: "LEGION-941", stands: phase.Merging,
 			claimed: true, state: supervise.StateWorking, given: seededEntry - 1, started: true,
-			why: "merging is a worker's phase on this release, so its merger is sent the work of the entry its row names as any other phase worker is (record.AtWork)",
+			why: "merging is a worker's phase on this release, so its merger is sent the work of the entry its run stands on as any other phase worker is (record.AtWork)",
 		},
 		{
 			name: "a child's own sub-architect", root: "LEGION-944", key: "LEGION-945", stands: phase.Accepting,
@@ -198,7 +198,6 @@ func seedConvergeRows(t *testing.T, pool *pgxpool.Pool, rows []convergeRow) ([]c
 // whether or not a claim row exists, as a transition writes it.
 func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 	t.Helper()
-	ctx := context.Background()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, convergeGeneration, row.lingers)
 	if !row.unslotted {
 		takeSlot(t, pool, row.key)
@@ -226,18 +225,7 @@ func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 			putWorkerTask(t, pool, token, convergeGeneration, row.stands, true)
 		}
 	}
-	stood := record.PhaseRow{Issue: row.key, Role: role, Claim: token}
-	if role == claim.RoleArchitect {
-		stood.Entry, stood.EntryTask, stood.EntryRaisedAt = seededEntry, seededEntryTask(row.key), fixedNow
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(ctx, tx, stood); err != nil {
-			t.Fatalf("record the %s's phases row of %s: %v", role, row.key, err)
-		}
-	})
-	if role != claim.RoleArchitect {
-		seedEntryRun(t, pool, row.key, role, record.RunEntry{Entry: seededEntry, Task: seededEntryTask(row.key)}, fixedNow)
-	}
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 }
 
 // convergeStart is one start row of a member: its id, which says whether a later run wrote the
@@ -295,7 +283,7 @@ func assertConverged(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) {
 		}
 		want := convergeStart{id: starts[0].id, role: c.role, task: seededEntryTask(c.key), entry: seededEntry}
 		if starts[0] != want {
-			t.Errorf("the start of %s = %+v, want %+v: the convergence sends the role the work its phases row names, at that entry, so no completion in flight is refused for an entry nothing delivered. %s",
+			t.Errorf("the start of %s = %+v, want %+v: the convergence sends the role the work of the entry it stands on (a phase worker's on its run, an architect's on its phases row), at that entry, so no completion in flight is refused for an entry nothing delivered. %s",
 				c.key, starts[0], want, c.why)
 		}
 	}
@@ -316,7 +304,7 @@ func assertNoSecondStart(t *testing.T, pool *pgxpool.Pool, cases []convergeCase,
 		}
 		for i := range got {
 			if got[i] != want[i] {
-				t.Errorf("the start row of %s after the second run = %+v, want the %+v the first wrote: the entry the row carries is the entry its phases row names, so the run that reads it again writes nothing. %s",
+				t.Errorf("the start row of %s after the second run = %+v, want the %+v the first wrote: the entry the row carries is the entry the role stands on, so the run that reads it again writes nothing. %s",
 					c.key, got[i], want[i], c.why)
 			}
 		}
@@ -361,7 +349,7 @@ func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID 
 // queues the delivery, and an admission pass runs again and again (the pass rule,
 // Admission.Apply), so a pass that read the start it had just written as missing would write one
 // for every pass until the lane ran.
-func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsPhasesRowNames(t *testing.T) {
+func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsRunNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	cases, slots := seedConvergeRows(t, pool, convergeRows())

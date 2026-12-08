@@ -32,9 +32,8 @@ func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, numbe
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
 	pwPullRequestNumbered(t, pool, key, number, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)})
-	seedEntryRun(t, pool, key, claim.RoleReviewer, record.RunEntry{Entry: 1}, fixedNow.Add(-2*time.Hour))
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer), Summary: pwReviewSummary,
+		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
 	return slot
 }
 
@@ -278,18 +277,8 @@ func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := t.Context(), record.NewStore()
-		issue, err := records.Issue(ctx, tx, key)
-		if err != nil || issue == nil {
-			t.Fatalf("read %s before replacing its plan: %v", key, err)
-		}
-		if err := records.DeletePlan(ctx, tx, key, 1); err != nil {
-			t.Fatalf("replace the default plan of %s: %v", key, err)
-		}
-		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
-			t.Fatalf("seed the plan of %s: %v", key, err)
-		}
 		at := record.PhaseAt(record.Line(steps, true), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning)
-		if _, err := seedIssueAt(ctx, tx, records, *issue, at); err != nil {
+		if err := replaceSeededPlan(ctx, tx, records, key, version, tasks, steps, at); err != nil {
 			t.Fatalf("place %s on its owner's plan: %v", key, err)
 		}
 		if at == phase.Reviewing {

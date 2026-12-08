@@ -203,8 +203,9 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt), and takes
-// the record away, with its plan rows and its runs, when the test ends.
+// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt),
+// and deletes, when the test ends, its issue row, its plan versions with their tasks and steps (on
+// delete cascade) and its runs (step_starts). A branch name its seed assigned (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
@@ -212,8 +213,12 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 		Title: basisP, Status: "in_progress",
 	}, at)
 	t.Cleanup(func() {
-		for _, table := range []string{"issues where key", "issue_plans where issue", "step_starts where issue"} {
-			if _, err := h.store.Pool().Exec(context.Background(), "delete from "+table+" = $1", basisP); err != nil {
+		for _, statement := range []string{
+			"delete from issues where key = $1",
+			"delete from issue_plans where issue = $1",
+			"delete from step_starts where issue = $1",
+		} {
+			if _, err := h.store.Pool().Exec(context.Background(), statement, basisP); err != nil {
 				t.Errorf("take the record of %s away: %v", basisP, err)
 			}
 		}

@@ -64,7 +64,7 @@ func answeredDefect(t *testing.T, recorder *httptest.ResponseRecorder) defectAns
 }
 
 // setIssueColumns runs `update issues set <set> where key = $1` with args after the key: the
-// record written as a test needs it, past the workflow, as acceptPhase does.
+// record written as a test needs it, past the workflow.
 func setIssueColumns(t *testing.T, h *harness, key, set string, args ...any) {
 	t.Helper()
 	if _, err := h.store.Pool().Exec(context.Background(), "update issues set "+set+" where key = $1", append([]any{key}, args...)...); err != nil {

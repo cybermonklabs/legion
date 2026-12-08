@@ -191,9 +191,8 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 // stands on entry 1, raised on its run two hours before.
 func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)})
-	seedEntryRun(t, pool, spParent, claim.RoleReviewer, record.RunEntry{Entry: 1}, fixedNow.Add(-2*time.Hour))
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
+		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
 }
 
 // pwReview is a review of head-42 submitted by a maintainer with write access to the repository,
@@ -249,32 +248,40 @@ func pwClaimState(t *testing.T, pool *pgxpool.Pool, token claim.Token) (supervis
 	return supervise.ClaimState(state), supervise.SuspendSource(by)
 }
 
-// pwCountedTask is key's generation and the task whose counts of returns it keeps there: the one
-// task of its plan (the task default its seed placed it in, recordtest.SeedAt), or "" for a
-// generation with no plan rows, whose counts are its implementer's phases row's.
-func pwCountedTask(t *testing.T, pool *pgxpool.Pool, key string) (uint64, string) {
+// pwCountedTask is key's generation and the task whose counts of returns it keeps there, read in
+// tx through records: the one task of its plan (the task default its seed placed it in,
+// recordtest.SeedAt), or "" for a generation with no plan rows, whose counts are its implementer's
+// phases row's.
+func pwCountedTask(ctx context.Context, t *testing.T, tx pgx.Tx, records record.Store, key string) (uint64, string) {
 	t.Helper()
-	generation := issue(t, pool, key).Generation
-	stored := storedPlanAt(t, pool, key, generation)
+	recorded, err := records.Issue(ctx, tx, key)
+	if err != nil || recorded == nil {
+		t.Fatalf("read %s: %v (recorded %t)", key, err, recorded != nil)
+	}
+	stored, err := records.Plan(ctx, tx, key, recorded.Generation)
+	if err != nil {
+		t.Fatalf("read the plan of %s at generation %d: %v", key, recorded.Generation, err)
+	}
 	if stored == nil {
-		return generation, ""
+		return recorded.Generation, ""
 	}
 	if len(stored.Tasks) != 1 {
-		t.Fatalf("the plan of %s at generation %d holds %d tasks, want one to count the returns of", key, generation, len(stored.Tasks))
+		t.Fatalf("the plan of %s at generation %d holds %d tasks, want one to count the returns of", key, recorded.Generation, len(stored.Tasks))
 	}
-	return generation, stored.Tasks[0].Task
+	return recorded.Generation, stored.Tasks[0].Task
 }
 
 // pwCounts is the counts of returns of key's one task (pwCountedTask) where the workflow keeps
 // them (record.Store.ReturnCounts): on the task of an issue with plan rows, which is every issue
-// these cases seed in a phase.
+// these cases seed in a phase. It reads them in one transaction.
 func pwCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
-	generation, task := pwCountedTask(t, pool, key)
 	var counts record.ReturnCounts
 	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		generation, task := pwCountedTask(ctx, t, tx, records, key)
 		var err error
-		if counts, err = record.NewStore().ReturnCounts(context.Background(), tx, key, generation, task); err != nil {
+		if counts, err = records.ReturnCounts(ctx, tx, key, generation, task); err != nil {
 			t.Fatalf("read the counts of returns of %s: %v", key, err)
 		}
 	})
@@ -282,13 +289,14 @@ func pwCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts 
 }
 
 // pwSeedCounts writes counts as the counts of returns of key's one task, where pwCounts reads them
-// and the workflow counts on from them (record.Store.PutReturnCounts): the returns behind the issue
-// before a case's own moves.
+// and the workflow counts on from them (record.Store.PutReturnCounts), in one transaction: the
+// returns behind the issue before a case's own moves.
 func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.ReturnCounts) {
 	t.Helper()
-	generation, task := pwCountedTask(t, pool, key)
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutReturnCounts(context.Background(), tx, key, generation, task, counts); err != nil {
+		ctx, records := context.Background(), record.NewStore()
+		generation, task := pwCountedTask(ctx, t, tx, records, key)
+		if err := records.PutReturnCounts(ctx, tx, key, generation, task, counts); err != nil {
 			t.Fatalf("seed the counts of returns of %s: %v", key, err)
 		}
 	})
@@ -802,8 +810,8 @@ func pwPaths(t *testing.T) []pwPath {
 				seedStarted(t, pool, spFiller, phase.Implementing, nil)
 				spSeedParent(t, pool, spParent, phase.Testing, false, nil)
 				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-				spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester)})
-				seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 2, Task: pwTask(spParent, phase.Testing)}, fixedNow.Add(-time.Hour))
+				seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester)},
+					2, pwTask(spParent, phase.Testing), fixedNow.Add(-time.Hour))
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), spParent, record.SuperviseRequest{Op: "start",
 						Tree: spParent, Role: claim.RoleTester, Task: pwTask(spParent, phase.Testing), Generation: 1,
@@ -1031,7 +1039,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// (record.MergeForward.Asked), and not to the implementer by assumption. The record holds a
 	// merger's ask made in merging and not landed, which the merger's move back out of merging left
 	// there, and the tester is in the middle of a later testing entry, one no move out of merging
-	// raised (its phases row names no entry_from): the pass leaves the entry that move back raised
+	// raised (its run names no entry_from): the pass leaves the entry that move back raised
 	// where it stands (workflow's acceptedEntry), and stops the tester on this one once the
 	// architect releases the parent's child. It drops the ask: the merger is sent one role message
 	// on its own role topic that names it, the implementer is sent nothing, and the tester is told
@@ -1142,8 +1150,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
 		spSeedParent(t, pool, spParent, phase.Implementing, false, nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer)})
-		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: pwTask(spParent, phase.Implementing)}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer)},
+			2, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), spParent, record.SuperviseRequest{Op: "start",
 				Tree: spParent, Role: claim.RoleImplementer, Task: pwTask(spParent, phase.Implementing), Generation: 1,
@@ -1283,7 +1291,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 		pwRefused(t, pwApply(t, pool, admission, "api", "late", pwLate(spParent, claim.RoleImplementer, token, "implement-late")),
 			"HANDOFF_NOT_CURRENT_PHASE", "the implementer's completion of the ended phase")
-		if row := spPhaseRow(t, pool, spParent, claim.RoleImplementer); row.HandoffRecord == "implement-late" {
+		if row := phaseRow(t, pool, spParent, claim.RoleImplementer); row.HandoffRecord == "implement-late" {
 			t.Fatalf("the implementer's row = %+v, want the refused completion unrecorded", row)
 		}
 
@@ -1381,8 +1389,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		token := pwRoleToken(t, spParent, claim.RoleImplementer)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token})
-		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing)}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 			Reason: "the launch budget ran out"})
 		pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
@@ -1431,8 +1438,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		token := pwRoleToken(t, spParent, claim.RoleImplementer)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token})
-		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing)}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 			Reason: "the launch budget ran out"})
 		pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
@@ -1485,8 +1491,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		token := pwRoleToken(t, spParent, claim.RoleImplementer)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token})
-		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, "", fixedNow.Add(-time.Hour))
 		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 			Reason: "the launch budget ran out"})
 		pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
@@ -1517,7 +1522,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	// The phase's resume task, which the catch-up of the implementer's ready claim queues at no
-	// entry, the claim being level with the entry its phases row names (workflow's
+	// entry, the claim being level with the entry its run stands on (workflow's
 	// readyWorkerTask), delivered to that implementer before a child opens: it says to carry the
 	// phase's work on and names none of that work. The pass that then finds a child open holds
 	// implementing with the work of the entry the implementer stands on, not the resume task, and
@@ -1767,7 +1772,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 		pwRefused(t, pwApply(t, pool, admission, "api", "late-during", pwLate(spParent, claim.RoleTester, token, "test-late")),
 			"HANDOFF_NOT_CURRENT_PHASE", "the tester's completion during the wait")
-		if row := spPhaseRow(t, pool, spParent, claim.RoleTester); row.HandoffRecord == "test-late" || !row.CompletedAt.IsZero() {
+		if row := phaseRow(t, pool, spParent, claim.RoleTester); row.HandoffRecord == "test-late" || !row.CompletedAt.IsZero() {
 			t.Fatalf("the tester's row = %+v, want the late completion unrecorded", row)
 		}
 

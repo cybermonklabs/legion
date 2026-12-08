@@ -96,14 +96,7 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 			if run.task == "a" && uncounted {
 				continue
 			}
-			started := run.started
-			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, twoStepsKey, 1, run.task), at, record.RunStart{Claim: run.token,
-				StartedAt: started, Entry: run.entry,
-				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: run.task, Step: at.Position, Kind: at.Kind, Agent: string(run.token), Generation: 1, StartedAt: &started}
-				}}); err != nil {
-				t.Fatalf("start the reviewer's run of task %s of %s: %v", run.task, twoStepsKey, err)
-			}
+			startStepRun(t, tx, records, twoStepsKey, 1, run.task, at, run.token, run.entry, run.started)
 		}
 	})
 	putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, own, claim.RoleReviewer, 1, supervise.StateIdle, "")

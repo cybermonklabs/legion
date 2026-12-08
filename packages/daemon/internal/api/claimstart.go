@@ -249,8 +249,7 @@ func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, ro
 			return err
 		}
 		ofRole := slices.DeleteFunc(record.HeldTasks(*recorded, stored), func(task record.HeldTask) bool {
-			row, _ := stored.TaskOf(task.Task)
-			return task.Stopped || task.Role != role || row.HoldReason == record.HoldForChildren
+			return task.Stopped || task.Role != role || task.Reason == record.HoldForChildren
 		})
 		run, ran, err := s.records.RunOfClaim(ctx, tx, recorded.Key, recorded.Generation, token)
 		if err != nil {

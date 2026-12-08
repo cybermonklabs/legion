@@ -3045,12 +3045,14 @@ func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *
 }
 
 // NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
-// whose plan holds no task the completion is of: role's agent runs no step of any task of it, and
-// neither a phases row naming the claim nor the task that merges gives it one. Two judges answer
-// it: the completion route before the fact (api's completingTask), and the workflow's handoff on
-// its own read (workflow's completionScope). The completion completes no phase, whatever phase
-// issue stands in, so the words say that rather than NotCurrentPhase's, which would name a phase
-// the role may well work.
+// whose plan holds no task the completion is of: the run its claim runs, or last ran, at the
+// issue's generation (record.Store.RunOfClaim) is of no task of the plan, or the claim runs none
+// there and the task that merges does not stand in for one. Two judges answer it: the completion
+// route before the fact (api's completingTask), for which the task that merges stands in wherever
+// the plan holds one, and the workflow's handoff on its own read (workflow's completionScope), for
+// which it stands in for the role's own claim alone. The completion completes no phase, whatever
+// phase issue stands in, so the words say that rather than NotCurrentPhase's, which would name a
+// phase the role may well work.
 func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}

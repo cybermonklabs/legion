@@ -14,18 +14,15 @@ import (
 )
 
 // seedEntryRun records entry, raised at raisedAt, as the entry role of key stands on, on the run
-// whose start raised it (recordtest.SeedEntry), in a transaction of its own, and answers that run.
-// A phase worker's entry is its run's: its phases row holds none (record.Store.PutPhase).
-func seedEntryRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry record.RunEntry, raisedAt time.Time) record.Run {
+// whose start raised it (recordtest.SeedEntry), in a transaction of its own. A phase worker's
+// entry is its run's: its phases row holds none (record.Store.PutPhase).
+func seedEntryRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry record.RunEntry, raisedAt time.Time) {
 	t.Helper()
-	var run record.Run
 	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if run, err = recordtest.SeedEntry(context.Background(), tx, record.NewStore(), key, role, entry, raisedAt); err != nil {
+		if _, err := recordtest.SeedEntry(context.Background(), tx, record.NewStore(), key, role, entry, raisedAt); err != nil {
 			t.Fatal(err)
 		}
 	})
-	return run
 }
 
 // seedStandingEntry records row, a role's phases row of an issue, standing on entry with task as
@@ -58,12 +55,10 @@ func entryRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) rec
 	return run
 }
 
-// roleEntry is the entry role of key stands on: a phase worker's its run's (entryRun), the
-// architect's its own phases row's (record.ArchitectRow, phaseRow), 0 where it stands on none.
+// roleEntry is the entry role of key stands on (entryOf): a phase worker's its run's, the
+// architect's its own phases row's, 0 where it stands on none.
 func roleEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) int64 {
 	t.Helper()
-	if role == claim.RoleArchitect {
-		return phaseRow(t, pool, key, role).Entry
-	}
-	return entryRun(t, pool, key, role).Entry.Entry
+	entry, _ := entryOf(t, pool, key, role)
+	return entry
 }

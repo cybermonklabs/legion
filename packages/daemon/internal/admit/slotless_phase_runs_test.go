@@ -129,7 +129,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	applyFact(t, pool, admission, "sign-off", intake.SignOff{Issue: accepted, By: by, Generation: generation, Entry: entry})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Retro {
-		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it has no plan rows, so it walks the default steps), and the sign-off moves it there", got)
+		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it walks the default plan its seed writes), and the sign-off moves it there", got)
 	}
 	if holdsSlot(t, pool, accepted) {
 		t.Fatalf("rows = %#v, want %s holding none: its work is past its review", slots(t, pool), accepted)
@@ -313,7 +313,7 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 // no row for the repair to find (admit's resumeSlottedWorkers).
 // The retro's implementer and the merger are started again, exactly as a row holder's worker is,
 // and nothing else would ever start them: the start their transition wrote has been finished
-// without acting, so the entry their phases row names is one their claim was never given
+// without acting, so the entry their runs stand on is one their claim was never given
 // (workflow.OwedEntry), which is what a worker that lost its task is on the entry model.
 //
 // What the repair does not reach is an issue at work that holds no row, because it waits in the

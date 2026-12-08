@@ -677,17 +677,30 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 	return h, facts, statuses
 }
 
+// seedTree records root, a tree root, and each of children under it, all at planning, in one
+// transaction (recordtest.SeedAt), the root first.
 func seedTree(t *testing.T, h *harness, root string, children ...string) {
 	t.Helper()
-	recordtest.Seed(t, h.store.Pool(), record.Issue{
+	issues := []record.Issue{{
 		Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Status: "in_progress",
-	}, phase.Planning)
+	}}
 	for _, child := range children {
 		parent := root
-		recordtest.Seed(t, h.store.Pool(), record.Issue{
+		issues = append(issues, record.Issue{
 			Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent,
 			Status: "in_progress",
-		}, phase.Planning)
+		})
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, issue := range issues {
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Planning); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the tree of %s: %v", root, err)
 	}
 }
 
@@ -1013,11 +1026,19 @@ func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
 		statuses.issues[key] = dispatch.Issue{Key: key, Status: "needs_review", LastSeq: 3}
 	}
 	unrecorded := "LEGION-999"
-	for _, child := range []record.Issue{
-		{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "no parent", Status: "needs_review"},
-		{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "unrecorded parent", Parent: &unrecorded, Status: "needs_review"},
-	} {
-		recordtest.Seed(t, h.store.Pool(), child, phase.Accepting)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, child := range []record.Issue{
+			{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "no parent", Status: "needs_review"},
+			{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "unrecorded parent", Parent: &unrecorded, Status: "needs_review"},
+		} {
+			if _, err := recordtest.SeedAt(ctx, tx, records, child, phase.Accepting); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the children of LEGION-208 whose parent chain is broken: %v", err)
 	}
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
@@ -1361,7 +1382,8 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := record.NewStore().Issue(ctx, tx, key)
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
@@ -1369,7 +1391,7 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 			return fmt.Errorf("%s is not recorded", key)
 		}
 		change(issue)
-		_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *issue, issue.Phase)
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Phase)
 		return err
 	})
 	if err != nil {
@@ -1812,15 +1834,20 @@ func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTas
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for _, seed := range seeds {
 			if seed.place == 0 {
 				continue
 			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, seed.id), record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
+			task, _ := stored.TaskOf(seed.id)
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
 				return err
 			}
 			if seed.state == record.TaskHeld {
-				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, seed.id), seed.hold); err != nil {
+				if err := records.HoldTask(ctx, tx, task.ID, seed.hold); err != nil {
 					return err
 				}
 			}

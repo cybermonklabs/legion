@@ -49,8 +49,8 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 // with the issue (phaseWorkersOf, workflow.OpenStepsOf), so at step it is the role of the running step, which
 // no phase of Legion's names (record.TodaysRole answers none for step): the tick's silent list
 // (silentWorkers) names a silent checker of an issue at step, and the entry repair
-// (owedEntryRoles) sends the checker of a slotted issue at step the work of the entry its phases
-// row names.
+// (owedEntryRoles) sends the checker of a slotted issue at step the work of the entry its run
+// stands on.
 func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the silent list names the checker", func(t *testing.T) {

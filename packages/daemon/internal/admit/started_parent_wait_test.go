@@ -120,13 +120,6 @@ func spSeedPhase(t *testing.T, pool *pgxpool.Pool, row record.PhaseRow) {
 	})
 }
 
-// spPhaseRow is role's phases row now of key as the record holds it (phaseRow). A phase worker's
-// entry is its run's, which entryRun reads.
-func spPhaseRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.PhaseRow {
-	t.Helper()
-	return phaseRow(t, pool, key, role)
-}
-
 // spNotices is every awaiting-children notice queued for key, in outbox order.
 func spNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
@@ -276,8 +269,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
 		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"})
-		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: given}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
 		seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 		spPass(t, pool, admission)
@@ -407,8 +399,7 @@ func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 	admission := quiet(t, 2)
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"})
-	seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: "implement it"}, fixedNow.Add(-time.Hour))
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, "implement it", fixedNow.Add(-time.Hour))
 	seedMirrorChild(t, pool, spChild, "todo", spParent)
 
 	spPass(t, pool, admission)
@@ -488,7 +479,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 				}
 				pnBaseMergeTimes(t, "the tester's task", work, 1)
 			}
-			row, run := spPhaseRow(t, pool, spParent, role), entryRun(t, pool, spParent, role)
+			row, run := phaseRow(t, pool, spParent, role), entryRun(t, pool, spParent, role)
 			if run.Entry.Entry != 3 || run.Entry.Task != work || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren ||
 				row.HandoffCommit != "" || row.Summary != "" {
 				t.Fatalf("the %s's run = %+v and phases row = %+v, want entry 3 raised on this task and marked a move back out of awaiting_children, the handoff cleared", role, run.Entry, row)
@@ -640,9 +631,8 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 		Project: testProject, Title: parent, Tree: grandparent, Parent: record.ParentOf(grandparent), Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: parent})
 	for _, key := range []string{grandparent, parent} {
-		spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implementer"})
-		seedEntryRun(t, pool, key, claim.RoleImplementer, record.RunEntry{Entry: 1,
-			Task: "Continue " + key + ". Issue: " + key + ". Phase: implementing."}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implementer"}, 1,
+			"Continue "+key+". Issue: "+key+". Phase: implementing.", fixedNow.Add(-time.Hour))
 	}
 	seedMirrorChild(t, pool, parent, "in_progress", grandparent)
 	seedMirrorChild(t, pool, grandchild, "todo", parent)

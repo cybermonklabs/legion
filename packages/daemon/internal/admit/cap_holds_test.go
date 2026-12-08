@@ -226,13 +226,7 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 	// A merger whose session the daemon suspended holds no task it still works, and whose claim
 	// was queued no task of the entry its run stands on, which is the difference this pass closes.
 	token := putWorkerClaim(t, pool, root, key, claim.RoleMerger, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key,
-			Role: claim.RoleMerger, Claim: token}); err != nil {
-			t.Fatalf("record the merger's phases row of %s: %v", key, err)
-		}
-	})
-	seedEntryRun(t, pool, key, claim.RoleMerger, record.RunEntry{Entry: seededEntry, Task: seededEntryTask(key)}, fixedNow)
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
 	tick(t, pool, quiet(t, 1), "tick")
 

@@ -50,15 +50,21 @@ func architectClaim(t *testing.T, root string) claim.Token {
 func rootArchitectsRead(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, uint64, record.StepEntry) {
 	t.Helper()
 	recorded := issue(t, pool, key)
+	return architectClaim(t, recorded.Tree), recorded.Generation, openStepOf(t, pool, key)
+}
+
+// openStepOf is the run of the step key stands in, as an architect route reads it
+// (record.Store.OpenStep), in a transaction of its own.
+func openStepOf(t *testing.T, pool *pgxpool.Pool, key string) record.StepEntry {
+	t.Helper()
 	var entry record.StepEntry
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		entry, err = record.NewStore().OpenStep(context.Background(), tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("read the open step of %s: %v", key, err)
-	}
-	return architectClaim(t, recorded.Tree), recorded.Generation, entry
+		if entry, err = record.NewStore().OpenStep(context.Background(), tx, key); err != nil {
+			t.Fatalf("read the open step of %s: %v", key, err)
+		}
+	})
+	return entry
 }
 
 // ownersPlanRows is the plan `implementer reviewer` that the architect of root gave for key at
@@ -75,7 +81,11 @@ func ownersPlanRows(t *testing.T, key, root string, generation uint64, task reco
 	return version, []record.PlanTask{task}, steps
 }
 
-// seedOwnersPlan records ownersPlanRows and answers the plan as the store reads it back.
+// seedOwnersPlan replaces the plan of key's run at generation, the default plan its seed wrote
+// where it wrote one, with ownersPlanRows, and answers the plan as the store reads it back. A
+// running or stopped task of an issue the record holds at generation, not done, is placed by the
+// issue's own phase (seedIssueAt), not by task.Place, and a stopped one then takes task's
+// StoppedReason (record.Store.StopTask).
 func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, task record.PlanTask) *record.StoredPlan {
 	t.Helper()
 	version, tasks, steps := ownersPlanRows(t, key, root, generation, task)
@@ -97,7 +107,7 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 			t.Fatalf("seed the plan of %s at generation %d: %v", key, generation, err)
 		}
 		if place {
-			if _, err := seedIssueAt(ctx, tx, records, *issue, issue.Phase); err != nil {
+			if err := seedIssueAt(ctx, tx, records, *issue, issue.Phase); err != nil {
 				t.Fatalf("place %s on its owner's plan: %v", key, err)
 			}
 			if task.State == record.TaskStopped && task.StoppedReason != "" {
@@ -347,18 +357,26 @@ func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hol
 }
 
 // carriedPlan is stored as it stands at generation 1, copied to generation 2 with each task where
-// it stood (record.Store's CarryPlan with carried).
+// it stood (record.Store's CarryPlan with carried), each task's id the one the plan at generation
+// 2 holds, read once.
 func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *record.StoredPlan {
 	t.Helper()
 	carried := &record.StoredPlan{Version: stored.Version, Steps: map[string][]record.PlanStep{}}
 	carried.Version.Generation = 2
-	for _, task := range stored.Tasks {
-		task.Generation = 2
-		inTx(t, pool, func(tx pgx.Tx) {
-			task.ID = storedTaskID(t, tx, record.NewStore(), task.Issue, 2, task.Task)
-		})
-		carried.Tasks = append(carried.Tasks, task)
-	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		read, err := record.NewStore().Plan(context.Background(), tx, stored.Version.Issue, 2)
+		if err != nil {
+			t.Fatalf("read the plan of %s at generation 2: %v", stored.Version.Issue, err)
+		}
+		for _, task := range stored.Tasks {
+			row, ok := read.TaskOf(task.Task)
+			if !ok {
+				t.Fatalf("read task %s of %s at generation 2: the plan holds no such task", task.Task, task.Issue)
+			}
+			task.Generation, task.ID = 2, row.ID
+			carried.Tasks = append(carried.Tasks, task)
+		}
+	})
 	for task, steps := range stored.Steps {
 		for _, step := range steps {
 			step.Generation = 2
@@ -379,9 +397,9 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 // with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
 // at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
 // that starts; its control is a carried orphan held for its stopped task, which stays held with
-// its task stopped and starts no step. The twin: an issue that ran before the release has no
-// plan rows, and each path goes on as today: a new run starts planning, and a carried orphan
-// carries no plan rows and goes on at its phase.
+// its task stopped and starts no step. The twin: an issue that ran before the release holds no
+// plan its owner gave, and each path goes on as today on the default steps: a new run starts
+// planning, and a carried orphan carries the default plan its seed wrote and goes on at its phase.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
 	childPaths := []struct {

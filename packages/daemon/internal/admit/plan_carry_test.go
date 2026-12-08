@@ -114,18 +114,7 @@ func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy cla
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: step.Role, AgentKey: step.Key,
 			Type: roles[step.Role].Type})
 	}
-	store := record.NewStore()
-	issue, err := store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		t.Fatalf("read %s before replacing its plan: %v", key, err)
-	}
-	if err := store.DeletePlan(ctx, tx, key, 1); err != nil {
-		t.Fatalf("replace the default plan of %s: %v", key, err)
-	}
-	if err := store.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
-		t.Fatalf("put the owner's plan of %s: %v", key, err)
-	}
-	if _, err := seedIssueAt(ctx, tx, store, *issue, phase.Accepting); err != nil {
-		t.Fatalf("stand task a of %s at its acceptance: %v", key, err)
+	if err := replaceSeededPlan(ctx, tx, record.NewStore(), key, v, []record.PlanTask{task}, steps, phase.Accepting); err != nil {
+		t.Fatalf("stand task a of %s at its acceptance on its owner's plan: %v", key, err)
 	}
 }
