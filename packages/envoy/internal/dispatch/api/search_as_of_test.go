@@ -449,6 +449,83 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	}
 }
 
+// TestASearchAtACutAnswersAsThenForAFileMadeADocumentAfterTheCut: a search as of a cut answers the
+// hits the same search answered at the cut, of the same kinds and in the same order, though a file
+// of its project became a document after the cut. The project holds two documents the query
+// matches, with a window each embedded before the cut, and plan.md, a file whose bytes are text
+// the query matches, of which no search finds a hit. Its seed omits artifact.created but keeps the
+// bytes: asof's kindEvidence gives 'bytes', not 'file', at the cut, so readers leave out its kind.
+// After the cut a role-named Markdown upload makes that file the issue's plan, and its Markdown
+// matches the query, so the present search finds it. The document legs at a cut test the row's
+// present kind, a document (searchAsOfDocumentLegs), and the meaning arm's document arm tests none
+// (searchAsOfMeaningBody): neither may find the plan, whose versions at the cut stored no markdown.
+// The other way needs no case: the one write that
+// changes a kind, storeArtifact's role-named Markdown upload, makes a file or an image a document,
+// and no write makes a document a file.
+func TestASearchAtACutAnswersAsThenForAFileMadeADocumentAfterTheCut(t *testing.T) {
+	t.Parallel()
+	const word = "breakwater"
+	w := newSearchAtCutWorld(t, "ASKF", "Survey the harbour", "The survey's opening notes.")
+	w.embedder.vectors[word] = queryVector()
+	owner := "/api/v1/issues/" + w.issue
+	notes := asOfUpload(t, w.handler, owner, "notes.md", "# Notes\n\nThe breakwater shelters the moorings, and the breakwater lamp is lit.\n")
+	logbook := asOfUpload(t, w.handler, owner, "log.md", "# Log\n\nThe breakwater held.\n")
+	plan := seedRoleFileAsAnEarlierUpload(t, w.database, w.served.deps.Events, nil, w.issue, "plan.md", "file",
+		"text/plain; charset=utf-8", []byte("The breakwater plan, typed in an editor.\n"), false, false)
+	windowOwedOwners(t, w.served.deps)
+	embedWindowsAs(t, w.database, w.embedder, "document_block", notes.ID, angledVector(0.9, 2))
+	embedWindowsAs(t, w.database, w.embedder, "document_block", logbook.ID, angledVector(0.85, 3))
+	processAllPending(t, w.database, w.embedder)
+	w.settle(t)
+
+	searches := []struct {
+		name  string
+		query url.Values
+	}{
+		{"keywords", keywords(word)},
+		{"meaning", meaning(word)},
+	}
+	// then is each search's hits at the cut, read at the present just before the cut is taken.
+	then := make([][]string, len(searches))
+	for index, search := range searches {
+		then[index] = searchResultsInOrder(w.searchNow(t, search.query).Results)
+		if !slices.Contains(then[index], "document/"+notes.ID) || !slices.Contains(then[index], "document/"+logbook.ID) ||
+			slices.Contains(then[index], "document/"+plan) {
+			t.Fatalf("the %s search for %q before the cut answers %v, want notes.md and log.md, and not plan.md, a file", search.name, word, then[index])
+		}
+	}
+	cut := w.cut(t)
+	awaitDatabasePast(t, w.database, cut.Time())
+
+	convertWithMarkdown(t, w.handler, owner, "plan.md", "# Plan\n\nThe breakwater plan as Markdown.\n")
+	w.settle(t)
+	if now := searchResultsInOrder(w.searchNow(t, keywords(word)).Results); !slices.Contains(now, "document/"+plan) {
+		t.Fatalf("the present search for %q answers %v, which misses plan.md, a document now whose Markdown holds it", word, now)
+	}
+	w.fill(t, cut)
+
+	for index, search := range searches {
+		t.Run(search.name, func(t *testing.T) {
+			at := w.searchAt(t, search.query, cut)
+			if at.Degraded != "" {
+				t.Fatalf("the %s search at the cut is degraded (%s)", search.name, at.Degraded)
+			}
+			if got := searchResultsInOrder(at.Results); !slices.Equal(got, then[index]) {
+				t.Errorf("the %s search for %q as of the cut answers %v, want %v, its hits at the cut", search.name, word, got, then[index])
+			}
+		})
+	}
+}
+
+// searchResultsInOrder is each of results as "<kind>/<id>", in the answer's order.
+func searchResultsInOrder(results []model.SearchResult) []string {
+	hits := make([]string, len(results))
+	for index, result := range results {
+		hits[index] = result.Kind + "/" + result.ID
+	}
+	return hits
+}
+
 // TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee holds the comment, message,
 // ask, document and issue arms of a meaning search at a past time to the test each makes of its
 // windows' items against the set of the hidden nodes of their kind (searchAsOfVisibleItem), which

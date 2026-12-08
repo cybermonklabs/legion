@@ -7671,7 +7671,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ask on an issue carries `approval_gate`.
   The field lists a root's configured steps in order, or a single line for the issue's primary document when no steps apply.
   Each line gives the `step` if configured, the `artifact_id` and the document's `approval`; a missing document has null for the last two.
-  At a cut a line leaves out its `approval` where no record at the cut gives its document's kind, and names it in `Dispatch-As-Of-Absent`: the document may have been a file then, whose line gave no approval.
+  At a cut a line leaves out its `approval` where the line gives one and no record at the cut gives its document's kind, and names it in `Dispatch-As-Of-Absent`: the document may have been a file then, whose line gave no approval.
   `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
 

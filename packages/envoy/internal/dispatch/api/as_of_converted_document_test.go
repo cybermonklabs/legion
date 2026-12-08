@@ -235,12 +235,12 @@ func TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut(t *testing.T) {
 	}
 }
 
-// TestAConvertedVerificationDocumentWhoseKindNoRecordGivesLeavesItsGateApprovalOutAtACut in a
-// project that gates criteria: a file at verification-md whose version 2, stored before the cut,
-// holds neither text nor bytes, which a Markdown upload under verification.md made the issue's
-// Verification document after the cut. No record gives whether it was a document at the cut, so
-// the issue read as of the cut leaves out its approval, and so does the criteria line of the
-// issue's approval gate, which copies that approval, in the issue read and in the inbox's row of
+// TestAConvertedVerificationDocumentWhoseKindNoRecordGivesLeavesItsGateApprovalOutAtACut: in a
+// project that gates criteria, a Markdown upload under verification.md makes a file at
+// verification-md, whose version 2, stored before the cut, holds neither text nor bytes, the
+// issue's Verification document after the cut. No record gives whether it was a document at the
+// cut, so the issue read as of the cut leaves out its approval, and so does the criteria line of
+// the issue's approval gate, which copies that approval, in the issue read and in the inbox's row of
 // the issue's ask: at the cut the document may have been a file, whose line gave no approval
 // (approvalGateAtTheCut). Each answer names the approval it leaves out, and the spec keeps its
 // approval. The reads with no cut give both approvals.
