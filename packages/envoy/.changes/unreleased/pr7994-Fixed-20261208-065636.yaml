@@ -1,10 +1,14 @@
 kind: Fixed
 body: |-
-  Stored Markdown readers now end a line at a lone carriage return while preserving source byte
-  offsets and text accepted by the previous reading. Document versions no longer store new lone
-  carriage returns: ordinary text and titles keep the character as a reference, while code, raw
-  HTML and front matter use line feeds. New asks, broadcasts and delivery replies also store line
-  feeds, and item block cuts keep the original stored bytes.
+  Stored Markdown readers treat lone carriage returns as line endings without moving source
+  offsets or rejecting previously accepted text. Document versions keep CRs in ordinary text,
+  titles and image alts as character references, and use line feeds in code, HTML and front matter.
+  Code-language lines become code lines with the correct container prefixes, including empty
+  code blocks. Ask rows containing CRs still match their blocks during settlement and approval carry.
+  Stored Markdown fields use line feeds in asks, broadcasts, delivery replies, priority descriptions,
+  check observations, reviews, approval summaries, resolution reasons, component reasons and
+  reasoning text. Architecture imports normalize lone CRs in projected prose while preserving
+  CRLF pairs and raw source snapshots. Item block cuts keep the original stored bytes.
 time: 2026-12-08T06:56:36Z
 custom:
     Issue: pr7994

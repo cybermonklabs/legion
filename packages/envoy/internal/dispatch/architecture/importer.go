@@ -641,7 +641,10 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 // project writes the snapshot, replaces the source's own components and their
 // dependency edges, records when each was made and last changed, and updates
 // the source row — one transaction, so a reader never sees a half-projected
-// model. Every other source's components stay.
+// model. Every other source's components stay. The snapshot keeps each file
+// as committed; the components' rows, their digests and their display trees
+// all take the prose with its lone carriage returns read as line feeds
+// (loneCRsAsLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -702,7 +705,16 @@ func (i *Importer) project(
 	// Both projections travel as one batch per table: the per-row INSERTs are unchanged, so
 	// a failure still names the component or edge that caused it.
 	components := &pgx.Batch{}
-	for _, component := range parsed.Components {
+	var projected []notes.Component
+	for index, component := range parsed.Components {
+		if prose, wrote := loneCRsAsLineFeeds(component.Prose); wrote {
+			// Only prose changes. Copy the slice once so the caller's model stays unchanged.
+			if projected == nil {
+				projected = slices.Clone(parsed.Components)
+			}
+			component.Prose = prose
+			projected[index].Prose = prose
+		}
 		var parent *string
 		if component.Parent != "" {
 			parent = &component.Parent
@@ -715,6 +727,9 @@ func (i *Importer) project(
 			insert into components (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		`, source.Project, component.ID, component.Title, component.Prose, parent, component.External, paths, snapshotID, source.ID)
+	}
+	if projected != nil {
+		parsed.Components = projected
 	}
 	if err := execBatch(ctx, tx, components, func(index int) string {
 		return "project component " + parsed.Components[index].ID
@@ -803,6 +818,36 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	if err := texttrees.StoreFor(ctx, i.store, pmdoc.DisplayLatest, prose...); err != nil {
 		slog.Warn("dispatch: store architecture component display trees failed", "project", project, "error", err)
 	}
+}
+
+// loneCRsAsLineFeeds is text with each carriage return that no line feed follows written as a
+// line feed, and whether it wrote one. Both are one byte and a CR LF stays the two bytes it is;
+// text that holds no lone CR is answered as it is, with no copy.
+func loneCRsAsLineFeeds(text string) (string, bool) {
+	var lined strings.Builder
+	copied := 0
+	for from := 0; ; {
+		index := strings.IndexByte(text[from:], '\r')
+		if index < 0 {
+			break
+		}
+		at := from + index
+		from = at + 1
+		if from < len(text) && text[from] == '\n' {
+			continue
+		}
+		if copied == 0 {
+			lined.Grow(len(text))
+		}
+		lined.WriteString(text[copied:at])
+		lined.WriteByte('\n')
+		copied = from
+	}
+	if copied == 0 {
+		return text, false
+	}
+	lined.WriteString(text[copied:])
+	return lined.String(), true
 }
 
 // recordComponentFacts records, in the import's transaction, when each component of parsed was
