@@ -41,7 +41,13 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(createdBucketSendWait))
+	// The row holds two bounds apart. Each send of the start's create step waits
+	// createdBucketSendWait, 2 s, and the start sends the create again when one ends unanswered:
+	// WithResentWriteWait sets that wait, and resentWriteWait hands it to each send as the send's own
+	// context (nats.Context), in place of js's wait. The put through the handle the start returned
+	// takes no context, so nats.go bounds it by js's wait, which ends at the test's give-up
+	// (testnats.MaxWait): the put needs an answer.
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -50,20 +56,13 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
-	// The put needs an answer, so it does not go through the start's 2 s context, whose wait is for
-	// the create, which the start sends again, but through a handle of the row's own, whose requests
-	// wait to the test's give-up (rawJetStream).
-	kv, err := rawJetStream(t, cluster.Servers[0].URL()).KeyValue(bucket)
-	if err != nil {
-		t.Fatalf("open a handle on the bucket the start created, for the put: %v", err)
-	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	if _, err := created.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
-	// The handle the start returned reads the key back from the stream's leader, which holds the put
-	// once it is answered, within the test's give-up (testwait.Context): that read builds a
-	// JetStream context of its own on the handle's connection and takes ctx as its one bound
-	// (GetFromLeader), not the start's 2 s wait.
+	// The same handle reads the key back from the stream's leader, which holds the put once it is
+	// answered, within the test's give-up (testwait.Context): that read builds a JetStream context of
+	// its own on the handle's connection and takes ctx as its one bound (GetFromLeader), neither js's
+	// wait nor the create's 2 s.
 	entry, err := created.GetFromLeader(testwait.Context(t), "key")
 	if err != nil {
 		t.Fatalf("read the key back through the handle the start returned: %v", err)
