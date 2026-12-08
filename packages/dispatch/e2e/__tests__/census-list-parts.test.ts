@@ -805,6 +805,56 @@ const cases: {
     hits: ["outside-the-set status"],
     outputHas: "outside-the-set status: status words drawn in <span>",
   },
+  // A status member's own drawing of status words, reached through code the census does not
+  // follow: a block body, a function that returns them, a state setter or a call that writes
+  // them into a drawn object. Each draws the words in an intrinsic element.
+  ...[
+    [
+      "a block-bodied useMemo",
+      'import {useMemo} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = useMemo(() => { return statusLabel(status); }, [status]); return <span>{label}</span>; }',
+    ],
+    [
+      "a block-bodied arrow function",
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = () => { return statusLabel(status); }; return <span>{label()}</span>; }',
+    ],
+    [
+      "a function declared in the component",
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { function label() { return statusLabel(status); } return <span>{label()}</span>; }',
+    ],
+    [
+      "a helper of the module",
+      'import {statusLabel} from "../project/board-model"; function label(status) { return statusLabel(status); } export function Head({status}) { return <span>{label(status)}</span>; }',
+    ],
+    [
+      "a state setter",
+      'import {useEffect, useState} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [label, setLabel] = useState(""); useEffect(() => { setLabel(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+    ],
+    [
+      "Object.assign into a drawn object",
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: ""}; Object.assign(box, {text: statusLabel(status)}); return <span>{box.text}</span>; }',
+    ],
+  ].map(([form, source]) => ({
+    name: `status words a status member draws through ${form} fail`,
+    file: "features/consumer/Consumer.tsx",
+    source,
+    hits: ["outside-the-set status"],
+  })),
+  // A status member's own pill or text drawn by a shared component outside the status set.
+  ...[
+    [
+      "the children of a generic Pill",
+      'import {Pill} from "../../components/Pill"; import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <Pill>{statusLabel(status)}</Pill>;',
+    ],
+    [
+      "the text of a TruncatedText",
+      'import {TruncatedText} from "../../components/TruncatedText"; import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <TruncatedText text={statusLabel(status)} />;',
+    ],
+  ].map(([form, source]) => ({
+    name: `status words a status member draws as ${form} fail`,
+    file: "features/consumer/Consumer.tsx",
+    source,
+    hits: ["outside-the-set status"],
+  })),
 ];
 for (const row of cases)
   test(
