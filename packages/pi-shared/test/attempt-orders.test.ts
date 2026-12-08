@@ -11,10 +11,12 @@ import {
   type AttemptOrder,
   type AttemptState,
   advanceOrderState,
+  beginOrderSettlement,
   expectedOutcome,
   formatOrderStep,
   handoffModesFor,
   initialOrderState,
+  modelAfter,
   modelExpectation,
   modelStateName,
   nextOrderSteps,
@@ -22,10 +24,12 @@ import {
   ORDER_OUTCOMES,
   type OrderEvent,
   type OrderModelState,
+  type OrderRequestID,
   type OrderStep,
   type OrderVariant,
   orderStateKey,
   settleOrderState,
+  settleOrderStep,
 } from "../src/attempt-table";
 import {
   ATTEMPT_MESSAGE_ID,
@@ -35,11 +39,13 @@ import {
   FakeDispatch,
   formatOrder,
   formatSelectedOrder,
+  type HostDriver,
   orderCoverage,
   orderSummary,
   ordersFor,
   randomOrder,
   randomOrders,
+  runOrder,
   selectionSummary,
   transitionCover,
   witnessOrder,
@@ -68,6 +74,37 @@ function scenario(
     state = advanceOrderState(state, step, variant);
   }
   return { order, variant };
+}
+
+/** An order from its steps as `formatOrderStep` prints them; each must be a step the model offers. */
+function labelled(variant: OrderVariant, labels: readonly string[]): AttemptOrder {
+  let state = initialOrderState();
+  const order: OrderStep[] = [];
+  for (const label of labels) {
+    const step = nextOrderSteps(state, variant).steps.find(
+      (next) => formatOrderStep(next) === label
+    );
+    if (step === undefined)
+      throw new Error(`${label} is no allowed step after [${formatOrder(order)}]`);
+    order.push(step);
+    state = advanceOrderState(state, step, variant);
+  }
+  return order;
+}
+
+/**
+ * Each operation the reference makes arrive at Dispatch along `order`, as
+ * generation/route/ordinal: every request any prefix's state holds, and the Stop's answer.
+ */
+function referenceArrivals(order: AttemptOrder, variant: OrderVariant): string[] {
+  const arrived = new Set<string>();
+  let state = initialOrderState();
+  for (const step of order) {
+    state = advanceOrderState(state, step, variant);
+    for (const { id } of state.requests) arrived.add(`${id.generation}/${id.route}/${id.ordinal}`);
+    if (state.stopAnswerPending) arrived.add(`${state.stopGeneration}/stop-answer/1`);
+  }
+  return [...arrived].sort();
 }
 
 /**
@@ -142,6 +179,7 @@ function replay(walk: ModelWalk, order: AttemptOrder, taken: Taken): void {
   }
 }
 const orderCells = new Set(ORDER_ATTEMPT_CELLS.map((cell) => cell.key));
+const orderCellHosts = new Map(ORDER_ATTEMPT_CELLS.map((cell) => [cell.key, cell.hosts]));
 
 for (const host of ATTEMPT_HOSTS) {
   for (const kind of ATTEMPT_KINDS) {
@@ -197,6 +235,10 @@ for (const host of ATTEMPT_HOSTS) {
           expect(reachedCells.has("command-started/restart/order")).toBe(true);
           expect(reachedCells.has("command-interrupted/pass/order")).toBe(true);
         }
+        // Each reached cell names this host among those it applies to.
+        expect(
+          [...reachedCells].filter((cell) => !orderCellHosts.get(cell)?.includes(host))
+        ).toEqual([]);
         // Also exercise the iterator itself. The DAG proof above covers ALL paths;
         // this finite window detects an iterator that repeats or mutates yielded arrays.
         const seen = new Set<string>();
@@ -219,7 +261,7 @@ for (const host of ATTEMPT_HOSTS) {
 for (const host of ATTEMPT_HOSTS) {
   for (const kind of ATTEMPT_KINDS) {
     for (const mode of handoffModesFor(host)) {
-      test(`${host}/${kind}/${mode}: the covers take every edge and cell, seeded random orders replay, and every selected order is legal`, () => {
+      test(`${host}/${kind}/${mode}: the covers take every edge and cell, seeded random orders replay, and every selected order is legal`, async () => {
         const variant = { host, kind, mode };
         const generated = ordersFor(host, kind, mode);
         const walk = walkModel(variant);
@@ -255,8 +297,13 @@ for (const host of ATTEMPT_HOSTS) {
           });
           console.log(selectionSummary(generated, cover));
         }
-        // runOrder's expectation lookup finds exactly one outcome row for each cell-cover order.
-        for (const order of cells.orders) expectedOutcome(order, host, kind, mode);
+        // runOrder's expectation lookup finds exactly one outcome row for each cell-cover order,
+        // and a stand-in host that does what the reference does passes each of them, its every
+        // request arriving at the step after which the reference makes it.
+        for (const order of cells.orders) {
+          expectedOutcome(order, host, kind, mode);
+          await runOrder(order, new ReferenceDriver(variant));
+        }
         // A graph built afresh selects the same orders in the same sequence.
         const rebuilt = ordersFor(host, kind, mode);
         expect(isDeepStrictEqual(transitionCover(rebuilt).orders, transitions.orders)).toBe(true);
@@ -287,6 +334,8 @@ for (const host of ATTEMPT_HOSTS) {
               );
             state = advanceOrderState(state, step, variant);
           }
+          if (nextOrderSteps(state, variant).steps.length > 0)
+            throw new Error(`${formatSelectedOrder(drawn, index)}\nstops before the model's end`);
           expectedOutcome(order, host, kind, mode);
         }
         const label = formatSelectedOrder(drawn, count - 1);
@@ -299,46 +348,43 @@ for (const host of ATTEMPT_HOSTS) {
   }
 }
 
-test("after the initial frame, a random order weighs stopping the same as each next step", () => {
+test("a random order takes the initial frame, then draws each next step uniformly until the model offers none", () => {
   const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
   const tallies = new Map<number, number[]>();
-  let stoppedBeforeTheEnd = 0;
-  for (const order of randomOrders(variant, { seed: 7, count: 4000 }).orders) {
+  const { orders } = randomOrders(variant, { seed: 7, count: 4000 });
+  for (const order of orders) {
     expect(order[0]).toEqual(initialFrame);
     let state = advanceOrderState(initialOrderState(), order[0], variant);
-    for (let position = 1; position <= order.length; position++) {
+    for (const [position, step] of order.entries()) {
+      if (position === 0) continue;
       const { steps } = nextOrderSteps(state, variant);
-      const step: OrderStep | undefined = order[position];
-      const choice =
-        step === undefined
-          ? steps.length
-          : steps.findIndex((allowed) => isDeepStrictEqual(allowed, step));
+      const choice = steps.findIndex((allowed) => isDeepStrictEqual(allowed, step));
       if (choice < 0) throw new Error(`${formatOrder(order)}: step ${position} is not allowed`);
-      const counts =
-        tallies.get(steps.length + 1) ?? Array.from({ length: steps.length + 1 }, () => 0);
+      const counts = tallies.get(steps.length) ?? Array.from({ length: steps.length }, () => 0);
       counts[choice]++;
-      tallies.set(steps.length + 1, counts);
-      if (step === undefined) {
-        if (steps.length > 0) stoppedBeforeTheEnd++;
-        break;
-      }
+      tallies.set(steps.length, counts);
       state = advanceOrderState(state, step, variant);
     }
+    const left = nextOrderSteps(state, variant).steps;
+    if (left.length > 0)
+      throw new Error(
+        `${formatOrder(order)} stops where ${left.map(formatOrderStep).join(", ")} remain`
+      );
   }
   // Seeded, so the tallies are fixed; the bound states the property, not a flaky sample.
   let checked = 0;
   for (const [options, counts] of tallies) {
-    const decisions = counts.reduce((sum, count) => sum + count, 0);
-    const expected = decisions / options;
+    const draws = counts.reduce((sum, count) => sum + count, 0);
+    const expected = draws / options;
     if (options < 2 || expected < 50) continue;
     for (const count of counts)
       expect(Math.abs(count - expected)).toBeLessThan(5 * Math.sqrt(expected));
-    checked += decisions;
+    checked += draws;
   }
   expect(checked).toBeGreaterThan(0);
-  expect(stoppedBeforeTheEnd).toBeGreaterThan(0);
+  const steps = orders.reduce((sum, order) => sum + order.length, 0);
   console.log(
-    `pi/plain random seed 7: ${checked} choices checked for equal weight; ${stoppedBeforeTheEnd} of 4000 orders stopped where a next step remained`
+    `pi/plain random seed 7: ${checked} draws checked for uniform weight; ${orders.length} full orders, mean ${(steps / orders.length).toFixed(2)} steps, longest ${Math.max(...orders.map((order) => order.length))}`
   );
 });
 
@@ -531,6 +577,117 @@ test("a live queued command's withdrawal still recovers after taking the no-acce
     commandRuns: 0,
     replyPosts: 1,
   });
+});
+
+test("a pass while an earlier pass still runs the step it started is coalesced, and a pass after that step recovers again", () => {
+  for (const host of ATTEMPT_HOSTS) {
+    for (const kind of ATTEMPT_KINDS) {
+      for (const mode of handoffModesFor(host)) {
+        const variant = { host, kind, mode };
+        const coalesced = [
+          "frame@0.1",
+          "accept(0/accept/1)",
+          "restart@0.1",
+          "pass@1.1",
+          "pass@1.2",
+          "recover(1/recover/1)",
+        ];
+        // A Codex recovery hands the Send over inside the first pass's step.
+        if (host === "codex" && kind === "plain") coalesced.push("handoff-complete@1.1");
+        const cases: [readonly string[], string[]][] = [[coalesced, ["1/recover/1"]]];
+        if (host !== "codex")
+          cases.push([
+            [
+              "frame@0.1",
+              "accept(0/accept/1)",
+              "restart@0.1",
+              "pass@1.1",
+              "recover(1/recover/1)",
+              "pass@1.2",
+            ],
+            ["1/recover/1", "1/recover/2"],
+          ]);
+        for (const [labels, recovers] of cases) {
+          const steps = labelled(variant, labels);
+          const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
+          expect({
+            order,
+            recovers: referenceArrivals(steps, variant).filter((key) =>
+              key.startsWith("1/recover/")
+            ),
+          }).toEqual({ order, recovers });
+        }
+      }
+    }
+  }
+});
+
+test("a recovery answer captured before the dead process's /written committed makes the new process confirm its saved write, holding the attempt meanwhile", () => {
+  for (const host of ATTEMPT_HOSTS) {
+    for (const mode of handoffModesFor(host)) {
+      const variant = { host, kind: "plain", mode } as const;
+      const order = labelled(variant, [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+        "write@0.1",
+        "restart@0.1",
+        "pass@1.1",
+        "reply(0/written/1)",
+        "recover(1/recover/1)",
+        "redeliver@1.1",
+      ]);
+      // The redelivered frame waits behind the new confirmation and makes no request of its own.
+      expect({ variant, arrivals: referenceArrivals(order, variant) }).toEqual({
+        variant,
+        arrivals: ["0/accept/1", "0/written/1", "1/recover/1", "1/written/1"],
+      });
+      expect(
+        nextOrderSteps(modelAfter(order, host, "plain", mode), variant).steps.map(formatOrderStep)
+      ).toContain("reply(1/written/1)");
+      expect(expectedOutcome(order, host, "plain", mode).key).toBe(`${host}/plain/${mode}/none/0`);
+    }
+  }
+});
+
+test("a Claude Code restart answers a command whose result it never saved as interrupted, and Oh My Pi answers its saved result, whichever reply commits first", () => {
+  const started = [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "command-start@0.1",
+    "command-result@0.1",
+    "restart@0.1",
+    "pass@1.1",
+  ];
+  for (const [host, mode] of [
+    ["claude", "bridge"],
+    ["claude", "mod-prompt"],
+    ["pi", "not-applicable"],
+  ] as const) {
+    const variant = { host, kind: "command", mode } as const;
+    for (const newFirst of [true, false]) {
+      const order = labelled(variant, [
+        ...started,
+        ...(newFirst
+          ? ["reply(1/reply/1)", "reply(0/reply/1)"]
+          : ["reply(0/reply/1)", "reply(1/reply/1)"]),
+      ]);
+      // The old process's result can still commit first; the new process holds no saved result.
+      const stored = host === "claude" && newFirst ? "unknown" : "ran";
+      const outcome = expectedOutcome(order, host, "command", mode);
+      expect({ order: formatOrder(order), key: outcome.key }).toEqual({
+        order: formatOrder(order),
+        key: `${host}/command/${mode}/${stored}/2`,
+      });
+      expect(outcome.expect).toMatchObject({
+        sees: stored === "ran" ? "command-answered" : "result-unknown",
+        dispatch: { stored: "reply", commandOutcome: stored === "ran" ? "ran" : null },
+        replyPosts: 2,
+        commandRuns: 1,
+      });
+    }
+  }
 });
 
 const fixtureToken = "attempt-order-fixture";
@@ -840,4 +997,236 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
       commandOutcome: null,
     });
   });
+});
+
+/** Dispatch that tells its stand-in host when `runOrder` starts to settle, which it does by
+ *  losing the Stop answers not yet sent. */
+class SettlingDispatch extends FakeDispatch {
+  settling: () => void = () => undefined;
+  override loseStopAnswers(): void {
+    super.loseStopAnswers();
+    this.settling();
+  }
+}
+
+/** How a stand-in host departs from the reference: a write's receipt posted at the write
+ *  while another request holds the attempt, or one `/recover` at the handoff's return. */
+type Misbehaviour = "early-written" | "extra-recover";
+type ModelRequest = OrderModelState["requests"][number];
+
+/** The body a stand-in host posts for a request the reference makes. */
+function requestBody(request: ModelRequest): Record<string, unknown> {
+  if (request.id.route !== "reply") return {};
+  switch (request.purpose) {
+    case "stop-error":
+      return { error: "The Stop withdrew this Send." };
+    case "ran":
+      return { body: "the command's output", command_outcome: "ran" };
+    case "not-sent":
+      return { body: "the command was not sent", command_outcome: "not_sent" };
+    case "refused":
+      return { body: "the command was refused", command_outcome: "refused" };
+    case "unknown":
+      return { body: "the command was interrupted" };
+    default:
+      throw new Error(`No reply posts the outcome ${request.purpose}`);
+  }
+}
+
+/**
+ * A stand-in host that does what the reference does. It follows the model through each host
+ * control and through each Dispatch boundary the runner releases, posts each request the model
+ * makes at the flush after it makes it, and settles by the model's own settlement. A
+ * misbehaviour adds one request the reference does not make at that point.
+ */
+class ReferenceDriver implements HostDriver {
+  readonly host: AttemptHost;
+  readonly kind: AttemptKind;
+  readonly mode: AttemptHandoffMode;
+  readonly dispatch: SettlingDispatch;
+  readonly cards = 0;
+  #state = initialOrderState();
+  #fetch: typeof fetch;
+  /** The arrival sequence of each request the model made, by generation/route/ordinal. */
+  readonly #posted = new Map<string, number>();
+  /** A request posted before the model made it, by generation/route. */
+  readonly #early = new Map<string, number>();
+  #stopAnswer: number | undefined;
+
+  constructor(
+    readonly variant: OrderVariant,
+    readonly misbehaviour?: Misbehaviour
+  ) {
+    this.host = variant.host;
+    this.kind = variant.kind;
+    this.mode = variant.mode;
+    this.dispatch = new SettlingDispatch({
+      body: variant.kind === "command" ? "/example" : "A person's Send",
+    });
+    this.dispatch.settling = () => {
+      this.#state = beginOrderSettlement(this.#state);
+    };
+    this.#fetch = this.dispatch.fetch;
+  }
+
+  get relayAckCommitted(): boolean {
+    return this.#state.relayAckCommitted;
+  }
+  get written(): number {
+    return this.#state.written ? 1 : 0;
+  }
+  get commandRuns(): number {
+    return this.#state.commandRuns;
+  }
+  get withdrawn(): boolean {
+    return this.#state.withdrawn;
+  }
+
+  #take(event: OrderEvent, occurrence = 1, request?: OrderRequestID): void {
+    const generation = request?.generation ?? this.#state.generation;
+    this.#state = advanceOrderState(
+      this.#state,
+      { event, generation, occurrence, ...(request === undefined ? {} : { request }) },
+      this.variant
+    );
+  }
+
+  /** Post one request and wait for it to arrive; its answer is the model's to read. */
+  async #send(route: Exclude<DispatchRoute, "stop-answer">, body: Record<string, unknown>) {
+    const count = this.dispatch.posts.filter((posted) => posted.route === route).length + 1;
+    void post(this.dispatch, route, body, this.#fetch).catch(() => undefined);
+    await this.dispatch.arrived(route, count);
+    const arrived = this.dispatch.posts.filter((posted) => posted.route === route).at(-1);
+    if (arrived === undefined) throw new Error(`No ${route} request arrived`);
+    return arrived.sequence;
+  }
+
+  /** Take the one Dispatch boundary the runner released since the last flush, if any. */
+  #sync(): boolean {
+    const held = new Map(
+      this.dispatch.pendingRequests().map((request) => [request.id, request.committed])
+    );
+    for (const request of this.#state.requests) {
+      const { id } = request;
+      const sequence = this.#posted.get(`${id.generation}/${id.route}/${id.ordinal}`);
+      if (sequence === undefined) continue;
+      const committed = held.get(sequence);
+      if (id.route !== "recover" && !request.committed && committed !== false) {
+        this.#take(id.route === "accept" ? "accept" : "reply", 1, id);
+        return true;
+      }
+      if (committed === undefined) {
+        const answer =
+          id.route === "accept" ? "answer" : id.route === "recover" ? "recover" : "reply-answer";
+        this.#take(answer, 1, id);
+        return true;
+      }
+    }
+    if (
+      this.#state.stopAnswerPending &&
+      this.#stopAnswer !== undefined &&
+      !held.has(this.#stopAnswer)
+    ) {
+      this.#take("stop-answer");
+      return true;
+    }
+    return false;
+  }
+
+  frame(): Promise<void> {
+    this.#take("frame");
+    return Promise.resolve();
+  }
+  redeliver(): Promise<void> {
+    this.#take("redeliver");
+    return Promise.resolve();
+  }
+  stop(): Promise<void> {
+    this.#take("stop");
+    return Promise.resolve();
+  }
+  async write(): Promise<void> {
+    this.#take("write");
+    const generation = this.#state.generation;
+    if (this.misbehaviour === "early-written" && this.#state.queue.includes("written"))
+      this.#early.set(`${generation}/written`, await this.#send("written", {}));
+  }
+  async hostHandoffComplete(): Promise<void> {
+    this.#take("handoff-complete");
+    if (this.misbehaviour === "extra-recover") await this.#send("recover", {});
+  }
+  commandStart(): Promise<void> {
+    this.#take("command-start");
+    return Promise.resolve();
+  }
+  commandResult(): Promise<void> {
+    this.#take("command-result");
+    return Promise.resolve();
+  }
+  restart(): Promise<void> {
+    this.#take("restart");
+    this.#fetch = this.dispatch.fetch;
+    return Promise.resolve();
+  }
+  recoverPass(occurrence: number): Promise<void> {
+    this.#take("pass", occurrence);
+    return Promise.resolve();
+  }
+  /** The settling hook has already moved the model past the Stop's answer window. */
+  expireStopAnswerWindow(): Promise<void> {
+    return Promise.resolve();
+  }
+  async flush(): Promise<void> {
+    while (this.#sync());
+    const state = this.#state;
+    if (state.stopAnswerPending && this.#stopAnswer === undefined)
+      this.#stopAnswer = this.dispatch.holdStopAnswer({
+        v: 1,
+        outcome: "stopped",
+        withdrawn: state.withdrawn ? [this.dispatch.messageID] : [],
+      });
+    for (const request of state.requests) {
+      const { generation, route, ordinal } = request.id;
+      const key = `${generation}/${route}/${ordinal}`;
+      if (this.#posted.has(key)) continue;
+      const early = this.#early.get(`${generation}/${route}`);
+      this.#early.delete(`${generation}/${route}`);
+      this.#posted.set(key, early ?? (await this.#send(route, requestBody(request))));
+    }
+  }
+  /** Held HTTP settles at Dispatch, in arrival order (`releaseNext`); then the host steps. */
+  settle(): Promise<boolean> {
+    if (this.#state.requests.length > 0) return Promise.resolve(false);
+    const next = settleOrderStep(this.#state, this.variant);
+    this.#state = next.state;
+    return Promise.resolve(!next.settled);
+  }
+  close(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+test("runOrder rejects an early or extra HTTP request at the step after which it arrives", async () => {
+  const variant = { host: "claude", kind: "plain", mode: "mod-prompt" } as const;
+  const order = labelled(variant, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "handoff-complete@0.1",
+    "redeliver@0.1",
+    "write@0.1",
+    "recover(0/recover/1)",
+    "reply(0/written/1)",
+    "reply-answer(0/written/1)",
+  ]);
+  expect((await runOrder(order, new ReferenceDriver(variant))).key).toBe(
+    "claude/plain/mod-prompt/none/0"
+  );
+  // The receipt posts at the write, while the redelivered frame's /recover holds the attempt.
+  await expect(runOrder(order, new ReferenceDriver(variant, "early-written"))).rejects.toThrow(
+    /event write@0\.1;[\s\S]*arrived/
+  );
+  await expect(runOrder(order, new ReferenceDriver(variant, "extra-recover"))).rejects.toThrow(
+    /event handoff-complete@0\.1;[\s\S]*arrived/
+  );
 });

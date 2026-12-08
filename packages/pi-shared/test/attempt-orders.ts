@@ -760,6 +760,9 @@ export class FakeDispatch {
  * `frame`, `redeliver`, `stop` and `restart` enqueue work and return at the next external gate;
  * they must not await an HTTP answer this runner is holding. `flush` drains tracked
  * runnable host tasks to their next boundary, without sleeps or unbounded polling.
+ * After each step's flush the runner compares every operation that has arrived at Dispatch,
+ * named by generation, route and ordinal (the Stop's stream answer among them), with what the
+ * reference's prefix has arrived: a request sent early or extra fails at the step it follows.
  *
  * `write` attempts native progress even after Stop; do not implement it by consulting
  * expectedOutcome. Gate the actual transcript API. Likewise `commandStart` invokes
@@ -805,7 +808,10 @@ export interface HostDriver {
   commandStart(): Promise<void>;
   commandResult(): Promise<void>;
   restart(): Promise<void>;
-  /** Enqueue this pass independently, even if another pass currently owns the attempt. */
+  /**
+   * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
+   * runs: the host's own guard decides whether this pass coalesces into the earlier one.
+   */
   recoverPass(occurrence: number): Promise<void>;
   expireStopAnswerWindow(): Promise<void>;
   flush(): Promise<void>;
@@ -817,11 +823,18 @@ export interface OrderResult {
   readonly observed: AttemptExpectation;
 }
 
-/** Run one order and fail at the first broken cell, always disposing the host runtime. */
+/**
+ * Run one order and fail at the first broken cell, always disposing the host runtime. After
+ * each step, what has arrived at Dispatch must be what the reference's prefix has arrived.
+ */
 export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise<OrderResult> {
   const { host, kind, mode, dispatch } = driver;
+  const variant = { host, kind, mode };
   const prefix: OrderStep[] = [];
   let step: OrderStep = { event: "frame", generation: 0, occurrence: 1 };
+  let reference = initialOrderState();
+  /** Each operation the reference's prefix has arrived, as generation/route/ordinal. */
+  const referenceArrivals = new Set<string>();
   const observed = (): AttemptExpectation => {
     const stored = dispatch.observation();
     let sees: AttemptExpectation["sees"];
@@ -920,6 +933,25 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
       invariant();
       if (driver.relayAckCommitted)
         throw new Error("The broker-observed relay ACK committed before the finite prefix ended");
+      reference = advanceOrderState(reference, step, variant);
+      for (const { id } of reference.requests)
+        referenceArrivals.add(`${id.generation}/${id.route}/${id.ordinal}`);
+      if (reference.stopAnswerPending)
+        referenceArrivals.add(`${reference.stopGeneration}/stop-answer/1`);
+      const ordinals = new Map<string, number>();
+      const arrived = dispatch.posts
+        .map((post) => {
+          const slot = `${post.generation}/${post.route}`;
+          const ordinal = (ordinals.get(slot) ?? 0) + 1;
+          ordinals.set(slot, ordinal);
+          return `${slot}/${ordinal}`;
+        })
+        .sort();
+      const expected = [...referenceArrivals].sort();
+      if (!isDeepStrictEqual(arrived, expected))
+        throw new Error(
+          `arrived at Dispatch [${arrived.join(", ")}], where the reference's prefix has arrived [${expected.join(", ")}]`
+        );
       prefix.push(step);
     }
     dispatch.loseStopAnswers();
@@ -1162,9 +1194,9 @@ function draws(seed: number, index: number): (options: number) => number {
 }
 
 /**
- * Rebuild random order `index` of `seed`: a walk from the initial state over
- * `nextOrderSteps`. Before the initial frame that frame is the only choice; after it,
- * stopping weighs the same as each next step, so every in-bound prefix can be drawn.
+ * Rebuild random order `index` of `seed`: a full order, a walk from the initial state over
+ * `nextOrderSteps` that takes the initial frame, then one next step drawn uniformly at each
+ * state, until the model offers none. The bounds make every such walk finite.
  */
 export function randomOrder(variant: OrderVariant, seed: number, index: number): AttemptOrder {
   const checked = orderVariant(variant.host, variant.kind, variant.mode);
@@ -1173,10 +1205,10 @@ export function randomOrder(variant: OrderVariant, seed: number, index: number):
   const order: OrderStep[] = [];
   for (;;) {
     const { steps } = nextOrderSteps(state, checked);
-    const choice = state.framed ? below(steps.length + 1) : 0;
-    if (choice === steps.length) return order;
-    order.push(steps[choice]);
-    state = advanceOrderState(state, steps[choice], checked);
+    if (steps.length === 0) return order;
+    const step = steps[below(steps.length)];
+    order.push(step);
+    state = advanceOrderState(state, step, checked);
   }
 }
 

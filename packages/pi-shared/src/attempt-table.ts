@@ -181,10 +181,10 @@ export const ATTEMPT_EVENTS = {
   "command-start":
     "The host starts a queued slash command at its real execution API, without writing a native transcript row.",
   "command-result":
-    "The running command returns its result; the host saves and posts that known result.",
+    "The running command returns its result and the host posts it; Oh My Pi saves it first, while Claude Code saves only that the command started.",
   "handoff-complete":
     "The plain Send's first frame finishes its host handoff, which is separate from a native transcript row.",
-  pass: "One independently identified recovery pass starts in this process.",
+  pass: "One independently identified call of the host's public recovery entry in this process.",
   "stop-answer": "Dispatch receives the stopped agent-stream answer before its window expires.",
   "reply-answer": "Dispatch releases one named reply or written-receipt HTTP answer.",
   "admission-unavailable-recovery": "Recovery finds the host admission path unavailable.",
@@ -439,8 +439,12 @@ const sourceRows = [
     "recovery-holds-owner",
     "second-recovery-pass",
     all,
-    "the second step queues and reads the state the first left",
-    ["recoverReservations → recoverOnAttempt"],
+    "the second step queues and reads the state the first left; the host's public recovery entry coalesces a pass that overlaps a pass still running the step it started at once",
+    [
+      "recoverReservations → recoverOnAttempt",
+      "Claude and Codex `recover` (`recovering`)",
+      "Pi NativeWriteReceipts.flush (`sending`)",
+    ],
     [
       "a recovery pass that overlaps another queues on the attempt and reads the state the earlier step left",
     ],
@@ -458,7 +462,7 @@ const sourceRows = [
   [
     "withdrawn-reservation-held",
     "thousand-withdrawals",
-    all,
+    claude,
     "the record stays, also after a restart",
     ["user-turn-state.ts (withdrawals bounded by held reservations)"],
     [
@@ -945,7 +949,7 @@ const sourceRows = [
   [
     "startup-not-restored",
     "relay-subscription-opens",
-    all,
+    ["claude", "codex"],
     "restore the router first, so a Send cannot enter the card path without acceptance",
     ["runEnvoyChannelServer: restoreTurns before restoreDelivery"],
     [
@@ -965,7 +969,7 @@ const sourceRows = [
   [
     "bridge-inbox-rejected",
     "redelivered-same-attempt",
-    all,
+    claude,
     "drop the expected row, so the frame hands the Send to the inbox again and it is written once",
     ["inject inbox branch: forgetRow on rejection"],
     [
@@ -995,7 +999,7 @@ const sourceRows = [
   [
     "claude-held-or-confirmed",
     "stale-recovery-picture-unavailable",
-    all,
+    claude,
     "settle before the picture read, with no second native handoff",
     ["inject: early owner read → settleSaved"],
     ["a second frame whose stale answer meets a Send the session … settles with no picture read"],
@@ -1045,7 +1049,7 @@ const sourceRows = [
     "codex-command-queued-at-death",
     "restart",
     codex,
-    "posts the fixed refusal with `not_sent` and never executes the command",
+    "posts the fixed refusal with `command_outcome: refused` and never executes the command",
     ["recoverCommandReplies", "commandRecoveryAnswer"],
     [
       "envoy-channel-server.test.ts",
@@ -1056,7 +1060,7 @@ const sourceRows = [
     "codex-command-started-at-death",
     "restart",
     codex,
-    "posts the fixed refusal with no invented terminal outcome and never executes the command again",
+    "posts the fixed refusal with `command_outcome: refused` and never executes the command again",
     ["the same paths"],
     ["the started variant of that restart test"],
   ],
@@ -1171,7 +1175,9 @@ export interface OrderModelState {
   used: number;
   accepted: boolean;
   written: boolean;
+  /** Dispatch committed a `/written`: a server fact the host learns only from an answer. */
   receipt: boolean;
+  /** The host knows Dispatch holds the write receipt or the attempt's outcome. */
   confirmed: boolean;
   unacceptedPathTaken: boolean;
   ready: boolean;
@@ -1189,6 +1195,12 @@ export interface OrderModelState {
   stored: StoredOutcome;
   replyPosts: number;
   owner: boolean;
+  /**
+   * A pass that started its step at once still runs it, so the host's public recovery entry
+   * coalesces a later pass: Claude's and Codex's `recovering` promise, Oh My Pi's `sending`
+   * receipt. A step that waited queued started after its pass returned, and holds nothing.
+   */
+  passHolds: boolean;
   queue: ("frame" | "pass" | "written")[];
   requests: ModelRequest[];
   ordinals: number[];
@@ -1222,6 +1234,7 @@ export function initialOrderState(): OrderModelState {
     stored: "none",
     replyPosts: 0,
     owner: false,
+    passHolds: false,
     queue: [],
     requests: [],
     ordinals: Array<number>(8).fill(0),
@@ -1253,8 +1266,12 @@ function pump(state: OrderModelState, variant: OrderVariant): void {
   while (!state.owner && state.queue.length > 0) {
     const entry = state.queue.shift();
     if (entry === undefined) break;
+    // Another queued action takes the owner, so the pass that held it has ended; a native
+    // receipt can be that pass's own confirmation of a saved write.
+    if (entry !== "written") state.passHolds = false;
     if (entry === "written") {
-      if (!state.receipt) {
+      // The host's own knowledge decides, never Dispatch's commit of a dead process's request.
+      if (!state.confirmed) {
         addRequest(state, "written", "receipt", "written");
         return;
       }
@@ -1290,6 +1307,7 @@ function pump(state: OrderModelState, variant: OrderVariant): void {
     const first = state.ordinals[0] === 0 && state.generation === 0;
     addRequest(state, first ? "accept" : "recover", entry);
   }
+  if (!state.owner) state.passHolds = false;
 }
 function acceptAnswer(state: OrderModelState, request: ModelRequest, variant: OrderVariant): void {
   if (request.id.route === "accept" && request.afterNoAcceptance) state.unacceptedPathTaken = true;
@@ -1309,9 +1327,10 @@ function acceptAnswer(state: OrderModelState, request: ModelRequest, variant: Or
     return;
   }
   if (state.written) {
-    // A native receipt queued behind the dead owner's HTTP action was not sent.
-    // Recovery must recreate that confirmation, not wait for a second native row.
-    if (!state.receipt && !state.queue.includes("written")) state.queue.push("written");
+    // The answer's snapshot shows the receipt pending, so the host confirms its saved write,
+    // even where a dead process's `/written` has committed since: no answer told this one.
+    // Recovery recreates that confirmation rather than wait for a second native row.
+    if (!state.queue.includes("written")) state.queue.push("written");
     return;
   }
   if (state.ready && state.hostHandoffComplete) return;
@@ -1540,21 +1559,36 @@ export function advanceOrderState(
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
       break;
-    case "pass":
+    case "pass": {
       state.passes[state.generation]++;
+      // The pass is coalesced while an earlier pass still runs the step it started at once,
+      // and `recoverOnAttempt` queues no second step while one waits for the owner. A frame's
+      // recovery is the frame's own action and never coalesces with a pass.
+      if (state.passHolds || state.queue.includes("pass")) break;
+      const atOnce = !state.owner;
       state.queue.push("pass");
+      pump(state, variant);
+      if (atOnce && state.owner) state.passHolds = true;
       break;
+    }
     case "restart":
       state.generation = 1;
       state.queue = [];
       state.owner = false;
+      state.passHolds = false;
       state.ready = false;
       state.frameHolds = false;
       state.unacceptedPathTaken = false;
       state.hostHandoffComplete = false;
       state.stopAnswerPending = false;
       if (state.withdrawn) state.stopDue = true;
-      if (state.command === "running") state.command = "unknown";
+      // Claude Code saves that a command started, never its result: its restart answers the
+      // command as interrupted. The old process's result request can still commit first.
+      if (
+        state.command === "running" ||
+        (variant.host === "claude" && state.command === "ran" && !state.commandAnswered)
+      )
+        state.command = "unknown";
       state.restoredCommand = state.command !== "none" && !state.commandAnswered;
       break;
     case "stop": {
@@ -1633,14 +1667,101 @@ export function modelAfter(
     initialOrderState()
   );
 }
+/** Settlement's start: an unsent Stop answer is lost, and its answer window has passed. */
+export function beginOrderSettlement(previous: OrderModelState): OrderModelState {
+  const state = structuredClone(previous);
+  state.stopAnswerPending = false;
+  state.stopDue = state.withdrawn;
+  return state;
+}
+export interface OrderSettlementStep {
+  readonly state: OrderModelState;
+  /** `state` is settlement's fixed point: nothing more reaches Dispatch or the host. */
+  readonly settled: boolean;
+}
+/**
+ * One step of settlement: the commit or answer of the first held HTTP request, in arrival
+ * order; with none held, the restored command's reply, the host handoff's return, the next
+ * host effect, or another relay frame or recovery pass.
+ */
+export function settleOrderStep(
+  previous: OrderModelState,
+  variant: OrderVariant
+): OrderSettlementStep {
+  const request = previous.requests[0];
+  if (request !== undefined) {
+    const event =
+      request.id.route === "accept"
+        ? request.committed
+          ? "answer"
+          : "accept"
+        : request.id.route === "recover"
+          ? "recover"
+          : request.committed
+            ? "reply-answer"
+            : "reply";
+    const step: OrderStep = {
+      event,
+      generation: request.id.generation,
+      occurrence: 1,
+      request: request.id,
+    };
+    return { state: advanceOrderState(previous, step, variant), settled: false };
+  }
+  if (previous.restoredCommand && !previous.commandAnswered && !previous.withdrawn) {
+    const state = structuredClone(previous);
+    state.owner = false;
+    state.queue.push("pass");
+    pump(state, variant);
+    return { state, settled: false };
+  }
+  if (
+    variant.kind === "plain" &&
+    previous.ready &&
+    !previous.hostHandoffComplete &&
+    (variant.mode !== "bridge" || previous.withdrawn || (previous.written && previous.confirmed))
+  ) {
+    const step: OrderStep = {
+      event: "handoff-complete",
+      generation: previous.generation,
+      occurrence: 1,
+    };
+    return { state: advanceOrderState(previous, step, variant), settled: false };
+  }
+  if (
+    previous.stored !== "none" ||
+    (variant.kind === "plain" && previous.written && previous.receipt)
+  ) {
+    const state = structuredClone(previous);
+    state.hostHandoffComplete = true;
+    state.relayAckCommitted = true;
+    return { state, settled: true };
+  }
+  if (previous.ready && !previous.withdrawn) {
+    const event =
+      variant.kind === "plain"
+        ? "write"
+        : previous.command === "running"
+          ? "command-result"
+          : "command-start";
+    const step: OrderStep = { event, generation: previous.generation, occurrence: 1 };
+    return { state: advanceOrderState(previous, step, variant), settled: false };
+  }
+  // An unsettled relay frame and recovery continue during settling, outside the
+  // enumerated prefix. Neither re-executes a saved command or native write.
+  const state = structuredClone(previous);
+  state.owner = false;
+  state.frameHolds = false;
+  state.queue.push(state.withdrawn || state.restoredCommand ? "pass" : "frame");
+  pump(state, variant);
+  return { state, settled: false };
+}
 /** Finish held HTTP in arrival order, lose an unsent Stop answer, and expire its answer window. */
 export function settleOrderState(
   previous: OrderModelState,
   variant: OrderVariant
 ): OrderModelState {
-  let state = structuredClone(previous);
-  state.stopAnswerPending = false;
-  state.stopDue = state.withdrawn;
+  let state = beginOrderSettlement(previous);
   const seen = new Set<string>();
   for (;;) {
     const key = orderStateKey(state);
@@ -1649,69 +1770,9 @@ export function settleOrderState(
         `Reference settlement made no progress for ${JSON.stringify(variant)}: ${key}`
       );
     seen.add(key);
-    const request = state.requests[0];
-    if (request !== undefined) {
-      const event =
-        request.id.route === "accept"
-          ? request.committed
-            ? "answer"
-            : "accept"
-          : request.id.route === "recover"
-            ? "recover"
-            : request.committed
-              ? "reply-answer"
-              : "reply";
-      state = advanceOrderState(
-        state,
-        { event, generation: request.id.generation, occurrence: 1, request: request.id },
-        variant
-      );
-      continue;
-    }
-    if (state.restoredCommand && !state.commandAnswered && !state.withdrawn) {
-      state.owner = false;
-      state.queue.push("pass");
-      pump(state, variant);
-      continue;
-    }
-    if (
-      variant.kind === "plain" &&
-      state.ready &&
-      !state.hostHandoffComplete &&
-      (variant.mode !== "bridge" || state.withdrawn || (state.written && state.confirmed))
-    ) {
-      state = advanceOrderState(
-        state,
-        { event: "handoff-complete", generation: state.generation, occurrence: 1 },
-        variant
-      );
-      continue;
-    }
-    if (state.stored !== "none" || (variant.kind === "plain" && state.written && state.receipt)) {
-      state.hostHandoffComplete = true;
-      state.relayAckCommitted = true;
-      return state;
-    }
-    if (state.ready && !state.withdrawn) {
-      const event =
-        variant.kind === "plain"
-          ? "write"
-          : state.command === "running"
-            ? "command-result"
-            : "command-start";
-      state = advanceOrderState(
-        state,
-        { event, generation: state.generation, occurrence: 1 },
-        variant
-      );
-      continue;
-    }
-    // An unsettled relay frame and recovery continue during settling, outside the
-    // enumerated prefix. Neither re-executes a saved command or native write.
-    state.owner = false;
-    state.frameHolds = false;
-    state.queue.push(state.withdrawn || state.restoredCommand ? "pass" : "frame");
-    pump(state, variant);
+    const next = settleOrderStep(state, variant);
+    if (next.settled) return next.state;
+    state = next.state;
   }
 }
 export function stateAfter(
@@ -1871,7 +1932,7 @@ const effects: Record<OrderEvent, string> = {
   frame: "Reserve the initial frame before asking Dispatch for acceptance; show no card.",
   redeliver:
     "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal.",
-  pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs.",
+  pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued.",
   restart:
     "Start a new process from saved state without running a pass yet; abandon dead owners and host gates while retaining arrived HTTP requests.",
   stop: "Withdraw a Send with no saved native write, started command, known result or nonwithdrawable live host hold; save the withdrawal before the Stop answer.",
@@ -1884,7 +1945,7 @@ const effects: Record<OrderEvent, string> = {
   "command-start":
     "Attempt the real command API gate without inferring execution from acceptance; saved withdrawals and spent commands never execute.",
   "command-result":
-    "Save the running command's known result before posting its body; never turn a restarted unknown result into ran.",
+    "Post the running command's known result, which Oh My Pi saves before the post; never turn a restarted unknown result into ran, and a Claude Code restart answers the command as interrupted.",
   accept:
     "Commit exactly this request's session-idempotent acceptance, even if its sender died, leaving its answer held.",
   answer: "Answer exactly the named committed accept; a dead generation's promise remains inert.",
@@ -1894,6 +1955,16 @@ const effects: Record<OrderEvent, string> = {
     "Commit exactly the named receipt or reply, preserving the first stored reply and any withdrawal.",
   "reply-answer":
     "Release only this named HTTP answer to its still-live sender; a commit need not have an answer.",
+};
+/**
+ * The `/order` cells only one host's variants reach, where the rule below lists more: a
+ * Codex refusal reply before the Send is ready, and the Stop answer of a Claude mod's live
+ * prompt, which the Stop does not withdraw.
+ */
+const orderCellHosts: Readonly<Partial<Record<string, readonly AttemptHost[]>>> = {
+  "accept-open/reply": codex,
+  "accepted/stop-answer": claude,
+  "restored-unwritten-no-live-hold/reply": codex,
 };
 export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelStateEvents).flatMap(
   ([key, events]) =>
@@ -1910,7 +1981,9 @@ export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelS
         key: `${state}/${event}/order`,
         state,
         event,
-        hosts: stopOrCommand ? (["claude", "pi"] as const) : all,
+        hosts:
+          orderCellHosts[`${state}/${event}`] ??
+          (stopOrCommand ? (["claude", "pi"] as const) : all),
         outcome: effects[event],
         codePaths: [],
         tests: [],
