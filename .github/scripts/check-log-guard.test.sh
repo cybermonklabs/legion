@@ -1083,4 +1083,14 @@ SH
 run_check "$root"
 check "a shell string retaining the captured stdout passes" "$(is "$status" 0)"
 
+echo "case: builtin read and mapfile retain the stderr-only guard's stdout"
+root=$(fixture builtin-retention "$(cat <<'SH'
+builtin read -r value <<< "$(ci_log_guard_stderr curl -sS https://example.invalid)"
+builtin mapfile -t values < <(ci_log_guard_stderr curl -sS https://example.invalid)
+SH
+)")
+run_check "$root"
+check "builtin retaining consumers pass" "$(is "$status" 0)"
+check "and have no unguarded client" "$(contains "$out" ' 0 unguarded network commands')"
+
 summary "check-log-guard.sh"
