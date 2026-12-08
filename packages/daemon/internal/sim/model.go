@@ -30,7 +30,7 @@ const (
 	// WaitGate is the design gate of the tree the daemon's record names the issue in standing
 	// closed.
 	WaitGate = window.WaitGate
-	// WaitLink is a blocked_by link of the issue whose blocker the run has not finished.
+	// WaitLink is a blocked_by link of the issue whose blocker has not closed (run.blockerDone).
 	WaitLink = window.WaitLink
 	// WaitChildren is a child of the issue that is still open and holds it: the first worker
 	// phase of an issue standing at admitted under its tree's open gate, under every rule

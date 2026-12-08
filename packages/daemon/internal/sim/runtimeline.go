@@ -474,19 +474,30 @@ func (r *run) recordWait(iss *issueRun) {
 	}
 }
 
-// blockerDone follows raw.linkWaits: a missing or parked blocker is not done. Work the run
-// drives completes at its own close; a blocker it runs no work of keeps Dispatch's status.
+// blockerDone follows raw.linkWaits, which reads the blocker's Dispatch status at each moment: a
+// missing or parked blocker is not done. Work the run drives completes at its own close and no
+// earlier, whatever Dispatch shows while a stage of it stands. Once the run has taken it out of
+// the workflow with no stage left, a Dispatch status recorded after its last stage's recorded
+// exit stands at its own moment, as childOpen reads a child's: a later close ends a park, and a
+// reopening holds the link again until the next close. Before any such status, the run's own
+// close decides. Drawn work and work whose outcomes come from the models read no such status. A
+// blocker the run runs no work of keeps Dispatch's status.
 func (r *run) blockerDone(key string) bool {
 	blocker := r.issues[key]
 	if blocker == nil {
 		return false
 	}
-	if len(blocker.stages) > 0 {
+	if last := len(blocker.stages) - 1; last >= 0 {
 		if !blocker.out || blocker.inStage(r.now) {
 			return false
 		}
-		done := r.doneOf(blocker)
-		return !done.IsZero() && !done.After(r.now)
+		if blocker.current() == nil && r.lengths == nil && len(blocker.in.Timeline.Segments) > 0 {
+			status := inForce(blocker.in.Status, r.now, func(s window.StatusAt) (time.Time, window.StatusAt) { return s.At, s })
+			if status.At.After(blocker.stages[last].exit) {
+				return status.Status == "done"
+			}
+		}
+		return !blocker.done.IsZero() && !blocker.done.After(r.now)
 	}
 	return inForce(blocker.in.Status, r.now, func(s window.StatusAt) (time.Time, string) {
 		return s.At, s.Status
@@ -645,12 +656,13 @@ func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {
 }
 
 // doneOf is the close the run's course counts. An issue with no work keeps its recorded close,
-// and so does an issue whose last worked stage has exited where the record shows a close after
-// that exit no daemon line takes back: a Dispatch-only close after a park, and the last close
-// after Dispatch shows the issue leaving done after the daemon's close and reaching it again
-// (recordedDone), which no rule moves; it falls no earlier than the run's own exit. Link waits
-// read the same close, rather than treating parking itself as completion. Drawn work and work
-// whose outcomes come from the models read no such close: it is an outcome of the window.
+// and so does an issue whose last worked stage has exited where the record shows a later,
+// independent close (recordedCloseAfter): a Dispatch-only close after a park or a close after a
+// reopening. The daemon's move to done, its matching leave and a late Dispatch write of done
+// are one completion and move with the simulated work. An independent close falls no earlier
+// than the run's own exit. Link waits read Dispatch's status after that exit at each moment
+// instead (blockerDone). Drawn work and work whose outcomes come from the models read no such
+// close: it is an outcome of the window.
 func (r *run) doneOf(iss *issueRun) time.Time {
 	if len(iss.stages) == 0 {
 		return recordedDone(iss.in)
@@ -658,12 +670,36 @@ func (r *run) doneOf(iss *issueRun) time.Time {
 	if r.lengths == nil && len(iss.in.Timeline.Segments) > 0 && iss.out && iss.current() == nil {
 		last := iss.stages[len(iss.stages)-1]
 		if last.terminal != unfinished {
-			if close := recordedDone(iss.in); close.After(last.exit) {
+			if close := recordedCloseAfter(iss.in, last); !close.IsZero() {
 				return maxTime(close, iss.exited)
 			}
 		}
 	}
 	return iss.done
+}
+
+// recordedCloseAfter is the final recorded close if it is independent of last's completion.
+// A completed stage's move to done and matching leave can differ in time without a reopening.
+// They still belong to the same completion. A different workflow entry or a Dispatch reopening
+// between that exit and the final daemon close proves a separate close. A Dispatch re-close
+// after the daemon's final close, or any close after a park, also keeps its recorded time.
+func recordedCloseAfter(in *window.Issue, last *stage) time.Time {
+	close, daemon := recordedCloses(in)
+	if !close.After(last.exit) {
+		return time.Time{}
+	}
+	if last.terminal != completed || close.After(daemon) || entryAt(in, daemon) != last.entry {
+		return close
+	}
+	for _, status := range in.Status {
+		if status.At.After(daemon) {
+			break
+		}
+		if status.At.After(last.exit) && status.Status != "done" {
+			return close
+		}
+	}
+	return time.Time{}
 }
 
 // timeline is the run's own work as the measures read it (Timeline): each issue's course, each

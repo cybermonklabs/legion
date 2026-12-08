@@ -209,7 +209,8 @@ const passPod PassKind = "pod"
 const passLeave PassKind = "leave"
 
 // passMeasure observes a Dispatch status that changes a measured wait without running
-// an admission pass or starting work.
+// an admission pass or starting work, but for a turn of a blocker's reading under a link of
+// the run's work, which the daemon's pass follows (run.linkTurned) as it follows a link's own.
 const passMeasure PassKind = "measure"
 
 // passFiling is a parent's filing of a child, at the moment the parent's work reaches it: the
@@ -993,8 +994,14 @@ func (r *run) scheduleFacts() {
 		for _, at := range entryFacts(iss.in) {
 			r.schedule(event{at: at, kind: PassTree, issue: key})
 		}
+		// Foreign Dispatch events never reach this daemon's mirror. Keep their exit
+		// observations for measurement, but leave admission to the next ordinary pass.
+		exitKind := PassTree
+		if iss.in.Project != r.w.Project {
+			exitKind = passMeasure
+		}
 		for _, at := range iss.recordedExits() {
-			r.schedule(event{at: at, kind: PassTree, issue: key})
+			r.schedule(event{at: at, kind: exitKind, issue: key})
 		}
 		r.verifyingFacts(iss, func(at time.Time) {
 			r.schedule(event{at: at, kind: PassTree, issue: key})
@@ -1088,6 +1095,8 @@ func (r *run) loop() {
 			ev.kind = PassSegment
 		case passFiling:
 			ev.kind = PassArrival
+		case passMeasure:
+			ev.kind = PassLink
 		}
 		r.pass(ev.kind)
 		r.record()
@@ -1100,12 +1109,16 @@ func (r *run) loop() {
 // read where it is needed, from the window itself, so the event has only to wake the pass, but
 // for a tree root's re-admission while the project is paused, which gives back its tree's slots
 // under a rule that says so (releaseReadmittedTree). The start or the end of a turn, and the end
-// of the idle period of a pod, change nothing a rule reads, so no pass follows them. A filing a
+// of the idle period of a pod, change nothing a rule reads, so no pass follows them, nor does a
+// measurement but for a blocker's turn under a link of the run's work (linkTurned). A filing a
 // parent's work made brings its child into being (fileChild); the child's arrival, which no later
 // work of the parent takes back, only wakes the pass.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
 	case passMeasure:
+		if r.linkTurned(ev.issue) {
+			return true
+		}
 		r.record()
 		return false
 	case passTurn:
@@ -1541,17 +1554,42 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	return "", time.Time{}
 }
 
-// unfinishedLink is the first standing blocked_by link whose blocker has not finished, and
-// when it began on the run's clock. Start eligibility and holder classification share these
-// link-lifetime and completion readings without coupling their rule decisions.
+// unfinishedLink is the first standing blocked_by link whose blocker has not closed, and when it
+// began on the run's clock. Start eligibility and holder classification share these link-lifetime
+// readings without coupling their rule decisions, and read a blocker's close as the measured link
+// wait does (blockerDone): a blocker that has left the workflow without closing, that Dispatch has
+// reopened since its close, or that the window holds no record of, has not closed.
 func (r *run) unfinishedLink(iss *issueRun) (time.Time, bool) {
 	facts := iss.factsAt(r.now)
 	for _, link := range iss.in.BlockedBy {
-		if standing(link.From, link.To, facts) && !r.finished(link.Blocker) {
+		if standing(link.From, link.To, facts) && !r.blockerDone(link.Blocker) {
 			return iss.factSince(link.From), true
 		}
 	}
 	return time.Time{}, false
+}
+
+// linkTurned says whether a pass follows the measurement at a turn of key's reading as a blocker
+// (linkTurns): the turn is a Dispatch event of key, and the daemon's pass follows an event that
+// writes the row a link is judged from (admit's pass rule, blockers.Mirror), where key is of the
+// window's project and a link of the run's work stands on it then. The daemon reads a blocker of
+// another project only at its controller tick's re-read of Dispatch, so that blocker's turn waits
+// for the next pass. A worked blocker reads those statuses only once no stage remains; until
+// then its simulated leaves make their own passes.
+func (r *run) linkTurned(key string) bool {
+	blocker := r.issues[key]
+	if blocker == nil || blocker.in.Project != r.w.Project ||
+		len(blocker.stages) > 0 && (!blocker.out || blocker.current() != nil) {
+		return false
+	}
+	for _, link := range r.blocking[key] {
+		waiter := r.issues[link.waiter]
+		if waiter != nil && len(waiter.stages) > 0 && waiter.exists(r.now) && !r.finished(link.waiter) &&
+			standing(link.from, link.to, waiter.factsAt(r.now)) {
+			return true
+		}
+	}
+	return false
 }
 
 // acceptedAncestorHold follows record.Ancestors inside this issue's recorded tree, nearest

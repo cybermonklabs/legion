@@ -624,6 +624,14 @@ func recordedStageFlights(stages []*stage, end time.Time) []window.Span {
 // finishes again is done when it finishes, as a run of it is (run.leaveIfOver). A run reads an
 // issue it runs no work of as done here too (run.timeline).
 func recordedDone(in *window.Issue) time.Time {
+	done, _ := recordedCloses(in)
+	return done
+}
+
+// recordedCloses reads the final close and the latest daemon close together. A move to done
+// and its workflow leave can have different timestamps for the same completion; callers that
+// distinguish that completion from a later close need both moments, not a time tolerance.
+func recordedCloses(in *window.Issue) (time.Time, time.Time) {
 	daemon := time.Time{}
 	for _, leave := range in.Timeline.Leaves {
 		if leftDone(leave.Status) && leave.At.After(daemon) {
@@ -650,7 +658,7 @@ func recordedDone(in *window.Issue) time.Time {
 			done, atDone = status.At, true
 		}
 	}
-	return done
+	return done, daemon
 }
 
 // stoodInLine says whether in is an issue of w's project that stood in Legion's line at some

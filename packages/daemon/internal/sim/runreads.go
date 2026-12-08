@@ -149,6 +149,14 @@ func (r *run) readReaders() {
 				r.schedule(event{at: status.At, kind: passMeasure})
 			}
 		}
+		// A turn of the issue's reading as a blocker (linkTurns) ends or reopens the link waits
+		// on it, and is a Dispatch event of it, which the daemon's pass follows where a link of
+		// the run's work stands on it (run.linkTurned).
+		if len(r.blocking[iss.key]) > 0 {
+			r.linkTurns(iss, func(at time.Time) {
+				r.schedule(event{at: at, kind: passMeasure, issue: iss.key})
+			})
+		}
 		if r.lengths != nil || len(iss.stages) == 0 || len(iss.in.Timeline.Segments) == 0 {
 			continue
 		}
@@ -156,7 +164,7 @@ func (r *run) readReaders() {
 		if last.terminal == unfinished {
 			continue
 		}
-		if close := recordedDone(iss.in); close.After(last.exit) {
+		if close := recordedCloseAfter(iss.in, last); !close.IsZero() {
 			r.schedule(event{at: close, kind: passMeasure})
 		}
 	}
@@ -258,6 +266,30 @@ func (r *run) verifyingFacts(iss *issueRun, take func(time.Time)) {
 			if move.To == string(phase.Verifying) {
 				take(move.At)
 			}
+		}
+	}
+}
+
+// linkTurns visits each moment of the record at which the issue's reading as a blocker
+// (run.blockerDone) turns with no work of the run: each move of its Dispatch status into or out
+// of done, of an issue the run runs no work of, and, of one it runs work of under the record's
+// own outcomes, each such move after the recorded exit of its last stage, from that stage's own
+// close or park. A turn the run's exit falls after comes at that exit instead, whose leave makes
+// a pass of its own (run.leaveIfOver).
+func (r *run) linkTurns(iss *issueRun, take func(time.Time)) {
+	var exit time.Time
+	done := false
+	if last := len(iss.stages) - 1; last >= 0 {
+		stage := iss.stages[last]
+		if r.lengths != nil || len(iss.in.Timeline.Segments) == 0 || stage.terminal == unfinished {
+			return
+		}
+		exit, done = stage.exit, stage.terminal == completed
+	}
+	for _, status := range iss.in.Status {
+		if moved := status.Status == "done"; moved != done && status.At.After(exit) {
+			done = moved
+			take(status.At)
 		}
 	}
 }

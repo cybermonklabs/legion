@@ -37,6 +37,15 @@ body: |-
     waits keep their existing behavior.
     A holder with no active work still reads `issue`, not `idle`, while an unfinished link
     stands, even when it holds no later start; work, hold and person-wait precedence are unchanged.
+    Link eligibility and holder readings use the same blocker completion as measured link waits.
+    Leaving the workflow without closing does not complete a blocker, and a missing blocker stays
+    unfinished. Recorded-work blockers follow later Dispatch closes and reopenings at their own
+    times. A completion or reopening under a standing link wakes admission for the project's own
+    blocker; unrelated child-only status observations remain measurement-only. Another project's
+    recorded exit is observed without an admission pass. A move to done, its matching workflow
+    leave and a late same-value Dispatch write are one completion and move with simulated work,
+    even when their timestamps differ. A genuine later close after a park or reopening still
+    counts at its own time.
     Under built-in rules, an ancestor's own worker hold holds neither a descendant's first start
     nor a later phase start; the issue's own hold still holds it. An admitted descendant waits
     for an accepted ancestor in its recorded tree, including an ancestor held from retro or
