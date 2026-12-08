@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "sessionanswers",
     srcs = [
+        "commands.go",
         "latency.go",
         "sessionanswers.go",
     ],
@@ -28,6 +29,9 @@ go_test(
         "parallel_rule_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
     ],
     embed = [":sessionanswers"],
     deps = [

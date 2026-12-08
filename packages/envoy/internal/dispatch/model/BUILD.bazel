@@ -24,6 +24,7 @@ go_test(
         "actor_proven_test.go",
         "anchor_test.go",
         "canonical_login_test.go",
+        "command_line_test.go",
         "event_body_test.go",
         "reference_changes_test.go",
     ],
