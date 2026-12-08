@@ -66,12 +66,9 @@ func TestRefusalNamesEveryServerThatCanSkipAFilter(t *testing.T) {
 	}
 }
 
-// Parse reads a version only when the whole of it is one: an optional single leading v; three
-// components, each of ASCII digits with no sign and no leading zero but a lone 0; then an optional
-// prerelease, `-` and dot-separated identifiers of [0-9A-Za-z-], none empty; then an optional build
-// part, `+` and such identifiers; and nothing else. prerelease is true exactly when the prerelease
-// part is there. Any other text is no version, however much of a release it starts with, so Parse
-// does not read it.
+// Parse reads a version only when the whole of it is one, by the grammar Parse's doc states.
+// prerelease is true exactly when the prerelease part is there. Any other text is no version,
+// however much of a release it starts with, so Parse does not read it.
 func TestParseReadsCompleteServerVersions(t *testing.T) {
 	t.Parallel()
 	type reading struct {

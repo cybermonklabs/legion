@@ -230,9 +230,9 @@ use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (it
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
 (`go test -p 1`).
 Where the host has `nats-server` 2.15.3 or later installed,
-start it as `nats-server -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise as
-`go run github.com/nats-io/nats-server/v2@v2.15.3 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+`go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,

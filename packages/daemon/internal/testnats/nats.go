@@ -24,11 +24,8 @@
 // one server, emptied for each test exactly as a container is, it starts no container, and Main
 // removes nothing; one set without the other fails the test, since a half-named server is a
 // mistake rather than a reason to fall back to Docker. That server must be nats-server 2.15.3 or
-// later, as Image is: the reset reads a server's version from its /varz when a test takes it and
-// fails the test naming the version it read when it is older or cannot be read, and the verdict of
-// that read stays on the server for every test that takes it after (refuseOlderServer). A read of
-// /varz that fails fails its test naming the error and leaves no verdict, so the next test that
-// takes the server reads /varz again. On either kind of server each test also empties it again
+// later, as Image is, and the reset fails a test that takes an older server or one whose version
+// it cannot read (refuseOlderServer). On either kind of server each test also empties it again
 // when it ends (leaveEmpty), so an external server, which outlives the test binary, holds no
 // stream of it for what runs there next. The reset holds that server for one test of one test
 // binary at a time, waits for every client connection to it to end, and deletes each stream's
@@ -168,10 +165,10 @@ func Main(m *testing.M) int {
 // test's streams, consumers or messages, and holds it for t until t ends. The pool is the external
 // server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name when both are set (external),
 // and otherwise the package's containers, each started on first use. The reset first refuses a
-// server older than nats-server 2.15.3 and fails t on a read of its /varz that fails, which the
-// next test that takes the server tries again (refuseOlderServer), and then waits for the server
-// to report no client connection: a previous test that published without waiting for acks leaves
-// messages the server still routes after the test ends, into a stream this test recreates.
+// server older than nats-server 2.15.3 or one whose version it cannot read (refuseOlderServer),
+// and then waits for the server to report no client connection: a previous test that published
+// without waiting for acks leaves messages the server still routes after the test ends, into a
+// stream this test recreates.
 // The reset then deletes each stream's consumers, purges it and deletes it, so a test creates its
 // own there and finds it empty with CreateStream, and a durable it creates there starts where its
 // own configuration says. A deleted stream's store can outlive the delete that answered; a purged
@@ -590,9 +587,7 @@ func refuseOlderServer(t testing.TB, s *server) {
 
 // readVersionRefusal reads the /varz of the server whose monitoring endpoint's base URL is monitor
 // and answers versionRefusal's verdict on its body as refused, nil for a server the pool hands out,
-// or, as err, the error of a read that failed, which gives no verdict: a server that answers no
-// /varz now can answer the next read.
-// The read ends with ctx, so the test's deadline rather than a fixed HTTP timeout bounds it.
+// or, as err, the error of a read that failed, which gives no verdict. The read ends with ctx.
 func readVersionRefusal(ctx context.Context, monitor string) (refused, err error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, monitor+"/varz", nil)
 	if err != nil {

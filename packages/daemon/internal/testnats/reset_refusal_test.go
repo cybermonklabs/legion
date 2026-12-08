@@ -1,7 +1,6 @@
 package testnats
 
 import (
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -41,7 +41,13 @@ func TestTheResetRefusesAnExternalServerOlderThan2153(t *testing.T) {
 	}
 	var versionReads atomic.Int32
 	var connectionReads atomic.Int32
-	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// The stand-in monitor listens at a loopback address of its own (ListenLoopback), so a client
+	// another test left behind cannot reach it and change the counts below.
+	listener, err := ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for the child's stand-in monitor: %v", err)
+	}
+	monitor := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/varz":
 			versionReads.Add(1)
@@ -53,16 +59,12 @@ func TestTheResetRefusesAnExternalServerOlderThan2153(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
+	_ = monitor.Listener.Close()
+	monitor.Listener = listener
+	monitor.Start()
 	defer monitor.Close()
-	// A port this row held and let go, so nothing listens on the child's client URL.
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("take a port for the child's client URL: %v", err)
-	}
-	client := "nats://" + listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatalf("let go of the child's client port: %v", err)
-	}
+	// The child's client URL is a port held refused until this test ends (testport.Refused).
+	client := "nats://" + testport.Refused(t)
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheResetRefusesAnExternalServerOlderThan2153$", "-test.count=1")
 	child.Env = append(os.Environ(), resetRefusalChildEnv+"=1", externalURLEnv+"="+client, externalMonitorEnv+"="+monitor.URL)
 	out, err := child.CombinedOutput()
