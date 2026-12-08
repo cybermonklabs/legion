@@ -12,18 +12,18 @@ import (
 // grows only by a change that raises its number here, in the same change, where its review sees
 // the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its own.
 var ceilings = map[string]int{
-	"architect of a root":                   40622,
-	"architect of a child":                  39498,
+	"architect of a root":                   41274,
+	"architect of a child":                  40150,
 	"planner":                               22426,
 	"implementer":                           27200,
-	"tester":                                24114,
+	"tester":                                23939,
 	"reviewer":                              29539,
 	"merger":                                22047,
-	"sub-owner of an architect's task":      39135,
-	"sub-owner of a planner's task":         46331,
-	"sub-owner of an implementer's task":    51147,
-	"sub-owner of a tester's task":          48041,
-	"sub-owner of a reviewer's task":        53474,
+	"sub-owner of an architect's task":      39787,
+	"sub-owner of a planner's task":         46983,
+	"sub-owner of an implementer's task":    51799,
+	"sub-owner of a tester's task":          48518,
+	"sub-owner of a reviewer's task":        54126,
 	"controller in the operator's terminal": 17781,
 	"controller launched by the daemon":     17897,
 }
