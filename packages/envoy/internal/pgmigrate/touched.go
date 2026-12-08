@@ -544,9 +544,10 @@ func unparsedText(sql string, err error) string {
 // (currentSchema), which generated SQL can name; the number of the top-level statement being read,
 // from 1; whether that statement stands in a DO block's body (inDo), and the line of the body being
 // read (line, 0 outside a body); and why the census cannot read the statement, if it cannot (why,
-// found at whyLine). readStatement reads one parsed statement node, and readBody a DO block's
-// PL/pgSQL body. memo is the code reader's (codeReader.memo), where the reader has one, so the
-// code follower parses no body or statement text the reader parsed; nil where it has none.
+// found at whyLine, whyParse true for a parse failure). readStatement reads one parsed statement
+// node, and readBody a DO block's PL/pgSQL body. memo is the code reader's (codeReader.memo), where
+// the reader has one, so the code follower parses no body or statement text the reader parsed;
+// nil where it has none.
 // unfired are the triggers the code follower passes over for the statements it names
 // (readParsedCode).
 type reader struct {
@@ -560,6 +561,7 @@ type reader struct {
 	line        int
 	why         string
 	whyLine     int
+	whyParse    bool
 	code        *codeReader
 	memo        *parseMemo
 	resolveName func(schema, name string) (string, error)
@@ -574,7 +576,7 @@ type reader struct {
 //	the census cannot read the tables of statement <n> of the migration (<%q of its firstLine>): <why>
 func (r *reader) readStatements(statements []statement) error {
 	for i, s := range statements {
-		r.statement, r.why, r.whyLine = i+1, "", 0
+		r.statement, r.why, r.whyLine, r.whyParse = i+1, "", 0, false
 		if err := r.readStatement(s.tree); err != nil {
 			return err
 		}
@@ -597,10 +599,20 @@ func (r *reader) readStatements(statements []statement) error {
 // cannotRead records why the census cannot read the statement being read. The first reason stands,
 // but that in a DO block's body a reason at an earlier line of the body replaces it, so the refusal
 // names the first statement of the body the census cannot read, whatever order the body's tree is
-// walked in.
-func (r *reader) cannotRead(why string) {
+// walked in. It reports whether this reason was recorded.
+func (r *reader) cannotRead(why string) bool {
 	if r.why == "" || r.line < r.whyLine {
-		r.why, r.whyLine = why, r.line
+		r.why, r.whyLine, r.whyParse = why, r.line, false
+		return true
+	}
+	return false
+}
+
+// cannotParse records a parse failure, keeping its diagnostic distinct from a readable parse
+// tree whose effects the census cannot read (codeFollower.bodySQL).
+func (r *reader) cannotParse(why string) {
+	if r.cannotRead(why) {
+		r.whyParse = true
 	}
 }
 
@@ -655,9 +667,15 @@ func carriesUnknown(m protoreflect.Message) bool {
 //
 // Every other message reads no table, so a statement form the reader does not know reads none, and
 // the lock audit (pgmigratetest.CheckTouchedTablesAgainstLocks) fails on each store migration
-// written in one.
+// written in one. A statement with cascade (changesWithCascade), a drop owned or a reassign owned
+// is a statement the census cannot read: the tables it names are still read as above.
 func (r *reader) readMessage(msg protoreflect.Message) error {
+	if changesWithCascade(msg) {
+		r.cannotRead("it uses cascade, and the census does not read what the cascade changes or drops")
+	}
 	switch node := msg.Interface().(type) {
+	case *pg_query.DropOwnedStmt, *pg_query.ReassignOwnedStmt:
+		r.cannotRead("the census does not read which objects the role owns")
 	case *pg_query.InsertStmt:
 		writes := insertsRows
 		if node.GetOnConflictClause().GetAction() == pg_query.OnConflictAction_ONCONFLICT_UPDATE {
@@ -727,6 +745,34 @@ func (r *reader) readMessage(msg protoreflect.Message) error {
 		return r.readDo(node)
 	}
 	return nil
+}
+
+// changesWithCascade says whether msg changes or drops dependents with cascade. Every DropStmt
+// and drop subscription is covered, with no kind of object let through. Every AlterTableCmd is
+// covered too: besides drop column and drop constraint, an alter type's add, alter or drop
+// attribute propagates to the type's typed tables and their descendants. An alter type's rename
+// attribute propagates to those tables as well (RenameStmt); an alter domain's drop constraint is
+// the other cascading drop (AlterDomainStmt, subtype X).
+//
+// Postgres locks the tables those changes reach, and the census does not read them from the parse
+// tree or pg_depend. With RESTRICT, the default, these statements keep their reading. Drops and
+// changes of owned objects are refused separately, with or without cascade (readMessage).
+// TestCensusRefusesAStatementItCannotRead holds both rules.
+func changesWithCascade(msg protoreflect.Message) bool {
+	const cascade = pg_query.DropBehavior_DROP_CASCADE
+	switch node := msg.Interface().(type) {
+	case *pg_query.DropStmt:
+		return node.GetBehavior() == cascade
+	case *pg_query.DropSubscriptionStmt:
+		return node.GetBehavior() == cascade
+	case *pg_query.AlterTableCmd:
+		return node.GetBehavior() == cascade
+	case *pg_query.RenameStmt:
+		return node.GetBehavior() == cascade
+	case *pg_query.AlterDomainStmt:
+		return node.GetSubtype() == "X" && node.GetBehavior() == cascade
+	}
+	return false
 }
 
 // rangeName is a RangeVar's relation in the census's name form. A catalog name is dropped:
@@ -836,7 +882,7 @@ func (r *reader) readDo(do *pg_query.DoStmt) error {
 func (r *reader) readBody(body string) error {
 	tree, err := r.memo.plpgsql(body)
 	if err != nil {
-		r.cannotRead(fmt.Sprintf("its DO block's body does not parse as PL/pgSQL (%v)", err))
+		r.cannotParse(fmt.Sprintf("its DO block's body does not parse as PL/pgSQL (%v)", err))
 		return nil
 	}
 	return r.readPlpgsql(tree)
@@ -928,7 +974,7 @@ func (r *reader) readExpr(v any) error {
 	query, _ := expr["query"].(string)
 	statements, err := r.memo.read(query)
 	if err != nil {
-		r.cannotRead(fmt.Sprintf("the statement at line %d of its DO block's body does not parse (%v)", r.line, err))
+		r.cannotParse(fmt.Sprintf("the statement at line %d of its DO block's body does not parse (%v)", r.line, err))
 		return nil
 	}
 	return r.readBodySQL(statements)
@@ -977,7 +1023,7 @@ func (r *reader) readGenerated(v any) error {
 	case err != nil:
 		return err
 	case parseErr != nil:
-		r.cannotRead(fmt.Sprintf("the statement at line %d of its DO block's body does not parse (%v)", r.line, parseErr))
+		r.cannotParse(fmt.Sprintf("the statement at line %d of its DO block's body does not parse (%v)", r.line, parseErr))
 		return nil
 	case !ok:
 		r.cannotRead(fmt.Sprintf("its DO block's body runs dynamic SQL (EXECUTE) at line %d of the body, whose tables the census cannot read", r.line))

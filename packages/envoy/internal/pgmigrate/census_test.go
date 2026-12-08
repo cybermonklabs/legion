@@ -119,7 +119,8 @@ func (refusingCatalogQuerier) QueryRow(context.Context, string, ...any) pgx.Row 
 
 // A dropped table's own foreign keys go with it, and dropping each takes ACCESS EXCLUSIVE on the
 // table it references, so the census reads that table, reached from the dropped one. A table that
-// references the dropped one is not reached: drop table without cascade refuses while one does.
+// references the dropped one is not reached: drop table without cascade refuses while one does,
+// and the census refuses a drop table … cascade (changesWithCascade).
 func TestADroppedTableReachesTheTablesItsForeignKeysReference(t *testing.T) {
 	t.Parallel()
 	keys := []foreignKey{{from: "polls", to: "records", onDelete: "a"}, {from: "notes", to: "polls", onDelete: "a"}}

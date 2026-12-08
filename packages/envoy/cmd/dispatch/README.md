@@ -5751,6 +5751,9 @@ It refuses:
 
 - a statement whose tables the census cannot read, once for each such statement, naming its number in the migration, its first line and why:
   a parse tree that holds a field the census does not know, a name of more than three parts, or a `DO` block in a language other than PL/pgSQL, whose body does not parse, or whose body runs dynamic SQL (`execute`) the census cannot resolve, such as a name the block reads from a table.
+  Every `drop … cascade` is such a statement, `drop table … cascade` included, because the census does not read what the cascade drops (columns, defaults, triggers, policies, views and other tables' foreign keys on tables Postgres locks).
+  It also refuses every alter-table command and rename with `cascade`, including `alter type … add`, `alter`, `drop` or `rename attribute … cascade`, which changes typed tables and their descendants that the census does not read; without `cascade`, those statements keep their reading.
+  A `drop owned by …`, with or without `cascade`, and a `reassign owned by … to …` are refused because the census does not read which objects the role owns.
   A migration whose text does not parse at all is refused once, with the parser's message and the line it points to.
   The tables the census does read in such a migration are still judged;
   An unreadable code route is refused with `the census cannot read the code that statement <n> of the migration (…) runs`, the route and its reason:

@@ -479,6 +479,8 @@ func TestCensusRefusesAReviewedTriggerWhoseFunctionNowWritesAnotherTable(t *test
 // A new extension's install script and every extension update script are unread code and are
 // refused. A create if not exists of vector, which the fixture holds, runs no script and refuses
 // nothing. The hstore install runs on the check database; the vector update need not.
+// A parsed body statement whose effects the census cannot read is refused as unread, not as a
+// parse failure. A real parse failure in a nested DO body keeps its parser diagnostic and wrapper.
 func TestCensusRefusesCodeItCannotRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -489,6 +491,18 @@ func TestCensusRefusesCodeItCannotRead(t *testing.T) {
 			"create function f() returns void language plpgsql as $$ declare n text; begin " +
 				"select relname into n from pg_class where relname = 'big'; execute format('delete from %I', n); end $$;\nselect f();"},
 			refusal: codeRefusal(2), reason: "its body runs dynamic SQL (EXECUTE) at line", runs: true},
+		{name: "a parsed SQL body statement that cascades", migrations: []string{
+			"create function f() returns void language sql as $$ drop table small cascade $$;\nselect f();"},
+			refusal: codeRefusal(2), reason: "its body holds a statement the census cannot read (it uses cascade, and the census does not read what the cascade changes or drops)", runs: true},
+		{name: "a parsed PLpgSQL body statement that cascades", migrations: []string{
+			"create function f() returns void language plpgsql as $$ begin drop table small cascade; end $$;\nselect f();"},
+			refusal: codeRefusal(2), reason: "its body holds a statement the census cannot read (it uses cascade, and the census does not read what the cascade changes or drops)", runs: true},
+		{name: "a parsed body statement in an unread language", migrations: []string{
+			"create function f() returns void language sql as $fn$ do language plperl $pl$ return; $pl$; $fn$;\nselect f();"},
+			refusal: codeRefusal(2), reason: "its body holds a statement the census cannot read (its DO block is in the language plperl, whose body the census cannot read)"},
+		{name: "a body statement with a real parse failure", migrations: []string{
+			"create function f() returns void language plpgsql as $fn$ begin do $bad$ begin select 1; $bad$; end $fn$;\nselect f();"},
+			refusal: codeRefusal(2), reason: "its body does not parse (its DO block's body does not parse as PL/pgSQL (syntax error at end of input))"},
 		{name: "a volatile native of pg_catalog with no entry", migrations: []string{"select lo_unlink(0);"},
 			refusal: codeRefusal(1), reason: "lo_unlink is a native function whose effect the census does not know"},
 		{name: "a volatile native the migration creates", migrations: []string{native + "volatile as 'now';\nselect l3132_now();"},

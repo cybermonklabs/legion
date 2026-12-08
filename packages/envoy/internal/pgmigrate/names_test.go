@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -498,6 +499,33 @@ insert into t values (1);
 create table notes (id int primary key) with (autovacuum_enabled = off);
 `
 
+// cascadeFixtureSQL adds to unreadFixtureSQL, for the cascade rows of
+// TestCensusRefusesAStatementItCannotRead, objects with dependents on small tables:
+// the enum mood, the type of moods.m; the function f, the default of fdefault.n; the extension
+// hstore, whose type is that of hs.h; the view v, whose row type is that of vholder.vv; the schema
+// s, which holds the table s.kept; the table p, whose primary key and unique column code the two
+// foreign keys of child reference; the domain d, the type of dt.x, with its check d_pos; and rt,
+// the composite type of the typed table tt, whose descendant is tt_child.
+const cascadeFixtureSQL = `
+create type mood as enum ('ok');
+create table moods (id int, m mood) with (autovacuum_enabled = off);
+create function f() returns int language sql immutable as 'select 7';
+create table fdefault (id int, n int default f()) with (autovacuum_enabled = off);
+create extension hstore;
+create table hs (id int, h hstore) with (autovacuum_enabled = off);
+create view v as select id from t;
+create table vholder (id int, vv v) with (autovacuum_enabled = off);
+create schema s;
+create table s.kept (id int) with (autovacuum_enabled = off);
+create table p (id int primary key, code int unique) with (autovacuum_enabled = off);
+create table child (id int, p_id int references p (id), code int references p (code)) with (autovacuum_enabled = off);
+create domain d as int constraint d_pos check (value > 0);
+create table dt (x d) with (autovacuum_enabled = off);
+create type rt as (a int, b int);
+create table tt of rt with (autovacuum_enabled = off);
+create table tt_child () inherits (tt) with (autovacuum_enabled = off);
+`
+
 // A migration whose tables the census cannot read is refused, once, with the statement and the
 // reason, and not admitted: a text the parser refuses, and a DO block whose body runs dynamic SQL
 // the census cannot resolve (an EXECUTE of a name the body reads from a table or of a string a
@@ -513,6 +541,18 @@ create table notes (id int primary key) with (autovacuum_enabled = off);
 // migration with a DO block that writes t in plain SQL, which the census refuses nothing for,
 // which reads t as touched only in a DO block's body (CensusTables, Conditional), and which runs
 // on the fixture.
+//
+// A drop or alter with cascade is such a statement too (changesWithCascade): Postgres changes or
+// drops its dependents, on tables it locks, and the census does not read those. Each such row,
+// the second statement of its migration, is refused once, saying that the census does not read
+// what the cascade changes or drops. The rows run on a database of their own, loaded with
+// cascadeFixtureSQL too. For each row that names a dependent table, Postgres runs it on the fixture
+// in a transaction the test rolls back, and locks that table ACCESS EXCLUSIVE, which CensusTables
+// does not read. The domain constraint, policy and subscription rows do not run; their objects
+// need not exist. Each cascade row has a control, the same statement without cascade:
+// CensusTables reads it as main read it (atMainCensusTables), and the census refuses nothing for
+// it. A drop owned or reassign owned is refused with or without cascade: the census does not read
+// which objects the role owns. Those roles need not exist either.
 func TestCensusRefusesAStatementItCannotRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -608,6 +648,168 @@ func TestCensusRefusesAStatementItCannotRead(t *testing.T) {
 			t.Run("control", func(t *testing.T) {
 				readsT(t, row.control)
 			})
+		})
+	}
+	t.Run("a statement with cascade", func(t *testing.T) {
+		conn := fixtureDatabase(t, ctx, "pgmigrate_unread_cascade", "unread-statement tests", unreadFixtureSQL+cascadeFixtureSQL)
+		const cascades = "it uses cascade, and the census does not read what the cascade changes or drops"
+		// locks says whether Postgres, running sql on the fixture in a transaction the test rolls
+		// back, locks the table dependent ACCESS EXCLUSIVE, found by the oid it has before sql
+		// runs, since a cascade can drop the table itself.
+		locks := func(t *testing.T, sql, dependent string) bool {
+			t.Helper()
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var oid uint32
+			if err := tx.QueryRow(ctx, "select to_regclass($1)::oid", dependent).Scan(&oid); err != nil {
+				t.Fatalf("the oid of %s: %v", dependent, err)
+			}
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatalf("Postgres refuses %q on the fixture: %v", sql, err)
+			}
+			var locked bool
+			if err := tx.QueryRow(ctx, `select exists (select from pg_locks where pid = pg_backend_pid()
+				and locktype = 'relation' and relation = $1 and mode = 'AccessExclusiveLock' and granted)`, oid).Scan(&locked); err != nil {
+				t.Fatalf("read the locks of %q: %v", sql, err)
+			}
+			return locked
+		}
+		// Each row's sql has cascade and restrict is the same statement without it. dependent is
+		// a table Postgres locks ACCESS EXCLUSIVE, "" for a row that does not run.
+		for _, row := range []struct{ name, sql, restrict, dependent string }{
+			{name: "a type a column has", sql: "drop type mood cascade", restrict: "drop type mood", dependent: "moods"},
+			{name: "a function a column default calls", sql: "drop function f() cascade", restrict: "drop function f()", dependent: "fdefault"},
+			{name: "an extension whose type a column has", sql: "drop extension hstore cascade", restrict: "drop extension hstore", dependent: "hs"},
+			{name: "a view whose row type a column has", sql: "drop view v cascade", restrict: "drop view v", dependent: "vholder"},
+			{name: "a schema that holds a table", sql: "drop schema s cascade", restrict: "drop schema s", dependent: "s.kept"},
+			{name: "a table a foreign key of another table references", sql: "drop table p cascade", restrict: "drop table p", dependent: "child"},
+			{name: "a unique constraint a foreign key of another table references", sql: "alter table p drop constraint p_code_key cascade",
+				restrict: "alter table p drop constraint p_code_key", dependent: "child"},
+			{name: "a column a foreign key of another table references", sql: "alter table p drop column code cascade",
+				restrict: "alter table p drop column code", dependent: "child"},
+			{name: "a check constraint of a domain", sql: "alter domain d drop constraint d_pos cascade", restrict: "alter domain d drop constraint d_pos"},
+			{name: "a policy", sql: "drop policy pol_3132 on t cascade", restrict: "drop policy pol_3132 on t"},
+			{name: "a subscription", sql: "drop subscription sub_3132 cascade", restrict: "drop subscription sub_3132"},
+			{name: "adding an attribute of a typed table", sql: "alter type rt add attribute c int cascade",
+				restrict: "alter type rt add attribute c int", dependent: "tt"},
+			{name: "altering an attribute of a typed table", sql: "alter type rt alter attribute b type bigint cascade",
+				restrict: "alter type rt alter attribute b type bigint", dependent: "tt"},
+			{name: "dropping an attribute of a typed table", sql: "alter type rt drop attribute b cascade",
+				restrict: "alter type rt drop attribute b", dependent: "tt_child"},
+			{name: "renaming an attribute of a typed table", sql: "alter type rt rename attribute b to c cascade",
+				restrict: "alter type rt rename attribute b to c", dependent: "tt_child"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				sql, restrict := first+row.sql, first+row.restrict
+				t.Run("unread", func(t *testing.T) {
+					report, err := censusWith(ctx, conn, []string{sql}, options)
+					if err != nil {
+						t.Fatalf("the census of %q: %v", sql, err)
+					}
+					refusals := report.Pending[0].Refusals
+					want := ofSecond + fmt.Sprintf("%q): %s", firstLine(row.sql), cascades)
+					if !slices.Equal(refusals, []string{want}) {
+						t.Errorf("the census of %q refused %q; want exactly %q", sql, refusals, want)
+					}
+				})
+				if row.dependent != "" {
+					t.Run("dependent", func(t *testing.T) {
+						tables, err := CensusTables(ctx, conn, sql)
+						var unread *UnreadError
+						if err != nil && !errors.As(err, &unread) {
+							t.Fatalf("CensusTables(%q): %v", sql, err)
+						}
+						if slices.ContainsFunc(tables, func(table TouchedTable) bool { return table.Name == row.dependent }) {
+							t.Errorf("CensusTables(%q) = %+v reads %s; want it unread", sql, tables, row.dependent)
+						}
+						if !locks(t, sql, row.dependent) {
+							t.Errorf("Postgres runs %q on the fixture and does not lock %s ACCESS EXCLUSIVE", sql, row.dependent)
+						}
+					})
+				}
+				t.Run("control", func(t *testing.T) {
+					want, err := atMainCensusTables(ctx, conn, restrict)
+					if err != nil {
+						t.Fatalf("main's CensusTables(%q): %v", restrict, err)
+					}
+					if got, err := CensusTables(ctx, conn, restrict); err != nil || !slices.Equal(got, want) {
+						t.Errorf("CensusTables(%q) = %+v, %v; want %+v, as main read it", restrict, got, err, want)
+					}
+					report, err := censusWith(ctx, conn, []string{restrict}, options)
+					if err != nil {
+						t.Fatalf("the census of %q: %v", restrict, err)
+					}
+					if refusals := report.Pending[0].Refusals; len(refusals) != 0 {
+						t.Errorf("the census of %q refused %q; want no refusal", restrict, refusals)
+					}
+				})
+			})
+		}
+	})
+	t.Run("a statement about owned objects", func(t *testing.T) {
+		const reason = "the census does not read which objects the role owns"
+		for _, sql := range []string{
+			"drop owned by nobody_3132",
+			"drop owned by nobody_3132 restrict",
+			"drop owned by nobody_3132 cascade",
+			"reassign owned by nobody_3132 to another_3132",
+		} {
+			t.Run(sql, func(t *testing.T) {
+				migration := first + sql
+				report, err := censusWith(ctx, conn, []string{migration}, options)
+				if err != nil {
+					t.Fatalf("the census of %q: %v", migration, err)
+				}
+				want := ofSecond + fmt.Sprintf("%q): %s", sql, reason)
+				if refusals := report.Pending[0].Refusals; !slices.Equal(refusals, []string{want}) {
+					t.Errorf("the census of %q refused %q; want exactly %q", migration, refusals, want)
+				}
+			})
+		}
+	})
+}
+
+// A reader's selected reason and its kind move together when an earlier line wins. A later
+// reason, and one at the same line, must not change either (codeFollower.bodySQL).
+func TestTheReaderKeepsTheKindOfItsFirstUnreadReason(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		firstParse      bool
+		nextParse       bool
+		nextLine        int
+		wantFirstReason bool
+	}{
+		{"a later parse failure", false, true, 3, true},
+		{"a later unread effect", true, false, 3, true},
+		{"an earlier parse failure", false, true, 1, false},
+		{"an earlier unread effect", true, false, 1, false},
+		{"a parse failure at the same line", false, true, 2, true},
+		{"an unread effect at the same line", true, false, 2, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := &reader{line: 2}
+			record := func(why string, parse bool) {
+				if parse {
+					r.cannotParse(why)
+				} else {
+					r.cannotRead(why)
+				}
+			}
+			record("first", row.firstParse)
+			r.line = row.nextLine
+			record("next", row.nextParse)
+			wantWhy, wantLine, wantParse := "next", row.nextLine, row.nextParse
+			if row.wantFirstReason {
+				wantWhy, wantLine, wantParse = "first", 2, row.firstParse
+			}
+			if r.why != wantWhy || r.whyLine != wantLine || r.whyParse != wantParse {
+				t.Errorf("reason = (%q, line %d, parse %v); want (%q, line %d, parse %v)",
+					r.why, r.whyLine, r.whyParse, wantWhy, wantLine, wantParse)
+			}
 		})
 	}
 }

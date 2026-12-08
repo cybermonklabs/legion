@@ -782,7 +782,11 @@ func (f *codeFollower) bodySQL(statement statement, s codeScope) {
 		return
 	}
 	if r.why != "" {
-		f.refuse(s.route, "its body does not parse ("+r.why+")")
+		if r.whyParse {
+			f.refuse(s.route, "its body does not parse ("+r.why+")")
+		} else {
+			f.refuse(s.route, "its body holds a statement the census cannot read ("+r.why+")")
+		}
 	}
 	f.read.keys = append(f.read.keys, r.reading.keys...)
 	for _, table := range r.reading.tables {
