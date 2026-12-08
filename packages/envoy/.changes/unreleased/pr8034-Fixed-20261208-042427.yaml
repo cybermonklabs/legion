@@ -18,9 +18,10 @@ body: |-
   work and the reserves it keeps after the apply. Nothing bounds the rest of an apply, so a job
   with a finite deadline can still stop Pulumi in the middle of another operation and leave the
   stack's lock held.
-  The Deployments that carry `pulumi.com/skipAwait: "true"` under the writer hold's update rule
-  still skip the wait. Passing the wait does not prove that old `Terminating` pods or their
-  processes have exited.
+  The Deployments that carry `pulumi.com/skipAwait: "true"` under the writer hold's update rule,
+  the app's among them, still skip the wait; the app's timeouts stay registered, but its readiness
+  wait is skipped.
+  Passing the wait does not prove that old `Terminating` pods or their processes have exited.
 time: 2026-12-08T04:24:27Z
 custom:
   Issue: pr8034

@@ -1114,9 +1114,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// envoy-dispatch reads the dispatch Secret and ENVOY_TOKEN from the listener's, so a change to
 	// either rolls the app.
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
-	// An apply waits for the app's Deployment on create and update as long as its pods may take to
-	// start (dispatchAppAwaitSeconds); a delete keeps the provider's default timeout. The wait is a
-	// resource option, so neither the live object nor its pod template changes with it.
 	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds)) * time.Second).String()
 	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait})); err != nil {
 		return dispatchAccountUIDs{}, err

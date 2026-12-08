@@ -2404,13 +2404,16 @@ Create and Update timeouts, which the component sets through Pulumi's `customTim
 option. They add the app pod's `terminationGracePeriodSeconds`, 300 seconds for
 `cloud-sql-proxy` startup (60 attempts with a 5-second timeout), 1,800 seconds for
 `envoy-dispatch` startup (180 attempts with a 10-second period) and a 600-second margin: 2,735
-seconds with the default grace period, and longer with a longer one. The margin covers
-scheduling, image pulls, readiness and any `minReadySeconds`. In a roll above one replica it also
-covers the pods after the first, which run no migration; the budget does not grow with the
-replica count, so at a high count those pods can need more than the margin. A delete of the app
-Deployment keeps the provider's default timeout, and so does every other Deployment. The timeouts
-are no part of the object: no Deployment and no pod template carries an annotation for them, so
-a change to them rolls no pod.
+seconds with the default grace period, and longer with a longer one. With
+`replaceUnderHold: true`, the app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
+stay registered, but the apply does not wait for its readiness
+([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+The margin covers scheduling, image pulls, readiness and any `minReadySeconds`. In a roll above
+one replica it also covers the pods after the first, which run no migration; the budget does not
+grow with the replica count, so at a high count those pods can need more than the margin. A
+delete of the app Deployment keeps the provider's default timeout, and so does every other
+Deployment. The timeouts are no part of the object: no Deployment and no pod template carries an
+annotation for them, so a change to them rolls no pod.
 
 A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the
 job's Preview, its other work and the reserves it keeps after the apply. Nothing bounds the rest

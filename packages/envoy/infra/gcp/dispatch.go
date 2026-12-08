@@ -3228,9 +3228,11 @@ func mebibytes(bytes *big.Rat) string {
 // An apply that creates or updates the app's Deployment waits for its rollout up to that
 // Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
 // cloud-sql-proxy startup, 1,800 seconds of envoy-dispatch startup and a 600-second margin, 2,735
-// seconds with the default grace period and longer with a longer one. The margin covers
-// scheduling, image pulls, readiness and any minReadySeconds, and in a roll above one replica the
-// pods after the first, which run no migration; it does not grow with the replica count. A
+// seconds with the default grace period and longer with a longer one. With replaceUnderHold true,
+// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
+// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
+// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
+// which run no migration; it does not grow with the replica count. A
 // consumer's job deadline must budget for this wait plus its Preview, its other work and the
 // reserves it keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite
 // deadline can still stop Pulumi in the middle of another operation and leave the stack's lock
