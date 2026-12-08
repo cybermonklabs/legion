@@ -9,8 +9,9 @@ body: |-
   (`20261208053703_search_items_bm25`, `20261208053705_search_items_name_bm25`), so scores compare
   across kinds. A query of plain words matches an item holding any of them. A query that writes a
   quoted phrase, a `-word` or an `OR` matches what its own `websearch_to_tsquery` matches, so its
-  other words are then required too, and ranks by that tsquery's positive lexemes; search reads
-  operators as Postgres does and has no rule of its own for them. A query of conditions alone lists
+  other words are then required too, and ranks by its own words that tsquery's positive part
+  holds; search reads operators as Postgres does and has no rule of its own for them. A word Postgres
+  reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word. A query of conditions alone lists
   the newest items of each kind that meet them, and one Postgres's parser cannot hold (more than
   about 30 dashes before a word) is refused `400 INVALID_QUERY`. The keyword lists and the meaning list are
   fused by reciprocal rank (k = 60); an issue the query names by key leads, in project order.

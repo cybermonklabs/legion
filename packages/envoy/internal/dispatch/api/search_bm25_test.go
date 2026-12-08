@@ -276,6 +276,11 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
 		{`university -spec`, `university`, `'univers' & !'spec'`, []string{"exclude"}},
 		{`Legion legion -spec`, `Legion`, `'legion' & 'legion' & !'spec'`, []string{"exclude"}},
+		{`"state of the art"`, `state art`, `'state' <3> 'art'`, []string{"phrase"}},
+		{`release -beta`, `release`, `'releas' & !'beta'`, []string{"exclude"}},
+		{`search_items fill`, `search_items fill`, ``, []string{}},
+		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
+		{`well-known fact`, `well-known fact`, ``, []string{}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
@@ -297,7 +302,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "ROPS", "Operator survey", "")
 	comments := map[string]string{}
-	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec"} {
+	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the release is cut", "the beta release slipped", "the database restarted"} {
 		comments[body] = searchComment(t, handler, issue.Key, "alice", body)
 	}
 	cases := []struct {
@@ -311,6 +316,8 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`"how to" deploy`, []string{"how to deploy the relay"}, nil},
 		{`university -spec`, []string{"the university archive"}, []string{"the agreed university spec"}},
 		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the university archive"}},
+		{`release -beta`, []string{"the release is cut"}, []string{"the beta release slipped"}},
+		{`database or postgres`, []string{"the database restarted"}, nil},
 	}
 	for _, c := range cases {
 		for _, body := range c.want {
@@ -336,6 +343,31 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 			if slices.Contains(ids, comments[body]) {
 				t.Errorf("q=%q answered the comment %q, which holds the phrase the query negates", c.q, body)
 			}
+		}
+	}
+}
+
+// A word Postgres reads as a phrase of its parts - a snake_case name, a hyphenated word, an issue
+// key - is a plain word, not an operator (searchEngineReadingSQL), so a query of such words matches
+// an item holding any of them, as a query of plain words does, and the answer names no operator.
+// Read as websearch_to_tsquery's phrase, `search_items fill` required both words and answered
+// nothing for an item that held only fill.
+func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RIDENT", "Identifier survey", "")
+	both := searchComment(t, handler, issue.Key, "alice", "search_items fill finished")
+	one := searchComment(t, handler, issue.Key, "alice", "the fill stalled")
+	for _, q := range []string{"search_items fill", "well-known fill"} {
+		body := searchResponse(t, handler, url.Values{"q": {q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
+		if len(body.Query.Operators) != 0 {
+			t.Errorf("q=%q names the operators %q; want none", q, body.Query.Operators)
+		}
+		if q == "search_items fill" && searchResultOf(body, "comment", both) == nil {
+			t.Errorf("q=%q answered %+v; want the comment %s, which holds every word", q, body.Results, both)
+		}
+		if searchResultOf(body, "comment", one) == nil {
+			t.Errorf("q=%q answered %+v; want the comment %s, which holds fill", q, body.Results, one)
 		}
 	}
 }

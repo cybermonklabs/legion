@@ -1939,9 +1939,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The query is read once for the whole request - the words a person wrote, the words they
-	// excluded and the operators around them - and every later reader of it takes that one
-	// reading (searchParameters.queryReading) rather than walking the text again.
+	// The query's words are read once for the whole request, and every later reader of them takes
+	// that one reading (searchParameters.queryReading) rather than walking the text again. Its
+	// operators are Postgres's own reading (readSearchEngine).
 	reading := readSearchQuery(searchText)
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
@@ -2014,6 +2014,19 @@ func searchQueryTooComplex(err error) bool {
 // a query of no lexeme among them - reads neither, and a step that did not run is not listed.
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (model.SearchResponse, error) {
 	ctx := r.Context()
+	// What search made of the words, for a caller that shows a person what it did with them:
+	// Postgres's own reading of the query (readSearchEngine), answered on every path, the empty
+	// answer of a query with no lexemes included. It is read before the search runs, so a failure
+	// to read it fails the request rather than a search whose trace has settled, and a query
+	// Postgres's parser cannot hold is refused here, by the same parse every statement makes.
+	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
+	if searchQueryTooComplex(err) {
+		return model.SearchResponse{}, errorf(apicode.InvalidQuery,
+			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
+	}
+	if err != nil {
+		return model.SearchResponse{}, err
+	}
 	response, err := s.runSearch(ctx, origin, parameters)
 	// A statement its bound ended found nothing, and a later search, or a narrower one, may
 	// answer: 503, naming the bound of the statement that ran out (endedSearchStatement) as its
@@ -2029,21 +2042,10 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return model.SearchResponse{}, errorf(apicode.SearchTimeout,
 			"the search statement ran past its %s bound, so nothing was found; try again later or narrow the query", store.StatementTimeout(bound))
 	}
-	if searchQueryTooComplex(err) {
-		return model.SearchResponse{}, errorf(apicode.InvalidQuery,
-			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
-	}
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
 	trace := searchTraceOf(ctx)
-	// What search made of the words, for a caller that shows a person what it did with them:
-	// Postgres's own reading of the query (readSearchEngine), answered on every path, the empty
-	// answer of a query with no lexemes included.
-	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
-	if err != nil {
-		return model.SearchResponse{}, err
-	}
 	response.Query.Operators = engine.operators()
 	response.SearchID = trace.recordID()
 	if len(response.Results) == 0 {

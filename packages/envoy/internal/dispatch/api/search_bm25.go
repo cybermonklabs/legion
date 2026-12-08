@@ -466,8 +466,11 @@ legs as (
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
 // its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether it differs
-// from plainto_tsquery's, the query's analysed words ANDed, which it does where the query writes a
-// quoted phrase of two words or more, an exclusion, an OR or a hyphenated word. Its columns are
+// from the AND of each of the query's whitespace-separated words read alone as phraseto_tsquery
+// reads it, which it does where the query writes a quoted phrase of two words or more, an
+// exclusion or an OR. A word alone that Postgres reads as a phrase of its parts - a hyphenated word,
+// an issue key, a date, a snake_case or dotted name - is the same in both, so `search_items fill`
+// and `INFRA-8556 bm25` are plain words, which match any of their words. Its columns are
 // searchEngine's: the text BM25 ranks by, the conditions, and the operator forms the tsquery holds.
 // The text BM25 ranks a query of operators by is the query's own words whose English lexeme is one
 // of its positive part's, each once, in the query's order: the positive part's lexemes are read
@@ -489,8 +492,12 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        q.operators and q.full::text ~ '<(-|[0-9]+)>',
        q.operators and position(' | ' in q.full::text) > 0,
        q.operators and position('!' in q.full::text) > 0
-  from (select websearch_to_tsquery('english', $1) as full,
-               websearch_to_tsquery('english', $1) <> plainto_tsquery('english', $1) as operators) q`
+  from (select w.full, w.full <> coalesce(
+                 (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
+                    from regexp_split_to_table($1, '\s+') with ordinality as t(word, at)
+                    cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
+                   where numnode(p.alone) > 0)::tsquery, ''::tsquery) as operators
+          from (select websearch_to_tsquery('english', $1) as full) w) q`
 
 // searchEngine is a query as Postgres reads it (searchEngineReadingSQL). A query that writes no
 // operator matches an item that holds any of its analysed words, ranked by BM25 over its own text

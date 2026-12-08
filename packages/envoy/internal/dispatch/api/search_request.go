@@ -144,14 +144,13 @@ func (p searchParameters) ranksFirstAtACut() bool {
 	return !p.filtered() && len(p.queryReading().words) > 0 && !p.stopWordsOnly
 }
 
-// queryReading is this search's text read as words and operators, which the search route reads
-// once for the whole request (the search handler sets reading from the text it has just
+// queryReading is this search's text read as its words (searchReading), which the search route
+// reads once for the whole request (the search handler sets reading from the text it has just
 // validated) and every later reader of it takes from here: the snippet window's first term
-// (searchQueryArguments), the words the bm25 read ranks by and the operands its conditions are
-// built from (searchBM25ReadArguments, readSearchConditions) and the operators the answer reports. A
-// searchParameters built without one - the answerer's own search (goingSearch), and the
-// package's tests - is read here instead, so the one reading is a saving rather than something
-// every caller must remember to take.
+// (searchQueryArguments) and a search at a cut. The operators are Postgres's own reading
+// (readSearchEngine), not this one. A searchParameters built without one - the answerer's own
+// search (goingSearch), and the package's tests - is read here instead, so the one reading is a
+// saving rather than something every caller must remember to take.
 func (p searchParameters) queryReading() searchReading {
 	if p.reading != nil {
 		return *p.reading

@@ -6625,8 +6625,8 @@ The read runs with the question as a literal and with sequential scans, bitmap s
 each list holds only items whose vector holds a word of the question.
 The read takes its candidates after every narrowing below and the reader's visibility, so a narrowed search reads the best matches it keeps.
 Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`).
-A question whose `websearch_to_tsquery` is its `plainto_tsquery` writes no operator.
-One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by the lexemes of that tsquery's positive part (`querytree`).
+A question writes no operator where its `websearch_to_tsquery` is the AND of each of its words read alone by `phraseto_tsquery`, so a word Postgres reads as a phrase of its parts (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
+One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
 Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them.
 The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
