@@ -633,7 +633,7 @@ const cases: {
     outputHas: "outside-the-set status: status words drawn in <li>",
   },
   {
-    name: "a status member's bound status words passed to a component or an attribute are no hit",
+    name: "a status member's bound status words passed to a status mark or an attribute are no hit",
     file: "features/consumer/Consumer.tsx",
     source: `import {StatusRail} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Rail({status}) { const label = statusLabel(status); const {count} = {count: 2, label}; const pill = <StatusPill>{label}</StatusPill>; return <section aria-label={\`\${label} (collapsed)\`}><StatusRail>{label}</StatusRail><span>{pill}</span><span>{count}</span></section>; }`,
   },
@@ -805,9 +805,9 @@ const cases: {
     hits: ["outside-the-set status"],
     outputHas: "outside-the-set status: status words drawn in <span>",
   },
-  // A status member's own drawing of status words, reached through code the census does not
-  // follow: a block body, a function that returns them, a state setter or a call that writes
-  // them into a drawn object. Each draws the words in an intrinsic element.
+  // A status member's own drawing of status words through code the census follows: a
+  // block-bodied useMemo, a function of its file that returns them, a state setter or
+  // Object.assign into a drawn object. Each draws the words in an intrinsic element.
   ...[
     [
       "a block-bodied useMemo",
@@ -847,7 +847,7 @@ const cases: {
     ],
     [
       "the text of a TruncatedText",
-      'import {TruncatedText} from "../../components/TruncatedText"; import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <TruncatedText text={statusLabel(status)} />;',
+      'import {TruncatedText} from "../../components/TruncatedText"; import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <TruncatedText children={statusLabel(status)} />;',
     ],
   ].map(([form, source]) => ({
     name: `status words a status member draws as ${form} fail`,
@@ -855,6 +855,90 @@ const cases: {
     source,
     hits: ["outside-the-set status"],
   })),
+  // What the status words rule accepts, and the transfers it cannot read, which it names.
+  {
+    name: "a status member's status words in a TruncatedText inside StatusPill are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {TruncatedText} from "../../components/TruncatedText"; import {statusLabel} from "../project/board-model"; export const status = { cell: ({ getValue }) => { const label = statusLabel(getValue<IssueStatus>()); return (<span className="flex min-w-0 [&>span]:min-w-0 [&>span]:max-w-full"><StatusPill><TruncatedText className="min-w-0" title={label}>{label}</TruncatedText></StatusPill></span>); } };',
+  },
+  {
+    name: "a status member's choice-label callbacks handed to MultiSelect are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useCallback} from "react"; import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; export function Pick({statuses}) { const labelOf = (status) => statusText(status); const byCallback = useCallback((status) => statusText(status), []); return <><MultiSelect optionLabel={statusText} options={statuses}/><MultiSelect optionLabel={(status) => statusText(status)} options={statuses}/><MultiSelect optionLabel={labelOf} options={statuses}/><MultiSelect optionLabel={byCallback} options={statuses}/></>; }',
+  },
+  {
+    name: "status words a block-bodied useMemo computes but does not return are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useMemo} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const tone = useMemo(() => { const words = statusLabel(status); console.info(words); return "neutral"; }, [status]); return <span>{tone}</span>; }',
+  },
+  {
+    name: "status words a block handed to a call the census does not follow fail as an unread transfer",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useWords} from "../shared/words"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = useWords(() => { return statusLabel(status); }); return <span>{label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of useWords",
+  },
+  {
+    name: "status words handed with a drawn object to a call the census does not follow fail as an unread transfer",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: ""}; record(box, statusLabel(status)); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+  },
+  {
+    name: "status words a block-bodied map callback computes and draws inside StatusPill are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusText} from "../project/board-model"; export const List = ({children}) => <ul>{children.map((child) => { const words = statusText(child.status); return <li key={child.key}><StatusPill>{words}</StatusPill></li>; })}</ul>;',
+  },
+  {
+    name: "status words a named function handed to a call the census does not follow fail as an unread transfer",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({statuses}) { const words = (status) => statusLabel(status); return <span>{statuses.map(words)}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of statuses.map",
+  },
+  {
+    name: "status words handed to a call beside an object around a drawn object fail as an unread transfer",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: ""}; record({box}, statusLabel(status)); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+  },
+  {
+    name: "status words a block-bodied useMemo returns are read as a drawing, not as an unread call",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useMemo} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = useMemo(() => { return statusLabel(status); }, [status]); return <span>{label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+    noHit: "unread",
+  },
+  {
+    name: "status words Object.assign writes into a drawn object are read as a drawing, not as an unread call",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: ""}; Object.assign(box, {text: statusLabel(status)}); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+    noHit: "unread",
+  },
+  {
+    // The fixture's header takes the file's first two lines, so the second line here is line 4.
+    name: "status words two functions of the file return through each other fail on each line that draws them",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; function a(s) { return s ? b(s) : statusLabel(s); } function b(s) { return a(s); } export const First = ({x}) => <span>{a(x)}</span>;\nexport const Second = ({x}) => <span>{b(x)}</span>;',
+    hits: ["outside-the-set status"],
+    outputHas: "Consumer.tsx:4: outside-the-set status: status words drawn in <span>",
+  },
 ];
 for (const row of cases)
   test(

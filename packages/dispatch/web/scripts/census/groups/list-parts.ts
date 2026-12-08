@@ -8,12 +8,35 @@
  *  labels-array JSX maps, CappedGroup name="labels", data-header-label definitions and feature
  *  chip-shape props. Canonical labels composition and measurement selectors are not drawings.
  *  In an inventory member held to a part whose drawing names `words` (the status mark), it
- *  refuses a call to one of that part's words sources, or a local name bound to a value that
- *  holds one (what it starts with, what an assignment writes to it, or what is written inside its
- *  object, also through another name holding that object or a field of it; a write through an
- *  object that holds the value in one of its fields reaches the value only inside that field),
- *  drawn as the text of an intrinsic element other than an <option>, whose words its native
- *  control draws; an attribute and a component's children are no such text.
+ *  refuses that part's words where they reach displayed content outside the part's own subtree.
+ *  They are drawn as the text of an element other than an <option>, whose words its native
+ *  control draws (`drawn in <span>`), as a component's children (`<Pill>`), or in a component's
+ *  prop other than `key`, `aria-*` and `data-*` (`<TruncatedText children>`). The climb from
+ *  the words to such a place passes through expressions, fragments and functions, and on from a
+ *  `return` to the function it returns from; it draws nothing where it meets a tag, an intrinsic
+ *  element's attribute, any other statement, or a component's prop after passing a function,
+ *  which the component calls (a callback such as `optionLabel`). Nothing is drawn inside the
+ *  children of a component that resolves to one of the part's files, wrappers and render
+ *  callbacks included. A value carries the words where it calls one of the part's words sources,
+ *  calls a function of its own file that returns them (one the file declares, a local name bound
+ *  to an arrow or a function expression or to useCallback of one, or useMemo's function), or
+ *  reads a local name bound to a value that carries them: what it starts with, what an assignment
+ *  writes to it, what the calls of a useState setter write to the state, or what is written
+ *  inside its object, by an assignment or by Object.assign, also through another name holding
+ *  that object or a field of it (a write through an object that holds the value in one of its
+ *  fields reaches the value only inside that field). Words anywhere in a value count, outside
+ *  blocks, JSX and functions: a function, written in place, named or made with useCallback,
+ *  carries nothing until it is called, so a callback handed to a prop draws nothing. Where the
+ *  words may reach a drawing through a call it does not read, it refuses the drawing as an
+ *  unread transfer and names the call (`may reach <span> through an unread call of useWords`):
+ *  a call it does not follow that is handed a function of its file whose returns carry the words
+ *  (judged as any value is, JSX left to where it draws); or a call handed the drawn local name,
+ *  as an argument (also inside an object or array literal) or as the receiver of a method,
+ *  beside another argument that carries the words, where the name's values are not all primitive
+ *  literals and the call is neither React's nor Object.assign with the name as its target. It
+ *  does not follow a function of another file, so words such a function returns are out of its
+ *  view unless they reach a drawing in the member's own code; nor does it see a setter handed to
+ *  another component or a write to the DOM. It is no complete analysis of JavaScript.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a
  *  view; view-draws-control refuses non-checkbox inputs, selects and picker/menu roles;
  *  view-draws-age-words refuses formatter calls in a view, even from the canonical age part.
@@ -297,6 +320,10 @@ function declared(node: ts.Node): string | undefined {
 function opening(node: ts.Node): node is ts.JsxOpeningLikeElement {
   return ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node);
 }
+/** Whether a JSX tag names an HTML element: lowercase, with no member access. */
+function intrinsic(tag: string): boolean {
+  return /^[a-z][^.]*$/.test(tag);
+}
 function attribute(node: ts.JsxOpeningLikeElement, name: string): ts.JsxAttribute | undefined {
   return node.attributes.properties.find(
     (prop): prop is ts.JsxAttribute => ts.isJsxAttribute(prop) && prop.name.getText() === name
@@ -328,6 +355,40 @@ function fieldOf(node: ts.Node): string | undefined {
   if (ts.isPropertyAccessExpression(node)) return node.name.text;
   const key = ts.isElementAccessExpression(node) ? node.argumentExpression : node;
   return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
+}
+/** The function a value is written as: an arrow or a function expression. */
+function functionOf(
+  node: ts.Node | undefined
+): ts.ArrowFunction | ts.FunctionExpression | undefined {
+  const inner = node && unwrapped(node);
+  return inner && (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) ? inner : undefined;
+}
+/** What a function returns: its expression body, or the expression of each `return` of its block
+ *  body outside the functions nested there. */
+function returned(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
+  if (!fn.body) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const found: ts.Expression[] = [];
+  const returns = (child: ts.Node): void => {
+    if (ts.isFunctionLike(child)) return;
+    if (ts.isReturnStatement(child) && child.expression) found.push(child.expression);
+    ts.forEachChild(child, returns);
+  };
+  ts.forEachChild(fn.body, returns);
+  return found;
+}
+/** Whether a value is a primitive literal: a string, a template with no substitution, a number, a
+ *  boolean, null or undefined. */
+function primitive(node: ts.Node): boolean {
+  const inner = unwrapped(node);
+  return (
+    ts.isStringLiteralLike(inner) ||
+    ts.isNumericLiteral(inner) ||
+    inner.kind === ts.SyntaxKind.TrueKeyword ||
+    inner.kind === ts.SyntaxKind.FalseKeyword ||
+    inner.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isIdentifier(inner) && inner.text === "undefined")
+  );
 }
 function literalPieces(node: ts.Node | undefined): string {
   const pieces: string[] = [];
@@ -510,6 +571,22 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
   type Key = string | undefined;
   const same = (one: Key, other: Key): boolean =>
     one === undefined || other === undefined || one === other;
+  /** Whether two paths into one value agree as far as both go, so one holds the other. */
+  const overlap = (one: Key[], other: Key[]): boolean =>
+    one.slice(0, other.length).every((field, index) => same(field, other[index]));
+  /** The places of its file that stand for the local `symbol`. */
+  const uses = (symbol: ts.Symbol): ts.Identifier[] => {
+    const declaration = symbol.declarations?.[0];
+    return declaration
+      ? spelled(declaration.getSourceFile(), symbol.name).filter(
+          (node) => symbolOf(node) === symbol
+        )
+      : [];
+  };
+  /** A call a name's value is handed to, which may change that value where this reader cannot
+   *  see: the path of the part of the value it is handed, and the argument that hands it, or none
+   *  where the call is a method of that part. */
+  type Handed = { path: Key[]; call: ts.CallExpression; argument?: ts.Expression };
   type Writes = {
     /** What is written to the name itself. */
     own: ts.Expression[];
@@ -518,27 +595,58 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
     /** The names its value is handed to: each holds at `at` what the name holds at `from`, so a
      *  write inside that value through the holder is a write inside the name's object. */
     holders: { symbol: ts.Symbol; at: Key[]; from: Key[] }[];
+    /** The calls its value is handed to. */
+    calls: Handed[];
+  };
+  const reactNames = new Map<ts.CallExpression, string | undefined>();
+  /** The hook of React a call runs (`useMemo` for `useMemo(…)` or `React.useMemo(…)`), or
+   *  undefined where its callee resolves to another module; read once per call. */
+  const reactName = (call: ts.CallExpression): string | undefined => {
+    if (reactNames.has(call)) return reactNames.get(call);
+    const callee = unwrapped(call.expression);
+    let name: string | undefined;
+    if (ts.isPropertyAccessExpression(callee) && origin(callee.expression)?.module === "react")
+      name = callee.name.text;
+    else {
+      const binding = origin(callee);
+      name = binding?.module === "react" ? binding.name : undefined;
+    }
+    reactNames.set(call, name);
+    return name;
+  };
+  /** Whether a call is `Object.assign` of the global `Object`, which no declaration of its file
+   *  names. */
+  const globalAssign = (call: ts.CallExpression): boolean => {
+    const callee = unwrapped(call.expression);
+    return (
+      ts.isPropertyAccessExpression(callee) &&
+      callee.name.text === "assign" &&
+      ts.isIdentifier(callee.expression) &&
+      callee.expression.text === "Object" &&
+      !checker.getSymbolAtLocation(callee.expression)?.declarations?.length
+    );
   };
   const writesMemo = new Map<ts.Symbol, Writes>();
   /** The writes of its file to the local `symbol` names, read from each place the name stands,
    *  through the fields read out of it and the arrays and objects it is written into: the right
    *  side of `=` or of a compound assignment to it, to a destructuring pattern holding it, or to a
-   *  field inside it (`box.text = …`, `box[key] = …`), a default written in such a pattern, and
-   *  the value a for-in or for-of head writing it iterates. A name its value is handed to, by a
-   *  declaration, a parameter's default, an assignment or a for-of head iterating a value that
-   *  holds it, is a holder, with the paths at which the two hold one value: `const alias = box`
-   *  and `for (const alias of [box])` hold all of box, `({inner: alias} = box)` its field inner,
-   *  and `const box = {inner}` holds inner in its field inner. A call the name is handed is not
-   *  read as a write. */
+   *  field inside it (`box.text = …`, `box[key] = …`), a default written in such a pattern, the
+   *  value a for-in or for-of head writing it iterates, and each property of a later argument of
+   *  `Object.assign` whose first argument it is (`Object.assign(box, {text: …})` writes its field
+   *  text; a spread or an argument that is no object literal writes a field not spelled). A name
+   *  its value is handed to, by a declaration, a parameter's default, an assignment or a for-of
+   *  head iterating a value that holds it, is a holder, with the paths at which the two hold one
+   *  value: `const alias = box` and `for (const alias of [box])` hold all of box,
+   *  `({inner: alias} = box)` its field inner, and `const box = {inner}` holds inner in its field
+   *  inner. Any other call the name or a field of it is handed to, as an argument (also inside an
+   *  object or array literal) or as the receiver of a method (`box.m(…)`, `box[key](…)`), is no
+   *  write read here but a handed call. */
   const writesOf = (symbol: ts.Symbol): Writes => {
     const saved = writesMemo.get(symbol);
     if (saved) return saved;
-    const found: Writes = { holders: [], into: [], own: [] };
+    const found: Writes = { calls: [], holders: [], into: [], own: [] };
     writesMemo.set(symbol, found);
-    const declaration = symbol.declarations?.[0];
-    if (!declaration) return found;
-    for (const node of spelled(declaration.getSourceFile(), symbol.name)) {
-      if (symbolOf(node) !== symbol) continue;
+    for (const node of uses(symbol)) {
       // The place climbed to holds at `placed` what the name holds at `read`: a field read out of
       // the name adds to `read`, an object or array literal around the place adds to `placed`, a
       // field read out of such a literal takes its field back off, and a spread reads each field
@@ -556,6 +664,24 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
         if (read.length === 0) found.own.push(value);
         else found.into.push({ path: [...read], value });
       };
+      const assign = (objects: readonly ts.Expression[]): void => {
+        for (const object of objects) {
+          const written = unwrapped(object);
+          if (!ts.isObjectLiteralExpression(written))
+            found.into.push({ path: [...read, undefined], value: object });
+          else
+            for (const property of written.properties)
+              if (ts.isPropertyAssignment(property))
+                found.into.push({
+                  path: [...read, fieldOf(property.name)],
+                  value: property.initializer,
+                });
+              else if (ts.isShorthandPropertyAssignment(property))
+                found.into.push({ path: [...read, fieldOf(property.name)], value: property.name });
+              else if (ts.isSpreadAssignment(property))
+                found.into.push({ path: [...read, undefined], value: property.expression });
+        }
+      };
       // Each holder `target` binds to the place's value: `picked` is the path of the part of that
       // value it takes, and `slot` the path inside its own object that the part is written to.
       const share = (target: ts.Node, picked: Key[], slot: Key[]): void => {
@@ -565,7 +691,7 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
           // nothing of the name.
           const holder = symbolOf(inner);
           const common = Math.min(picked.length, placed.length);
-          if (holder && picked.slice(0, common).every((field, index) => same(field, placed[index])))
+          if (holder && overlap(picked, placed))
             found.holders.push({
               symbol: holder,
               at: [...slot, ...placed.slice(common)],
@@ -634,10 +760,26 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
         else if (ts.isSpreadAssignment(parent)) {
           take(undefined);
           placed.unshift(undefined);
+        } else if (ts.isCallExpression(parent) && parent.expression !== site) {
+          const argument = parent.arguments.find((item) => item === site);
+          if (
+            argument &&
+            placed.length === 0 &&
+            parent.arguments[0] === argument &&
+            globalAssign(parent)
+          )
+            assign(parent.arguments.slice(1));
+          else if (argument) found.calls.push({ path: [...read], call: parent, argument });
+          break;
         } else if (
           (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
           parent.expression === site
         ) {
+          const method = parent.parent;
+          if (placed.length === 0 && ts.isCallExpression(method) && method.expression === parent) {
+            found.calls.push({ path: [...read], call: method });
+            break;
+          }
           if (!take(fieldOf(parent))) break;
         } else if (
           !(
@@ -653,23 +795,45 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
     }
     return found;
   };
-  /** What the writes of its file may put inside the object the local `symbol` holds: each write
-   *  inside it (`writesOf`), with the path of the field written, and each write through a holder
-   *  inside the value the two share. A write through the holder that replaces the field holding
-   *  that value, or that writes another of its fields, does not reach it. `route` holds the names
-   *  on the way here, so a cycle of holders ends and a name reached two ways is read each way. */
-  const writesInto = (symbol: ts.Symbol, route: Set<ts.Symbol>): Writes["into"] => {
+  /** What reaches the value the local `symbol` holds through the names holding it: the items
+   *  `own` picks out of its writes (`writesOf`), and each item a holder reaches at `path` where
+   *  `reaches` says it reaches the value the two share at `at`, with its path made the name's.
+   *  `route` holds the names on the way here, so a cycle of holders ends and a name reached two
+   *  ways is read each way. */
+  const throughHolders = <T extends { path: Key[] }>(
+    symbol: ts.Symbol,
+    route: Set<ts.Symbol>,
+    own: (writes: Writes) => T[],
+    reaches: (path: Key[], at: Key[]) => boolean
+  ): T[] => {
     if (route.has(symbol)) return [];
     route.add(symbol);
-    const { holders, into } = writesOf(symbol);
-    const found = [...into];
-    for (const { symbol: holder, at, from } of holders)
-      for (const { path, value } of writesInto(holder, route))
-        if (path.length > at.length && at.every((field, index) => same(field, path[index])))
-          found.push({ path: [...from, ...path.slice(at.length)], value });
+    const writes = writesOf(symbol);
+    const found = [...own(writes)];
+    for (const { symbol: holder, at, from } of writes.holders)
+      for (const item of throughHolders(holder, route, own, reaches))
+        if (reaches(item.path, at))
+          found.push({ ...item, path: [...from, ...item.path.slice(at.length)] });
     route.delete(symbol);
     return found;
   };
+  /** What the writes of its file may put inside the object the local `symbol` holds: each write
+   *  inside it, with the path of the field written, and each write through a holder inside the
+   *  value the two share. A write through the holder that replaces the field holding that value,
+   *  or that writes another of its fields, does not reach it. */
+  const writesInto = (symbol: ts.Symbol, route: Set<ts.Symbol>): Writes["into"] =>
+    throughHolders(
+      symbol,
+      route,
+      (writes) => writes.into,
+      (path, at) => path.length > at.length && overlap(path, at)
+    );
+  /** The calls the value the local `symbol` holds may be handed to: each call handed it or a
+   *  field of it, and each call handed a part of a holder's value that holds, or lies inside, the
+   *  value the two share; unlike a write, a call handed the shared value itself, or an object
+   *  around it, reaches inside it. */
+  const callsInto = (symbol: ts.Symbol, route: Set<ts.Symbol>): Handed[] =>
+    throughHolders(symbol, route, (writes) => writes.calls, overlap);
   /** The value a declaration starts with: its initializer, a parameter's default, or the value a
    *  for-in or for-of head declaring it iterates. */
   const initial = (
@@ -683,29 +847,66 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
       ? [head.expression]
       : [];
   };
-  /** The expressions a local name may hold: what its declaration starts with (`initial`), or for a
-   *  name a pattern binds, the part of that value the pattern picks (the whole value from the first
-   *  level not written out as a literal, and the whole iterated value of a for-in or for-of head)
-   *  and the name's default; what is written to it; and what may be written inside its object
-   *  (`writesOf`, `writesInto`). */
-  const boundValues = (symbol: ts.Symbol): ts.Expression[] => {
-    const declaration = symbol.declarations?.[0];
+  /** For the state `useState` (React's) binds first in an array pattern, what the state starts with
+   *  and the first argument of each call of the setter it binds second, or what each returns where
+   *  it is a function. A setter handed elsewhere is not read. */
+  const stateWrites = (declaration: ts.BindingElement): ts.Expression[] => {
+    const pattern = declaration.parent;
+    const owner = pattern.parent;
+    const call =
+      ts.isVariableDeclaration(owner) && owner.initializer && unwrapped(owner.initializer);
     if (
-      !declaration ||
-      !(
-        ts.isVariableDeclaration(declaration) ||
-        ts.isParameter(declaration) ||
-        ts.isBindingElement(declaration)
-      )
+      !ts.isArrayBindingPattern(pattern) ||
+      pattern.elements[0] !== declaration ||
+      !call ||
+      !ts.isCallExpression(call) ||
+      reactName(call) !== "useState"
     )
       return [];
+    const given = (value: ts.Expression | undefined): ts.Expression[] => {
+      const fn = functionOf(value);
+      return fn ? returned(fn) : value ? [value] : [];
+    };
+    const values = given(call.arguments[0]);
+    const setter = pattern.elements[1];
+    const symbol =
+      setter && ts.isBindingElement(setter) && ts.isIdentifier(setter.name)
+        ? symbolOf(setter.name)
+        : undefined;
+    if (symbol)
+      for (const node of uses(symbol))
+        if (ts.isCallExpression(node.parent) && node.parent.expression === node)
+          values.push(...given(node.parent.arguments[0]));
+    return values;
+  };
+  /** Whether a declaration declares a local name: a variable, a parameter or a name a pattern
+   *  binds. */
+  const variable = (
+    declaration: ts.Declaration | undefined
+  ): declaration is ts.VariableDeclaration | ts.ParameterDeclaration | ts.BindingElement =>
+    declaration !== undefined &&
+    (ts.isVariableDeclaration(declaration) ||
+      ts.isParameter(declaration) ||
+      ts.isBindingElement(declaration));
+  /** The expressions a local name may hold: what its declaration starts with (`initial`), or for a
+   *  name a pattern binds, the part of that value the pattern picks (the whole value from the first
+   *  level not written out as a literal, and the whole iterated value of a for-in or for-of head),
+   *  the name's default and what a state's setter writes (`stateWrites`); what is written to it;
+   *  and what may be written inside its object (`writesOf`, `writesInto`). */
+  const boundValues = (symbol: ts.Symbol): ts.Expression[] => {
+    const declaration = symbol.declarations?.[0];
+    if (!variable(declaration)) return [];
     const assigned = [
       ...writesOf(symbol).own,
       ...writesInto(symbol, new Set()).map(({ value }) => value),
     ];
     if (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration))
       return [...initial(declaration), ...assigned];
-    const held = [...(declaration.initializer ? [declaration.initializer] : []), ...assigned];
+    const held = [
+      ...(declaration.initializer ? [declaration.initializer] : []),
+      ...stateWrites(declaration),
+      ...assigned,
+    ];
     const path: ts.BindingElement[] = [];
     let owner: ts.Node = declaration;
     for (; ts.isBindingElement(owner); owner = owner.parent.parent) path.unshift(owner);
@@ -746,7 +947,51 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
     boundMemo.set(symbol, values);
     return values;
   };
-  return { origin, bound };
+  /** The functions of its own file an expression evaluates to: an arrow or a function expression
+   *  written in place, or for a name, a function the file declares or each value bound to it that
+   *  is such a function or React's `useCallback` of one. A function of another module is not
+   *  followed. */
+  const functionsOf = (expression: ts.Expression): ts.FunctionLikeDeclaration[] => {
+    const inner = unwrapped(expression);
+    const written = functionOf(inner);
+    if (written) return [written];
+    if (!ts.isIdentifier(inner)) return [];
+    const found: ts.FunctionLikeDeclaration[] = (symbolOf(inner)?.declarations ?? []).filter(
+      (declaration): declaration is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(declaration) && declaration.body !== undefined
+    );
+    if (found.length === 0)
+      for (const value of bound(inner)) {
+        const held = unwrapped(value);
+        const fn =
+          functionOf(held) ??
+          (ts.isCallExpression(held) && reactName(held) === "useCallback"
+            ? functionOf(held.arguments[0])
+            : undefined);
+        if (fn) found.push(fn);
+      }
+    return found.filter((fn) => fn.getSourceFile() === expression.getSourceFile());
+  };
+  /** The functions a call runs that this reader follows: what its callee evaluates to
+   *  (`functionsOf`), or for React's `useMemo`, what its first argument evaluates to. */
+  const callees = (call: ts.CallExpression): ts.FunctionLikeDeclaration[] => {
+    if (reactName(call) !== "useMemo") return functionsOf(call.expression);
+    const fn = call.arguments[0];
+    return fn ? functionsOf(fn) : [];
+  };
+  const handedMemo = new Map<ts.Symbol, Handed[]>();
+  /** The calls a local name's value may be handed to (`callsInto`), other than calls whose callee
+   *  resolves to React. */
+  const handed = (name: ts.Identifier): Handed[] => {
+    const symbol = symbolOf(name);
+    if (!symbol || !variable(symbol.declarations?.[0])) return [];
+    const saved = handedMemo.get(symbol);
+    if (saved !== undefined) return saved;
+    const calls = callsInto(symbol, new Set()).filter(({ call }) => reactName(call) === undefined);
+    handedMemo.set(symbol, calls);
+    return calls;
+  };
+  return { origin, bound, callees, functionsOf, handed, reactName };
 }
 
 function labelsArray(input: ts.Expression): boolean {
@@ -797,20 +1042,59 @@ function within(node: ts.Node, name: string): boolean {
     if (declared(parent) === name) return true;
   return false;
 }
-/** The tag of the intrinsic element that draws `node` as its text: the nearest element around it,
- *  through fragments and expression-bodied callbacks, but not through a tag, an attribute or a
- *  block. A component's children are no such text, nor an <option>'s, whose words its native
- *  control draws. */
-function textTag(node: ts.Node): string | undefined {
-  for (let parent = node.parent; parent && !ts.isBlock(parent); parent = parent.parent) {
-    if (ts.isJsxAttribute(parent) || ts.isJsxSpreadAttribute(parent) || opening(parent))
-      return undefined;
-    if (ts.isJsxElement(parent)) {
+/** Where `node` is drawn: the climb from it passes through expressions, fragments and functions,
+ *  and on from a `return` to the function it returns from. It ends at the first element whose
+ *  children hold it, which draws it as text unless it is an <option>, whose words its native
+ *  control draws, or at a component's prop, which draws it unless the prop is `key`, `aria-*` or
+ *  `data-*` or the climb passed a function, which the component calls (a callback such as
+ *  `optionLabel`). A tag, an intrinsic element's attribute and any other statement draw nothing. */
+function drawnIn(
+  node: ts.Node
+): { element: ts.JsxElement | ts.JsxOpeningLikeElement; place: string } | undefined {
+  let called = false;
+  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+    if (ts.isReturnStatement(parent)) {
+      const fn: ts.SignatureDeclaration | undefined = ts.findAncestor(
+        parent.parent,
+        ts.isFunctionLike
+      );
+      if (!fn) return undefined;
+      called = true;
+      parent = fn;
+    } else if (ts.isJsxAttribute(parent) || ts.isJsxSpreadAttribute(parent)) {
+      const element = parent.parent.parent;
+      const tag = element.tagName.getText();
+      if (intrinsic(tag) || called) return undefined;
+      if (ts.isJsxSpreadAttribute(parent)) return { element, place: `<${tag} {...}>` };
+      const name = parent.name.getText();
+      return name === "key" || /^(?:aria|data)-/.test(name)
+        ? undefined
+        : { element, place: `<${tag} ${name}>` };
+    } else if (ts.isJsxElement(parent)) {
       const tag = parent.openingElement.tagName.getText();
-      return /^[a-z][^.]*$/.test(tag) && tag !== "option" ? tag : undefined;
-    }
+      return tag === "option" ? undefined : { element: parent, place: `<${tag}>` };
+    } else if (opening(parent)) return undefined;
+    else if (ts.isFunctionLike(parent)) called = true;
+    else if (
+      !(
+        ts.isExpression(parent) ||
+        ts.isJsxExpression(parent) ||
+        ts.isPropertyAssignment(parent) ||
+        ts.isShorthandPropertyAssignment(parent) ||
+        ts.isSpreadAssignment(parent) ||
+        ts.isTemplateSpan(parent)
+      )
+    )
+      return undefined;
   }
   return undefined;
+}
+/** What a value may carry of a part's words: true for the words, the call they may reach it
+ *  through that the census does not read (an unread transfer), or undefined for neither. */
+type Carried = true | ts.CallExpression | undefined;
+/** Two findings as one: the words win, then the first unread transfer. */
+function combined(one: Carried, other: Carried): Carried {
+  return one === true || other === true ? true : (one ?? other);
 }
 
 const group: CensusGroup = {
@@ -840,24 +1124,152 @@ const group: CensusGroup = {
     const owner = new Map(
       table.parts.flatMap((part) => part.files.map((file) => [moduleKey(file), part.part] as const))
     );
-    const { origin, bound } = bindingReader(sources, new Set(owner.keys()));
-    /** Whether `node` is a call to one of `words`, or a local name bound to a value that holds
-     *  one: such a call or name written in it outside any block and any JSX, whose own words are
-     *  judged where that JSX draws them. */
-    const spoken = (node: ts.Node, words: Signal[], seen = new Set<ts.Node>()): boolean => {
-      if (ts.isCallExpression(node)) {
-        const binding = origin(node.expression);
-        return binding !== undefined && named(words, binding);
-      }
-      if (!ts.isIdentifier(node) || !reference(node) || seen.has(node)) return false;
-      seen.add(node);
-      const holds = (value: ts.Node): boolean =>
-        !ts.isBlock(value) &&
-        !ts.isJsxElement(value) &&
-        !ts.isJsxSelfClosingElement(value) &&
-        !ts.isJsxFragment(value) &&
-        (spoken(value, words, seen) || ts.forEachChild(value, holds) === true);
-      return bound(node).some(holds);
+    const { origin, bound, callees, functionsOf, handed, reactName } = bindingReader(
+      sources,
+      new Set(owner.keys())
+    );
+    /** What a drawn node carries of `words` (`Carried`). A value carries the words where it is a
+     *  call of one of them, a call of a function this rule follows (`callees`), which carries what
+     *  that function returns, or a local name bound to a value that carries them (`bound`), and
+     *  where they are written anywhere inside it outside blocks, JSX and functions: JSX's own
+     *  words are judged where that JSX draws them, and a function carries nothing until it is
+     *  called, as React's `useCallback` of one does not call it. What a function returns is read
+     *  once; a function met again while it is being read returns nothing more there, and only the
+     *  head of such a cycle keeps what it read. Where the words may reach the value through a call
+     *  this rule does not read, the value carries that call as an unread transfer: a call it does
+     *  not follow handed a function whose returns carry the words; and, for the drawn local name
+     *  itself where its values are not all primitive literals, a call its value is handed to
+     *  (`handed`) whose other arguments carry them. */
+    const carrier = (words: Signal[]): ((node: ts.Node) => Carried) => {
+      const returnsMemo = new Map<ts.Node, Carried>();
+      // The functions whose returns are being read, outermost first, and the shallowest of them
+      // met again since the innermost began.
+      const reading: ts.Node[] = [];
+      let cut = Number.POSITIVE_INFINITY;
+      const returns = (fn: ts.FunctionLikeDeclaration): Carried => {
+        if (returnsMemo.has(fn)) return returnsMemo.get(fn);
+        const again = reading.indexOf(fn);
+        if (again >= 0) {
+          cut = Math.min(cut, again);
+          return undefined;
+        }
+        const outer = cut;
+        const depth = reading.push(fn) - 1;
+        cut = Number.POSITIVE_INFINITY;
+        let found: Carried;
+        for (const value of returned(fn)) found = combined(found, carry(value, new Set()));
+        reading.pop();
+        // Only the head of a cycle has read every function of the cycle to its end.
+        if (cut >= depth) {
+          returnsMemo.set(fn, found);
+          cut = outer;
+        } else cut = Math.min(outer, cut);
+        return found;
+      };
+      const spokenMemo = new Map<ts.CallExpression, boolean>();
+      const spoken = (call: ts.CallExpression): boolean => {
+        const saved = spokenMemo.get(call);
+        if (saved !== undefined) return saved;
+        const binding = origin(call.expression);
+        const found = binding !== undefined && named(words, binding);
+        spokenMemo.set(call, found);
+        return found;
+      };
+      // What an argument carries where the call's use of it is not read: a function it evaluates
+      // to whose returns carry the words may be run by the call, an unread transfer through it.
+      const argumentCarries = (
+        argument: ts.Expression,
+        call: ts.CallExpression,
+        seen: Set<ts.Node>
+      ): Carried =>
+        functionsOf(argument).some((fn) => returns(fn) !== undefined)
+          ? call
+          : carry(argument, seen);
+      const callCarries = (call: ts.CallExpression, seen: Set<ts.Node>): Carried => {
+        if (spoken(call)) return true;
+        if (reactName(call) === "useCallback") return undefined;
+        const fns = callees(call);
+        let found = carry(call.expression, seen);
+        for (const fn of fns) found = combined(found, returns(fn));
+        for (const argument of call.arguments)
+          found = combined(
+            found,
+            fns.length > 0 ? carry(argument, seen) : argumentCarries(argument, call, seen)
+          );
+        return found;
+      };
+      const nameCarries = (name: ts.Identifier, seen: Set<ts.Node>): Carried => {
+        if (!reference(name) || seen.has(name)) return undefined;
+        seen.add(name);
+        let found: Carried;
+        for (const value of bound(name)) {
+          found = combined(found, carry(value, seen));
+          if (found === true) return found;
+        }
+        return found;
+      };
+      const carry = (value: ts.Node, seen: Set<ts.Node>): Carried => {
+        if (
+          ts.isBlock(value) ||
+          ts.isJsxElement(value) ||
+          ts.isJsxSelfClosingElement(value) ||
+          ts.isJsxFragment(value) ||
+          ts.isArrowFunction(value) ||
+          ts.isFunctionExpression(value)
+        )
+          return undefined;
+        if (ts.isCallExpression(value)) return callCarries(value, seen);
+        if (ts.isIdentifier(value)) return nameCarries(value, seen);
+        let found: Carried;
+        ts.forEachChild(value, (child) => {
+          found = combined(found, carry(child, seen));
+          return found === true || undefined;
+        });
+        return found;
+      };
+      return (node) => {
+        const seen = new Set<ts.Node>();
+        const found = carry(node, seen);
+        if (found !== undefined || !ts.isIdentifier(node)) return found;
+        // A primitive is copied, so no call it is handed changes it.
+        const values = bound(node);
+        if (values.length > 0 && values.every(primitive)) return undefined;
+        return handed(node).find(({ call, argument }) =>
+          call.arguments.some(
+            (other) => other !== argument && argumentCarries(other, call, seen) !== undefined
+          )
+        )?.call;
+      };
+    };
+    const wordCarriers = table.parts
+      .filter((part) => part.drawing?.includes("words"))
+      .map((part) => ({ part, carries: carrier(part.words ?? []) }));
+    const tagParts = new Map<ts.JsxTagNameExpression, string | undefined>();
+    /** Whether a drawing is inside `part`'s own subtree: the element that draws it, or an element
+     *  around it whose children hold it (through functions and statements, so a render callback
+     *  of a mark is the mark's), is a component that resolves to one of the part's files. */
+    const owned = (element: ts.JsxElement | ts.JsxOpeningLikeElement, part: string): boolean => {
+      const canonical = (tag: ts.JsxTagNameExpression): boolean => {
+        if (!tagParts.has(tag)) {
+          const binding = origin(tag);
+          tagParts.set(tag, binding && owner.get(binding.module));
+        }
+        return tagParts.get(tag) === part;
+      };
+      if (canonical(ts.isJsxElement(element) ? element.openingElement.tagName : element.tagName))
+        return true;
+      for (
+        let child: ts.Node = element, parent: ts.Node | undefined = element.parent;
+        parent;
+        child = parent, parent = parent.parent
+      )
+        if (
+          ts.isJsxElement(parent) &&
+          child !== parent.openingElement &&
+          canonical(parent.openingElement.tagName)
+        )
+          return true;
+      return false;
     };
     const viewFiles = new Map(
       table.views.map((view) => {
@@ -895,11 +1307,8 @@ const group: CensusGroup = {
       ]);
       const isView = allViewFiles.has(file);
       // The parts whose words this member may draw only through their marks, however it takes them.
-      const wordParts = table.parts.filter(
-        (part) =>
-          part.drawing?.includes("words") &&
-          !part.files.includes(file) &&
-          memberParts.get(file)?.includes(part.part)
+      const wordParts = wordCarriers.filter(
+        ({ part }) => !part.files.includes(file) && memberParts.get(file)?.includes(part.part)
       );
       const raw = (node: ts.Node, binding: Origin | undefined): void => {
         if (!binding || owner.has(binding.module)) return;
@@ -925,17 +1334,22 @@ const group: CensusGroup = {
           wordParts.length > 0 &&
           (ts.isCallExpression(node) || (ts.isIdentifier(node) && reference(node)))
         ) {
-          const tag = textTag(node);
-          if (tag)
-            for (const part of wordParts)
-              if (spoken(node, part.words ?? []))
+          const drawn = drawnIn(node);
+          if (drawn)
+            for (const { part, carries } of wordParts) {
+              if (owned(drawn.element, part.part)) continue;
+              const carried = carries(node);
+              if (carried !== undefined)
                 add(
                   file,
                   node,
                   "outside-the-set",
                   part.part,
-                  `${part.part} words drawn in <${tag}>`
+                  carried === true
+                    ? `${part.part} words drawn in ${drawn.place}`
+                    : `${part.part} words may reach ${drawn.place} through an unread call of ${normal(carried.expression.getText())}`
                 );
+            }
         }
         if (ts.isIdentifier(node) && reference(node)) {
           let site: ts.Node = node;
@@ -992,11 +1406,10 @@ const group: CensusGroup = {
         if (opening(node)) {
           const tag = node.tagName.getText();
           const binding = origin(node.tagName);
-          const intrinsic = /^[a-z]/.test(tag) && !tag.includes(".");
           const attr = (name: string) => expressionOf(attribute(node, name));
           if (isView) {
             if (
-              intrinsic &&
+              intrinsic(tag) &&
               /(?:^|[\s:])overflow-(?:y-)?auto(?:\s|$)/.test(literalPieces(attr("className")))
             )
               add(
@@ -1015,7 +1428,7 @@ const group: CensusGroup = {
               add(file, node, "outside-the-set", "list-frame", "JSX ViewportAnchor");
             }
             if (
-              (intrinsic &&
+              (intrinsic(tag) &&
                 ((tag === "input" && literal(attr("type")) !== "checkbox") || tag === "select")) ||
               ["combobox", "listbox", "searchbox", "menu"].includes(literal(attr("role")))
             )
@@ -1096,24 +1509,13 @@ const group: CensusGroup = {
           ) {
             const callback = node.arguments[0];
             if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
-              const returned: ts.Node[] = [];
-              if (!ts.isBlock(callback.body)) returned.push(callback.body);
-              else {
-                const returns = (child: ts.Node): void => {
-                  if (ts.isFunctionLike(child)) return;
-                  if (ts.isReturnStatement(child) && child.expression)
-                    returned.push(child.expression);
-                  ts.forEachChild(child, returns);
-                };
-                ts.forEachChild(callback.body, returns);
-              }
-              for (const result of returned)
+              for (const result of returned(callback))
                 walk(result, (child) => {
                   if (opening(child)) {
                     const tag = child.tagName.getText();
                     const originOfTag = origin(child.tagName);
                     if (
-                      /^[a-z][^.]*$/.test(tag) ||
+                      intrinsic(tag) ||
                       (originOfTag?.module === "components/Pill" &&
                         originOfTag.name === "LabelPill")
                     )

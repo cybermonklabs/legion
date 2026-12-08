@@ -33,7 +33,11 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - A list part (the controls, the list frame, the Inbox row frame, the issue row and card, and the marks for status, priority, urgency, holder, labels and age) has its one definition in `components/list/`, which `components/list/parts.json` lists.
   `bun run census:structure --group list-parts` refuses a second one, a view that draws a part it does not take from there, and a drawing of a mark outside the set.
-  In a file `parts.json` lists as a member of the status mark, it also refuses status words (`statusLabel`, `statusText`, `issueStatusWord`), called there or bound to a local name, drawn as the text of an HTML element other than an `<option>`, even where the file takes the mark through another member: a status mark draws them.
+  In a file `parts.json` lists as a member of the status mark, it also refuses status words (`statusLabel`, `statusText`, `issueStatusWord`) that reach displayed content outside a status mark's own subtree, even where the file takes the mark through another member: a status mark draws them.
+  Words are displayed as the text of an HTML element other than an `<option>`, as a component's children, or in a component's prop other than `key`, `aria-*`, `data-*`, or a function handed to it (a callback such as `optionLabel`, written in place, named or made with `useCallback`); an HTML attribute displays none, and nothing inside the children of a status mark counts, its wrappers and render callbacks included.
+  The census follows the words through a local name, its writes and its aliases, a function the file declares or binds to a local name, `useMemo`, `useCallback`, a `useState` setter and `Object.assign`.
+  Where words may reach a drawing through a call it does not read, such as a call handed a function of the file that returns them or a call handed a drawn object beside them, it refuses the drawing as an unread transfer and names the call.
+  It does not follow a function of another file, so words such a function returns are out of its view unless they reach a drawing in the member's own code; nor does it see a setter handed to another component or a write to the DOM, and it is no complete analysis of JavaScript.
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the seven features in `ADDRESS_FEATURES`; `features/architecture/` still reads the router itself.
 
