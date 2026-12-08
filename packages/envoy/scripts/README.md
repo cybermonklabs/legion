@@ -1,5 +1,63 @@
 # Envoy diagnostic scripts
 
+## prepare-cipher-roles-fixture.sh
+
+Prepares an existing compatible Cipher schema on an isolated disposable PostgreSQL 18 server.
+Never use a production URL, a production proxy, or `OMP_SESSION_SQL_DSN_FILE`.
+The administrator must be separate from all three existing LOGIN fixture roles.
+
+```bash
+envoy-broker database-rights > "$TMPDIR/cipher-rights.json"
+sha256sum "$TMPDIR/cipher-rights.json"
+bash packages/envoy/scripts/prepare-cipher-roles-fixture.sh \
+  --admin-dsn-env CIPHER_ROLES_FIXTURE_ADMIN_DSN \
+  --inventory "$TMPDIR/cipher-rights.json" \
+  --old-login fixture_old \
+  --migrate-login fixture_migrate \
+  --serving-login fixture_serving
+```
+
+`CIPHER_ROLES_FIXTURE_ADMIN_DSN` holds the administrator URL.
+The script takes its environment-variable name, never the URL as an argument.
+Use a libpq-compatible URL because the script connects through `psql`.
+Do not add `search_path` as a URL query parameter; the preparation SQL selects `public` itself.
+It accepts only loopback or Unix-socket servers and database names beginning `cipher_roles_fixture_`.
+The three login names must be distinct PostgreSQL identifiers, each at most 63 UTF-8 bytes.
+They cannot name a fixed application or `pg_` system role.
+The script creates no database, LOGIN, password, or application schema.
+Supply the compatible migrated schema and its LOGIN roles first.
+It needs Bash, Python 3 and `psql`.
+
+The script validates the complete canonical inventory before opening a connection.
+The inventory must match this checkout's internal policy, embedded migration-set digest and canonical bytes.
+Unknown fields, changed grants or object identities, duplicate JSON keys, unknown formats and stale digests fail.
+It accepts no arbitrary migration-file argument and maintains no independent grant list.
+The reader is `internal/cipher/store/roles_generate.py`; it consumes the same JSON source and SQL template as the Go renderer.
+
+Preparation takes storetest's existing template lock on the server's `postgres` control database.
+A separate administrator transaction performs the changes while that lock remains held.
+It creates or validates the fixed safe NOLOGIN roles `cipher_migrate` and `cipher_serving`.
+It rejects unsafe same-name fixed roles rather than accepting or repairing them.
+The administrator retains database and `public` ownership and prepares their exact ACLs.
+It transfers only inventoried application objects to `cipher_migrate`.
+Indexes, TOAST and automatic types follow catalog ownership dependencies.
+An unknown application object or extension member aborts the transaction.
+
+The script removes each fixture login's unsafe attributes, memberships, role settings and delegated parameter rights.
+PUBLIC delegated parameter privileges make the fixture server unsafe and cause a refusal.
+It removes excess object, column, schema, database and default ACLs.
+The old and serving logins inherit `cipher_serving` without ADMIN OPTION.
+The migration login can SET ROLE to `cipher_migrate`, but does not inherit it.
+Serving gets only the exact inventoried DML, sequence USAGE and callable-function EXECUTE.
+Future objects receive restrictive defaults and require explicit grants from their creating migration.
+The script does not take ownership of `public` for the migration role or add a SECURITY DEFINER helper.
+
+Success exits 0, validation or usage errors exit 2, and database errors return `psql`'s nonzero status.
+The success line describes current-source rights only.
+An empty `compatible_images` list and unresolved `compatibility_status` are not compatible-release evidence.
+The exact released deployed/rollback image digests, source commits and operation proof remain prerequisites for preparation and activation.
+No runtime startup guard or launcher conversion is provided by this fixture.
+
 ## audit-check.sh
 
 Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process

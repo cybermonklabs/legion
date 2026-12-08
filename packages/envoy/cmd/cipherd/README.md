@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes five subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes six subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -64,6 +64,54 @@ and reads no serving settings.
 Exit codes are 0 for success (including nothing pending), 1 for connection or migration failure,
 and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
+
+### Offline database-rights inventory
+
+`envoy-broker database-rights` writes canonical `cipher-database-rights/1` JSON to stdout.
+It reads only embedded policy and migration files: no broker configuration, URL, credentials, database connection or network.
+It accepts no arguments; success exits 0, an output failure exits 1, and misuse exits 2.
+
+```sh
+env -i PATH="$PATH" ./envoy-broker database-rights > "$TMPDIR/cipher-rights.json"
+sha256sum "$TMPDIR/cipher-rights.json"
+```
+
+The document has lexicographically ordered JSON keys, deterministic object/privilege arrays and exactly one final newline.
+`migration_set_digest` is `store.MigrationsDigest`: SHA-256 over each embedded migration's path, NUL, decimal byte length, NUL and contents, in path order.
+The output hash and the exact source commit belong in the preparation reader's source record, not a second grant registry.
+
+`objects` names every application root by `identity`, `name`, `kind` and function argument types.
+It records `owner`, `public`, `serving`, `compatibility`, `migration` and the production SQL source requiring the grant.
+Migration `OWNER` denotes ownership's implicit authority, not a serving grant.
+`dependent_objects` describes catalog/dependency rules for indexes, TOAST and automatic row/array types.
+Unknown application objects, including an unmatched view, partition, materialized view, procedure, aggregate or standalone type, fail the catalog comparison.
+`catalog_classes` also covers operators, operator classes/families, collations, conversions, text-search configurations/dictionaries, extended statistics and casts through `pg_depend`.
+No such additional application object exists in this policy, so each unmatched object fails before grants.
+`named_exclusions` is empty on this schema: an extension member is not ignored merely because it belongs to an extension.
+Any later named exclusion must match both its qualified identity and its actual `pg_depend` extension dependency.
+
+`database`, `schema`, `roles`, `defaults`, `parameter_acl_rules` and `security_definer_allowlist` state the remaining authority boundaries.
+The canonical source schema is `public`; internal tests permit only its one binding to `broker_test`.
+There is no CLI schema-substitution flag.
+Administrator bootstrap retains database/schema ownership, removes PUBLIC rights, grants migration schema USAGE/CREATE and serving USAGE, and maps logins to the two fixed NOLOGIN roles.
+The rights migration verifies that boundary; it never takes ownership of `public`.
+Future table, sequence, type and function defaults grant nothing to serving or PUBLIC.
+PUBLIC's function EXECUTE and type USAGE defaults are revoked globally as well as per schema.
+Each future creating migration must grant its exact new-object rights explicitly.
+
+The sole grant source is `internal/cipher/store/roles_policy.json`.
+`roles.go` publishes it and `roles_migration.sql` renders its SQL.
+Generate the new timestamp migration with `python3 packages/envoy/internal/cipher/store/roles_generate.py --write-migration` from the repository root.
+The generated SQL deliberately contains no migration-set digest, avoiding a self-reference.
+Once shipped, leave that migration unchanged; a later policy change requires a new timestamp migration and cumulative catalog proof.
+
+`compatible_images` records released deployed/rollback images as `purpose`, immutable `image_digest` and `source_commit`.
+It is currently empty, and `compatibility_status` explicitly identifies the unresolved released no-boot-DDL prerequisite.
+Current-source grant equality is not released-image compatibility evidence.
+Preparation and activation still require the exact compatible release and its real operation proof.
+The development-only fixture reader is documented in `packages/envoy/scripts/README.md`.
+
+### Migration execution
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
 the 57 numbered files keep their ids, names and identities.
