@@ -389,6 +389,23 @@ func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyReques
 // bucket is no longer held in (MarkVerified, RetireVerify, ClearVerifyStop).
 var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request or stop was read")
 
+// checkStream reads the stream kv's bucket is held in, within ctx and RecordWait, and refuses it
+// (errStreamChanged) where its identity (streamIdentity) is not stream, the one the caller read a
+// verify request or a stop in (MarkVerified, RetireVerify, ClearVerifyStop). It answers the
+// stream as it read it.
+func checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
+	read, cancel := context.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	state, err := kv.ReadStreamState(read)
+	if err != nil {
+		return bus.StreamState{}, err
+	}
+	if state.Created.UnixNano() != stream {
+		return bus.StreamState{}, errStreamChanged
+	}
+	return state, nil
+}
+
 // MarkVerified writes revision, read in the stream stream (VerifyRequests), as the VerifiedRev and
 // VerifiedStream of head's record: the answer to the verify request the caller read at that
 // revision, once it has read the head from GitHub whole and written what it read. revision is the
@@ -404,14 +421,8 @@ var errStreamChanged = errors.New("cistore: the CI bucket was created again sinc
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
 // record.
 func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	read, cancel := context.WithTimeout(ctx, RecordWait)
-	current, err := streamIdentity(read, w.store.kv())
-	cancel()
-	if err != nil {
+	if _, err := checkStream(ctx, w.store.kv(), stream); err != nil {
 		return false, err
-	}
-	if current != stream {
-		return false, errStreamChanged
 	}
 	return w.store.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", func(st *State) bool {
 		if len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
@@ -490,15 +501,10 @@ const (
 // RetirementEnded. An answered or refused request, or an error, keeps its hold.
 func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
 	kv := w.store.kv()
-	// The read streamIdentity makes, whose MaxAge is the bucket's TTL.
-	read, cancel := context.WithTimeout(ctx, RecordWait)
-	stream, err := kv.ReadStreamState(read)
-	cancel()
+	// The stream's MaxAge is the bucket's TTL, read in the same read as its identity.
+	stream, err := checkStream(ctx, kv, request.Stream)
 	if err != nil {
 		return RetirementRefused, 0, err
-	}
-	if stream.Created.UnixNano() != request.Stream {
-		return RetirementRefused, 0, errStreamChanged
 	}
 	if request.ClaimID == "" {
 		return RetirementRefused, 0, nil
@@ -584,14 +590,8 @@ func stoppedAt(st State, now int64) bool {
 // and is not an error.
 func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
 	kv := w.store.kv()
-	read, cancel := context.WithTimeout(ctx, RecordWait)
-	current, err := streamIdentity(read, kv)
-	cancel()
-	if err != nil {
+	if _, err := checkStream(ctx, kv, stream); err != nil {
 		return false, err
-	}
-	if current != stream {
-		return false, errStreamChanged
 	}
 	_, _, cleared, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
 		if stop.VerifyStopped == "" || state.Claim != nil || state.SettledEmitted || stopOf(*state) != stop {

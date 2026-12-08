@@ -9,15 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestObsoleteRunningSuiteSuccessorsKeepTheFullStopCadence(t *testing.T) {
@@ -125,19 +120,10 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 		{name: "wrong number", body: `{"number":8,"state":"closed","head":{"sha":"old"}}`, pulls: 2},
 		{name: "moved away and back", pulls: 2, setup: func(h *harness) {
 			h.seedHead(gitHubRepository, 7, head(8).sha, "closed", longAgo)
-			h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 		}},
-		{name: "missing row", setup: func(h *harness) {
-			if _, err := h.pool.Exec(h.ctx, `delete from pull_request_heads`); err != nil {
-				h.t.Fatalf("remove the stored candidacy: %v", err)
-			}
-		}},
-		{name: "unreadable row", setup: func(h *harness) {
-			if _, err := h.pool.Exec(h.ctx, `alter table pull_request_heads rename to unavailable_pull_request_heads`); err != nil {
-				h.t.Fatalf("make the stored candidacy unreadable: %v", err)
-			}
-		}},
+		{name: "missing row", setup: (*harness).removeProofRows},
+		{name: "unreadable row", setup: (*harness).hideProofRows},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -207,19 +193,7 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				}
 				ctx, cancel := context.WithCancel(h.ctx)
 				defer cancel()
-				closeGate := func() {
-					if gate == "cancellation" {
-						cancel()
-						return
-					}
-					scope := githubapp.AppScope
-					if gate == "installation" {
-						scope = githubapp.InstallationScope(h.github.installationID())
-					}
-					if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
-						t.Fatalf("record the %s budget limit: %v", gate, err)
-					}
-				}
+				closeGate := func() { h.closeProofGate(gate, cancel) }
 				if afterWhole {
 					h.interposeProofWriter().afterRuns = closeGate
 				} else {
@@ -497,15 +471,7 @@ func TestARecreatedBucketRefusesTheEarlierStreamsRetirement(t *testing.T) {
 	before, _, _ := h.record()
 	var fresh contracts.CIVerifyRequest
 	h.duringProofRead(namedPullPath, h.verifyPass, func() {
-		if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
-			t.Fatalf("delete the CI bucket during the old stream's read: %v", err)
-		}
-		testnats.RecreateKeyValue(t, h.bus.JS(), &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
-		ci, err := bus.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
-		if err != nil {
-			t.Fatalf("bind the recreated bucket: %v", err)
-		}
-		h.ci = ci
+		h.recreateProofBucket()
 		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
 			t.Fatalf("move the listener to the recreated bucket: %v", err)
 		}

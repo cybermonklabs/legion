@@ -10,11 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const verifyReactivated = "ci reconcile reactivated a stopped head"
@@ -200,16 +197,8 @@ func TestStoppedHeadReactivationRequiresConclusiveFreshEvidence(t *testing.T) {
 		{name: "closed", body: `{"number":7,"state":"closed","head":{"sha":"` + headSHA + `"}}`, whole: 1, pulls: 1},
 		{name: "moved", body: `{"number":7,"state":"open","head":{"sha":"another-head"}}`, whole: 1, pulls: 1},
 		{name: "whole read fails", setup: func(h *harness) { h.github.answerStatus(checkRunsPath, http.StatusBadGateway) }},
-		{name: "missing row", setup: func(h *harness) {
-			if _, err := h.pool.Exec(h.ctx, `delete from pull_request_heads`); err != nil {
-				h.t.Fatalf("remove the stopped head's candidacy: %v", err)
-			}
-		}},
-		{name: "unreadable row", setup: func(h *harness) {
-			if _, err := h.pool.Exec(h.ctx, `alter table pull_request_heads rename to unavailable_pull_request_heads`); err != nil {
-				h.t.Fatalf("make the stopped head's candidacy unreadable: %v", err)
-			}
-		}},
+		{name: "missing row", setup: (*harness).removeProofRows},
+		{name: "unreadable row", setup: (*harness).hideProofRows},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -330,15 +319,7 @@ func TestARecreatedStreamWinsOverAStopReadBeforeTheTakeUp(t *testing.T) {
 	oldStream := h.ciStreamInfo().Created.UnixNano()
 	var madeRevision uint64
 	h.duringProofRead(namedPullPath, h.pass, func() {
-		if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
-			t.Fatalf("delete the stream after the stop was carried: %v", err)
-		}
-		testnats.RecreateKeyValue(t, h.bus.JS(), &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
-		ci, err := bus.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
-		if err != nil {
-			t.Fatalf("open the new CI stream: %v", err)
-		}
-		h.ci = ci
+		h.recreateProofBucket()
 		madeRevision = h.putProofRecord(stopped)
 		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
 			t.Fatalf("rewatch the recreated stopped record: %v", err)
@@ -476,19 +457,7 @@ func TestATakeUpLimitedOrCanceledAfterItsWholeReadKeepsTheStop(t *testing.T) {
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 			ctx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
-			h.interposeProofWriter().afterRuns = func() {
-				if gate == "cancellation" {
-					cancel()
-					return
-				}
-				scope := githubapp.AppScope
-				if gate == "installation" {
-					scope = githubapp.InstallationScope(h.github.installationID())
-				}
-				if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
-					t.Fatalf("record the take-up's %s limit: %v", gate, err)
-				}
-			}
+			h.interposeProofWriter().afterRuns = func() { h.closeProofGate(gate, cancel) }
 			h.reconciler.Pass(ctx)
 			if after, _, _ := h.record(); !reflect.DeepEqual(after, stopped) {
 				t.Fatalf("the limited or canceled whole read cleared the stop: before %+v, after %+v", stopped, after)

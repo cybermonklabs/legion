@@ -262,3 +262,51 @@ func (h *harness) makeProofTTLOld() {
 	state.LastEventAt = h.ciClock.Now().Add(-time.Hour).UnixMilli()
 	h.putProofRecord(state)
 }
+
+// closeProofGate closes one gate a GitHub read must pass: "cancellation" ends the pass's context
+// (cancel), and "app" or "installation" records an hour's limit on that budget.
+func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
+	h.t.Helper()
+	if gate == "cancellation" {
+		cancel()
+		return
+	}
+	scope := githubapp.AppScope
+	if gate == "installation" {
+		scope = githubapp.InstallationScope(h.github.installationID())
+	}
+	if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+		h.t.Fatalf("record the %s budget limit: %v", gate, err)
+	}
+}
+
+// removeProofRows deletes every stored pull request row, the candidacy a head's read needs.
+func (h *harness) removeProofRows() {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.ctx, `delete from pull_request_heads`); err != nil {
+		h.t.Fatalf("remove the stored candidacy: %v", err)
+	}
+}
+
+// hideProofRows makes every read of a stored pull request row fail.
+func (h *harness) hideProofRows() {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.ctx, `alter table pull_request_heads rename to unavailable_pull_request_heads`); err != nil {
+		h.t.Fatalf("make the stored candidacy unreadable: %v", err)
+	}
+}
+
+// recreateProofBucket deletes the CI bucket, creates it again with the config the listener's store
+// makes it with (startListener), and moves h.ci to it. It moves no listener.
+func (h *harness) recreateProofBucket() {
+	h.t.Helper()
+	if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
+		h.t.Fatalf("delete the CI bucket: %v", err)
+	}
+	testnats.RecreateKeyValue(h.t, h.bus.JS(), &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
+	ci, err := bus.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
+	if err != nil {
+		h.t.Fatalf("bind the recreated CI bucket: %v", err)
+	}
+	h.ci = ci
+}

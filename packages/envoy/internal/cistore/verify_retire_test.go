@@ -96,6 +96,15 @@ func (h *retiring) retire(t *testing.T) (State, time.Time) {
 	return stopped, at
 }
 
+// deleteRequest is Dispatch's delete of the claim's request (DoneVerifying), as it follows a stop
+// that committed.
+func (h *retiring) deleteRequest(t *testing.T) {
+	t.Helper()
+	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
+		t.Fatalf("delete the retired request: %v", err)
+	}
+}
+
 // listedRequest is the request Dispatch's writer lists at revision (VerifyRequests), once a
 // listing reaches it: the watch follows the bucket a moment behind its writes.
 func listedRequest(t *testing.T, writer *Writer, revision uint64) contracts.CIVerifyRequest {
@@ -343,9 +352,7 @@ func TestRetirementsOfOneSnapshotBackOffAsTheListenersGiveUpsDo(t *testing.T) {
 			t.Fatalf("stop %d left %d stops of %s until %v after it; want %d of %s, %v after it",
 				i+1, stopped.VerifyStops, stopped.VerifyStopped, retryAt.Sub(at), i+1, h.claimed.Claim.Hash, backoff)
 		}
-		if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
-			t.Fatalf("delete the retired request: %v", err)
-		}
+		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifyStops == i+1 }, h.s)
 		h.fake.Set(retryAt.Add(-time.Second))
 		h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
@@ -522,9 +529,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		h := retiringHead(t, time.Hour, 0)
 		h.s.StopWatch()
 		stopped, _ := h.retire(t)
-		if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
-			t.Fatalf("delete the retired request: %v", err)
-		}
+		h.deleteRequest(t)
 		if cached, ok := h.s.cached(verifyRecordKey); !ok || cached.Claim == nil {
 			t.Fatalf("the stopped cache holds %+v (held %v); the row needs it to hold the claim", cached, ok)
 		}
@@ -546,9 +551,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		zb, pubB, logsB := testSummarizer(b, 0), &recPub{}, &logtest.Buffer{}
 		loggerB := logging.NewWithWriter("b", logsB)
 		stopped, _ := h.retire(t)
-		if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
-			t.Fatalf("delete the retired request: %v", err)
-		}
+		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s, b)
 		now := h.fake.Now().UnixMilli()
 		h.z.pass(h.pub, h.logger, now)
@@ -586,9 +589,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			t.Fatalf("the restarted listener holds wait %+v (held %v); want claim %q taken over on request %d", wait, held, h.claimed.Claim.ID, h.request.Revision)
 		}
 		stopped, _ := h.retire(t)
-		if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
-			t.Fatalf("delete the retired request: %v", err)
-		}
+		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, restarted)
 		zr.pass(pubR, loggerR, lapse.UnixMilli())
 		zr.pass(pubR, loggerR, time.UnixMilli(stopped.VerifyRetryAt).Add(-time.Second).UnixMilli())
@@ -612,16 +613,15 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 		name    string
 		idle    time.Duration
 		foreign bool
-		retire  bool
 		after   func(t *testing.T, h *retiring, stopped State)
 		stopped bool
 	}{
-		{name: "retired", retire: true, stopped: true},
-		{name: "stopped for good", idle: time.Hour, retire: true, stopped: true, after: func(t *testing.T, h *retiring, _ State) {
+		{name: "retired", stopped: true},
+		{name: "stopped for good", idle: time.Hour, stopped: true, after: func(t *testing.T, h *retiring, _ State) {
 			h.fake.Advance(time.Hour)
 		}},
-		{name: "another release's snapshot", foreign: true, retire: true, stopped: true},
-		{name: "claimed", retire: true, after: func(t *testing.T, h *retiring, _ State) {
+		{name: "another release's snapshot", foreign: true, stopped: true},
+		{name: "claimed", after: func(t *testing.T, h *retiring, _ State) {
 			if err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record a changed snapshot within the stop's backoff: %v", err)
 			}
@@ -631,13 +631,13 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 				t.Fatalf("the new claim lost the active stop fields: %+v", h.claimed)
 			}
 		}},
-		{name: "backoff run out", retire: true, after: func(t *testing.T, h *retiring, stopped State) {
+		{name: "backoff run out", after: func(t *testing.T, h *retiring, stopped State) {
 			h.fake.Set(time.UnixMilli(stopped.VerifyRetryAt))
 		}},
-		{name: "settled", retire: true, after: func(t *testing.T, h *retiring, _ State) {
+		{name: "settled", after: func(t *testing.T, h *retiring, _ State) {
 			changeRecord(t, h.s, "mark the record settled", func(st *State) { st.SettledEmitted = true })
 		}},
-		{name: "overflowed", retire: true, stopped: true, after: func(t *testing.T, h *retiring, _ State) {
+		{name: "overflowed", stopped: true, after: func(t *testing.T, h *retiring, _ State) {
 			changeRecord(t, h.s, "mark the record overflowed", func(st *State) { st.Overflowed = true })
 		}},
 	} {
@@ -646,10 +646,7 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 			if tc.foreign {
 				changeRecord(t, h.s, "carry another release's snapshot in the claim", func(st *State) { st.Claim.Hash = foreignSnapshot })
 			}
-			var stopped State
-			if tc.retire {
-				stopped, _ = h.retire(t)
-			}
+			stopped, _ := h.retire(t)
 			if tc.after != nil {
 				tc.after(t, h, stopped)
 			}
@@ -678,9 +675,7 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 	h := retiringHead(t, time.Hour, 0)
 	h.retire(t)
-	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
-		t.Fatalf("delete the retired request: %v", err)
-	}
+	h.deleteRequest(t)
 	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
 	h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
 	stopped, revision := recordRunsStored(t, h.s)
@@ -758,9 +753,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 		t.Helper()
 		h := retiringHead(t, time.Hour, idle)
 		h.retire(t)
-		if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
-			t.Fatalf("delete the retired request: %v", err)
-		}
+		h.deleteRequest(t)
 		carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 		if err != nil || !carriage.Stopped {
 			t.Fatalf("CarriesHead of the stopped record = %+v (%v), want it stopped", carriage, err)
@@ -864,9 +857,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)
-	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
-		t.Fatalf("delete the stopped request: %v", err)
-	}
+	h.deleteRequest(t)
 	base := h.writer.store.kv()
 	oldStream := streamOf(t, h.writer)
 	newer := stopped

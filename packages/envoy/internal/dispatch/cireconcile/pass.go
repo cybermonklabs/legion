@@ -322,7 +322,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.stampRead(ctx, head, c.marks)
 		return nil
 	}
-	stoppedHead := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
 	if at := r.limited(ctx, githubapp.AppScope); at != nil {
 		return at
 	}
@@ -384,7 +383,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	if carriage.Stopped {
-		if at := r.reactivateHead(ctx, writer, stoppedHead, carriage, pull, c); at != nil {
+		// The stop is cleared under the key it was read under, which pull's may no longer be.
+		stopped := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
+		if at := r.reactivateHead(ctx, writer, stopped, carriage, pull, c); at != nil {
 			return at
 		}
 		if r.cutShort(ctx, c) {

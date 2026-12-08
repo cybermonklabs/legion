@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -573,15 +572,7 @@ func runningSuiteHarness(t *testing.T, options ...cistore.Option) (h *harness, s
 	h.startListener(options...)
 	h.listHead()
 	settlements = h.subscribe()
-	subject := testnats.KVSubject(bus.CIStateBucket, verifyRequestKey(ciHeadOf(fakePull{number: 7, sha: headSHA})))
-	requests, err := h.bus.Conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("observe verify request writes: %v", err)
-	}
-	t.Cleanup(func() { _ = requests.Unsubscribe() })
-	if err := h.bus.Conn.FlushWithContext(h.natsGiveUp); err != nil {
-		t.Fatalf("flush the verify request observer: %v", err)
-	}
+	requests = h.proofRequestObserver(pullNumber)
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
 	running := checkSuite(901, "in_progress", "", actionsApp, "2026-11-22T00:05:01Z")
 	running["latest_check_runs_count"] = 1
