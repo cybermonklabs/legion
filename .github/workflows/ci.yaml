@@ -100,7 +100,8 @@ jobs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       # and .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
-      test: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:test')) && steps.select.outputs.test || 'false' }}
+      # Native fallback admission: event and lane policy only, never the graph's answer.
+      test: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:test')) && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       tooling_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tooling_checks }}
       # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-has-an-output-of-its-own
@@ -134,9 +135,10 @@ jobs:
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !(steps.event.outputs.pull_request && contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser') && steps.select.outputs.dispatch_browser == 'true') && steps.select.outputs.dispatch_browser_pr || 'false' }}
+      # The PR lane also owns the native ask-card job, even when no browser target is reached.
+      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !(steps.event.outputs.pull_request && contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser') && steps.select.outputs.dispatch_browser == 'true') && 'true' || 'false' }}
       claude_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go')) && steps.select.outputs.envoy_go || 'false' }}
+      envoy_go: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go')) && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
       envoy_go_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_checks')) && steps.select.outputs.envoy_go_checks || 'false' }}
@@ -149,7 +151,7 @@ jobs:
       envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
       envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
       envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_claim_model')) && steps.select.outputs.envoy_go_claim_model || 'false' }}
-      envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_docs')) && steps.select.outputs.envoy_go_race_docs || 'false' }}
+      envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_docs')) && 'true' || 'false' }}
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_memory')) && steps.select.outputs.dispatch_memory || 'false' }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_multiprocess')) && steps.select.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
@@ -427,7 +429,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
 
-  # why: .github/ci-notes/ci.md#what-the-test-job-runs-and-how-each-harness-step-is-gated
+  # why: .github/ci-notes/ci.md#what-the-test-job-runs-and-why-it-runs-whole
   test:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
@@ -673,7 +675,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
   dispatch-browser-pr:
     needs: changes
-    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
     permissions:
       contents: read
@@ -725,7 +727,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-envoy-go-job-runs
   envoy-go:
     needs: changes
-    if: needs.changes.outputs.envoy_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -816,7 +818,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector
   envoy-go-race-docs:
     needs: changes
-    if: needs.changes.outputs.envoy_go_race_docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
     permissions:
       contents: read
       actions: read

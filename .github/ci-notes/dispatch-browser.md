@@ -83,8 +83,8 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 
 ## The Bazel steps, and what the ceilings leave each browser step
 
-Each job that runs rows runs them as a Bazel target.
-Two steps come before its browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
+The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
+For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that no change raises.
@@ -1672,6 +1672,10 @@ multiprocess job's step that builds the same binary.
 The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so they carry no `@pr` and the pull-request lane runs them here.
 On the full lane the shard job runs them with every untagged row, so this job runs on the pull-request lane alone, and no row runs twice in one run.
 Not on `references` either: that lane runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and these four are none of them.
+The router admits this native job's pull-request caller even when Bazel reaches no browser target.
+It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
+No prepared target declaration is used to select or execute ask-card.
+
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build)), so the job needs the dashboard job.
 
 Its Postgres is a `docker run` of the image its "Pull the ask-card stack's Postgres image" step pulls, started by the harness per Playwright run (e2e/harness-postgres.ts), with its connection limit read by a step of its own (DISPATCH_E2E_PG_CONNECTIONS), as the embedder and two-process jobs' are, and not a `services:` container, for the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives.
@@ -1899,19 +1903,19 @@ archive. That path is the one e2e/visual-run.sh prints on a failed run, and the 
 its header sends a reader to who takes a baseline from this artifact.
 Delete it as unused and `test-results` moves to the top of the archive, off that path.
 
-## What the merge job reports, and why it is never skipped
+## What the merge job reports, and when it runs
 
 What the legs together ran. It joins every shard's and every alone leg's blob report into one
 report, publishes four readings of it - the rows, the flake rate, the legs that did not
 succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
 and not nine.
 
-This job must never be skipped: .github/scripts/ci-ok.sh fails a selected job whose result is
-`skipped`, and a shard leg that failed would otherwise skip it and take ci-ok with it. It
-reads the upstream results itself instead, in its last check before the ci-ok report.
+When a shard or alone job was admitted, this job runs after a failure too and reads the upstream results itself.
+When both blob-producing jobs were skipped, no blob report is owed, so the merge job skips.
+That includes a pull-request call whose only test job is native ask-card.
+Standalone jobs still decide the called workflow's result directly: their failure or cancellation cannot become success because the report merge skipped.
 
-`!cancelled()` is what says that and no more. It is false only when the whole run is
-cancelled, so a leg that failed, or that hit one of its own budgets, still gets this job.
+`!cancelled()` prevents the report job from surviving a cancelled run.
 `always()` reaches further and costs: it is not cancelled when the run is, so a pull-request
 run that ci.yaml superseded (`cancel-in-progress`) would hold this job in the queue and then
 run it, the superseded run would stay in progress, the next run of that group would queue
