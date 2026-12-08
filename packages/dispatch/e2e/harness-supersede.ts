@@ -134,7 +134,16 @@ export async function prepareSupersedeStack(
   const environment = { SUPERSEDE_FIXTURE_DATABASE_URL: database };
   await command(
     fixture,
-    ["prepare", "--history", fixture.history, "--builds", fixture.builds, "--witness", witness],
+    [
+      "prepare",
+      "--loopback-only",
+      "--history",
+      fixture.history,
+      "--builds",
+      fixture.builds,
+      "--witness",
+      witness,
+    ],
     environment,
     signal
   );
@@ -212,8 +221,9 @@ export async function prepareSupersedeStack(
       if (harness.processControl === undefined) {
         throw new Error("The supersede browser pair has no two-process control.");
       }
+      let stopping: Promise<void> | undefined;
       const interrupt = () => {
-        void harness.stop();
+        stopping ??= harness.stop();
       };
       signal?.addEventListener("abort", interrupt, { once: true });
       try {
@@ -226,6 +236,7 @@ export async function prepareSupersedeStack(
         await finalize(signal);
       } finally {
         signal?.removeEventListener("abort", interrupt);
+        await stopping;
       }
     },
   };

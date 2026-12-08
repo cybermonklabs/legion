@@ -30,9 +30,10 @@
 //
 // build makes each variant the pair builds (pgmigratetest.SupersedeFixture.BuiltVariants), or the
 // one --variant names, each in <dir>/<variant>, which must be absent or empty or hold that
-// variant's complete build, which it leaves as it is: old-driver and head-driver, each holding
-// supersede-migrate; landed and plain, each the base's server envoy-dispatch, stamped with its
-// source's own commit, beside the web app, dispatch.js, pmdoc/ and text/ copied from --assets, the
+// variant's complete build. A complete base build is reused; head-driver always runs go build
+// again so dirty candidate source is current. old-driver and head-driver each hold supersede-migrate;
+// landed and plain hold envoy-dispatch stamped with the source's own commit, beside the web app,
+// dispatch.js, pmdoc/ and text/ copied from --assets, the
 // ordinary build of the base (packages/envoy/scripts/build-dispatch-build.sh --commit <base> --out
 // <dir>), whose COMMIT must name the base, and its own source-derived COMMIT. A real pair's landed
 // is that ordinary build itself, copied whole. Each variant's directory ends with its record,
@@ -51,6 +52,9 @@
 // The caller boots the releases in the history's order, probing each while it serves: over
 // before-l the release holding L first, over from-empty the head first, and the head again last.
 // finalize, which the caller must run once the last release has booted, is the verdict.
+// Browser preparation passes --loopback-only, which applies the server's native pgx-parsed
+// database fence, including every fallback host, before any connection or migration-only program.
+// Other isolated test callers may still prepare a remote database without that flag.
 //
 // Every machine-read answer is one JSON value on stdout: the manifest, the staging, the build
 // records, the record, the witness; every log line goes to stderr. It exits 0 when the step is
@@ -424,12 +428,21 @@ func build(args []string, stdout, stderr io.Writer) error {
 	var records []pgmigratetest.SupersedeBuildRecord
 	for _, variant := range variants {
 		dir := filepath.Join(*out, variant)
+		rebuild := false
 		if record, err := f.VerifyBuild(dir, variant); err == nil {
-			fmt.Fprintf(stderr, "supersede-fixture build: %s already holds the %s build %s; it stays as it is\n", dir, variant, record.Identity)
-			records = append(records, record)
-			continue
+			if variant != pgmigratetest.SupersedeHeadDriver {
+				fmt.Fprintf(stderr, "supersede-fixture build: %s already holds the %s build %s; it stays as it is\n", dir, variant, record.Identity)
+				records = append(records, record)
+				continue
+			}
+			// A candidate commit does not identify dirty Go source. Let Go's own dependency
+			// cache decide what must compile again, and publish a complete record only after it.
+			if err := os.Remove(filepath.Join(dir, pgmigratetest.SupersedeBuildRecordName)); err != nil {
+				return err
+			}
+			rebuild = true
 		}
-		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+		if entries, err := os.ReadDir(dir); !rebuild && err == nil && len(entries) > 0 {
 			return fmt.Errorf("%s is not empty and holds no complete %s build of this fixture: remove it, or give an empty directory", dir, variant)
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -587,6 +600,7 @@ func prepare(args []string, stdout, stderr io.Writer) error {
 	history := flags.String("history", "", "before-l or from-empty")
 	builds := flags.String("builds", "", "the directory build wrote the variants into, holding old-driver and head-driver")
 	witnessPath := flags.String("witness", "", "the new file the witness is written to")
+	loopbackOnly := flags.Bool("loopback-only", false, "require the browser's native loopback database fence before preparation")
 	if err := parse(flags, args, stderr, "manifest", "history", "builds", "witness"); err != nil {
 		return err
 	}
@@ -623,7 +637,7 @@ func prepare(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	ctx := context.Background()
-	url, conn, err := connect(ctx)
+	url, conn, err := connect(ctx, *loopbackOnly)
 	if err != nil {
 		return err
 	}
@@ -668,7 +682,7 @@ func probe(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	ctx := context.Background()
-	_, conn, err := connect(ctx)
+	_, conn, err := connect(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -699,7 +713,7 @@ func finalize(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	ctx := context.Background()
-	_, conn, err := connect(ctx)
+	_, conn, err := connect(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -737,18 +751,28 @@ func answerWitness(stdout, stderr io.Writer, step string, f pgmigratetest.Supers
 }
 
 // connect opens one connection to the database databaseVariable names, answering its URL for the
-// migration-only programs. No error names the URL's password (pgdsn).
-func connect(ctx context.Context) (string, *pgx.Conn, error) {
+// migration-only programs. Browser preparation checks the native loopback fence before connecting
+// and uses that same checked configuration. No error names the URL's password (pgdsn).
+func connect(ctx context.Context, loopbackOnly bool) (string, *pgx.Conn, error) {
 	url := os.Getenv(databaseVariable)
 	if url == "" {
 		return "", nil, fmt.Errorf("%s names no database: set it to the empty database the fixture is prepared in", databaseVariable)
 	}
-	if err := pgdsn.Refusal(databaseVariable, url); err != nil {
-		return "", nil, err
-	}
-	config, err := pgx.ParseConfig(url)
-	if err != nil {
-		return "", nil, pgdsn.ConnectError(databaseVariable, url, err)
+	var config *pgx.ConnConfig
+	var err error
+	if loopbackOnly {
+		config, err = pgdsn.LoopbackConfig(databaseVariable, url)
+		if err != nil {
+			return "", nil, fmt.Errorf("browser preparation requires a loopback database: %w", err)
+		}
+	} else {
+		if err := pgdsn.Refusal(databaseVariable, url); err != nil {
+			return "", nil, err
+		}
+		config, err = pgx.ParseConfig(url)
+		if err != nil {
+			return "", nil, pgdsn.ConnectError(databaseVariable, url, err)
+		}
 	}
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {

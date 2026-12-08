@@ -248,9 +248,9 @@ func appliedFileOf(t *testing.T, fsys fs.FS, migrations []pgmigrate.Migration, m
 	return file
 }
 
-// appliedChecksumMismatches is one line for each version store's schema_migrations records whose
+// appliedChecksumMismatches names each missing expected version and each recorded version whose
 // applied_checksum is not the checksum of the file that database applied for it (applied, by
-// version), each naming the database (which), the version, the file and the two checksums. A
+// version), each naming the database (which), the version and the expected file. A
 // version that database skipped instead must record a null applied_checksum and the superseding
 // version in superseded_by; every other null applied_checksum is refused. An applied row must
 // record no superseded_by. Each database's history is judged apart, since the orders may apply two
@@ -263,10 +263,12 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 		t.Fatalf("read the applied checksums of %s: %v", which, err)
 	}
 	var mismatches []string
+	seen := make(map[int]bool, len(applied))
 	var version int
 	var checksum *string
 	var supersededBy *int
 	if _, err := pgx.ForEachRow(read, []any{&version, &checksum, &supersededBy}, func() error {
+		seen[version] = true
 		file, ok := applied[version]
 		switch {
 		case !ok:
@@ -289,6 +291,11 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 		return nil
 	}); err != nil {
 		t.Fatalf("read the applied checksums of %s: %v", which, err)
+	}
+	for _, version := range slices.Sorted(maps.Keys(applied)) {
+		if !seen[version] {
+			mismatches = append(mismatches, fmt.Sprintf("%s records no row for version %d; want the expected file %s", which, version, applied[version].name))
+		}
 	}
 	return mismatches
 }

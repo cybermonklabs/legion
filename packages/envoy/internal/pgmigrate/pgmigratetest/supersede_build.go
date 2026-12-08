@@ -21,6 +21,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/mod/modfile"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The source a supersede fixture's builds read, the same in the base's tree and the candidate's.
@@ -136,18 +140,14 @@ func run() int {
 // SupersedeModulePath is the module path goMod, a go.mod's text, declares: the module a tree's
 // driver imports its store from, read from that tree rather than taken as this one's.
 func SupersedeModulePath(goMod []byte) (string, error) {
-	for _, line := range strings.Split(string(goMod), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || fields[0] != "module" {
-			continue
-		}
-		module := fields[1]
-		if unquoted, err := strconv.Unquote(module); err == nil {
-			module = unquoted
-		}
-		return module, nil
+	file, err := modfile.Parse("go.mod", goMod, nil)
+	if err != nil {
+		return "", fmt.Errorf("parse the go.mod: %w", err)
 	}
-	return "", fmt.Errorf("the go.mod declares no module")
+	if file.Module == nil || file.Module.Mod.Path == "" {
+		return "", fmt.Errorf("the go.mod declares no module")
+	}
+	return file.Module.Mod.Path, nil
 }
 
 // CheckSupersedeStoreAPI holds a store package, its non-test Go files by name, to what its
@@ -254,31 +254,22 @@ func SupersedeMigrationsDigest(files map[string][]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// SupersedeSharedDifferences compares the base's and the head's migration files, each by name,
-// and answers, each in name order, the files both hold whose bytes differ, the head's files the
-// base does not hold and the base's files the head does not hold. A fresh head database records
-// the head's text of each differing file, which the base's unchanged reader may refuse, so the
-// empty history cannot hold such a pair.
-func SupersedeSharedDifferences(base, head map[string][]byte) (differ, added, removed []string) {
-	for name, text := range base {
-		mine, ok := head[name]
-		if !ok {
-			removed = append(removed, name)
-			continue
-		}
-		if !bytes.Equal(mine, text) {
-			differ = append(differ, name)
-		}
+// SupersedeSharedDifferences names shared forward migrations whose applied text differs, in name
+// order. Only forward text can become applied_checksum and make the base's unchanged reader
+// refuse a fresh head database. Companion files still contribute to SupersedeMigrationsDigest.
+func SupersedeSharedDifferences(base, head []pgmigrate.Migration) []string {
+	byName := make(map[string]string, len(base))
+	for _, migration := range base {
+		byName[migration.Name] = migration.Checksum
 	}
-	for name := range head {
-		if _, ok := base[name]; !ok {
-			added = append(added, name)
+	var differ []string
+	for _, migration := range head {
+		if checksum, shared := byName[migration.Name]; shared && checksum != migration.Checksum {
+			differ = append(differ, migration.Name)
 		}
 	}
 	slices.Sort(differ)
-	slices.Sort(added)
-	slices.Sort(removed)
-	return differ, added, removed
+	return differ
 }
 
 // ExtractSupersedeSource writes packages/envoy of commit, as git archive answers it in repository,
@@ -335,11 +326,15 @@ func ExtractSupersedeSource(repository, commit, dir string) (string, error) {
 	return filepath.Join(dir, "packages", "envoy"), nil
 }
 
-// supersedeSourceCommit reads the source's identity, never the fixture's expected identity: an
-// extracted archive's COMMIT beside packages/, or the HEAD of the checkout holding tree.
+// supersedeSourceCommit reads an extracted archive's recorded COMMIT, or the HEAD of the selected
+// checkout itself. An unrecorded archive below another checkout may not borrow that checkout's HEAD.
 func supersedeSourceCommit(tree string) (string, error) {
 	text, err := os.ReadFile(filepath.Join(tree, "..", "..", "COMMIT"))
 	if errors.Is(err, fs.ErrNotExist) {
+		root := filepath.Clean(filepath.Join(tree, "..", ".."))
+		if _, rootErr := os.Lstat(filepath.Join(root, ".git")); rootErr != nil {
+			return "", fmt.Errorf("the source tree %s has neither an extracted COMMIT nor a checkout at %s: %w", tree, root, rootErr)
+		}
 		command := exec.Command("git", "rev-parse", "--verify", "HEAD^{commit}")
 		command.Dir = tree
 		var stderr strings.Builder
@@ -372,21 +367,45 @@ func SupersedeTreeEnv(tree string, environ []string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list the modules a build of %s reads: %w: %s", tree, err, strings.TrimSpace(stderr.String()))
 	}
-	if modules := strings.Fields(string(out)); len(modules) != 1 || filepath.Clean(modules[0]) != filepath.Clean(tree) {
+	if modules := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); len(modules) != 1 || filepath.Clean(modules[0]) != filepath.Clean(tree) {
 		return nil, fmt.Errorf("a build of %s would read the modules %q, not that tree alone", tree, modules)
 	}
 	return env, nil
 }
 
-// WriteSupersedeOverlay writes, in scratch, a directory of the caller's own, each file of add, an
-// absolute path a build reads mapped to the text it holds, and a go build -overlay file that adds
-// them, and answers that file's path. It refuses a path that exists on disk: an overlay that
-// replaced a real file would change the tree it builds, so it may only add files.
+// WriteSupersedeOverlay writes fixture additions without an inherited candidate overlay.
+// Old-source builds use it unchanged; candidate builds use WriteSupersedeCandidateOverlay.
 func WriteSupersedeOverlay(scratch string, add map[string]string) (string, error) {
-	replace := make(map[string]string, len(add))
+	return writeSupersedeOverlay(scratch, add, "")
+}
+
+// WriteSupersedeCandidateOverlay composes ENVOY_TEST_GO_OVERLAY with the fixture's additions.
+// A fixture file must be absent on disk and in the inherited overlay, so a candidate control
+// cannot replace the fixture's migrations or generated driver.
+func WriteSupersedeCandidateOverlay(scratch string, add map[string]string) (string, error) {
+	return writeSupersedeOverlay(scratch, add, os.Getenv("ENVOY_TEST_GO_OVERLAY"))
+}
+
+func writeSupersedeOverlay(scratch string, add map[string]string, prior string) (string, error) {
+	overlay := struct{ Replace map[string]string }{Replace: make(map[string]string, len(add))}
+	if prior != "" {
+		text, err := os.ReadFile(prior)
+		if err == nil {
+			err = json.Unmarshal(text, &overlay)
+		}
+		if err != nil {
+			return "", fmt.Errorf("read ENVOY_TEST_GO_OVERLAY %s: %w", prior, err)
+		}
+		if overlay.Replace == nil {
+			overlay.Replace = make(map[string]string, len(add))
+		}
+	}
 	for i, target := range slices.Sorted(maps.Keys(add)) {
 		if !filepath.IsAbs(target) {
 			return "", fmt.Errorf("the overlay's path %s is not absolute", target)
+		}
+		if _, replaced := overlay.Replace[target]; replaced {
+			return "", fmt.Errorf("ENVOY_TEST_GO_OVERLAY replaces the fixture's %s", target)
 		}
 		if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("the overlay would replace %s, which exists on disk (%v): it may only add files", target, err)
@@ -395,14 +414,14 @@ func WriteSupersedeOverlay(scratch string, add map[string]string) (string, error
 		if err := os.WriteFile(file, []byte(add[target]), 0o644); err != nil {
 			return "", fmt.Errorf("write the overlay's %s: %w", filepath.Base(target), err)
 		}
-		replace[target] = file
+		overlay.Replace[target] = file
 	}
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
+	text, err := json.Marshal(overlay)
 	if err != nil {
 		return "", fmt.Errorf("encode the overlay: %w", err)
 	}
 	file := filepath.Join(scratch, "overlay.json")
-	if err := os.WriteFile(file, overlay, 0o644); err != nil {
+	if err := os.WriteFile(file, text, 0o644); err != nil {
 		return "", fmt.Errorf("write the overlay: %w", err)
 	}
 	return file, nil

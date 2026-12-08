@@ -24,10 +24,11 @@ const (
 	labelsKeptName = "0007_widget_labels_kept.up.sql"
 )
 
-// labelsKept is N's text: its supersedes line, naming L's identity, and the statement that keeps
-// L's table.
+// labelsKept is N's text: it keeps L's table and copies any labels still in the pre-L form,
+// without replacing rows already written in L's form.
 func labelsKept() string {
-	return "-- pgmigrate:supersedes " + identity(labelsName, labels).String() + "\n" + labelsTable
+	return "-- pgmigrate:supersedes " + identity(labelsName, labels).String() + "\n" + labelsTable +
+		"insert into widget_labels (id, label) select id, label from widgets where label is not null on conflict (id) do nothing;\n"
 }
 
 // widgetProbe is the one probe widgetCase's effects cite. The count it expects is above 2^53,
@@ -96,6 +97,7 @@ func TestTheRealSupersedePairIsTheCandidatesNWithTheBasesL(t *testing.T) {
 	if err := SupersedeJSONMatch(probes[0].Expected, []byte(`{"label": "first", "uses": 9007199254740992}`)); err == nil {
 		t.Errorf("the probe expects %s, which matches uses 9007199254740992, the float64 rounding of 9007199254740993: want every digit of the case file's", probes[0].Expected)
 	}
+	checkCaseHistories(t, base, candidate, pair)
 }
 
 // L may be the base's first migration. No migration of the base comes before it, and its L-pending
@@ -105,9 +107,10 @@ func TestTheRealSupersedePairOfAFirstMigrationKeepsItsEmptyPrefix(t *testing.T) 
 	const keptName = "0002_widgets_kept.up.sql"
 	kept := "-- pgmigrate:supersedes " + identity(widgetsName, widgets).String() + "\ncreate table if not exists widgets (id text primary key, label text);\n"
 	const firstCase = `{
-  "seeds": {"before": "", "landed": "insert into widgets (id, label) values ('w1', 'first')", "new": "insert into widgets (id, label) values ('w1', 'first')"},
-  "assertions": [{"name": "the widget is kept", "query": "select jsonb_agg(id order by id) from widgets", "expected": ["w1"]}],
+  "seeds": {"before": "", "landed": "", "new": ""},
+  "assertions": [{"name": "the first table starts empty", "query": "select coalesce(jsonb_agg(id order by id), '[]'::jsonb) from widgets", "expected": []}],
   "effects": [{"effect": "creates table widgets", "readers": ["internal/widgets/read.go readWidget"], "probe": "widget w1"}],
+  "consumer_setup": "insert into widgets (id, label) values ('w1', 'first')",
   "consumer_probes": [{"name": "widget w1", "path": "/api/v1/widgets/w1", "expected": {"label": "first"}}]
 }`
 	base := loadSet(t, map[string]string{widgetsName: widgets})
@@ -122,6 +125,7 @@ func TestTheRealSupersedePairOfAFirstMigrationKeepsItsEmptyPrefix(t *testing.T) 
 	if _, pending, empty := pair.Histories(); pending.HeadFirst() || !empty.HeadFirst() {
 		t.Errorf("HeadFirst is %t for the L-pending history and %t for the empty one, want false and true: an empty prefix is not the empty history", pending.HeadFirst(), empty.HeadFirst())
 	}
+	checkCaseHistories(t, base, candidate, pair)
 }
 
 // Each selection that is no real pair is refused with no pair beside it, its error naming the

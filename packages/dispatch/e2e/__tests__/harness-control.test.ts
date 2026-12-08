@@ -13,6 +13,7 @@ import type { HarnessListener } from "../harness-listeners";
 import { type Stack, startStacks, stopStacks } from "../harness-pool";
 import { stacksVariable } from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
+import { startHarness } from "../harness-start";
 import {
   controlPortVariable,
   restoreProcesses,
@@ -419,6 +420,39 @@ test(
     await stopStacks(false);
     expect(processAlive(restartedA.pid)).toBe(false);
     expect(processAlive(runningB.pid)).toBe(false);
+  },
+  rowLimit("short")
+);
+
+test(
+  "concurrent harness stops await the same child exit before cleanup",
+  async () => {
+    const workDir = makeWorkDir();
+    const termSeen = join(workDir, "term-seen.json");
+    const termRelease = join(workDir, "term-release");
+    const harness = await startHarness({
+      listeners: twoProcessStandIns({
+        a: { STANDIN_TERM_RELEASE: termRelease, STANDIN_TERM_SEEN: termSeen },
+      }),
+    });
+    try {
+      const before = await infoFrom(harness.env.DISPATCH_E2E_PORT, "a");
+      const first = harness.stop();
+      const second = harness.stop();
+      const firstSettled = watch(first);
+      const secondSettled = watch(second);
+      await eventually("stand-in A to hold its exit after SIGTERM", () => existsSync(termSeen));
+      expect(processAlive(before.pid)).toBe(true);
+      expect(firstSettled()).toBe(false);
+      expect(secondSettled()).toBe(false);
+      writeFileSync(termRelease, "release\n");
+      await Promise.all([first, second]);
+      expect(processAlive(before.pid)).toBe(false);
+      await harness.stop();
+    } finally {
+      writeFileSync(termRelease, "release\n");
+      await harness.stop();
+    }
   },
   rowLimit("short")
 );

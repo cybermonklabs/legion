@@ -473,27 +473,27 @@ func supersedeSnapshot(ctx context.Context, db pgmigrate.Querier) (json.RawMessa
 // supersedeSchemaObjects lists, one line each, outside Postgres's own schemas: every schema; every
 // relation (a table, an index, a view, a sequence and the rest of pg_class) by its name and kind;
 // every column by its name and type; every function by its name and identity arguments; and every
-// standalone type (a domain, an enum, a range, a multirange, a composite with no relation) by its
-// name. It reads no definition: not a function's body, a constraint, a default, an index's
-// expression, a trigger or a policy.
+// standalone type (a domain, an enum, a range or a multirange) by its name. Composite types have
+// relations and columns, listed above. It reads no definition: not a function's body, a constraint,
+// a default, an index's expression, a trigger or a policy.
 const supersedeSchemaObjects = `with spaces as (
     select oid, nspname from pg_namespace
     where nspname not in ('pg_catalog', 'information_schema') and nspname !~ '^pg_(toast|temp|toast_temp)'
 )
 select line from (
-    select 'schema ' || s.nspname as line from spaces s
+    select format('schema %I', s.nspname) as line from spaces s
     union all
-    select 'relation ' || c.relkind::text || ' ' || s.nspname || '.' || c.relname from pg_class c join spaces s on s.oid = c.relnamespace
+    select format('relation %s %I.%I', c.relkind, s.nspname, c.relname) from pg_class c join spaces s on s.oid = c.relnamespace
     union all
-    select 'column ' || s.nspname || '.' || c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+    select format('column %I.%I.%I %s', s.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod))
     from pg_attribute a join pg_class c on c.oid = a.attrelid join spaces s on s.oid = c.relnamespace
     where a.attnum > 0 and not a.attisdropped
     union all
-    select 'function ' || s.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+    select format('function %I.%I(%s)', s.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
     from pg_proc p join spaces s on s.oid = p.pronamespace
     union all
-    select 'type ' || s.nspname || '.' || t.typname from pg_type t join spaces s on s.oid = t.typnamespace
-    where t.typtype in ('d', 'e', 'r', 'm') or (t.typtype = 'c' and t.typrelid = 0)
+    select format('type %I.%I', s.nspname, t.typname) from pg_type t join spaces s on s.oid = t.typnamespace
+    where t.typtype in ('d', 'e', 'r', 'm')
 ) objects`
 
 // supersedeConsumerSetup runs setup in one transaction and commits it only where the objects

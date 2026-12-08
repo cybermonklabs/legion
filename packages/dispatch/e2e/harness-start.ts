@@ -87,7 +87,7 @@ export interface Harness {
   /** Rejects as soon as one of the processes exits by itself, naming it. */
   firstExit(): Promise<never>;
   /** SIGTERM to every process group, SIGKILL to whatever still runs 10 s later; resolves once
-   *  every leader has exited. */
+   *  every leader has exited. Concurrent calls await the same stop and keeper-directory cleanup. */
   stop(): Promise<void>;
 }
 
@@ -246,10 +246,12 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   options.signal?.addEventListener("abort", interrupt, { once: true });
   if (options.signal?.aborted) interrupt();
   let keeperDir: string | undefined;
-  const stop = async () => {
-    await supervisor.stop();
-    if (keeperDir !== undefined) rmSync(keeperDir, { force: true, recursive: true });
-  };
+  let stopping: Promise<void> | undefined;
+  const stop = (): Promise<void> =>
+    (stopping ??= (async () => {
+      await supervisor.stop();
+      if (keeperDir !== undefined) rmSync(keeperDir, { force: true, recursive: true });
+    })());
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];

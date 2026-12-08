@@ -1882,6 +1882,10 @@ A build reads that identity, or the candidate checkout's own `HEAD`, for its bin
 The fixture's expected base commit remains separate: substituting candidate code for an old build reports the candidate commit and fails the old-build check.
 Variant cache identities include this source-identity scheme, so a bundle made with an expected-value stamp is not reused.
 An ordinary directory with only a matching `COMMIT` is not a fixture bundle.
+A missing archive `COMMIT` is refused, even when the extracted source sits below another checkout.
+The command reuses complete immutable base variants, but always reruns `go build` for `head-driver`.
+Go's native cache decides what to compile again, so a second run uses current dirty candidate code.
+Candidate fixture overlays compose `ENVOY_TEST_GO_OVERLAY`; base-source overlays do not.
 
 Stage a synthetic head's files before compiling the Go test binary or browser server:
 
@@ -1907,6 +1911,12 @@ The callers share these command operations:
 Set `SUPERSEDE_FIXTURE_DATABASE_URL` to the caller's isolated test database.
 Set `SUPERSEDE_FIXTURE_TOKEN` when the application requires a test bearer token.
 Neither value is a command-line argument.
+The browser adapter always adds `prepare --loopback-only`.
+Before opening a connection or running a driver, the command uses the server's pgx-parsed database policy to check every primary and fallback host.
+Only local socket directories, `localhost` and loopback IP literals without a zone or IPv4 mapping are accepted.
+Generic isolated-test preparation without that flag can still use a remote database.
+The `from-empty` compatibility guard compares shared forward migration text, not census or down companions.
+Every companion still contributes to the whole-directory source digest.
 The command writes one JSON value to stdout and logs to stderr.
 
 For `prepare` and `probe`, exit 3 records failed evidence without stopping the later application boots.

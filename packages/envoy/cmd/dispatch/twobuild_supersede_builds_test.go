@@ -174,7 +174,7 @@ func ordinarySupersedeScenario(t *testing.T, page string) supersedeScenario {
 	for name, text := range files {
 		add[filepath.Join(migrations, name)] = text
 	}
-	overlay, err := pgmigratetest.WriteSupersedeOverlay(t.TempDir(), add)
+	overlay, err := pgmigratetest.WriteSupersedeCandidateOverlay(t.TempDir(), add)
 	if err != nil {
 		t.Fatalf("the head's overlay: %v", err)
 	}

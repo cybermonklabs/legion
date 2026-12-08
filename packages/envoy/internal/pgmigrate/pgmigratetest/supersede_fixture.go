@@ -174,7 +174,7 @@ func NewSupersedeFixture(base, candidate SupersedeTree, version *int, cases fs.F
 	}
 	f.Base.Migrations = SupersedeMigrationsDigest(base.Migrations)
 	f.Candidate.Migrations = SupersedeMigrationsDigest(candidate.Migrations)
-	if differ, _, _ := SupersedeSharedDifferences(base.Migrations, candidate.Migrations); len(differ) > 0 {
+	if differ := SupersedeSharedDifferences(sets["base"], sets["candidate"]); len(differ) > 0 {
 		f.SharedDifferences = differ
 	}
 	if version == nil {
@@ -529,7 +529,11 @@ func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, 
 		build.Flags = []string{"-ldflags", "-X main.buildCommit=" + build.Commit}
 	}
 	if len(add) > 0 {
-		overlay, err := WriteSupersedeOverlay(scratch, add)
+		writeOverlay := WriteSupersedeOverlay
+		if head {
+			writeOverlay = WriteSupersedeCandidateOverlay
+		}
+		overlay, err := writeOverlay(scratch, add)
 		if err != nil {
 			return SupersedeBuild{}, fmt.Errorf("the %s build: %w", variant, err)
 		}
@@ -625,6 +629,9 @@ func (f SupersedeFixture) VerifyBuild(dir, variant string) (SupersedeBuildRecord
 	var record SupersedeBuildRecord
 	if err := decoder.Decode(&record); err != nil {
 		return SupersedeBuildRecord{}, fmt.Errorf("%s's build record is no record: %w", dir, err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return SupersedeBuildRecord{}, fmt.Errorf("%s's build record holds more than one JSON value or trailing invalid data (%v)", dir, err)
 	}
 	want, err := f.NewBuildRecord(variant, f.Source(variant).Commit, record.Started)
 	if err != nil {

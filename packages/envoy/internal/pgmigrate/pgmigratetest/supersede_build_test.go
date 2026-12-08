@@ -95,10 +95,19 @@ func TestSupersedeOldBuildReportsTheSourceItCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nestedArchive := filepath.Join(repository, "archives", "base")
+	if err := os.MkdirAll(nestedArchive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedTree, err := ExtractSupersedeSource(repository, base, nestedArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, tree, want string
 	}{
 		{"unchanged base archive", baseTree, "base-reader " + base},
+		{"recorded archive below another checkout", nestedTree, "base-reader " + base},
 		{"candidate checkout substituted for old source", filepath.Join(repository, "packages", "envoy"), "candidate-reader " + candidate},
 		{"candidate archive substituted for old source", candidateTree, "candidate-reader " + candidate},
 	} {
@@ -127,6 +136,14 @@ func TestSupersedeOldBuildReportsTheSourceItCompiles(t *testing.T) {
 		}
 		if _, err := f.Build(SupersedeLanded, baseTree, t.TempDir()); err == nil || !strings.Contains(err.Error(), SupersedeLanded+" build") {
 			t.Fatalf("the old build of a source with no commit identity: %v; want a refusal naming the landed build, not a stamp copied from %s", err, base)
+		}
+	})
+	t.Run("unrecorded archive cannot borrow an enclosing checkout", func(t *testing.T) {
+		if err := os.Remove(filepath.Join(nestedArchive, "COMMIT")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Build(SupersedeLanded, nestedTree, t.TempDir()); err == nil {
+			t.Fatal("the archive without COMMIT borrowed the enclosing candidate checkout's HEAD")
 		}
 	})
 }
