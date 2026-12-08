@@ -1,0 +1,54 @@
+package delivery
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// An older attempt's jobs response can return after another writer stored the
+// next attempt's final jobs. It must not replace those jobs while retaining
+// the next attempt's proof, which would make later passes skip the bad rows.
+func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	const runID = 1004
+	github := newStoredJobsGitHub(t)
+	client := github.fake.newTestClient()
+	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	github.endAttempt1WithReleaseFailed(runID)
+	storedNewer := make(chan error, 1)
+	github.beforeJobs(func() {
+		// The fake has captured attempt 1's response already. Store attempt
+		// 2's final listing before allowing that older response to return.
+		github.beforeJobs(nil)
+		github.endAttempt2WithReleaseSucceeded(runID)
+		storedNewer <- func() error {
+			run := runningDeployRun(runID, 2, "2024-01-01T02:20:00Z")
+			run.CompletedAt = ptrTime("2024-01-01T02:30:00Z")
+			conclusion := DeliveryRunConclusionSuccess
+			run.Conclusion = &conclusion
+			if err := UpsertRun(ctx, pool, run); err != nil {
+				return err
+			}
+			listedJobs, err := ListWorkflowRunJobs(ctx, fakeIntakeClock(), client, "acme", "widgets", runID)
+			if err != nil {
+				return err
+			}
+			jobs := RunJobs("acme/widgets", runID, listedJobs, Production{})
+			return UpsertRunJobs(ctx, pool, "acme/widgets", runID, jobs, ListedAfterEnd(run.RunAttempt))
+		}()
+	})
+
+	reconcile.runOnce(ctx)
+	if err := testwait.Receive(t, "the newer attempt's final listing", storedNewer); err != nil {
+		t.Fatalf("store attempt 2 while attempt 1's listing is in flight: %v", err)
+	}
+	// A later pass must leave attempt 2's successful release visible, whether
+	// it skips an intact final listing or repairs a stale one.
+	reconcile.runOnce(ctx)
+	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
+	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
+}
