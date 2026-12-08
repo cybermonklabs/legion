@@ -269,7 +269,8 @@ var stepRecordsSeven = []stepWant{
 // (internal/textcheck holds it to docs/kubernetes.md). Every outbox row and every count stands
 // after the last two as it stood before them. The rig's store records
 // 20261207224058_claim_process_lifetime, but this test omits its way back, the first operational
-// step, and the cap prompt's, which follows the starting time's. Lifetime stays recorded and is
+// step, and the sign-off wake's and status-write identities' ways back. It also omits the cap
+// prompt's, which follows the starting time's. Those omitted migrations stay recorded and are
 // not reapplied at the roll forward.
 // The earlier release came before the owner's plan and outbox kinds too, so the rollback also
 // takes, once this release's reads of the walk's rows are done, newest first
@@ -337,7 +338,8 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// touches a phases row, a count of starts or a step record. The outbox that the two ways back
 	// after them must leave as they find it is read after them all. This fixture omits
 	// 20261207224058_claim_process_lifetime's way back, the first operational step, even though
-	// its store records it. It also omits the cap prompt's way back, after the starting time's.
+	// its store records it. It also omits 20261206053940_sign_off_wake and
+	// 20261207052802_status_write_ids, and the cap prompt's way back, after the starting time's.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
@@ -504,7 +506,8 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // their tokens, key a pod resume by its claim and mark a claim's step suspension, in that order.
 // They are first among this fixture's selected ways back, with the daemon stopped. A full operator
 // rollback of a store that recorded 20261207224058_claim_process_lifetime runs its way back before
-// these three if the destination release lacks it. This fixture omits that step
+// these three if the destination release lacks it. A full rollback next runs
+// 20261206053940_sign_off_wake under the same condition. This fixture omits both steps
 // (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/). The release
 // suspends claims' way back is in the header of the migration whose name ends
 // _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its

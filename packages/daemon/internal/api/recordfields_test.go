@@ -132,7 +132,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		ProcessEnded: supervise.EndedProcess{At: at.Add(-6 * time.Minute), Generation: 5, TurnStart: at.Add(-2 * time.Minute),
 			TurnClosedAt: at.Add(-6 * time.Minute), TurnEndBefore: at.Add(-3 * time.Minute)},
 		StartOwedSince: at.Add(-6 * time.Minute), StartOwedGeneration: 5,
-		MessageMarkAt: at.Add(-90 * time.Second),
+		MessageMarkAt: at.Add(-90 * time.Second), SignOffMarkRow: 811, SignOffMarkAt: at.Add(-80 * time.Second), SignOffMarkEntry: 7,
 		AwaitsPod: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 6),
 			Sandbox: &runtime.SandboxLocator{

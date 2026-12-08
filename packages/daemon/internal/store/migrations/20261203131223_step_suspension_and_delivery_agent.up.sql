@@ -38,7 +38,9 @@
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. First run
 -- 20261207224058_claim_process_lifetime if the store recorded it and the destination release
--- does not hold it. Then run the newest releases' remaining ways back, whatever their stamps:
+-- does not hold it.
+-- Next run 20261206053940_sign_off_wake if the store recorded it and the destination
+-- release does not hold it. Then run the newest releases' remaining ways back, whatever their stamps:
 -- 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
 -- then this one, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,

@@ -30,6 +30,8 @@
 --
 -- At a rollback, first run 20261207224058_claim_process_lifetime if the store recorded it
 -- and the destination release does not hold it.
+-- Next run 20261206053940_sign_off_wake if the store recorded it and the destination
+-- release does not hold it.
 -- Then run this way back, then 20261203182604_pod_resume_claim, then
 -- 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
