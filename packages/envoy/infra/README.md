@@ -4207,6 +4207,16 @@ too. The nightly dump is of the whole database, so a table in a schema other tha
 `agent_secrets`, which the broker never makes, stops it with `permission denied for schema`: keep
 such a table out of the broker's database, or give `bootstrapSql` that grants it.
 
+### The bootstrap and the master's login
+
+The bootstrap puts the broker's and the dump's logins in `rds_iam`, and on PostgreSQL 16 and later
+the master that created them stays a member of each with `ADMIN OPTION` alone, which it cannot
+revoke. The bootstrap refuses to commit when the master could act as a member of `rds_iam`, but it
+allows that `ADMIN OPTION` membership, as AWS's own setup of an IAM database user does. Once, after
+the first bootstrap of a store, confirm that the master keeps its password login: sign in as the
+master with the password in its secret. A refusal there means RDS sends that login to IAM
+authentication because of those memberships, which no test of this package can show.
+
 ### Inputs
 
 | Input | Default | What it is |
@@ -4260,8 +4270,12 @@ not by digest; `vpcId` or `subnetIds` alone; `existingDatabase` beside `database
 master user that is not a PostgreSQL role; the sign-in trio incomplete; `apiAccounts`, `services`,
 `serviceLogins` or `podTokenAudience` without `eksOidcIssuerUrl`, or an entry that is not a
 ServiceAccount subject and a lowercase name; a `bootstrapSql` that is not one `BEGIN;`…`COMMIT;`
-transaction; `keyUserAccessTag` without `keyUserRoleArns`; a name too long for a target group, a
-load balancer or a role; and every input the other AWS components refuse for roles, tags and seeds.
+transaction; `keyUserAccessTag` without `keyUserRoleArns`; `databaseSecurityGroupDescription`
+beside `existingDatabase`, `backupScheduleBoundaryDescription` with `scheduleRoleBoundary: false`,
+and `kmsMetadataReadsSid` without `metadataReaders`, each of which describes a piece the component
+would not make; a name too long for a target group, a load balancer or a role, or, with no
+`namePrefix`, for the dump bucket once its `-<account id>-<region>` suffix is added (24 characters
+fit); and every input the other AWS components refuse for roles, tags and seeds.
 
 ### Moving an existing deployment onto it
 

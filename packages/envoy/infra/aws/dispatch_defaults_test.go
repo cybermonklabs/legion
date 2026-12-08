@@ -253,6 +253,30 @@ func TestDispatchBootstrapVerifiesOnlyWhatTheRDSBundleCovers(t *testing.T) {
 	}
 }
 
+// The bootstrap writes the RDS roots of its server's own region, which may differ from the
+// provider's: a server in eu-west-1 that a us-west-2 stack names is verified against eu-west-1's
+// roots, and us-west-2's would refuse its certificate.
+func TestDispatchBootstrapTakesTheRootsOfTheServersRegion(t *testing.T) {
+	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	c.args.ExistingDatabaseServer.Endpoint = pulumi.String("exampledb.cluster-abc123.eu-west-1.rds.amazonaws.com")
+	m := newDispatchMocks(t, "oracle/dispatch.values.json")
+	require.NoError(t, runDispatch(t, m, c.args, true))
+	var containers []struct {
+		Command []string `json:"command"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(componentChildren(t, m)["dispatch-bootstrap-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+	require.Len(t, containers, 1)
+	script := strings.Join(containers[0].Command, "\n")
+
+	server, err := envoyaws.RegionCABundle("test", "eu-west-1")
+	require.NoError(t, err)
+	provider, err := envoyaws.RegionCABundle("test", "us-west-2")
+	require.NoError(t, err)
+	require.Contains(t, script, server)
+	require.NotContains(t, script, strings.SplitAfter(provider, "-----END CERTIFICATE-----")[0])
+	require.Contains(t, script, "PGSSLMODE=verify-full")
+}
+
 // Each child of an adopted component takes over the root-level resource of its own name and type,
 // which is what moves a deployment onto the component with no change in AWS.
 func TestDispatchAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {

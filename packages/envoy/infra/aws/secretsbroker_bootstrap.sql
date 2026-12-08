@@ -77,11 +77,16 @@ RESET ROLE;
 REVOKE agent_secrets_broker FROM current_user;
 REVOKE agent_secrets_backup FROM current_user;
 GRANT rds_iam TO agent_secrets_broker, agent_secrets_backup;
--- Only a membership the master can use reaches rds_iam: on PostgreSQL 16 and later, one with INHERIT
--- or SET. There, CREATE ROLE makes its creator a member of each role it creates WITH ADMIN OPTION
--- alone, which the creator cannot revoke, and a master that may grant rds_iam holds the same kind of
--- membership in it: each lets the master grant the role and none lets it act as the role. Before 16
--- a membership has no such options, so every one counts.
+-- The master must keep its password login, and RDS sends the login of a member of rds_iam to IAM
+-- authentication, so the master must not reach rds_iam. On PostgreSQL 16 and later, CREATE ROLE
+-- makes the master a member of each role it creates WITH ADMIN OPTION alone, which it cannot
+-- revoke, so through the two roles the GRANT above puts in rds_iam it reaches rds_iam that way;
+-- AWS's own setup of an IAM database user (CREATE USER, then GRANT rds_iam) leaves the master in
+-- the same state. So there the check counts only a membership with INHERIT or SET, which lets the
+-- master act as the role: counting every one refused every run. That RDS keeps a master in that
+-- state on its password is AWS's documented setup, not a check this file can make; the README's
+-- "The bootstrap and the master's login" says how to confirm it once. Before 16 a membership has
+-- no such options, so every one counts.
 DO $$ DECLARE reaches pg_catalog.bool; BEGIN
   EXECUTE pg_catalog.format(
     'WITH RECURSIVE m(role) AS ('
