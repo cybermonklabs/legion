@@ -5,14 +5,15 @@
 
 --- a/packages/envoy/internal/cipher/proxyrules/airlock.go
 +++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
-@@ -400,7 +400,9 @@
- 		return true
- 	}
- 	for _, a := range allow {
--		if a.Method == r.Method && (a.Host == "" || fold.ASCII(a.Host) == r.ConnectHost) && prefixOK(a.PathPrefix, r.Path) {
+@@ -381,8 +381,10 @@
+ 	var best *Allow
+ 	for i := range allow {
+ 		a := &allow[i]
+-		if a.Method == r.Method && (a.Host == "" || fold.ASCII(a.Host) == r.ConnectHost) && prefixOK(a.PathPrefix, r.Path) &&
 +		// MUTANT: a row's host is not read, so a profile row for api.github.com allows the
 +		// request at every host of its kind.
-+		if a.Method == r.Method && prefixOK(a.PathPrefix, r.Path) {
- 			return true
++		if a.Method == r.Method && prefixOK(a.PathPrefix, r.Path) &&
+ 			(best == nil || len(a.PathPrefix) > len(best.PathPrefix)) {
+ 			best = a
  		}
  	}
