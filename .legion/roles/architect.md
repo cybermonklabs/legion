@@ -9,7 +9,8 @@
 | An acceptance | `skill://legion-pr-state` |
 
 - **The architecture sources** are the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the design touches, their `.dispatch/architecture/<id>.md` notes, the spec and `STRATEGY.md`.
-  Give them to the fresh reader of a spec and to `plan-reviewer` for a plan.
+  Give them to the spec's fresh reader.
+  Name them in the planner's task for its finished-plan review.
 
 - **The architecture records.**
   When a design changes a component's responsibilities or dependencies, the spec requires the update of its package's `ARCHITECTURE.md` and of its `.dispatch/architecture/<id>.md` note, both in the same pull request.

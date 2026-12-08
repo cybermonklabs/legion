@@ -397,9 +397,10 @@ func TestConfirmLaunchWritesOnlyItsOwnGenerationsRowOnce(t *testing.T) {
 }
 
 // runTheLaunchProfileWayBack runs the way back of the release that records each launch's role
-// profile on conn, which a rollback past it runs before the way back of
-// 20261204000500_stacked_merge_snapshots and every way back below it, since the ways back of a
-// rollback run newest first.
+// profile on conn, which a rollback past it runs first, before the way back of the same release's
+// 20261202161332_published_controller_notices (runThePublishedControllerNoticesWayBack) and before
+// the ways back of every earlier release, the three of runTheClaimTokenWaysBack first, since a
+// rollback runs the newest release's ways back first, whatever their stamps.
 func runTheLaunchProfileWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, launchProfileVersion, launchProfileRelease), ""); err != nil {

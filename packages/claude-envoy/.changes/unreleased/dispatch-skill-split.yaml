@@ -4,6 +4,7 @@ body: |-
   dispatch-first injection now routes to the work-record, question and spec skills without
   embedding their procedures. Keep dispatch, outside-message and approval-review for legacy
   callers, and preserve the existing canonical skill links and packing hooks.
+  A spec states outcomes, the plan holds the steps, and a check exists only for a real failure.
 time: 2026-12-06T12:13:10Z
 custom:
   Issue: dispatch-skill-split

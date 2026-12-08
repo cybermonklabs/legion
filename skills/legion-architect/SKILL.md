@@ -48,7 +48,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    an open child holds the parent's phase (section 3).
 
 - Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
-  one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
+  a `check` block only where it can show a real failure, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
   A check carrying `ci_check` is CI's and takes no `run` (`skill://legion-architect/references/design-gate.md#a-check-ci-proves`).
 
 - Where this tree builds or changes a page, screen or dashboard a person opens, that person sees it and answers before you request approval (`skill://legion-architect/references/surface-round.md`).
@@ -99,7 +99,7 @@ In `accepting`, which only a task naming `acceptance:owner` enters, no worker ho
 read, against the goal, every check and requirement in `skill://legion-architect/references/acceptance.md`, "Accepting".
 
 Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its report.
-Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, every requirement has a check (with no `before_merge` check, your comment says how each is proven), and none is unmet or read narrower than written:
+Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, your comment says how each requirement no `before_merge` check serves is proven, and none is unmet or read narrower than written:
 post a `dispatch comment` naming each check and its result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
 Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a job held back without its label, which has no pass standing until the implementer adds the label.
 Finding asks, refusals and what follows: `skill://legion-architect/references/acceptance.md`.

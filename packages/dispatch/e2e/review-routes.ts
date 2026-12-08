@@ -633,15 +633,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
  *  below holds and what the two layers' rows are built from. */
 export type ReviewedRoute = Extract<ReviewRoute, { kind: "reviewed" }>;
 
-const reviewed: readonly ReviewedRoute[] = reviewRoutes.filter(
+/** Every reviewed row, the page each review layer may open: `e2e/csp.e2e.ts` opens each one. */
+export const reviewedRoutes: readonly ReviewedRoute[] = reviewRoutes.filter(
   (route): route is ReviewedRoute => route.kind === "reviewed"
 );
 
-export const scannedRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
+export const scannedRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route) =>
   route.layers.includes("scan")
 );
 
-export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
+export const shotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route) =>
   route.layers.includes("shoot")
 );
 
@@ -669,7 +670,7 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *  which moved the card above it and differed by 15,776 pixels. Waiting for the pill would be
  *  waiting for that race to go one way. The desktop row of the same page is not shot either: a
  *  turn arriving over the live socket changes its height there (its entry above says so). */
-export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
+export const phoneShotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route) =>
   route.layers.includes("shoot-phone")
 );
 

@@ -11,6 +11,7 @@ body: |-
   Only a repository's own rule holds a merge for an open review thread.
   The rebuilt architect can prototype the approaches when that answers faster than a written choice, and the rebuilt tester loses the missing agent-browser workaround.
   Worker texts prefer jj and use git where git does the job better, with `jj git import` after a git write (closed #7032).
+  The rebuilt architect writes a check only for a real failure and has no plan change of its own reviewed again.
 time: 2026-12-06T23:55:27Z
 custom:
   Issue: pr7332

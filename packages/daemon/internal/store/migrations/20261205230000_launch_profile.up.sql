@@ -20,12 +20,16 @@
 --
 -- The way back below is one transaction, so a run that fails changes nothing, and each of its
 -- statements runs again with no error. Run it with every daemon of the database stopped, in a
--- rollback to a release that does not hold this migration, before the way back of
--- 20261204000500_stacked_merge_snapshots and every migration below it, since the ways back of a
--- rollback run newest first. The update takes the key the release before refuses off each queued
--- step_record row. The drop takes the two columns. The delete makes the roll forward apply this
--- migration again, which adds both columns empty: a launch's profile and a confirmation are lost
--- with them, and a launch the roll forward re-adopts reads as one of the release before.
+-- rollback to a release that does not hold this migration, first, before the way back of
+-- 20261202161332_published_controller_notices, which the same release adds, and before the ways
+-- back of every earlier release, 20261203182606_release_suspends_claims,
+-- 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent first,
+-- since this release reached main after them all and a rollback runs the newest release's ways
+-- back first, whatever their stamps. The update takes the key the release before refuses off
+-- each queued step_record row. The drop takes the two columns. The delete makes the roll forward
+-- apply this migration again, which adds both columns empty: a launch's profile and a
+-- confirmation are lost with them, and a launch the roll forward re-adopts reads as one of the
+-- release before.
 --
 -- begin;
 -- update outbox set payload = payload - 'profile' where kind = 'step_record';

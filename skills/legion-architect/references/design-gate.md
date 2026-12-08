@@ -12,15 +12,16 @@ A child's own architect runs no gate.
   Each point the person decides is an ask block.
 
 - Upload `verification.md` beside it (`--force` from its second version).
-  Each check needs a negative control that fails when its claimed property breaks.
-  A requirement over every member of a class iterates the class's list, never a sample.
+  Write a check only where it can show a real failure, and name that failure in its `negative_control`.
+  One model run is no check.
+  Write no check for each sentence and no negative control for each clause.
+  The steps to run a check, and the order and staging of the work, go in the plan.
 
 - When your `Production check` line names a role, write one `after_merge` check in the Verification document, with the spec, while the issue is open:
   a closed issue refuses every new document.
   Under `off`, write none.
 
-- Where a real recorded input exists (a stored record, a captured log, a real service's answer), hold at least one read-only check against it, or say in an ask block why none can be written.
-  A "try X and see" requirement is accepted by an observed real run.
+- A "try X and see" requirement is accepted by an observed real run.
 
 - Cut each requirement carried over from an earlier issue that no source of this issue states:
   the words a person wrote in it, and what its `Filed for` line cites.
@@ -61,9 +62,10 @@ For each gated step, once every child is filed:
 
 2. Settle every ask block (`skill://dispatch-writing-specs`, "Approval").
 
-3. Where the spec is large or changed past what you can check alone,
-   `task(agent="plan-gap-analyst")` can find its gaps and `task(agent="plan-reviewer")`, told the
-   document is a spec, can check its factual claims; `wait` for each result.
+3. Use a fresh reader's review of this exact spec version before it goes to the person.
+   A review already completed in the role's workflow counts.
+   If none exists, give the spec to `task(agent="fresh-reader")` to find gaps and check facts.
+   Read its result with `wait`, and fix or answer each valid finding before the request.
 
 4. Request approval only once the person has agreed to every point; a new point gets its own ask block first.
    `--include-verification` covers `spec` and `criteria` in one request:
@@ -113,12 +115,14 @@ and, after a reopen, the approved text with only the questions the close withdre
 Dispatch records an `approved` review and the daemon sends `design-approved`: request nothing unless `read_record`'s `gatedSteps` reads the step `waiting`.
 A close's own version keeps none: the approval is stale until the reopen's.
 
-Edit an approved spec only where its Summary, a requirement, a check, the scope or a settled decision changes:
+Edit an approved spec only where its Summary, an outcome or its limits, what a check shows, the scope or a settled decision changes:
 put the problem to the person as an ask block ending the section it changes.
-When their answer changes text outside the block, rewrite it and repeat steps 4 and 5, with a `--summary` sentence naming what changed.
+When their answer changes text outside the block, rewrite it and repeat steps 3 to 5, with a `--summary` sentence naming what changed.
 Work in flight goes on; release no further child until the next `design-approved`.
 
-A change to none of those five goes in the plan (`plan.md`), never the spec.
+A change to none of those five goes in the plan (`plan.md`), never the spec:
+order, staging and test procedure need no spec version and no approval.
+Have no plan change reviewed again: the planner's review of its own finished plan stays.
 A plan overturns a settled decision only with evidence the person did not weigh, put to them as an ask block.
 A person's later request is a requirement only once written into the spec and approved.
 
