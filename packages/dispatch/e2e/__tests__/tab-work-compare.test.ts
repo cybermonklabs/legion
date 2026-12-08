@@ -374,35 +374,43 @@ test("version 1 verdict without run reads back and compares with commit printed 
   expect(readVerdict(JSON.stringify(v2))).toEqual(v2);
 });
 
-test("readGitRun reports commit and dirty state, and falls back to unknown when git is missing", async () => {
-  const missingGit = readGitRun(dispatchPackage, "head build", "/nonexistent/git-binary-12345");
-  expect(missingGit).toEqual({ commit: "unknown", dirty: "unknown", web: "head build" });
+test(
+  "readGitRun reports commit and dirty state, and falls back to unknown when git is missing",
+  async () => {
+    const missingGit = readGitRun(dispatchPackage, "head build", "/nonexistent/git-binary-12345");
+    expect(missingGit).toEqual({ commit: "unknown", dirty: "unknown", web: "head build" });
 
-  const outsideRepo = directories();
-  expect(readGitRun(outsideRepo, "/some/web")).toEqual({
-    commit: "unknown",
-    dirty: "unknown",
-    web: "/some/web",
-  });
+    const outsideRepo = directories();
+    expect(readGitRun(outsideRepo, "/some/web")).toEqual({
+      commit: "unknown",
+      dirty: "unknown",
+      web: "/some/web",
+    });
 
-  const repo = committed(directories, { "file.txt": "hello\n" });
-  const head = await runBounded({
-    argv: ["git", "rev-parse", "HEAD"],
-    bound: "short",
-    cwd: repo,
-    from: import.meta.url,
-  });
-  expect(head.code).toBe(0);
-  const sha = head.stdout.trim();
-  expect(readGitRun(repo, "head build")).toEqual({ commit: sha, dirty: false, web: "head build" });
+    const repo = committed(directories, { "file.txt": "hello\n" });
+    const head = await runBounded({
+      argv: ["git", "rev-parse", "HEAD"],
+      bound: "short",
+      cwd: repo,
+      from: import.meta.url,
+    });
+    expect(head.code).toBe(0);
+    const sha = head.stdout.trim();
+    expect(readGitRun(repo, "head build")).toEqual({
+      commit: sha,
+      dirty: false,
+      web: "head build",
+    });
 
-  writeFileSync(join(repo, "file.txt"), "changed\n");
-  expect(readGitRun(repo, "/custom/dist")).toEqual({
-    commit: sha,
-    dirty: true,
-    web: "/custom/dist",
-  });
-}, rowLimit("short"));
+    writeFileSync(join(repo, "file.txt"), "changed\n");
+    expect(readGitRun(repo, "/custom/dist")).toEqual({
+      commit: sha,
+      dirty: true,
+      web: "/custom/dist",
+    });
+  },
+  rowLimit("short")
+);
 
 test("readGitRun reports unknown in a directory of no repository, whatever repository GIT_DIR names", () => {
   const repo = committed(directories, { "file.txt": "hello\n" });
@@ -444,39 +452,43 @@ test("parseCompareArgs reads positional and optional --against and refuses bad i
   expect(parseCompareArgs(["a.json", "b.json"]).parsed).toBe(false);
 });
 
-test("CLI exits 2 with UNKNOWN for missing file, non-verdict file, and empty lines; exits 0 on valid runs", async () => {
-  const dir = directories();
-  const missing = join(dir, "nope.json");
-  const missingResult = await runCompareCli([missing]);
-  expect(missingResult.code).toBe(2);
-  expect(missingResult.stderr).toContain("UNKNOWN:");
+test(
+  "CLI exits 2 with UNKNOWN for missing file, non-verdict file, and empty lines; exits 0 on valid runs",
+  async () => {
+    const dir = directories();
+    const missing = join(dir, "nope.json");
+    const missingResult = await runCompareCli([missing]);
+    expect(missingResult.code).toBe(2);
+    expect(missingResult.stderr).toContain("UNKNOWN:");
 
-  const notVerdict = join(dir, "bad.json");
-  writeFileSync(notVerdict, JSON.stringify({ hello: "world" }));
-  const badResult = await runCompareCli([notVerdict]);
-  expect(badResult.code).toBe(2);
-  expect(badResult.stderr).toContain("UNKNOWN:");
+    const notVerdict = join(dir, "bad.json");
+    writeFileSync(notVerdict, JSON.stringify({ hello: "world" }));
+    const badResult = await runCompareCli([notVerdict]);
+    expect(badResult.code).toBe(2);
+    expect(badResult.stderr).toContain("UNKNOWN:");
 
-  const emptyLines = join(dir, "empty.json");
-  writeFileSync(emptyLines, JSON.stringify(makeVerdict({ lines: [] })));
-  const emptyResult = await runCompareCli([emptyLines]);
-  expect(emptyResult.code).toBe(2);
-  expect(emptyResult.stderr).toContain("UNKNOWN:");
-  expect(emptyResult.stderr).toContain("no page line");
+    const emptyLines = join(dir, "empty.json");
+    writeFileSync(emptyLines, JSON.stringify(makeVerdict({ lines: [] })));
+    const emptyResult = await runCompareCli([emptyLines]);
+    expect(emptyResult.code).toBe(2);
+    expect(emptyResult.stderr).toContain("UNKNOWN:");
+    expect(emptyResult.stderr).toContain("no page line");
 
-  const validA = join(dir, "a.json");
-  const validB = join(dir, "b.json");
-  writeFileSync(validA, JSON.stringify(makeVerdict()));
-  writeFileSync(validB, JSON.stringify(makeVerdict()));
+    const validA = join(dir, "a.json");
+    const validB = join(dir, "b.json");
+    writeFileSync(validA, JSON.stringify(makeVerdict()));
+    writeFileSync(validB, JSON.stringify(makeVerdict()));
 
-  const singleResult = await runCompareCli([validA]);
-  expect(singleResult.code).toBe(0);
-  expect(singleResult.stdout).toContain(`commit: ${sampleRun.commit} (clean)`);
+    const singleResult = await runCompareCli([validA]);
+    expect(singleResult.code).toBe(0);
+    expect(singleResult.stdout).toContain(`commit: ${sampleRun.commit} (clean)`);
 
-  const compareResult = await runCompareCli([validA, "--against", validB]);
-  expect(compareResult.code).toBe(0);
-  expect(compareResult.stdout.split("\n")[0]).toBe(COMPARE_IDENTITY_RULE);
-}, rowLimit("short", "short", "short", "short", "short"));
+    const compareResult = await runCompareCli([validA, "--against", validB]);
+    expect(compareResult.code).toBe(0);
+    expect(compareResult.stdout.split("\n")[0]).toBe(COMPARE_IDENTITY_RULE);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
 
 test("a crashed tab's UNKNOWNs print as one line naming every class it could not measure", () => {
   const crashed = (classType: string | null, group: "requests" | "live" = "requests") => ({

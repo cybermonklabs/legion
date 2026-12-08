@@ -96,9 +96,7 @@ export async function completeMeasuredRun(run: MeasuredRun): Promise<void> {
     stopped = true;
     const stop: RunStop = { ...at, error: failureLine(error) };
     run.stopped(stop);
-    run.diagnose(
-      `the run stopped at ${stop.where} during ${stop.what}:\n${failureText(error)}`
-    );
+    run.diagnose(`the run stopped at ${stop.where} during ${stop.what}:\n${failureText(error)}`);
   };
   try {
     await run.measure();
@@ -227,9 +225,7 @@ export async function inOwnResource<R, T>(
     if (!closed.settled) throw unanswered(bounds.ms);
   } catch (error) {
     if ("value" in used) throw error;
-    bounds.diagnose(
-      `closing ${resource.what} after the step failed: ${failureText(error)}`
-    );
+    bounds.diagnose(`closing ${resource.what} after the step failed: ${failureText(error)}`);
   }
   if ("failure" in used) throw used.failure;
   return used.value;

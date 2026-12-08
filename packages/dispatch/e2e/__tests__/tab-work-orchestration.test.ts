@@ -1001,9 +1001,7 @@ describe("the measured row and its concrete report finalizer", () => {
           (item) => item.page === "issue" && item.classType === "architecture.sync_failed"
         )
       ).toEqual([]);
-      expect(
-        verdict.breaches.filter((item) => item.read === "GET /api/v1/asks/ask-1")
-      ).toEqual([
+      expect(verdict.breaches.filter((item) => item.read === "GET /api/v1/asks/ask-1")).toEqual([
         expect.objectContaining({
           classType: "architecture.sync_failed",
           count: 1,
@@ -1234,9 +1232,9 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(verdict.unknowns.filter((item) => item.crashOf === undefined)).toEqual([
       unreadBytes("inbox", "architecture.sync_failed", "its class window", listKey),
     ]);
-    expect(verdict.unknowns.filter((item) => item.crashOf !== undefined)).toEqual(
-      crashOnly.verdict.unknowns
-    );
+    expect(verdict.unknowns.filter((item) => item.crashOf !== undefined)).toEqual([
+      ...crashOnly.verdict.unknowns,
+    ]);
     expect(verdict.breaches).toEqual(crashOnly.verdict.breaches);
     expect(exitOf(verdict)).toBe(2);
   });

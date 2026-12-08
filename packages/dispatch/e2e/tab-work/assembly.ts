@@ -203,9 +203,7 @@ export async function resolveOwnerIssues(
         held.id,
         `${held.path}: the owner-issue lookup failed: ${failureLine(error)}`
       );
-      diagnose(
-        `${held.path}: the owner-issue lookup failed:\n${failureText(error)}`
-      );
+      diagnose(`${held.path}: the owner-issue lookup failed:\n${failureText(error)}`);
     }
   });
   return { ownerIssues, ownerUnknowns };
@@ -227,9 +225,7 @@ export async function runSignInStep(
     return { measured: true, steps };
   } catch (error) {
     const why = `the sign-in step failed during ${what}: ${failureLine(error)}`;
-    diagnose(
-      `the sign-in step failed during ${what}:\n${failureText(error)}`
-    );
+    diagnose(`the sign-in step failed during ${what}:\n${failureText(error)}`);
     return { measured: false, why };
   }
 }
