@@ -309,7 +309,7 @@ export default function liveConversation(pi: PiApi): void {
       .flatMap((message) => blocks(message.content))
       .find((part) => part.type === "text" && text(part.text).startsWith("<dispatch-first-skill>"));
     if (!context) return;
-    const bodyDigest = new Bun.CryptoHasher("sha256").update(text(context.text)).digest("hex");
+    const bodyDigest = digest(text(context.text));
     const session = ctx.sessionManager.getSessionId();
     await appendFile(
       join(ctx.cwd, "conversation-dispatch-seen"),

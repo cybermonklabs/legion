@@ -399,11 +399,13 @@ Each run writes `<head|baseline>-codex-history-report.json` and `<head|baseline>
 
 `--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (`dff85414`, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
 The first, `--older-dispatch`, runs against the merge base's own Dispatch, `SESSION_DELIVERY_DISPATCH_BIN` built from it, and its web app, and records each row that view draws.
-The second runs against the head's and requires each of those rows, by its id and its words, live and after a reload:
+The second runs against the head's and requires each of those rows, by its id and its words, live and after a reload.
+Before the second command, set `REFERENCE` to the directory the first run prints after `Evidence:`:
 
 ```sh
 SESSION_DELIVERY_DISPATCH_BIN="$BASE_DISPATCH" \
   bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-old-plugin --older-dispatch --web-dist "$BASE_WEB"  # expect exit 0
+REFERENCE="/path/to/reference-evidence"
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-old-plugin \
   --codex-reference "$REFERENCE/reference-codex-old-plugin-report.json" --web-dist "$HEAD_WEB"                   # expect exit 0
 ```

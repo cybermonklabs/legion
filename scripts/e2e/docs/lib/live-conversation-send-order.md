@@ -5,6 +5,9 @@
 Each press goes through `ConversationPage.send`, in Dispatch's Send mode or as an Aside.
 Until the stored read draws the message (`waitBound`: the row names `dispatch:<id>`, and no write of it is out), the Send must stay one element, the thread's last row, with the focus in the composer or the Send row, and the Send watch's reader place held (`sendWatchProblems`).
 Order is then read from the drawn rows once they hold still for 900 ms, and each named row must be drawn once and below the one named before it.
+A thread that never settles for those 900 ms fails the case, on the head and the baseline.
+Before writing a native RPC command, the driver reads the log's size and starts the response reader at that byte offset.
+Closing a held turn aborts its unused `prompt_result` waiter, including when the session was killed and resumed.
 
 - Case 1, a later Aside taken before an earlier Send that waits.
 
@@ -24,8 +27,10 @@ Order is then read from the drawn rows once they hold still for 900 ms, and each
 
   The page gets no answer to the Send's POST (`holdSendAnswer`), so its write stays out while Dispatch stores the message and the session takes it.
   Oh My Pi's test extension then shows 201 visible Envoy cards, or the pane runs 101 local `/effort` commands, each two rows, and the page reloads with the write still out, within the window a reload makes a held write again on its own.
-  The reloaded Send must stand above every padding row and not be the thread's last row.
-  The baseline, whose restored Send waits again, must draw it below the padding.
+  The reloaded Send must be drawn once, and at least one padding row must be drawn.
+  On the head, the Send must stand above every padding row and not be the thread's last row.
+  The baseline, whose restored Send waits again, must draw it below every padding row.
+  Missing or duplicate Sends, missing padding and unsettled rows fail the proof rather than witness the control.
 
 - Case 4, a Send the session never takes.
 

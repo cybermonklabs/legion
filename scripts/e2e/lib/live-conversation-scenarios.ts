@@ -1204,8 +1204,7 @@ export async function scenarios(
         if (!baseline) {
           const marker = rows.find(custom("envoy-dispatch-first"));
           const body = text(fields(marker?.data).content);
-          if (new Bun.CryptoHasher("sha256").update(body).digest("hex") !== bodyDigest)
-            return undefined;
+          if (digest(body) !== bodyDigest) return undefined;
         }
         return {
           kind: "context hook",

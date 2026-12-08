@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -207,16 +207,28 @@ export function readObject(line: string): Fields {
   }
 }
 
-/** Read only complete appends, retaining their original one-based line numbers. */
+/** Read only complete appends, numbering lines from the starting byte offset (zero by default). */
 export class Journal {
-  private offset = 0;
   private partial = "";
   private readonly decoder = new TextDecoder();
   private readonly rows: TranscriptRow[] = [];
+  /** The read that runs now, which every caller meanwhile shares, so no two read the same bytes. */
+  private reading: Promise<TranscriptRow[]> | undefined;
 
-  constructor(private readonly path: string) {}
+  constructor(
+    private readonly path: string,
+    private offset = 0
+  ) {}
 
-  async read(): Promise<TranscriptRow[]> {
+  read(): Promise<TranscriptRow[]> {
+    this.reading ??= this.append().finally(() => {
+      this.reading = undefined;
+    });
+    return this.reading;
+  }
+
+  /** Reads the bytes after the offset, then decodes and appends their complete lines. */
+  private async append(): Promise<TranscriptRow[]> {
     const file = await open(this.path, "r").catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" && this.offset === 0) return undefined;
       throw error;
@@ -309,10 +321,11 @@ export function rpc(
 ): Promise<Fields> {
   const kind = text(command.type);
   const id = crypto.randomUUID();
-  const log = new Journal(runtime.rpcLog);
   return within(
     `${kind} ${completion}`,
     async (budget) => {
+      // Read before the command is written: no row before it can answer the new id.
+      const log = new Journal(runtime.rpcLog, (await stat(runtime.rpcLog)).size);
       const fifo = await open(runtime.fifo, "r+");
       try {
         budget.signal.throwIfAborted();

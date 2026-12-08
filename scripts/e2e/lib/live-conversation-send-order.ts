@@ -119,16 +119,21 @@ async function holdTurn(
       ? `Call the bash tool once with exact command \`${command}\`. Do not reply before it returns. Then reply ${reply} only.`
       : `Use Bash once in the foreground (run_in_background false) with \`${command}\`. Wait for it to finish, then reply ${reply}. Do not run another tool.`;
   const after = (await runner.journal.read()).length;
+  const completion = new AbortController();
   const close = async () => {
+    completion.abort();
     // Unlinked first: a read already open sees end of file once the driver's end closes.
     await rm(path, { force: true });
     await handle.close().catch(() => {});
   };
   try {
     // Its `prompt_result` comes only when the turn ends, after the driver releases the call.
-    void sendRpc(runner.runtime, { message, type: "prompt" }, "prompt_result", signal).catch(
-      () => undefined
-    );
+    void sendRpc(
+      runner.runtime,
+      { message, type: "prompt" },
+      "prompt_result",
+      AbortSignal.any([signal, completion.signal])
+    ).catch(() => undefined);
     const call = await seenAfter(
       runner,
       view,
@@ -285,13 +290,20 @@ const holding =
 /**
  * The thread once it draws each of `named` and holds still for 900 ms: where each stands, and a
  * failure, under `when`, for each one not drawn, drawn more than once, or drawn at or above the
- * one named before it.
+ * one named before it. A timeout fails too; `rowFailures` excludes only the order failures.
  */
 async function drawnOrder(
   view: ConversationPage,
   when: string,
   named: readonly Named[]
-): Promise<{ at: Record<string, number>; rows: Row[]; failures: string[] }> {
+): Promise<{
+  at: Record<string, number>;
+  rows: Row[];
+  failures: string[];
+  rowFailures: string[];
+}> {
+  const rowFailures: string[] = [];
+  const orderFailures: string[] = [];
   let rows: Row[] = [];
   let previous = "";
   let since = 0;
@@ -313,22 +325,23 @@ async function drawnOrder(
     view.signal
   ).catch((error: unknown) => {
     if (!(error instanceof WaitTimeout)) throw error;
+    rowFailures.push(`${when}: the rows did not settle for 900 ms`);
   });
   const at: Record<string, number> = {};
-  const failures: string[] = [];
   let before: string | undefined;
   for (const [name, matches] of named) {
     at[name] = rows.findIndex(matches);
     const drawn = rows.filter(matches).length;
-    if (drawn === 0) failures.push(`${when}: ${name} is not drawn`);
-    else if (drawn > 1) failures.push(`${when}: ${name} is drawn ${drawn} times`);
+    if (drawn === 0) rowFailures.push(`${when}: ${name} is not drawn`);
+    else if (drawn > 1) rowFailures.push(`${when}: ${name} is drawn ${drawn} times`);
     const above = before === undefined ? undefined : at[before];
     if (before !== undefined && above !== undefined && above >= 0 && drawn > 0) {
-      if (above >= (at[name] ?? -1)) failures.push(`${when}: ${name} is drawn above ${before}`);
+      if (above >= (at[name] ?? -1))
+        orderFailures.push(`${when}: ${name} is drawn above ${before}`);
     }
     before = name;
   }
-  return { at, rows, failures };
+  return { at, rows, failures: [...rowFailures, ...orderFailures], rowFailures };
 }
 
 /** One case's report: its failures, or the verdict a case without any earns. */
@@ -502,6 +515,7 @@ async function laterAside(
       const reloaded = await drawnOrder(view, "after a reload", named);
       evidence.order = { live: live.at, reload: reloaded.at };
       if (baseline) {
+        failures.push(...live.rowFailures, ...reloaded.rowFailures);
         const sendAt = live.at["the earlier Send"] ?? -1;
         const asideAt = live.at["the Aside"] ?? -1;
         if (sendAt < 0 || asideAt < 0 || sendAt > asideAt) {
@@ -532,12 +546,7 @@ async function laterAside(
  * Dispatch message. Live and after a reload, the Send stands where that card is, below the turn
  * it was pressed in and above the card's reply, and does not wait.
  */
-async function cardTake(
-  view: ConversationPage,
-  rig: Rig,
-  runner: Runner,
-  baseline: boolean
-): Promise<Report> {
+async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
   const kind = "case 2: a Send taken as a card after its relay closed";
   const operation = `${runner.name} Send held, then the session killed and resumed`;
@@ -559,7 +568,7 @@ async function cardTake(
     );
     const heldLine = held.call.line;
     const waitsBefore = await bridgeWaits(runner);
-    const send = await press(view, `Reply ${reply}. Do not call tools.`, "steer", baseline);
+    const send = await press(view, `Reply ${reply}. Do not call tools.`, "steer", false);
     failures.push(...send.failures);
     evidence.binding = send.binding;
     evidence.watch = send.watch;
@@ -735,7 +744,7 @@ async function evictedTake(
       ["the Send", sendRow(send.stored)],
       ["its reply", replyRow(reply)],
     ]);
-    if (!baseline) failures.push(...live.failures);
+    failures.push(...(baseline ? live.rowFailures : live.failures));
     evidence.keptTakes = (await view.keptTakes(runner.runtime.id)).includes(send.stored.id);
     const padding = await evict(runner, view, `${prefix}-PAD`);
     const elapsed = Date.now() - pressedAt;
@@ -748,19 +757,18 @@ async function evictedTake(
     await held.drop();
     held = undefined;
     const reloaded = await drawnOrder(view, "after a reload", [["the Send", sendRow(send.stored)]]);
+    failures.push(...reloaded.failures);
     const sendAt = reloaded.at["the Send"] ?? -1;
     const padAt = reloaded.rows.flatMap((row, index) => (padding(row) ? [index] : []));
     evidence.order = { live: live.at, reload: { send: sendAt, padding: padAt.length } };
-    const waits =
-      sendAt < 0 ||
-      padAt.length === 0 ||
-      padAt.some((index) => index < sendAt) ||
-      sendAt === reloaded.rows.length - 1;
+    if (padAt.length === 0) failures.push("after a reload: no padding row is drawn");
     if (baseline) {
-      if (!waits) failures.push("after a reload: the baseline was expected to draw the Send last");
+      if (padAt.some((index) => index >= sendAt)) {
+        failures.push(
+          "after a reload: the baseline was expected to draw the Send below every padding row"
+        );
+      }
     } else {
-      failures.push(...reloaded.failures);
-      if (padAt.length === 0) failures.push("after a reload: no padding row is drawn");
       if (padAt.some((index) => index < sendAt)) {
         failures.push("after a reload: a later row is drawn above the Send");
       }
@@ -793,12 +801,7 @@ async function evictedTake(
  * stays the thread's last row, below that later turn; after a reload it stands at its stored time,
  * below the turn it was pressed in and above the later one.
  */
-async function neverTaken(
-  view: ConversationPage,
-  rig: Rig,
-  runner: Runner,
-  baseline: boolean
-): Promise<Report> {
+async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
   const kind = "case 4: a Send the session never takes";
   const operation = `${runner.name} Send withdrawn by the live view's Stop`;
@@ -819,7 +822,7 @@ async function neverTaken(
       `${prefix}-HELD-ACK`
     );
     const waitsBefore = await bridgeWaits(runner);
-    const send = await press(view, `Reply ${reply}. Do not call tools.`, "steer", baseline);
+    const send = await press(view, `Reply ${reply}. Do not call tools.`, "steer", false);
     failures.push(...send.failures);
     evidence.binding = send.binding;
     evidence.watch = send.watch;
@@ -921,8 +924,8 @@ export async function sendOrderScenario(
       ...(baseline
         ? []
         : [
-            (view: ConversationPage) => neverTaken(view, rig, runner, baseline),
-            (view: ConversationPage) => cardTake(view, rig, runner, baseline),
+            (view: ConversationPage) => neverTaken(view, rig, runner),
+            (view: ConversationPage) => cardTake(view, rig, runner),
           ]),
     ];
     for (const run of cases) {

@@ -3,6 +3,7 @@
 `senderOriginScenario`, the c-sender-origin step of [`live-conversation.ts`](../live-conversation.md#live-conversationts): a row's sender comes from what the plugin knew when it delivered the row, never from the row's words.
 
 On the Codex session, through [`lib/live-conversation-codex.ts`](./live-conversation-codex.md#liblive-conversation-codexts), the plugin delivers two Envoy cards at once, so it runs `codex queue` for one right after the other, and each must be its own row under `Envoy message from conversation-driver`.
+Concurrent reads of their shared journal share one byte read, decode and append, so each native line is added once.
 The person then sends, from the live view's composer, the first card's whole text as Codex got it, a whole `<realtime_delegation>` block, a Claude Code `<local-command-stdout>` block, a `<bash-stdout>` block, a message with a typed Dispatch item header inside it, and twice one message in the same words.
 Each must be the person's own row, in its exact words, tagged with its own Dispatch message alone, and in one piece.
 A hook turn then takes an Envoy card and the person's typed header together, and the card must be its own row under its sender and the person's message one row of theirs.

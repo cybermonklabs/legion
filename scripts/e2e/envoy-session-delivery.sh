@@ -1623,14 +1623,21 @@ cc_inbox() {
   [[ ${#found[@]} -eq 1 ]] || return 1
   printf '%s' "${found[0]}"
 }
+# choose_cc_inbox: makes the running bridge's one inbox socket cc_inbox_now, the inbox
+# conversation.json names, at the start and after each Claude Code restart, and passes that socket
+# over from then on. An Oh My Pi restart leaves the bridge running, so its manifest names
+# cc_inbox_now unchanged.
+cc_inbox_now=""
+choose_cc_inbox() {
+  cc_inbox_now=$(cc_inbox) || fail "expected the running Claude Code bridge's one inbox socket in $cc_runtime_dir"
+  cc_inboxes_named+="$cc_inbox_now "
+}
 # write_manifest: conversation.json for the browser driver, written whole each time: at the start,
-# and after each restart, with the restarted session's new logs, the bridge's new inbox and each
-# session's launch count. The driver sends with source agent and reads interests, so it takes
-# listener `shared`; listener `dispatch` stays Dispatch's own and verifies its bearer.
+# and after each restart, with the restarted session's new logs, the bridge's inbox cc_inbox_now
+# and each session's launch count. The driver sends with source agent and reads interests, so it
+# takes listener `shared`; listener `dispatch` stays Dispatch's own and verifies its bearer.
 write_manifest() {
-  local inbox codex_section=null
-  inbox=$(cc_inbox) || fail "expected the running Claude Code bridge's one inbox socket in $cc_runtime_dir"
-  cc_inboxes_named+="$inbox "
+  local codex_section=null
   if [[ -n "${sid[codex]:-}" ]]; then
     codex_section=$(jq -n --arg id "${sid[codex]}" --arg transcript "${transcript[codex]}" --arg home "${home[codex]}" \
       --arg codexHome "$codex_home" --arg plugin "$codex_installed" \
@@ -1644,7 +1651,7 @@ write_manifest() {
   fi
   jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url shared)" \
     --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
-    --arg issue "$followed_issue" --arg ccInbox "$inbox" --arg ccRuntime "$cc_runtime_dir" \
+    --arg issue "$followed_issue" --arg ccInbox "$cc_inbox_now" --arg ccRuntime "$cc_runtime_dir" \
     --arg piHome "${home[pi]}" --arg ccHome "${home[cc]}" --arg plugins "$plugins_label" --arg web "$web_dist" \
     --arg piFifo "$(stdin_path pi)" --arg ccFifo "$(stdin_path cc)" \
     --arg piRpc "$(rpc_log pi)" --arg ccRpc "$(rpc_log cc)" \
@@ -1688,7 +1695,10 @@ if [[ -n "$serve" ]]; then
   printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
   printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
-  [[ -z "$conversation_fixtures" ]] || write_manifest
+  if [[ -n "$conversation_fixtures" ]]; then
+    choose_cc_inbox
+    write_manifest
+  fi
   if [[ -n "$model_proxy_url" ]]; then
     printf 'model requests       %s, one JSON line per request (header names, model and thinking\n' "$model_proxy_log"
     printf '                     configuration, no header value and no message text); both sessions\n'
@@ -1710,6 +1720,7 @@ if [[ -n "$serve" ]]; then
       restart_cc_requested=0
       if [[ -n "$conversation_fixtures" ]]; then
         await cc "$(err_log cc)" 60 cc_inbox
+        choose_cc_inbox
         write_manifest
       fi
       note "Claude Code restart complete: session ${sid[cc]} registered again (bridge pid ${pid[cc]})"

@@ -762,9 +762,7 @@ function carried(wires: readonly Wire[]): { counts: Record<string, number>; unor
 /** Dispatch's log lines from byte `from` on that refuse or fail an agent's frames or view: every
  *  error, and every warning that names an agent, a frame or a stream. */
 async function refusals(log: string, from: number): Promise<string[]> {
-  return (await readFile(log))
-    .subarray(from)
-    .toString("utf8")
+  return (await Bun.file(log).slice(from).text())
     .split("\n")
     .filter(
       (line) =>

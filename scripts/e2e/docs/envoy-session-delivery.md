@@ -66,7 +66,8 @@ The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the
 It records header names, the model, and the thinking configuration, but no header values or messages.
 
 The printed `kill -USR2 <pid>` restarts only Oh My Pi: a SIGKILL, then `omp --resume <session file>` under the same session ID, done at `Oh My Pi restart complete:`.
-Under `--conversation-fixtures`, each restart writes `conversation.json` again, with the restarted session's new logs, the bridge's new inbox and each session's launch count, which a driver waits on.
+Under `--conversation-fixtures`, each restart writes `conversation.json` again, with the restarted session's new logs, the bridge's inbox and each session's launch count, which a driver waits on.
+A Claude Code restart names the new bridge's inbox and never again a socket an earlier bridge left behind; an Oh My Pi restart leaves the bridge running and names its inbox unchanged.
 
 `--codex`, which only `--conversation-fixtures` takes, adds a Codex CLI session with no model.
 The plugins tree's codex-envoy is packed as the release packs it ([`codex_pack`](./lib/codex-host.md#libcodex-hostsh)) and installed where Codex installs it, under this checkout's stand-in `codex` (`packages/pi-envoy/scripts/role-takeover/codex-client.ts`), whose first prompt opens a session under an ID the script chose.

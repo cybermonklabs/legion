@@ -287,7 +287,7 @@ function assess(
     return (
       message.role === check.role &&
       // A separate runtime event can quote the input, such as a file mention or an answer context.
-      (event || !text(message.id).startsWith("e:")) &&
+      (event || !isAgentStreamEventId(text(message.id))) &&
       asText(parts).some(matchesMarker)
     );
   });
@@ -486,7 +486,7 @@ function assess(
         bodyLength: dom.event.body?.length ?? 0,
         openedFromFolded,
       }),
-    ...(projected && { domDigest: new Bun.CryptoHasher("sha256").update(projected).digest("hex") }),
+    ...(projected && { domDigest: digest(projected) }),
   };
 }
 
@@ -936,7 +936,7 @@ export async function checkPhase({
             if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
             const found = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
             if (found && reveals(found, stringLeaves(message))) return true;
-            return message.role === "user" && exposes(id, raw, id.startsWith("e:"));
+            return message.role === "user" && exposes(id, raw, isAgentStreamEventId(id));
           });
           if (
             results.some(

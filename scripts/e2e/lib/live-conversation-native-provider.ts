@@ -215,7 +215,7 @@ const server = Bun.serve({
         ? Response.json(receipt)
         : new Response("No native mention admission", { status: 404 });
     }
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/messages") {
+    if (request.method !== "POST" || url.pathname !== "/v1/messages") {
       return new Response("Not a fixture model request", { status: 404 });
     }
     const data = fields(await request.json());
