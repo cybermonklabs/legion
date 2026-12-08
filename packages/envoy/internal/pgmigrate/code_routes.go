@@ -14,12 +14,15 @@ import (
 
 // codeScope carries the names and route under which one statement runs. A body's relations are
 // resolved under its path; its output names are still the census's names, not the body's aliases.
+// conditional says the statement runs in a DO block, in code, or below a view whose writes an
+// instead of trigger or a do instead rule takes over, so a table it reaches is Conditional.
 type codeScope struct {
 	path        []string
 	runtimePath []string
 	schemaPath  []string
 	route       string
 	body        bool
+	conditional bool
 	line        int
 }
 
@@ -35,10 +38,18 @@ type codeVisit struct {
 	path       string
 	generation uint64
 }
+
+// codeWriteVisit is one event of a relation a follower has read the code of, at a generation of
+// the model; writeSeen holds the columns it has read that code for.
 type codeWriteVisit struct {
 	relation   *codeRelation
 	event      rowWrite
-	columns    string
+	generation uint64
+}
+
+// codeViewVisit is one view whose query a follower has read, at a generation of the model.
+type codeViewVisit struct {
+	relation   *codeRelation
 	generation uint64
 }
 
@@ -47,19 +58,30 @@ type codeFollower struct {
 	read   *censusReading
 	seen   map[codeVisit]bool
 	active map[codeVisit]uint64
-	writes map[codeWriteVisit]bool
+	writes map[codeWriteVisit]*writeSeen
+	views  map[codeViewVisit]bool
+	locked []lockedRoute
 	why    string
 	err    error
 }
 
+// follow reads the code statement number runs into read: its routes, the refusal of the first
+// route it cannot read (unread), and each route whose code another session's lock kept it from
+// reading (locked), which Census refuses only where it does not refuse the table for that lock.
 func (c *codeReader) follow(s statement, number int, read *censusReading) error {
-	f := &codeFollower{c: c, read: read, seen: map[codeVisit]bool{}, active: map[codeVisit]uint64{}, writes: map[codeWriteVisit]bool{}}
+	f := &codeFollower{c: c, read: read, seen: map[codeVisit]bool{}, active: map[codeVisit]uint64{}, writes: map[codeWriteVisit]*writeSeen{}, views: map[codeViewVisit]bool{}}
 	f.node(s.tree, codeScope{route: fmt.Sprintf("statement %d", number)}, s.text)
 	if f.err != nil {
 		return f.err
 	}
+	refusal := func(why string) string {
+		return fmt.Sprintf("the census cannot read the code that statement %d of the migration (%q) runs: %s", number, firstLine(s.text), why)
+	}
 	if f.why != "" {
-		read.unread = append(read.unread, fmt.Sprintf("the census cannot read the code that statement %d of the migration (%q) runs: %s", number, firstLine(s.text), f.why))
+		read.unread = append(read.unread, refusal(f.why))
+	}
+	for _, locked := range f.locked {
+		read.locked = append(read.locked, lockedRefusal{table: locked.table, refusal: refusal(locked.route + ": " + locked.why)})
 	}
 	return nil
 }
@@ -81,8 +103,10 @@ func (f *codeFollower) path(s codeScope) []string {
 }
 
 // message visits only expressions that run now. Definitions that store an expression for a later
-// write or call are model updates, not calls. Index definitions run their expressions now; implicit
-// operators and coercions absent from the raw parse tree are not followed.
+// write, read or call (a function, a trigger, a view, a rule, a policy, a domain, a table's
+// columns and constraints) are model updates, not calls. A write runs what writeCode gathers for
+// it, and a read of a view its query (fromList). Index definitions run their expressions now;
+// implicit operators and coercions absent from the raw parse tree are not followed.
 func (f *codeFollower) node(n *pg_query.Node, s codeScope, text string) {
 	if n == nil || f.err != nil {
 		return
@@ -123,7 +147,9 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 	switch m.Interface().(type) {
 	case *pg_query.CreateFunctionStmt, *pg_query.AlterFunctionStmt, *pg_query.CreateTrigStmt,
 		*pg_query.DropStmt, *pg_query.RenameStmt, *pg_query.AlterObjectSchemaStmt,
-		*pg_query.CreateStmt, *pg_query.AlterTableStmt, *pg_query.DefineStmt, *pg_query.CreateCastStmt:
+		*pg_query.CreateStmt, *pg_query.AlterTableStmt, *pg_query.DefineStmt, *pg_query.CreateCastStmt,
+		*pg_query.ViewStmt, *pg_query.RuleStmt, *pg_query.CreatePolicyStmt, *pg_query.AlterPolicyStmt,
+		*pg_query.CreateDomainStmt, *pg_query.AlterDomainStmt, *pg_query.CreateTableAsStmt:
 		f.c.generation++
 	}
 	switch n := m.Interface().(type) {
@@ -169,40 +195,59 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 	case *pg_query.DoStmt:
 		f.do(n, s)
 		return
+	case *pg_query.SelectStmt:
+		f.fromList(n.GetFromClause(), s)
 	case *pg_query.InsertStmt:
-		writes := insertsRows
+		w := codeWrite{events: insertsRows, insert: insertColumnsOf(n)}
 		if n.GetOnConflictClause().GetAction() == pg_query.OnConflictAction_ONCONFLICT_UPDATE {
-			writes |= updatesRows
+			w.events |= updatesRows
+			w.set, w.setDefaults = setColumns(n.GetOnConflictClause().GetTargetList())
 		}
-		f.write(n.GetRelation(), writes, targetColumns(n.GetOnConflictClause().GetTargetList()), s)
+		f.write(n.GetRelation(), w, s)
 	case *pg_query.UpdateStmt:
-		f.write(n.GetRelation(), updatesRows, targetColumns(n.GetTargetList()), s)
+		w := codeWrite{events: updatesRows}
+		w.set, w.setDefaults = setColumns(n.GetTargetList())
+		f.write(n.GetRelation(), w, s)
+		f.fromList(n.GetFromClause(), s)
 	case *pg_query.DeleteStmt:
-		f.write(n.GetRelation(), deletesRows, nil, s)
+		f.write(n.GetRelation(), codeWrite{events: deletesRows}, s)
+		f.fromList(n.GetUsingClause(), s)
 	case *pg_query.TruncateStmt:
 		for _, r := range n.GetRelations() {
-			f.write(r.GetRangeVar(), truncatesRows, nil, s)
+			f.write(r.GetRangeVar(), codeWrite{events: truncatesRows}, s)
 		}
 	case *pg_query.MergeStmt:
-		var writes rowWrite
-		var columns []string
+		// Each insert of a merge can leave out other columns, so every default can run.
+		w := codeWrite{insert: insertColumns{}}
 		for _, clause := range n.GetMergeWhenClauses() {
-			w := clause.GetMergeWhenClause()
-			switch w.GetCommandType() {
+			c := clause.GetMergeWhenClause()
+			switch c.GetCommandType() {
 			case pg_query.CmdType_CMD_INSERT:
-				writes |= insertsRows
+				w.events |= insertsRows
 			case pg_query.CmdType_CMD_UPDATE:
-				writes |= updatesRows
-				columns = append(columns, targetColumns(w.GetTargetList())...)
+				w.events |= updatesRows
+				set, defaults := setColumns(c.GetTargetList())
+				w.set.add(set)
+				w.setDefaults.add(defaults)
 			case pg_query.CmdType_CMD_DELETE:
-				writes |= deletesRows
+				w.events |= deletesRows
 			}
 		}
-		f.write(n.GetRelation(), writes, columns, s)
+		f.write(n.GetRelation(), w, s)
+		f.fromList([]*pg_query.Node{n.GetSourceRelation()}, s)
 	case *pg_query.CopyStmt:
 		if n.GetIsFrom() {
-			f.write(n.GetRelation(), insertsRows, nil, s)
+			w := codeWrite{events: insertsRows, insert: insertColumns{known: true, every: len(n.GetAttlist()) == 0}}
+			for _, column := range n.GetAttlist() {
+				w.insert.listed = append(w.insert.listed, column.GetString_().GetSval())
+			}
+			f.write(n.GetRelation(), w, s)
 		}
+	case *pg_query.RefreshMatViewStmt:
+		if !n.GetSkipData() {
+			f.readView(n.GetRelation(), true, s)
+		}
+		return
 	case *pg_query.CreateTrigStmt:
 		f.createTrigger(n, s)
 		return
@@ -216,20 +261,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.setSchema(n, s)
 		return
 	case *pg_query.CreateStmt:
-		path := f.path(s)
-		r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), path)
-		if err != nil {
-			f.err = err
-			return
-		}
-		if !n.GetIfNotExists() || r.oid == 0 {
-			r.pending = true
-			r.dropped = false
-			r.kind = "r"
-			r.triggersRead = true
-			r.triggers = nil
-		}
-		f.err = f.c.addKeys(&pg_query.Node{Node: &pg_query.Node_CreateStmt{CreateStmt: n}}, r, path)
+		f.createTable(n, s)
 		// The new table holds no row: its column defaults and constraints are only stored.
 		if n.GetPartbound() != nil {
 			f.message(n.GetPartbound().ProtoReflect(), s, "")
@@ -238,12 +270,24 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 	case *pg_query.AlterTableStmt:
 		f.alterTable(n, s)
 		return
-	case *pg_query.ViewStmt, *pg_query.RuleStmt, *pg_query.CreatePolicyStmt, *pg_query.AlterPolicyStmt, *pg_query.CreateDomainStmt:
+	case *pg_query.ViewStmt:
+		f.err = f.c.createView(n.GetView(), "v", n.GetReplace(), n.GetQuery(), f.path(s))
+		return
+	case *pg_query.RuleStmt:
+		f.err = f.c.createRule(n, f.path(s))
+		return
+	case *pg_query.CreatePolicyStmt:
+		f.err = f.c.createPolicy(n, f.path(s))
+		return
+	case *pg_query.AlterPolicyStmt:
+		f.err = f.c.alterPolicy(n, f.path(s))
+		return
+	case *pg_query.CreateDomainStmt:
+		f.err = f.c.createDomain(n, f.path(s))
 		return
 	case *pg_query.AlterDomainStmt:
-		if n.GetSubtype() == "T" {
-			return
-		}
+		f.alterDomain(n, s)
+		return
 	case *pg_query.DefineStmt:
 		if n.GetKind() == pg_query.ObjectType_OBJECT_OPERATOR {
 			f.err = f.c.operator(n, f.path(s))
@@ -270,6 +314,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		}
 		return
 	case *pg_query.CreateTableAsStmt:
+		f.createTableAs(n, s)
 		if !n.GetInto().GetSkipData() {
 			f.node(n.GetQuery(), s, "")
 		}
@@ -305,12 +350,24 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 func stringNode(s string) *pg_query.Node {
 	return &pg_query.Node{Node: &pg_query.Node_String_{String_: &pg_query.String{Sval: s}}}
 }
-func targetColumns(targets []*pg_query.Node) []string {
-	var columns []string
+
+// setColumns reads an update's set list (or a do update's): the columns it sets, and those it sets
+// to DEFAULT, whose defaults it runs, a multiple-column assignment's DEFAULT among them.
+func setColumns(targets []*pg_query.Node) (set, defaults columnSet) {
 	for _, target := range targets {
-		columns = append(columns, target.GetResTarget().GetName())
+		t := target.GetResTarget()
+		set.names = append(set.names, t.GetName())
+		value := t.GetVal()
+		if m := value.GetMultiAssignRef(); m != nil {
+			if row := m.GetSource().GetRowExpr(); row != nil && m.GetColno() >= 1 && int(m.GetColno()) <= len(row.GetArgs()) {
+				value = row.GetArgs()[m.GetColno()-1]
+			}
+		}
+		if value.GetSetToDefault() != nil {
+			defaults.names = append(defaults.names, t.GetName())
+		}
 	}
-	return columns
+	return set, defaults
 }
 
 func (f *codeFollower) call(call *pg_query.FuncCall, procedure bool, s codeScope) {
@@ -465,8 +522,16 @@ func (c *codeReader) body(fn *codeFunction) error {
 	}
 	fn.bodyRead = true
 	if fn.node == nil {
-		if err := c.q.QueryRow(c.ctx, "select pg_get_functiondef($1::oid)", fn.oid).Scan(&fn.definition); err != nil {
+		// An SQL-standard body is a stored tree, which pg_get_functiondef deparses (deparsed).
+		locked, err := c.deparsed(func(q Querier) error {
+			return q.QueryRow(c.ctx, "select pg_get_functiondef($1::oid)", fn.oid).Scan(&fn.definition)
+		})
+		if err != nil {
 			return err
+		}
+		if locked != "" {
+			fn.bodyWhy = lockedWords(locked)
+			return nil
 		}
 		parsed, err := statementsOfText(fn.definition)
 		if err != nil || len(parsed) != 1 || parsed[0].tree.GetCreateFunctionStmt() == nil {
@@ -541,18 +606,18 @@ func (f *codeFollower) bodySQL(statement statement, s codeScope) {
 	}
 	f.read.keys = append(f.read.keys, r.reading.keys...)
 	for _, table := range r.reading.tables {
-		table.route = s.step(writeWords(table.writes) + " " + table.name)
+		table.route, table.via = s.step(writeWords(table.writes)+" "+table.name), "code"
 		if table.references {
 			table.route = s.step("references " + table.name)
 		}
 		if statement.node == "LockStmt" {
 			table.route = s.step("locks " + table.name)
 		}
-		f.read.codeTables = append(f.read.codeTables, table)
+		f.read.routeTables = append(f.read.routeTables, table)
 	}
 	for _, index := range r.reading.indexes {
-		index.route = s.step("alters the index " + index.name)
-		f.read.codeIndexes = append(f.read.codeIndexes, index)
+		index.route, index.via = s.step("alters the index "+index.name), "code"
+		f.read.routeIndexes = append(f.read.routeIndexes, index)
 	}
 	f.node(statement.tree, s, statement.text)
 }
@@ -600,6 +665,7 @@ func (f *codeFollower) do(n *pg_query.DoStmt, s codeScope) {
 		}
 		return
 	}
+	s.conditional = true
 	f.plpgsql(tree, s)
 }
 
@@ -716,8 +782,9 @@ func (f *codeFollower) generated(v any, s codeScope) {
 	}
 }
 
-func (f *codeFollower) write(r *pg_query.RangeVar, writes rowWrite, columns []string, s codeScope) {
-	if r == nil || writes == 0 || f.err != nil {
+// write reads the code w, a statement's write of the relation r names, runs (writeCode).
+func (f *codeFollower) write(r *pg_query.RangeVar, w codeWrite, s codeScope) {
+	if r == nil || w.events == 0 || f.err != nil {
 		return
 	}
 	path := f.path(s)
@@ -730,77 +797,7 @@ func (f *codeFollower) write(r *pg_query.RangeVar, writes rowWrite, columns []st
 	if s.body {
 		name = f.c.relationName(relation)
 	}
-	f.writeCode(relation, writes, columns, s.step(writeWords(writes)+" "+name), s)
-}
-
-// writeCode gathers every route a write runs, including cascades from foreign-key actions. The
-// stored-expression, view and rule readers extend this hook; callers do not gather routes alone.
-func (f *codeFollower) writeCode(r *codeRelation, writes rowWrite, columns []string, route string, s codeScope) {
-	if f.err != nil || r.dropped {
-		return
-	}
-	if err := f.c.triggers(r); err != nil {
-		f.err = err
-		return
-	}
-	for _, event := range []rowWrite{insertsRows, updatesRows, deletesRows, truncatesRows} {
-		if writes&event == 0 {
-			continue
-		}
-		key := codeWriteVisit{relation: r, event: event, columns: strings.Join(columns, "\x00"), generation: f.c.generation}
-		if f.writes[key] {
-			continue
-		}
-		f.writes[key] = true
-		for _, trigger := range r.triggers {
-			if trigger.enabled != "O" && trigger.enabled != "A" || !triggerEvent(trigger.events, event) {
-				continue
-			}
-			if event == updatesRows && len(trigger.columns) > 0 && len(columns) > 0 && !slices.ContainsFunc(columns, func(column string) bool { return slices.Contains(trigger.columns, column) }) {
-				continue
-			}
-			fn, err := f.c.triggerFunction(trigger)
-			if err != nil {
-				f.err = err
-				return
-			}
-			if fn == nil {
-				f.refuse(route+", whose trigger "+namePart(trigger.name)+" runs "+strings.Join(names(trigger.functionName), ".")+"()", "a call it cannot resolve to one body")
-				continue
-			}
-			f.function(fn, route+", whose trigger "+namePart(trigger.name)+" runs "+fn.label(), s)
-		}
-		if event != deletesRows && event != updatesRows && event != truncatesRows {
-			continue
-		}
-		if err := f.c.incomingKeys(r); err != nil {
-			f.err = err
-			return
-		}
-		for _, key := range r.keys {
-			var action rowWrite
-			switch event {
-			case truncatesRows:
-				action = truncatesRows
-			case deletesRows:
-				switch key.onDelete {
-				case "c":
-					action = deletesRows
-				case "n", "d":
-					action = updatesRows
-				}
-			case updatesRows:
-				if slices.Contains([]string{"c", "n", "d"}, key.onUpdate) {
-					action = updatesRows
-				}
-			}
-			if action == 0 {
-				continue
-			}
-			next := route + ", whose foreign key " + namePart(key.name) + " " + writeWords(action) + " " + f.c.relationName(key.from)
-			f.writeCode(key.from, action, key.columns, next, s)
-		}
-	}
+	f.writeCode(relation, w, s.step(writeWords(w.events)+" "+name), s)
 }
 
 func triggerEvent(events int32, writes rowWrite) bool {
@@ -834,7 +831,12 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 		f.err = err
 		return
 	}
-	t := &codeTrigger{name: n.GetTrigname(), enabled: "O", events: n.GetEvents(), columns: names(n.GetColumns()), functionName: n.GetFuncname(), path: slices.Clone(path)}
+	// tgtype's bits: the events, the timing (before or instead of) and, for a row trigger, 1.
+	events := n.GetEvents() | n.GetTiming()
+	if n.GetRow() {
+		events |= triggerRow
+	}
+	t := &codeTrigger{name: n.GetTrigname(), enabled: "O", events: events, columns: names(n.GetColumns()), functionName: n.GetFuncname(), path: slices.Clone(path)}
 	found, err := f.c.candidates(n.GetFuncname(), 0, false, path)
 	if err != nil {
 		f.err = err
@@ -847,18 +849,33 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 	r.triggers = append(r.triggers, t)
 }
 
+// alterTable reads an alter table: the triggers it enables or disables; the changes of its
+// relation's columns, constraints, row security and rules (alterColumns) and the foreign keys it
+// adds (addKeys), each in order; and the code its subcommands run now on the rows the table holds:
+// an added column's default and checks, an added check (but one not valid, which checks no row
+// the table holds), a check it validates, a type change's using expression and a generation
+// expression it sets. A default it sets is only stored, for later writes to run.
 func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
+	schema, name := n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname()
+	var r *codeRelation
+	relation := func() *codeRelation {
+		if path := f.path(s); r == nil && f.err == nil {
+			r, f.err = f.c.relation(schema, name, path)
+		}
+		return r
+	}
 	for _, cmd := range n.GetCmds() {
+		if f.err != nil {
+			return
+		}
 		a := cmd.GetAlterTableCmd()
 		switch a.GetSubtype() {
 		case pg_query.AlterTableType_AT_EnableTrig, pg_query.AlterTableType_AT_EnableAlwaysTrig, pg_query.AlterTableType_AT_EnableReplicaTrig, pg_query.AlterTableType_AT_DisableTrig, pg_query.AlterTableType_AT_EnableTrigAll, pg_query.AlterTableType_AT_DisableTrigAll, pg_query.AlterTableType_AT_EnableTrigUser, pg_query.AlterTableType_AT_DisableTrigUser:
-			r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), f.path(s))
-			if err != nil {
-				f.err = err
+			r := relation()
+			if r == nil {
 				return
 			}
-			if err = f.c.triggers(r); err != nil {
-				f.err = err
+			if f.err = f.c.triggers(r); f.err != nil {
 				return
 			}
 			enabled := "O"
@@ -875,10 +892,21 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 					t.enabled = enabled
 				}
 			}
-		case pg_query.AlterTableType_AT_ColumnDefault:
 			continue
+		case pg_query.AlterTableType_AT_AddConstraint:
+			if k := a.GetDef().GetConstraint(); k.GetContype() != pg_query.ConstrType_CONSTR_CHECK || !k.GetSkipValidation() {
+				f.node(a.GetDef(), s, "")
+			}
+		case pg_query.AlterTableType_AT_ValidateConstraint:
+			if r := relation(); r != nil {
+				f.validate(r, a.GetName(), s)
+			}
+		case pg_query.AlterTableType_AT_ColumnDefault:
 		default:
 			f.node(a.GetDef(), s, "")
+		}
+		if alterColumnsSubtypes[a.GetSubtype()] {
+			f.err = f.c.onRelation(schema, name, s.path, func(r *codeRelation, path []string) error { return f.c.alterColumns(r, a, path) })
 		}
 		hasKey := false
 		if a.GetDef() != nil {
@@ -888,13 +916,134 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 				}
 			})
 		}
-		if hasKey {
-			r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), f.path(s))
-			if err != nil {
-				f.err = err
-				return
-			}
+		if !hasKey {
+			continue
+		}
+		if r := relation(); r != nil {
 			f.err = f.c.addKeys(a.GetDef(), r, f.path(s))
+		}
+	}
+}
+
+// alterColumnsSubtypes are the alter table subcommands alterColumns reads into the model.
+var alterColumnsSubtypes = map[pg_query.AlterTableType]bool{
+	pg_query.AlterTableType_AT_AddColumn: true, pg_query.AlterTableType_AT_ColumnDefault: true,
+	pg_query.AlterTableType_AT_AddConstraint: true, pg_query.AlterTableType_AT_DropConstraint: true,
+	pg_query.AlterTableType_AT_AlterColumnType: true, pg_query.AlterTableType_AT_SetExpression: true,
+	pg_query.AlterTableType_AT_DropExpression: true, pg_query.AlterTableType_AT_DropColumn: true,
+	pg_query.AlterTableType_AT_EnableRowSecurity: true, pg_query.AlterTableType_AT_DisableRowSecurity: true,
+	pg_query.AlterTableType_AT_EnableRule: true, pg_query.AlterTableType_AT_EnableAlwaysRule: true,
+	pg_query.AlterTableType_AT_EnableReplicaRule: true, pg_query.AlterTableType_AT_DisableRule: true,
+}
+
+// validate reads the code a validate constraint of r's check name runs now: its expression, for
+// each row the table holds. A foreign key it validates runs no code the census reads.
+func (f *codeFollower) validate(r *codeRelation, name string, s codeScope) {
+	if f.err = f.c.expressions(r); f.err != nil {
+		return
+	}
+	for _, check := range r.checks {
+		if check.name == name {
+			f.storedExpression(check.expr, s.step("validates the constraint "+namePart(name)), s)
+		}
+	}
+}
+
+// createTable reads a create table into the model. Under if not exists, a relation that exists
+// stays as it is; otherwise the relation is a new one, with the columns, defaults, generation
+// expressions and checks of each parent it inherits or is a partition of, then of its own
+// elements and like clauses, and the foreign keys it adds.
+func (f *codeFollower) createTable(n *pg_query.CreateStmt, s codeScope) {
+	path := f.path(s)
+	r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), path)
+	if err != nil {
+		f.err = err
+		return
+	}
+	if n.GetIfNotExists() && r.exists() {
+		return
+	}
+	kind := "r"
+	if n.GetPartspec() != nil {
+		kind = "p"
+	}
+	r.fresh(kind)
+	for _, parent := range n.GetInhRelations() {
+		rv := parent.GetRangeVar()
+		p, err := f.c.relation(rv.GetSchemaname(), rv.GetRelname(), path)
+		if err == nil {
+			err = f.c.inherit(r, p)
+		}
+		if err != nil {
+			f.err = err
+			return
+		}
+	}
+	if f.err = f.c.tableElements(r, n.GetTableElts(), path); f.err != nil {
+		return
+	}
+	f.err = f.c.addKeys(&pg_query.Node{Node: &pg_query.Node_CreateStmt{CreateStmt: n}}, r, path)
+}
+
+// createTableAs reads a create table as, a select into or a create materialized view into the
+// model: a new table, whose columns come from its query and have no default, or a new
+// materialized view with its query. Under if not exists, a relation that exists stays as it is.
+func (f *codeFollower) createTableAs(n *pg_query.CreateTableAsStmt, s codeScope) {
+	path := f.path(s)
+	into := n.GetInto().GetRel()
+	r, err := f.c.relation(into.GetSchemaname(), into.GetRelname(), path)
+	if err != nil {
+		f.err = err
+		return
+	}
+	if n.GetIfNotExists() && r.exists() {
+		return
+	}
+	if n.GetObjtype() == pg_query.ObjectType_OBJECT_MATVIEW {
+		f.err = f.c.createView(into, "m", false, n.GetQuery(), path)
+		return
+	}
+	r.fresh("r")
+}
+
+// alterDomain reads an alter domain into the model: a default set or dropped, a check added or
+// dropped. A check it adds is checked now against each value of the domain the database holds,
+// unless it is not valid, and so is a check it validates.
+func (f *codeFollower) alterDomain(n *pg_query.AlterDomainStmt, s codeScope) {
+	path := f.path(s)
+	d, err := f.c.domainNamed(n.GetTypeName(), path)
+	if err != nil {
+		f.err = err
+		return
+	}
+	switch n.GetSubtype() {
+	case "T":
+		if d != nil {
+			d.def = pendingExpr(n.GetDef(), path)
+		}
+	case "C":
+		k := n.GetDef().GetConstraint()
+		if !k.GetSkipValidation() {
+			f.node(n.GetDef(), s, "")
+		}
+		if d != nil && k.GetContype() == pg_query.ConstrType_CONSTR_CHECK {
+			name := k.GetConname()
+			if name == "" {
+				name = d.name + "_check"
+			}
+			d.checks = append(d.checks, &codeCheck{name: name, expr: pendingExpr(k.GetRawExpr(), path)})
+		}
+	case "X":
+		if d != nil {
+			d.checks = slices.DeleteFunc(d.checks, func(check *codeCheck) bool { return check.name == n.GetName() })
+		}
+	case "V":
+		if d != nil {
+			for _, check := range d.checks {
+				if check.name == n.GetName() {
+					f.storedExpression(check.expr, s.step("validates the constraint "+namePart(check.name)+" of the domain "+d.label()), s)
+				}
+			}
 		}
 	}
 }
@@ -942,6 +1091,34 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 			r.dropped = true
 			r.triggers = nil
 			r.triggersRead = true
+		}
+	case pg_query.ObjectType_OBJECT_RULE, pg_query.ObjectType_OBJECT_POLICY:
+		for _, o := range n.GetObjects() {
+			r, name, err := f.c.relationNamedBy(o.GetList().GetItems(), f.path(s))
+			if err == nil && r != nil && n.GetRemoveType() == pg_query.ObjectType_OBJECT_RULE {
+				if err = f.c.loadRules(r); err == nil {
+					r.rules = slices.DeleteFunc(r.rules, func(rule *codeRule) bool { return rule.name == name })
+				}
+			} else if err == nil && r != nil {
+				if err = f.c.expressions(r); err == nil {
+					r.policies = slices.DeleteFunc(r.policies, func(p *codePolicy) bool { return p.name == name })
+				}
+			}
+			if err != nil {
+				f.err = err
+				return
+			}
+		}
+	case pg_query.ObjectType_OBJECT_DOMAIN:
+		for _, o := range n.GetObjects() {
+			d, err := f.c.domainNamed(o.GetTypeName().GetNames(), f.path(s))
+			if err != nil {
+				f.err = err
+				return
+			}
+			if d != nil {
+				d.dropped = true
+			}
 		}
 	case pg_query.ObjectType_OBJECT_OPERATOR:
 		for _, o := range n.GetObjects() {
@@ -1032,7 +1209,55 @@ func (f *codeFollower) rename(n *pg_query.RenameStmt, s codeScope) {
 				t.name = n.GetNewname()
 			}
 		}
+	case pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_RULE, pg_query.ObjectType_OBJECT_POLICY:
+		r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), f.path(s))
+		if err != nil {
+			f.err = err
+			return
+		}
+		old, name := n.GetSubname(), n.GetNewname()
+		switch n.GetRenameType() {
+		case pg_query.ObjectType_OBJECT_COLUMN:
+			f.err = f.c.renameColumn(r, old, name)
+		case pg_query.ObjectType_OBJECT_TABCONSTRAINT:
+			f.err = f.c.renameConstraint(r, old, name)
+		case pg_query.ObjectType_OBJECT_RULE:
+			if f.err = f.c.loadRules(r); f.err == nil {
+				for _, rule := range r.rules {
+					if rule.name == old {
+						rule.name = name
+					}
+				}
+			}
+		case pg_query.ObjectType_OBJECT_POLICY:
+			if f.err = f.c.expressions(r); f.err == nil {
+				for _, p := range r.policies {
+					if p.name == old {
+						p.name = name
+					}
+				}
+			}
+		}
+	case pg_query.ObjectType_OBJECT_DOMAIN, pg_query.ObjectType_OBJECT_TYPE:
+		f.moveDomain(n.GetObject().GetList().GetItems(), "", n.GetNewname(), s)
 	}
+}
+
+// moveDomain renames the domain parts names, or moves it to schema, where it is one.
+func (f *codeFollower) moveDomain(parts []*pg_query.Node, schema, name string, s codeScope) {
+	d, err := f.c.domainNamed(parts, f.path(s))
+	if err != nil || d == nil {
+		f.err = err
+		return
+	}
+	delete(f.c.domainNames, codeName(d.schema, d.name))
+	if schema != "" {
+		d.schema = schema
+	}
+	if name != "" {
+		d.name = name
+	}
+	f.c.domainNames[codeName(d.schema, d.name)] = d
 }
 func (f *codeFollower) setSchema(n *pg_query.AlterObjectSchemaStmt, s codeScope) {
 	switch n.GetObjectType() {
@@ -1040,6 +1265,8 @@ func (f *codeFollower) setSchema(n *pg_query.AlterObjectSchemaStmt, s codeScope)
 		f.err = f.c.moveFunction(n.GetObject().GetObjectWithArgs(), n.GetNewschema(), "", f.path(s))
 	case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW:
 		f.moveRelation(n.GetRelation(), n.GetNewschema(), "", s)
+	case pg_query.ObjectType_OBJECT_DOMAIN, pg_query.ObjectType_OBJECT_TYPE:
+		f.moveDomain(n.GetObject().GetList().GetItems(), n.GetNewschema(), "", s)
 	}
 }
 func (f *codeFollower) moveRelation(n *pg_query.RangeVar, schema, name string, s codeScope) {

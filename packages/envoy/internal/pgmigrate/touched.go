@@ -104,13 +104,17 @@ type TouchedTable struct {
 	// Name is the table in the census's name form (RelationName).
 	Name string
 	// Through is the table a foreign key reaches this one from, when no statement of the migration
-	// names it; empty for a table one names.
+	// names it and no foreign key's action writes it; empty for a table one names.
 	Through string
-	// Route is the first route through code that reaches the table, empty for direct names alone.
-	// A code-reached table is sized without any exemption, even where a statement also names it.
+	// Route is the first route, in statement order, that reaches the table through code, through
+	// a view the migration writes or through a foreign key's action; empty for direct names alone.
+	// A table a route reaches is sized without any exemption, even where a statement also names it.
 	Route string
-	// Conditional says only a DO block or code reaches the table, directly or through an index.
-	// Whether the migration locks it can depend on its rows or a branch; the census reads it all.
+	// Via says how Route reaches the table: "code", "a view" or "a key"; empty where Route is.
+	Via string
+	// Conditional says only a DO block, code or a foreign key's action reaches the table, directly
+	// or through an index, or a view whose writes an instead of trigger or rule takes over. Whether
+	// the migration locks it can depend on its rows or a branch; the census reads it all.
 	Conditional bool
 }
 
@@ -139,7 +143,16 @@ func (e *UnreadError) Error() string {
 //     across pending migrations, under their search paths. Operators and casts contribute every
 //     candidate function. Bodies that cannot be read, or natives with unknown effects, refuse the
 //     route. Index expressions stored for later writes and implicit operators and casts absent
-//     from the parse tree are not followed;
+//     from the parse tree are not followed. The code a write runs includes the stored
+//     expressions of the rows it writes (defaults, generation expressions, checks, domain checks
+//     and row-level security policies), the actions of the rules of the relation it writes, and
+//     the queries of the views a statement reads (codeFollower.writeCode, viewQuery);
+//   - every base table of a view the migration writes, with the write's kind, through views over
+//     views, as a table the statement names (Via "a view"), Conditional only where an instead of
+//     trigger or a do instead rule takes the write over;
+//   - every table a foreign key's on delete or on update action writes (cascade, set null, set
+//     default), with the action's write kind, through further keys to a fixed point, Conditional
+//     and with a route naming the key (Via "a key"; codeFollower.keyActions);
 //   - every table a foreign key reaches from rows the migration writes, which a statement locks
 //     only when it writes a row, or from a table it drops, whose own foreign keys go with it and
 //     lock the table each references (ACCESS EXCLUSIVE). A row inserted or updated is checked
@@ -148,7 +161,8 @@ func (e *UnreadError) Error() string {
 //     there by the key's on delete or on update (ROW EXCLUSIVE); a cascaded delete goes on from
 //     that table, as truncate … cascade goes on from every table it reaches, while a set null or a
 //     cascaded update stops at the table it writes. An insert's on conflict do update is read as an
-//     update too.
+//     update too. Such a table is read Through the table it is reached from unless an action
+//     writes it.
 //
 // The foreign keys followed are the ones the catalog holds, read when the census is taken; Census
 // adds the ones earlier pending migrations add (reading.keys), which the lock audit, applying
@@ -171,8 +185,12 @@ func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, e
 	if err != nil {
 		return nil, err
 	}
-	if len(read.unread) > 0 {
-		return tables, &UnreadError{Statements: read.unread}
+	unread := read.unread
+	for _, locked := range read.locked {
+		unread = append(unread, locked.refusal)
+	}
+	if len(unread) > 0 {
+		return tables, &UnreadError{Statements: unread}
 	}
 	return tables, nil
 }
@@ -182,18 +200,24 @@ func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, e
 func censusTables(ctx context.Context, q Querier, read censusReading, keys []foreignKey) ([]TouchedTable, error) {
 	writes := map[string]rowWrite{}
 	unconditional := map[string]bool{}
-	routes := map[string]string{}
+	routes, vias := map[string]string{}, map[string]string{}
+	route := func(name string, t touch) {
+		if routes[name] == "" {
+			routes[name], vias[name] = t.route, t.via
+		}
+	}
 	for _, table := range read.tables {
 		writes[table.name] |= table.writes
 		if !table.conditional {
 			unconditional[table.name] = true
 		}
 	}
-	for _, table := range read.codeTables {
+	for _, table := range read.routeTables {
 		writes[table.name] |= table.writes
-		if routes[table.name] == "" {
-			routes[table.name] = table.route
+		if !table.conditional {
+			unconditional[table.name] = true
 		}
+		route(table.name, table)
 	}
 	for _, index := range read.indexes {
 		table, err := indexTable(ctx, q, index.name)
@@ -210,7 +234,7 @@ func censusTables(ctx context.Context, q Querier, read censusReading, keys []for
 			unconditional[table] = true
 		}
 	}
-	for _, index := range read.codeIndexes {
+	for _, index := range read.routeIndexes {
 		table, err := indexTable(ctx, q, index.name)
 		if err != nil {
 			return nil, err
@@ -221,13 +245,11 @@ func censusTables(ctx context.Context, q Querier, read censusReading, keys []for
 		if _, named := writes[table]; !named {
 			writes[table] = 0
 		}
-		if routes[table] == "" {
-			routes[table] = index.route
-		}
+		route(table, index)
 	}
 	tables := make([]TouchedTable, 0, len(writes))
 	for name := range writes {
-		tables = append(tables, TouchedTable{Name: name, Conditional: !unconditional[name], Route: routes[name]})
+		tables = append(tables, TouchedTable{Name: name, Conditional: !unconditional[name], Route: routes[name], Via: vias[name]})
 	}
 	for name, through := range reachedByForeignKeys(writes, keys) {
 		if _, named := writes[name]; !named {
@@ -354,32 +376,43 @@ func reachedByForeignKeys(writes map[string]rowWrite, keys []foreignKey) map[str
 // touch is one relation a statement of a migration names: its census name (RelationName), what the
 // statement does to its rows, whether the statement names it as the table a foreign key
 // references (referencedByItsPrimaryKey reads that), and whether a DO block's body names it
-// (TouchedTable.Conditional).
+// (TouchedTable.Conditional). A touch a route reaches has the route and how it reaches the table
+// (TouchedTable.Route, Via).
 type touch struct {
 	name        string
-	route       string
+	route, via  string
 	writes      rowWrite
 	references  bool
 	conditional bool
 }
 
 // censusReading is the census's reading of a migration (reader): the tables its statements name,
-// the indexes they drop or alter, whose tables the catalog names (indexTable), the foreign keys
-// they add, each from a create table's or an alter table's own table to the table it references,
-// and, for each statement whose tables the census cannot read, its refusal, in the migration's
-// order.
+// the indexes they drop or alter, whose tables the catalog names (indexTable), the tables and
+// indexes a route reaches (code, a view the migration writes, a foreign key's action), the
+// foreign keys they add, each from a create table's or an alter table's own table to the table it
+// references, and, for each statement whose tables or code the census cannot read, its refusal,
+// in the migration's order; locked holds the refusals of routes whose code another session's lock
+// on a table kept the census from reading.
 type censusReading struct {
-	tables, indexes         []touch
-	codeTables, codeIndexes []touch
-	keys                    []foreignKey
-	unread                  []string
+	tables, indexes           []touch
+	routeTables, routeIndexes []touch
+	keys                      []foreignKey
+	unread                    []string
+	locked                    []lockedRefusal
+}
+
+// lockedRefusal is the refusal of a route whose code a lock another session holds on table kept
+// the census from reading (codeFollower.locked). Census refuses it only where it does not refuse
+// table itself for that lock (TableCensus.Unread), which names the holder.
+type lockedRefusal struct {
+	table, refusal string
 }
 
 // writesRows says whether a statement of the reading writes or drops a table, the one case in
 // which CensusTables needs the catalog's foreign keys.
 func (r censusReading) writesRows() bool {
 	return slices.ContainsFunc(r.tables, func(table touch) bool { return table.writes != 0 }) ||
-		slices.ContainsFunc(r.codeTables, func(table touch) bool { return table.writes != 0 })
+		slices.ContainsFunc(r.routeTables, func(table touch) bool { return table.writes != 0 })
 }
 
 // dropsTables reports whether a statement of the reading drops a table, which drops the table's

@@ -31,7 +31,29 @@ type readOtherwise struct {
 // readsOtherwiseThanMain lists each store migration whose reading by CensusTables differs from
 // main's (atMainCensusTables). TestTheCensusReadsEveryStoreMigrationAsMainDid holds each entry to
 // the two readings it names and fails for an entry no migration meets, so the list stays true.
-var readsOtherwiseThanMain = []readOtherwise{}
+var readsOtherwiseThanMain = []readOtherwise{
+	{
+		set:       "dispatch",
+		migration: "0109_delivery_production_job_names.up.sql",
+		atMain:    "[delivery_settings]",
+		atHead:    "[delivery_changes (conditional), delivery_settings]",
+		why:       "its update of delivery_settings fires the trigger delivery_settings_changed of 0106, whose function, from 0100, calls delivery_change_log, which inserts into delivery_changes inside an if; main read no trigger body",
+	},
+	{
+		set:       "dispatch",
+		migration: "0114_delivery_deployed_event.up.sql",
+		atMain:    "[delivery_pull_requests, issues through delivery_pull_requests]",
+		atHead:    "[delivery_changes (conditional), delivery_pull_requests, issues through delivery_pull_requests]",
+		why:       "its update of delivery_pull_requests fires the trigger delivery_pull_requests_changed of 0101, whose function, from 0100, calls delivery_change_log, which inserts into delivery_changes inside an if; main read no trigger body",
+	},
+	{
+		set:       "dispatch",
+		migration: "20261105145242_issues_search_spec.up.sql",
+		atMain:    "[artifacts through issues, asks through issues, check_results through issues, comments through issues, delivery_pull_requests through issues, events through issues, handoffs through issues, issue_components through issues, issue_external_links through issues, issue_links through issues, issues, messages through issues, projects through issues, pull_request_heads through issues, related_checks through issues, repo_projects through issues, user_issue_state through issues, write_suggestions through issues]",
+		atHead:    "[artifacts through issues, asks through issues, check_results through issues, comments through issues, delivery_pull_requests through issues, events through issues, handoffs through issues, issue_components through issues, issue_external_links through issues, issue_links through issues, issues, messages through issues, projects through issues, pull_request_heads through issues, related_checks through issues, repo_projects through issues, search_term_queue (conditional), user_issue_state through issues, write_suggestions through issues]",
+		why:       "its update of issues sets search, which fires the trigger issues_search_term_queue of 20261101182522, whose two inserts into search_term_queue are each inside a branch of an if; main read no trigger body",
+	},
+}
 
 // storeMigrationSets are the migration sets of the stores, each by the directory Load reads its
 // migrations directory from, relative to this package's.

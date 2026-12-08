@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // codeReader overlays pending definitions on a lazy reading of the census's catalog. One lives
@@ -26,12 +25,18 @@ type codeReader struct {
 	byOID         map[uint32]*codeFunction
 	relations     map[string]*codeRelation
 	relationNames map[string]bool
+	// deferred holds, by relation name, the pending changes of relations the census has not read
+	// yet (onRelation).
+	deferred      map[string][]func() error
 	operators     map[string][]*codeOperator
 	operatorNames map[string]bool
 	casts         map[string][]*codeCast
 	castTargets   map[string]bool
 	types         map[string][]codeType
 	typeNames     map[string]bool
+	domains       map[uint32]*codeDomain
+	domainNames   map[string]*codeDomain
+	typeDomains   map[uint32][]uint32
 	prepared      map[string]*pg_query.Node
 	generation    uint64
 }
@@ -46,12 +51,16 @@ type codeFunction struct {
 	boundPath                                []string
 	schemaPath                               []string
 	changed, dropped                         bool
-	definition                               string
-	node                                     *pg_query.CreateFunctionStmt
-	bodyRead                                 bool
-	bodyStatements                           []statement
-	plpgsql                                  any
-	bodyWhy                                  string
+	// replaced says a pending create or replace, rename or set schema gave the function another
+	// implementation or name than the catalog's: an entry of volatileNativeEffects, which
+	// describes a built-in by its name, no longer describes it.
+	replaced       bool
+	definition     string
+	node           *pg_query.CreateFunctionStmt
+	bodyRead       bool
+	bodyStatements []statement
+	plpgsql        any
+	bodyWhy        string
 }
 
 func (f *codeFunction) label() string {
@@ -63,8 +72,11 @@ func (f *codeFunction) fits(n int) bool {
 	return n >= len(f.args)-f.defaults && (n <= len(f.args) || f.variadic)
 }
 
-// codeRelation also holds definitions the next reader stage can extend with stored expressions,
-// views and rules. writeCode is the single place that gathers what a write runs.
+// codeRelation is a relation as the census reads it at a point of the pending migrations: the
+// catalog's, read lazily, with each pending change over it, or one a pending statement creates
+// (pending; kind "" for a name no statement the census read creates). writeCode is the one place
+// that gathers what a write of it runs: its triggers, rules, stored expressions (columns, checks,
+// policies), the base tables of a view, and the actions of the foreign keys that reference it.
 type codeRelation struct {
 	oid                       uint32
 	schema, name, kind        string
@@ -72,22 +84,54 @@ type codeRelation struct {
 	triggersRead, keysRead    bool
 	triggers                  []*codeTrigger
 	keys                      []codeKey
+	// exprsRead says columns, checks, rowSecurity, policies and primaryKey hold the catalog's;
+	// primaryKey is nil where the census cannot tell the key's columns. exprsLocked is the
+	// SQLSTATE that ended the read of the expressions behind another session's lock (deparsed).
+	exprsRead   bool
+	exprsLocked string
+	columns     []*codeColumn
+	checks      []*codeCheck
+	rowSecurity bool
+	policies    []*codePolicy
+	primaryKey  []string
+	rulesRead   bool
+	rules       []*codeRule
+	viewRead    bool
+	view        *codeView
+}
+
+// exists says a statement can name r: the catalog holds it or a pending statement creates it,
+// and no pending statement dropped it.
+func (r *codeRelation) exists() bool { return !r.dropped && r.kind != "" }
+
+// fresh makes r a relation of kind that a pending statement creates: the census reads nothing of
+// it from the catalog, whose relation of that name a pending statement dropped, if there was one.
+func (r *codeRelation) fresh(kind string) {
+	*r = codeRelation{schema: r.schema, name: r.name, kind: kind, pending: true, triggersRead: true, keysRead: true,
+		exprsRead: true, rulesRead: true, viewRead: true, primaryKey: []string{}}
 }
 
 type codeTrigger struct {
 	name, enabled string
-	events        int32
-	columns       []string
-	functionOID   uint32
-	function      *codeFunction
-	functionName  []*pg_query.Node
-	path          []string
+	// events is the trigger's pg_trigger.tgtype: row (1), before (2), instead of (64), and the
+	// events insert (4), delete (8), update (16) and truncate (32).
+	events       int32
+	columns      []string
+	functionOID  uint32
+	function     *codeFunction
+	functionName []*pg_query.Node
+	path         []string
 }
 
+// codeKey is a foreign key of from that references the relation that holds it: its columns, the
+// columns it references (refColumns, nil where the census cannot tell them), the columns an on
+// delete set null or set default sets (setColumns, nil for all of columns), and its actions.
 type codeKey struct {
 	from                     *codeRelation
 	name, onDelete, onUpdate string
 	columns                  []string
+	refColumns               []string
+	setColumns               []string
 }
 
 type codeOperator struct {
@@ -117,7 +161,33 @@ func newCodeReader(ctx context.Context, q Querier, schema *string) *codeReader {
 		relations: map[string]*codeRelation{}, relationNames: map[string]bool{},
 		operators: map[string][]*codeOperator{}, operatorNames: map[string]bool{},
 		casts: map[string][]*codeCast{}, castTargets: map[string]bool{},
-		types: map[string][]codeType{}, typeNames: map[string]bool{}}
+		types: map[string][]codeType{}, typeNames: map[string]bool{},
+		domains: map[uint32]*codeDomain{}, domainNames: map[string]*codeDomain{}, typeDomains: map[uint32][]uint32{},
+		deferred: map[string][]func() error{}}
+}
+
+// loadTypes reads every type of the catalog named name, once.
+func (c *codeReader) loadTypes(name string) error {
+	if c.typeNames[name] {
+		return nil
+	}
+	rows, err := c.q.Query(c.ctx, `select n.nspname::text,t.typname::text,t.oid,t.typarray,format_type(t.oid,null) from pg_type t join pg_namespace n on n.oid=t.typnamespace where t.typname=$1 order by n.nspname`, name)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t codeType
+		if err := rows.Scan(&t.schema, &t.name, &t.oid, &t.array, &t.display); err != nil {
+			return err
+		}
+		c.types[name] = append(c.types[name], t)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	c.typeNames[name] = true
+	return nil
 }
 
 func codeName(schema, name string) string { return schema + "\x00" + name }
@@ -301,25 +371,8 @@ func (c *codeReader) typeOf(n *pg_query.TypeName, path []string) (key, display s
 	if name == "" {
 		return "", "", nil
 	}
-	if !c.typeNames[name] {
-		rows, e := c.q.Query(c.ctx, `select n.nspname::text,t.typname::text,t.oid,t.typarray,format_type(t.oid,null) from pg_type t join pg_namespace n on n.oid=t.typnamespace where t.typname=$1 order by n.nspname`, name)
-		if e != nil {
-			return "", "", e
-		}
-		for rows.Next() {
-			var t codeType
-			if e := rows.Scan(&t.schema, &t.name, &t.oid, &t.array, &t.display); e != nil {
-				rows.Close()
-				return "", "", e
-			}
-			c.types[name] = append(c.types[name], t)
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return "", "", e
-		}
-		c.typeNames[name] = true
+	if err := c.loadTypes(name); err != nil {
+		return "", "", err
 	}
 	if schema != "" {
 		path = []string{schema}
@@ -430,6 +483,7 @@ func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string,
 			*old = *f
 			old.oid = oid
 			old.changed = true
+			old.replaced = true
 			return nil
 		}
 	}
@@ -498,6 +552,7 @@ func (c *codeReader) moveFunction(o *pg_query.ObjectWithArgs, newSchema, newName
 		c.functions[old] = slices.DeleteFunc(c.functions[old], func(v *codeFunction) bool { return v == f })
 		f.schema, f.name = schema, name
 		f.changed = true
+		f.replaced = true
 		c.functions[codeName(schema, name)] = append(c.functions[codeName(schema, name)], f)
 	}
 	return nil
@@ -511,10 +566,10 @@ func (c *codeReader) loadRelations(name string) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		r := &codeRelation{}
 		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &r.visible); err != nil {
+			rows.Close()
 			return err
 		}
 		key := codeName(r.schema, r.name)
@@ -522,10 +577,45 @@ func (c *codeReader) loadRelations(name string) error {
 			c.relations[key] = r
 		}
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	c.relationNames[name] = true
+	changes := c.deferred[name]
+	delete(c.deferred, name)
+	for _, change := range changes {
+		if err := change(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// onRelation applies change, a pending statement's change of the relation schema.name names
+// under path (nil for the census's), to the model: at once where the census has read that name,
+// and otherwise when it first reads it (loadRelations), before anything else of that name. Every
+// read of a relation reads its name first, so the change keeps its place in statement order, and
+// a statement that only changes a relation no later statement writes reads no catalog.
+func (c *codeReader) onRelation(schema, name string, path []string, change func(r *codeRelation, path []string) error) error {
+	apply := func() error {
+		at := path
+		if at == nil {
+			var err error
+			if at, err = c.searchPath(); err != nil {
+				return err
+			}
+		}
+		r, err := c.relation(schema, name, at)
+		if err != nil {
+			return err
+		}
+		return change(r, at)
+	}
+	if c.relationNames[name] {
+		return apply()
+	}
+	c.deferred[name] = append(c.deferred[name], apply)
 	return nil
 }
 
@@ -611,31 +701,36 @@ func (c *codeReader) triggerFunction(t *codeTrigger) (*codeFunction, error) {
 	return nil, nil
 }
 
+// incomingKeys reads the catalog's foreign keys that reference r, once, each with the relation
+// that holds it as the census reads that relation now (found by its oid, so a pending rename keeps
+// it, and a relation a pending statement dropped and made again holds none of them).
 func (c *codeReader) incomingKeys(r *codeRelation) error {
 	if r.keysRead || r.oid == 0 || r.dropped {
 		return nil
 	}
-	rows, err := c.q.Query(c.ctx, `select f.oid,n.nspname::text,f.relname::text,k.conname::text,k.confdeltype::text,k.confupdtype::text,
-		array(select a.attname::text from unnest(k.conkey) z join pg_attribute a on a.attrelid=f.oid and a.attnum=z)
-		from pg_constraint k join pg_class f on f.oid=k.conrelid join pg_namespace n on n.oid=f.relnamespace
+	rows, err := c.q.Query(c.ctx, `select f.oid,f.relname::text,k.conname::text,k.confdeltype::text,k.confupdtype::text,
+		array(select a.attname::text from unnest(k.conkey) z join pg_attribute a on a.attrelid=f.oid and a.attnum=z),
+		array(select a.attname::text from unnest(k.confkey) z join pg_attribute a on a.attrelid=k.confrelid and a.attnum=z),
+		array(select a.attname::text from unnest(coalesce(k.confdelsetcols,'{}')) z join pg_attribute a on a.attrelid=f.oid and a.attnum=z)
+		from pg_constraint k join pg_class f on f.oid=k.conrelid
 		where k.confrelid=$1 and k.contype='f' order by k.conname,f.oid`, r.oid)
 	if err != nil {
 		return err
 	}
-	var keys []struct {
-		oid          uint32
-		schema, name string
-		key          codeKey
+	type catalogKey struct {
+		oid  uint32
+		name string
+		key  codeKey
 	}
+	var keys []catalogKey
 	for rows.Next() {
-		var k struct {
-			oid          uint32
-			schema, name string
-			key          codeKey
-		}
-		if err := rows.Scan(&k.oid, &k.schema, &k.name, &k.key.name, &k.key.onDelete, &k.key.onUpdate, &k.key.columns); err != nil {
+		var k catalogKey
+		if err := rows.Scan(&k.oid, &k.name, &k.key.name, &k.key.onDelete, &k.key.onUpdate, &k.key.columns, &k.key.refColumns, &k.key.setColumns); err != nil {
 			rows.Close()
 			return err
+		}
+		if len(k.key.setColumns) == 0 {
+			k.key.setColumns = nil
 		}
 		keys = append(keys, k)
 	}
@@ -644,37 +739,85 @@ func (c *codeReader) incomingKeys(r *codeRelation) error {
 	if err != nil {
 		return err
 	}
+	r.keysRead = true
 	for _, k := range keys {
-		from, err := c.relation(k.schema, k.name, nil)
-		if err != nil {
+		if err := c.loadRelations(k.name); err != nil {
 			return err
 		}
-		k.key.from = from
-		r.keys = append(r.keys, k.key)
+		if from := c.relationOID(k.oid); from != nil {
+			k.key.from = from
+			r.keys = append(r.keys, k.key)
+		}
 	}
-	r.keysRead = true
 	return nil
 }
 
+// relationOID is the relation the catalog holds as oid, as the census reads it now, nil where a
+// pending statement dropped it or the census has not loaded its name.
+func (c *codeReader) relationOID(oid uint32) *codeRelation {
+	for _, r := range c.relations {
+		if r.oid == oid && !r.dropped {
+			return r
+		}
+	}
+	return nil
+}
+
+// addKeys adds the foreign keys n holds, a create table or an added column or constraint of an
+// alter table of from, to the incoming keys of the table each references: with its columns (a
+// column constraint's is its column), the columns it references (none written: that table's
+// primary key as the census reads it now), the columns its on delete set null or set default
+// sets, and its actions. A key the statement leaves unnamed is named as Postgres names it.
 func (c *codeReader) addKeys(n *pg_query.Node, from *codeRelation, path []string) error {
-	var err error
-	walk(n.ProtoReflect(), func(m protoreflect.Message) {
-		k, ok := m.Interface().(*pg_query.Constraint)
-		if !ok || k.GetContype() != pg_query.ConstrType_CONSTR_FOREIGN || k.GetPktable() == nil || err != nil {
-			return
+	var add func(n *pg_query.Node, column string) error
+	add = func(n *pg_query.Node, column string) error {
+		switch node := n.GetNode().(type) {
+		case *pg_query.Node_CreateStmt:
+			for _, element := range node.CreateStmt.GetTableElts() {
+				if err := add(element, ""); err != nil {
+					return err
+				}
+			}
+		case *pg_query.Node_ColumnDef:
+			for _, constraint := range node.ColumnDef.GetConstraints() {
+				if err := add(constraint, node.ColumnDef.GetColname()); err != nil {
+					return err
+				}
+			}
+		case *pg_query.Node_Constraint:
+			k := node.Constraint
+			if k.GetContype() != pg_query.ConstrType_CONSTR_FOREIGN || k.GetPktable() == nil {
+				return nil
+			}
+			to, err := c.relation(k.GetPktable().GetSchemaname(), k.GetPktable().GetRelname(), path)
+			if err != nil {
+				return err
+			}
+			if err := c.incomingKeys(to); err != nil {
+				return err
+			}
+			key := codeKey{from: from, name: k.GetConname(), onDelete: k.GetFkDelAction(), onUpdate: k.GetFkUpdAction(),
+				columns: names(k.GetFkAttrs()), refColumns: names(k.GetPkAttrs()), setColumns: names(k.GetFkDelSetCols())}
+			if len(key.columns) == 0 && column != "" {
+				key.columns = []string{column}
+			}
+			if len(key.refColumns) == 0 {
+				if err := c.expressions(to); err != nil {
+					return err
+				}
+				key.refColumns = slices.Clone(to.primaryKey)
+			}
+			if len(key.setColumns) == 0 {
+				key.setColumns = nil
+			}
+			if key.name == "" {
+				key.name = from.name + "_" + strings.Join(key.columns, "_") + "_fkey"
+			}
+			to.keys = append(to.keys, key)
 		}
-		to, e := c.relation(k.GetPktable().GetSchemaname(), k.GetPktable().GetRelname(), path)
-		if e != nil {
-			err = e
-			return
-		}
-		if e = c.incomingKeys(to); e != nil {
-			err = e
-			return
-		}
-		to.keys = append(to.keys, codeKey{from: from, name: k.GetConname(), onDelete: k.GetFkDelAction(), onUpdate: k.GetFkUpdAction(), columns: names(k.GetFkAttrs())})
-	})
-	return err
+		return nil
+	}
+	return add(n, "")
 }
 
 func (c *codeReader) loadOperators(name string) error {
@@ -772,6 +915,11 @@ func (c *codeReader) loadCasts(target string) error {
 // nativeReason admits only initdb's unchanged stable/immutable functions by volatility. An
 // extension or a pending definition can declare any C entry point stable: volatility alone is
 // no argument about its effects. vector 0.8.1's immutable members compute vectors, not writes.
+// An entry of volatileNativeEffects describes the built-in of its name: it admits a function only
+// where that function is the built-in (an oid below 16384) and no pending create or replace,
+// rename or set schema gave it another implementation or name (replaced), since create or
+// replace keeps the oid and can name another C symbol or language. An alter of the built-in's
+// volatility or settings keeps the entry, as the implementation it describes is unchanged.
 func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 	if f.oid > 0 && f.oid < 16384 && !f.changed && (f.volatility == "i" || f.volatility == "s") {
 		return "", nil
@@ -780,7 +928,7 @@ func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 	if f.schema != "pg_catalog" {
 		key = f.schema + "." + f.name
 	}
-	if _, ok := volatileNativeEffects[key]; ok {
+	if _, ok := volatileNativeEffects[key]; ok && f.oid > 0 && f.oid < 16384 && !f.replaced {
 		return "", nil
 	}
 	if f.oid >= 16384 && !f.changed && f.volatility == "i" {

@@ -76,7 +76,9 @@ type boundedVerdict struct {
 // a default is code the catalog holds, and the census would have to judge it as catalogOnlyColumn
 // judges an added column's before it could show that it reads no row, so it is left out. A column
 // an insert leaves out takes its default all the same, and that default runs for each inserted row
-// as a trigger does: the census reads neither.
+// as a trigger does: the code reader follows it (codeFollower.storedCode), and a table it reaches
+// is refused above the limit without this admission, but this admission proves no bound on what
+// it reads.
 //
 // Such a write takes ROW EXCLUSIVE on the table, which holds off no read and no write of another
 // row, and it reads and writes only the rows it names: an insert probes each unique index once a

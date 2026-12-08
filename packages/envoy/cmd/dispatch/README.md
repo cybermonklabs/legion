@@ -5294,13 +5294,27 @@ Those tables are:
   Operators contribute every candidate visible on the search path, or every candidate in an explicitly named schema, and casts contribute every cast function to their target type.
   Each candidate is judged or followed as a call.
   Unchanged built-ins (OID below 16384) marked stable or immutable write no table; volatile natives need an entry in `volatileNativeEffects`.
+  An entry describes the built-in of its name, so a pending `create or replace`, rename or move of that built-in loses it, while an `alter` of its volatility keeps it.
   Other natives need an explicit entry regardless of volatility; the immutable functions of `vector` 0.8.1 have one rule.
-  The report prints `touches <table> through code (<route>)`, naming the statement, calls and triggers.
+  A write also runs what Postgres stores for the rows it writes, which the census follows the same way: the default of each column an insert leaves out or writes `DEFAULT` for, and of each column an update or an upsert's `do update` sets to `DEFAULT` (its domain's default where the column has none);
+  for an insert or an update, each generation expression, each check constraint and the checks of each domain a written column's type is or holds;
+  and, where the table has row-level security on, its policies for the write's command, for all commands and for select.
+  For a table or a domain the catalog holds, the census parses the text `pg_get_expr` gives of each expression, and follows each function outside `pg_catalog` that `pg_depend` records for it, such as an implicit cast's, which that text does not print;
+  for one a pending migration creates or alters, it reads the definition's parse tree as each pending statement leaves it.
+  The actions of each enabled rule of a written table or view for the write's event, `do also` and `do instead` alike, are statements the write runs, from `pg_get_ruledef` or a pending `create rule`.
+  A statement that reads a view, or refreshes a materialized view, runs the view's query, from `pg_get_viewdef` or a pending `create view`, and the census follows its calls through the views it reads.
+  The report prints `touches <table> through code (<route>)`, naming the statement, calls, triggers, rules and stored expressions.
   Above the limit such a table is refused even beside a bounded write or a reviewed trigger, and no catalog-only or concurrent-index exemption admits it.
   The runner's first locks still cover only the migration's own statements, not those code routes;
 
+- every base table of a view the migration writes: each relation of the `from` list of the view's query, as it stands when the write runs, through views over views, with the statement's write kind.
+  Postgres writes and locks that table for an automatically updatable view, so it is a table the statement names, printed `touches <table> through a view (<route>)`, and above the limit it is refused with no exemption, as a table code reaches is.
+  Where an `instead of` trigger or a `do instead` rule takes the write over, Postgres writes no base table, and the census still reads it, as a table only code reaches;
+
 - every table a foreign key reaches from a table whose rows it writes, or from a table it drops, read from `pg_constraint` when the census is taken, and from the `references` an earlier pending migration adds, which applies first at boot (in a `create table` or `alter table`, inside a `DO` block too, behind an `if not exists` over `pg_constraint` or not):
   a row inserted or updated (an upsert's `do update` included) is checked against the table its key references, a dropped table's own foreign keys go with it and take ACCESS EXCLUSIVE on each table they reference, and a row deleted, or one whose key an update changes, is checked against every table that references it or cascades into it, and on from there.
+  A table that a key's `on delete` or `on update` action (`cascade`, `set null`, `set default`) writes, with the action's write kind, is a table the migration writes: the census goes on through the keys that reference it and the columns the action changes, until no table gains a write or a changed column, follows the code that write runs (its triggers, checks, policies, rules and the defaults `set default` sets), prints it `touches <table> through a key (<route>)`, naming the key, and holds it to the size limit with no exemption.
+  A table such a key only checks (`no action`, `restrict`, an update that changes no column it references), a table a pending migration creates, which holds no row yet, and every table a `truncate … cascade` empties keep the reading below.
   The report prints such a table as `touches <table>
   through a foreign key with <table>`, and checks its holders and that it can be read, but neither counts its rows nor holds it to the size limit:
   the migration locks it to check or act on the rows that key connects, or, for a drop, only for the catalog change, reading no row.
@@ -5310,8 +5324,8 @@ Each store's tests apply every migration in its declared execution mode and requ
 A migration written in a form the census's reader does not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit, and the reader must learn the form.
 They apply the real set to an empty database, where a foreign key locks nothing, since it locks only the rows it checks or cascades into;
 the audit's own tests seed rows to hold the foreign-key reading to the locks it predicts.
-A table only a `DO` block or code reaches is not held to the other half, a table read that the migration never locks:
-the body can branch on rows the empty database does not hold (`if exists (select 1 from things) then update others …`).
+A table only a `DO` block, code or a foreign key's action reaches, or a base table of a view whose write a trigger or a rule takes over, is not held to the other half, a table read that the migration never locks:
+the body can branch on rows the empty database does not hold (`if exists (select 1 from things) then update others …`), and an action writes only the rows that reference the ones the migration writes.
 The census checks such a table all the same.
 A fresh database, one that records no version and holds no table, has no row a migration could refuse and no session to wait on:
 the census prints `census: fresh database, nothing to check` and passes, so a new stack's first deploy takes the census like every later one.
@@ -5322,7 +5336,9 @@ It refuses:
   A migration whose text does not parse at all is refused once, with the parser's message and the line it points to.
   The tables the census does read in such a migration are still judged;
   An unreadable code route is refused with `the census cannot read the code that statement <n> of the migration (…) runs`, the route and its reason:
-  a call that cannot resolve to one body, an unknown native effect, an unreadable body or unresolved dynamic SQL.
+  a call that cannot resolve to one body, an unknown native effect, an unreadable body or unresolved dynamic SQL, a view whose definition the census cannot read, a rule whose actions it cannot read, or a relation it reads no definition of, such as one an `execute` it cannot resolve creates, which can be a view.
+  `pg_get_expr`, `pg_get_viewdef`, `pg_get_ruledef` and `pg_get_functiondef` take ACCESS SHARE on each relation the text they print names, so behind another session's ACCESS EXCLUSIVE each waits out the census's `lock_timeout`, in a savepoint of its own;
+  the census then refuses the route it could not read, but where it refuses the locked table itself for the same wait, a refusal that names the holder.
 
 - a migration whose census answers non-zero, naming the migration, the count and the census file;
 

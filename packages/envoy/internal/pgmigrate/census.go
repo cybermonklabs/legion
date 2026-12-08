@@ -123,8 +123,10 @@ type CensusOptions struct {
 // TableCensus is one table a pending migration touches.
 type TableCensus struct {
 	Name string
-	// Route is the first route through code that reaches this table (TouchedTable.Route).
+	// Route is the first route through code, a view or a foreign key's action that reaches this
+	// table (TouchedTable.Route), and Via says which (TouchedTable.Via).
 	Route string
+	Via   string
 	// Through is the table a foreign key reaches this one from (TouchedTable.Through); empty for a
 	// table the migration names. Such a table is read for its holders and its size, and its rows
 	// are not counted: the migration locks it only to check or act on the rows its foreign key
@@ -230,11 +232,18 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     text does not parse at all (unparsedText): the census reads each pending migration's tables
 //     from the parse it makes of it, under the current_schema() it reads after the reset
 //     search_path, and still judges the tables it did read;
+//   - each statement that runs code the census cannot read, once, naming the route and why
+//     (codeReader.follow): a call it cannot resolve, a native function of unknown effect, a body,
+//     a view's query or a rule's actions it cannot read, a relation it reads no definition of,
+//     and a stored expression, view or rule whose read another session's lock ends, but where it
+//     refuses the locked table itself;
 //   - a table the migration names above TableLimit, unless its statements only change the
 //     catalog or the transaction's own settings, or take a lock, and read no existing row
 //     (tableSizeExemption), or it is a marked single concurrent index build, or every statement
-//     of it that touches the table is a bounded write of that table (boundedWrites); or a table
-//     the census cannot read within l's Timeout or the statement timeout;
+//     of it that touches the table is a bounded write of that table (boundedWrites); a table a
+//     route reaches (code, a view the migration writes, a foreign key's action) above TableLimit,
+//     with no exemption; or a table the census cannot read within l's Timeout or the statement
+//     timeout;
 //   - a lock holder on a touched table that would hold the migration past its lock bound, l's
 //     firstLockTimeout (FirstLockTimeout) on a transactional migration's first-locked tables, l's
 //     IndexBuildTimeout on a non-transactional migration's, and otherwise l's Timeout or the
@@ -504,6 +513,14 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 				return nil, err
 			}
 		}
+		// A route whose code another session's lock on a table kept the census from reading is
+		// refused, but where the census refuses that table itself for its reads, which wait behind
+		// the same lock: that refusal names the holder, and the migration is refused either way.
+		for _, locked := range read.locked {
+			if !slices.ContainsFunc(entry.Tables, func(t TableCensus) bool { return t.Name == locked.table && t.Unread != "" }) {
+				entry.refuse("%s", locked.refusal)
+			}
+		}
 		// A concurrent index build (ConcurrentIndex) is a single non-unique index: it changes none of
 		// the keys, the rules, the row-level security, the children and the triggers a later
 		// migration's bounded writes are judged by (boundedTableQuery), so it leaves a table
@@ -512,7 +529,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// columns (addsPlainColumns): a nullable column with no default and no constraint is in no
 		// primary key, no foreign key references it, and it adds no rule, row-level security, child
 		// table or trigger. A column with a default is not plain: an insert that leaves the column out
-		// runs its default for each row, as a trigger does, and the census does not read it.
+		// runs its default for each row, as a trigger does, and the census reads that default's code
+		// where a later migration's write runs it.
 		// A catalog-only migration whose foreign keys reference a table by its primary key, and that
 		// touches the table in no other way (referencedByItsPrimaryKey), leaves it unchanged for
 		// them too: the key's columns are ones an update may not set anyway, and the triggers
@@ -825,7 +843,7 @@ func someTables(names []string) string {
 // refusal a holder causes carries that holder's diagnosis (holderDiagnosis).
 func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options CensusOptions, bounds lockBounds, entry *MigrationCensus, writes *writeReading) error {
 	name := touched.Name
-	table := TableCensus{Name: name, Through: touched.Through, Route: touched.Route}
+	table := TableCensus{Name: name, Through: touched.Through, Route: touched.Route, Via: touched.Via}
 	defer func() { entry.Tables = append(entry.Tables, table) }()
 	var oid uint32
 	var relation string
@@ -896,7 +914,7 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 	}
 	if touched.Route != "" && table.Bytes > options.TableLimit {
 		size, limit := sizesAbove(table.Bytes, options.TableLimit)
-		entry.refuse("%s is %s, above the %s a table a migration touches may be; the migration reaches it through code (%s), which no exemption and no bounded write admits", name, size, limit, touched.Route)
+		entry.refuse("%s is %s, above the %s a table a migration touches may be; the migration reaches it through %s (%s), which no exemption and no bounded write admits", name, size, limit, touched.Via, touched.Route)
 		return nil
 	}
 	if touched.Through != "" || table.Bytes <= options.TableLimit || entry.TableSizeExemption != "" || entry.ConcurrentIndex {
@@ -1417,7 +1435,7 @@ func (r *Report) Write(w io.Writer) {
 				touches += " through a foreign key with " + table.Through
 			}
 			if table.Route != "" {
-				touches += " through code (" + table.Route + ")"
+				touches += " through " + table.Via + " (" + table.Route + ")"
 			}
 			holders := sessionList(table.Holders)
 			switch {

@@ -2390,10 +2390,11 @@ func TestCensusRefusesALockHolderWithItsDiagnosis(t *testing.T) {
 
 // A foreign key an earlier pending migration adds is not in the catalog yet, but the migrations
 // apply in order at boot, so a later one's rows reach through it. Here 0002 gives things a key to
-// parent that cascades, and 0003 deletes from parent: an old transaction holding things refuses
-// 0003 as well as 0002, which names things itself. 0002 adds the key in each form a migration
-// writes it: in an alter table, inside a DO block, and behind the usual guard on pg_constraint.
-// Each form has a database of its own, so the three run at once.
+// parent that cascades, and 0003 deletes from parent: the cascade deletes rows of things, which the
+// census reads as a table the migration writes through that key, and an old transaction holding
+// things refuses 0003 as well as 0002, which names things itself. 0002 adds the key in each form a
+// migration writes it: in an alter table, inside a DO block, and behind the usual guard on
+// pg_constraint. Each form has a database of its own, so the three run at once.
 func TestCensusFollowsAForeignKeyAnEarlierPendingMigrationAdds(t *testing.T) {
 	t.Parallel()
 	for name, adds := range map[string]string{
@@ -2430,7 +2431,8 @@ func TestCensusFollowsAForeignKeyAnEarlierPendingMigrationAdds(t *testing.T) {
 			}) {
 				t.Errorf("refusals = %v, want one for 0003 naming %s on things", got, pid)
 			}
-			if out := reportText(report); !strings.Contains(out, "census: 0003_parent_purge.up.sql touches things through a foreign key with parent: ") {
+			if out := reportText(report); !strings.Contains(out, "census: 0003_parent_purge.up.sql touches things through a key (statement 1 deletes from parent, whose foreign key ") ||
+				!strings.Contains(out, " deletes from things on delete cascade): ") {
 				t.Errorf("report:\n%s", out)
 			}
 		})
@@ -2496,12 +2498,14 @@ func TestCensusRefusesATouchedTableItCannotReadWithinTheLockTimeout(t *testing.T
 }
 
 // A migration that writes rows also locks the tables its foreign keys connect, though it names
-// none of them: deleting an ask cascades into ask_followers and user_ask_snooze and checks
-// comments and artifact_reviews for rows that still reference it. The census reads those tables
-// from the catalog and checks them as it checks a table the migration names. Here a scratch 0056
-// deletes an ask with a follower, against the real set at 0055: an old transaction holding a row
-// of ask_followers refuses it, and so does a session holding ask_followers in ACCESS EXCLUSIVE,
-// since at boot the migration's cascade would wait on either until its lock timeout.
+// none of them: deleting an ask cascades into ask_followers and user_ask_snooze, which the census
+// reads as tables the migration writes through those keys, and checks comments and
+// artifact_reviews for rows that still reference it, which it reads as tables a foreign key
+// reaches. The census reads those tables from the catalog and checks them as it checks a table the
+// migration names. Here a scratch 0056 deletes an ask with a follower, against the real set at
+// 0055: an old transaction holding a row of ask_followers refuses it, and so does a session holding
+// ask_followers in ACCESS EXCLUSIVE, since at boot the migration's cascade would wait on either
+// until its lock timeout.
 func TestCensusChecksTheTablesAForeignKeyReachesFromARowTheMigrationWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2543,7 +2547,13 @@ func TestCensusChecksTheTablesAForeignKeyReachesFromARowTheMigrationWrites(t *te
 		t.Errorf("refusals = %v, want one for 0056 naming %s on ask_followers", got, pid)
 	}
 	out := reportText(report)
-	for _, table := range []string{"ask_followers", "user_ask_snooze", "comments", "artifact_reviews"} {
+	for _, table := range []string{"ask_followers", "user_ask_snooze"} {
+		if !strings.Contains(out, "census: 0056_scratch_delete.up.sql touches "+table+" through a key (statement 1 deletes from asks, whose foreign key ") ||
+			!strings.Contains(out, " deletes from "+table+" on delete cascade): ") {
+			t.Errorf("report lacks %s, written through a key from asks:\n%s", table, out)
+		}
+	}
+	for _, table := range []string{"comments", "artifact_reviews"} {
 		if !strings.Contains(out, "census: 0056_scratch_delete.up.sql touches "+table+" through a foreign key with asks: ") {
 			t.Errorf("report lacks %s, reached from asks:\n%s", table, out)
 		}
