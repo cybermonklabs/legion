@@ -70,5 +70,8 @@ gh api graphql -f query='{ repository(owner: "<owner>", name: "<name>") { pullRe
 - Merge-path actions: at most 2 for each approved head, an enqueue and a dequeue when the owner's approval of the queued head ends.
   The owner's approval after a dequeue is a new change.
 
-The diff, the files and the commits, and the base's files that steps 2 and 9 read (the opt-in heading of `CONTRIBUTING.md`, and whether the base's workflows carry `ci-fork.yaml`), come by `git fetch` into the scratch clone, which is no API request.
+The diff, files and commits come by `git fetch` into the scratch clone.
+Step 2 reads the opt-in heading of `CONTRIBUTING.md` from the default branch.
+Steps 8 and 9 read policy and workflows from the pull request's base in that clone.
+These clone reads make no API request.
 The base carries the fork entry when `git -C <clone> cat-file -e refs/base/<base>:.github/workflows/ci-fork.yaml` exits 0.
