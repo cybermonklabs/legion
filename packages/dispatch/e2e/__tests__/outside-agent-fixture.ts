@@ -48,9 +48,9 @@ export interface LegRun {
   readonly stderr: string;
 }
 
-/** A leg's own HOME and TMPDIR, both removed with the file's scratch on its selected filesystem.
- *  Keep the caller TMPDIR's census characters in the actual child path, but not its whole basename,
- *  so the tmp leaf stays short. */
+/** A leg's HOME and TMPDIR, removed with its file's scratch. The TMPDIR leaf keeps one of each
+ *  space, single quote, double quote, `?` and `\`, in that order, when present in the caller's TMPDIR.
+ *  It does not copy the caller's whole basename, so the leaf stays short. */
 export function legDirectories(scratch: Scratch): { HOME: string; TMPDIR: string } {
   const home = resolve(scratch("home"));
   const caller = process.env.TMPDIR ?? "";

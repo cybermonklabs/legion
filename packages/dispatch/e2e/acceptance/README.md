@@ -674,5 +674,8 @@ e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-publi
 that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
 holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
 T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
-The stand-in tests, including `e2e/__tests__/outside-agent-codex.test.ts`, put each leg's `HOME` and `TMPDIR` on its owning test's selected scratch filesystem.
-Each leg's `TMPDIR` preserves the caller's census characters.
+The stand-in tests, including `e2e/__tests__/outside-agent-codex.test.ts`, put each leg's `HOME` and `TMPDIR` under its owning test's scratch root.
+`memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
+The required free space is each file's measured peak multiplied by eight harness workers.
+The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
+It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

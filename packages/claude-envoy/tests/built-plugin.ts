@@ -38,14 +38,8 @@ function cleanAncestor(directory: string): string[] {
  * Matches `moduleRoot` in `@legion/test-fixtures/temporary-directories`: the root, its nearest
  * clean ancestor below `/`, then `/tmp`, with a creation/removal probe and `?` and `\` refused.
  *
- * Where code Bun runs may live: the first of these candidates whose path holds neither a `?` nor a
- * `\` and in which a directory can be made: `tmpdir()`; its closest ancestor below `/` that holds
- * neither, tried only where `tmpdir()` holds one; and `/tmp`. Each is tried once, in that order:
- * each but `tmpdir()` is made (mode 0700) where it is missing, and a directory is made in it and
- * removed at once. A candidate in which none can be made, such as an unwritable or missing
- * `tmpdir()`, passes to the next; a probe that cannot be removed throws, and so does a call that no
- * candidate answers, naming what each answered. A plugin built there runs: its hooks and its MCP
- * server are each `bun <file>` under the plugin's directory.
+ * A plugin built there runs its hooks and MCP server as `bun <file>` under the plugin's directory,
+ * so that path must hold neither `?` nor `\`:
  * - Bun 1.4.4 reads a `?` as the start of a query in a module path, so `bun <file>` under it fails
  *   "Module not found" (seen for the built `dist/session-hook.js`, and for a `file:` URL with the
  *   `?` as `%3F`).
