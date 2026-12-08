@@ -386,8 +386,8 @@ func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 		mustEncode(t, w, map[string]any{
 			"total_count": 2,
 			"jobs": []map[string]any{
-				{"name": "build", "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:05:00Z", "steps": []map[string]any{{"name": "Run ./.github/actions/apply", "conclusion": "success", "number": 3}}},
-				{"name": "deploy", "conclusion": "skipped", "started_at": nil, "completed_at": nil},
+				{"name": "build", "status": "completed", "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:05:00Z", "steps": []map[string]any{{"name": "Run ./.github/actions/apply", "status": "completed", "conclusion": "success", "number": 3}}},
+				{"name": "deploy", "status": "queued", "conclusion": "skipped", "started_at": nil, "completed_at": nil},
 			},
 		})
 	})
@@ -400,16 +400,16 @@ func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("len(jobs) = %d, want 2", len(jobs))
 	}
-	if jobs[0].Name != "build" || jobs[0].Conclusion == nil || *jobs[0].Conclusion != "success" {
+	if jobs[0].Name != "build" || jobs[0].Status != "completed" || jobs[0].Conclusion == nil || *jobs[0].Conclusion != "success" {
 		t.Fatalf("jobs[0] = %+v", jobs[0])
 	}
 	if jobs[0].StartedAt == nil || !jobs[0].StartedAt.Equal(*ptrTime("2024-01-01T00:00:00Z")) {
 		t.Fatalf("jobs[0].StartedAt = %v", jobs[0].StartedAt)
 	}
-	if len(jobs[0].Steps) != 1 || jobs[0].Steps[0].Name != "Run ./.github/actions/apply" || jobs[0].Steps[0].Conclusion == nil || *jobs[0].Steps[0].Conclusion != "success" {
+	if len(jobs[0].Steps) != 1 || jobs[0].Steps[0].Name != "Run ./.github/actions/apply" || jobs[0].Steps[0].Status != "completed" || jobs[0].Steps[0].Conclusion == nil || *jobs[0].Steps[0].Conclusion != "success" {
 		t.Fatalf("jobs[0].Steps = %+v, want its apply step with success", jobs[0].Steps)
 	}
-	if jobs[1].Name != "deploy" || jobs[1].Conclusion == nil || *jobs[1].Conclusion != "skipped" {
+	if jobs[1].Name != "deploy" || jobs[1].Status != "queued" || jobs[1].Conclusion == nil || *jobs[1].Conclusion != "skipped" {
 		t.Fatalf("jobs[1] = %+v", jobs[1])
 	}
 	if jobs[1].StartedAt != nil || jobs[1].CompletedAt != nil {

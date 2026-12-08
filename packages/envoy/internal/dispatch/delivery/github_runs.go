@@ -96,19 +96,24 @@ type ReferencedWorkflow struct {
 // CheckRunID is the id of the job's check run, read from the check_run_url GitHub gives each job
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
-// job ran at.
+// job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
+// where GitHub sent none.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
+	Status      string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	Conclusion  *string
 	Steps       []FetchedStep
 }
 
+// FetchedStep is one step of a FetchedJob: its name, GitHub's status of it (empty where GitHub
+// sent none) and its conclusion (nil before it completes).
 type FetchedStep struct {
 	Name       string
+	Status     string
 	Conclusion *string
 }
 
@@ -388,6 +393,7 @@ type jobItem struct {
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
+	Status      string     `json:"status"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -396,6 +402,7 @@ type jobItem struct {
 
 type stepItem struct {
 	Name       string  `json:"name"`
+	Status     string  `json:"status"`
 	Conclusion *string `json:"conclusion"`
 }
 
@@ -482,10 +489,10 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 	for i, j := range payload.Jobs {
 		steps := make([]FetchedStep, len(j.Steps))
 		for n, step := range j.Steps {
-			steps[n] = FetchedStep{Name: step.Name, Conclusion: step.Conclusion}
+			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}

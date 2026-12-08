@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,53 @@ const (
 	other = "2222222222222222222222222222222222222222"
 	group = "9999999999999999999999999999999999999999"
 )
+
+// step is one step of a fixture job, as GitHub's jobs list names it: its name, status and
+// conclusion ("" for none).
+type step struct{ name, status, conclusion string }
+
+// ran is a step that completed with conclusion.
+func ran(name, conclusion string) step {
+	return step{name: name, status: "completed", conclusion: conclusion}
+}
+
+// fixtureJob is one job of a fixture run: its job and check run id, its name and conclusion
+// (GitHub's status of it is completed), its steps (nil where GitHub sent no step data), and
+// whether it uploaded its failed-target file, bazel-failed-<id>.
+type fixtureJob struct {
+	id               int64
+	name, conclusion string
+	steps            []step
+	uploaded         bool
+}
+
+// groupsFailed are the steps of a shard job whose configuration groups failed: the groups' step
+// is its one failed step, and the steps after it, which write and upload its file, passed.
+var groupsFailed = []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "failure"),
+	ran("Write each failed target and the files it reads", "success"), ran("Upload the failed targets", "success")}
+
+// failedRuns is each fixture run's jobs, by run id. Run 21 holds a lint job that timed out and
+// uploaded nothing, a go job whose groups failed and that uploaded its file, ci-ok, and a go job
+// that passed. Runs 31 to 39 each hold one failed job that uploaded its file, but run 37's.
+var failedRuns = map[int64][]fixtureJob{
+	21: {
+		{5001, "lint", "timed_out", []step{ran("Set up job", "success"), ran("Lint", "failure")}, false},
+		{5002, "go (leg 1)", "failure", groupsFailed, true},
+		{5003, mergebot.CIOKCheck, "failure", []step{ran("Check every job", "failure")}, false},
+		{5004, "go (leg 2)", "success", []step{ran(mergebot.FailedTargetsStep, "success")}, false},
+	},
+	31: {{6001, "go (leg 1)", "failure", groupsFailed, true}},
+	32: {{6002, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"),
+		ran("Write each failed target and the files it reads", "success"), ran("Upload the failed targets", "cancelled")}, true}},
+	33: {{6003, "go (leg 1)", "cancelled", groupsFailed, true}},
+	34: {{6004, "go (leg 1)", "failure", nil, true}},
+	35: {{6005, "go (leg 1)", "failure", []step{ran("Check the job's identity", "failure"), ran(mergebot.FailedTargetsStep, "failure"),
+		ran("Upload the failed targets", "success")}, true}},
+	36: {{6006, "go (leg 1)", "failure", []step{ran("Run this entry's configuration group", "failure"), ran("Upload the failed targets", "success")}, true}},
+	37: {{6007, "go (leg 1)", "failure", groupsFailed, false}},
+	38: {{6008, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"), {name: "Upload the failed targets", status: "in_progress"}}, true}},
+	39: {{6009, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"), ran("Upload the failed targets", "timed_out")}, true}},
+}
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of
 // acme/widgets: pull request #7 at head with its files, #8 at another head, the runs of one merge
@@ -133,39 +181,56 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			total = 2
 		}
 		g.encode(w, map[string]any{"total_count": total, "workflow_runs": runs})
-	case path == "/repos/"+repo+"/actions/runs/21/attempts/2/jobs":
+	case strings.HasPrefix(path, "/repos/"+repo+"/actions/runs/") && strings.Contains(path, "/attempts/") && strings.HasSuffix(path, "/jobs"):
+		id, _ := strconv.ParseInt(strings.Split(strings.TrimPrefix(path, "/repos/"+repo+"/actions/runs/"), "/")[0], 10, 64)
 		jobs := []map[string]any{}
 		if page == "1" {
-			for _, j := range []struct {
-				id               int64
-				name, conclusion string
-			}{{5001, "lint", "timed_out"}, {5002, "go (leg 1)", "failure"}, {5003, mergebot.CIOKCheck, "failure"}, {5004, "go (leg 2)", "success"}} {
-				jobs = append(jobs, map[string]any{"id": j.id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", repo, j.id),
-					"name": j.name, "conclusion": j.conclusion, "head_sha": group, "steps": []any{}})
+			for _, j := range failedRuns[id] {
+				job := map[string]any{"id": j.id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", repo, j.id),
+					"name": j.name, "status": "completed", "conclusion": j.conclusion, "head_sha": group}
+				if j.steps != nil {
+					steps := []map[string]any{}
+					for k, s := range j.steps {
+						var conclusion any
+						if s.conclusion != "" {
+							conclusion = s.conclusion
+						}
+						steps = append(steps, map[string]any{"name": s.name, "status": s.status, "conclusion": conclusion, "number": k + 1})
+					}
+					job["steps"] = steps
+				}
+				jobs = append(jobs, job)
 			}
 		}
-		g.encode(w, map[string]any{"total_count": 4, "jobs": jobs})
-	case path == "/repos/"+repo+"/actions/runs/21/artifacts":
+		g.encode(w, map[string]any{"total_count": len(failedRuns[id]), "jobs": jobs})
+	case strings.HasPrefix(path, "/repos/"+repo+"/actions/runs/") && strings.HasSuffix(path, "/artifacts"):
+		id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/repos/"+repo+"/actions/runs/"), "/artifacts"), 10, 64)
+		artifact := func(artifactID int64, name string, zipped []byte) map[string]any {
+			sum := sha256.Sum256(zipped)
+			return map[string]any{"id": artifactID, "name": name, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "workflow_run": map[string]any{"id": id}}
+		}
 		artifacts := []map[string]any{}
-		if page == "1" {
-			artifact := func(id int64, name string, zipped []byte) map[string]any {
-				sum := sha256.Sum256(zipped)
-				return map[string]any{"id": id, "name": name, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "workflow_run": map[string]any{"id": 21}}
-			}
-			artifacts = []map[string]any{
-				artifact(300, mergebot.FailedTargetsArtifactPrefix+"5000", g.earlier),
-				artifact(301, mergebot.FailedTargetsArtifactPrefix+"5002", g.zipped),
-				{"id": 302, "name": "bazel-bep-go-legs-1", "size_in_bytes": 10, "digest": "sha256:" + strings.Repeat("0", 64), "workflow_run": map[string]any{"id": 21}},
+		if id == 21 {
+			artifacts = append(artifacts, artifact(300, mergebot.FailedTargetsArtifactPrefix+"5000", g.earlier),
+				map[string]any{"id": 302, "name": "bazel-bep-go-legs-1", "size_in_bytes": 10, "digest": "sha256:" + strings.Repeat("0", 64), "workflow_run": map[string]any{"id": 21}})
+		}
+		for _, j := range failedRuns[id] {
+			if j.uploaded {
+				artifacts = append(artifacts, artifact(j.id, fmt.Sprintf("%s%d", mergebot.FailedTargetsArtifactPrefix, j.id), g.zipped))
 			}
 		}
-		g.encode(w, map[string]any{"total_count": 3, "artifacts": artifacts})
+		total := len(artifacts)
+		if page != "1" {
+			artifacts = []map[string]any{}
+		}
+		g.encode(w, map[string]any{"total_count": total, "artifacts": artifacts})
 	case strings.HasPrefix(path, "/repos/"+repo+"/actions/artifacts/") && strings.HasSuffix(path, "/zip"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/repos/"+repo+"/actions/artifacts/"), "/zip")
 		w.Header().Set("Location", g.base+"/storage/"+id)
 		w.WriteHeader(http.StatusFound)
 	case path == "/storage/300":
 		_, _ = w.Write(g.earlier)
-	case path == "/storage/301":
+	case strings.HasPrefix(path, "/storage/"):
 		_, _ = w.Write(g.zipped)
 	default:
 		githubtest.Unexpected(g.t, w, r)
@@ -233,5 +298,51 @@ func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	}
 	if verdict, _ := mergebot.FindCause(files, nil).Verdict(); verdict != mergebot.CauseSplits {
 		t.Fatalf("the cause of files with a failed job's entry nil is %q; want %q, an unknown cause", verdict, mergebot.CauseSplits)
+	}
+}
+
+// A failed job's file explains its failure only where the job completed with the conclusion
+// failure, its one failed step is the step that runs its configuration groups
+// (mergebot.FailedTargetsStep), and no step was cancelled, timed out or did not complete; every
+// other failed job is a nil entry, so the cause is unknown and the group splits. A job whose groups
+// failed alone and that uploaded its file (run 31) is its file. A job whose groups failed and whose
+// upload was cancelled (32), one cancelled at its time limit (33), one with no step data (34), one
+// whose identity check failed beside its groups (35), one whose failed step is a renamed one (36),
+// one that uploaded no file (37), one with a step not completed (38) and one with a step timed out
+// (39) are each nil. A rule that reads only the failure of the other steps passes 32, 33 and 34
+// and fails them; one that ignores the other steps passes 35 and fails it.
+func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  int64
+		file bool
+	}{
+		{"the groups' step failed alone", 31, true},
+		{"the groups' step failed and another step was cancelled", 32, false},
+		{"the job was cancelled at its time limit", 33, false},
+		{"the job has no step data", 34, false},
+		{"the groups' step and a second step failed", 35, false},
+		{"the failed step is a renamed one", 36, false},
+		{"the job uploaded no file", 37, false},
+		{"a step did not complete", 38, false},
+		{"a step timed out", 39, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads, _ := newReads(t)
+
+			files, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: row.run, Attempt: 1, Completed: true, Conclusion: "failure"})
+
+			if err != nil || len(files) != 1 {
+				t.Fatalf("run %d's failed-target files are %q, %v; want one entry, for its one failed job", row.run, files, err)
+			}
+			if row.file && string(files[0]) != `{"version": 1}` {
+				t.Fatalf("run %d's entry is %q; want the job's file, which explains it", row.run, files[0])
+			}
+			if !row.file && files[0] != nil {
+				t.Fatalf("run %d's entry is %q; want nil, a failure the file does not explain", row.run, files[0])
+			}
+		})
 	}
 }

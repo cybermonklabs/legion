@@ -81,15 +81,20 @@ func (g *recordingGitHub) pull(number int, mergedAt time.Time, files ...string) 
 }
 
 // run makes run id, of the merge group at sha, completed with conclusion, its failed jobs failed,
-// the k-th of them with the job and check run id id*100+k. targets[id], where set, is the file the
-// first of them uploaded, named for its id.
+// the k-th of them with the job and check run id id*100+k, each completed with the step that runs
+// its configuration groups (mergebot.FailedTargetsStep) its one failed step. targets[id], where
+// set, is the file the first of them uploaded, named for its id.
 func (g *recordingGitHub) run(sha string, id int64, conclusion string, failedJobs ...string) {
 	g.runs[sha] = append(g.runs[sha], map[string]any{"id": id, "run_attempt": 1, "head_sha": sha, "status": "completed", "conclusion": conclusion,
 		"event": "merge_group", "path": ".github/workflows/ci.yaml", "created_at": botPassAt.Add(-time.Hour).Format(time.RFC3339),
 		"updated_at": botPassAt.Add(-22 * time.Minute).Format(time.RFC3339), "repository": map[string]any{"full_name": botRepo}})
 	for k, name := range failedJobs {
+		steps := []map[string]any{
+			{"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1},
+			{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure", "number": 2},
+		}
 		g.jobs[id] = append(g.jobs[id], map[string]any{"id": id*100 + int64(k), "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", botRepo, id*100+int64(k)),
-			"name": name, "head_sha": sha, "conclusion": "failure", "steps": []any{}})
+			"name": name, "head_sha": sha, "status": "completed", "conclusion": "failure", "steps": steps})
 	}
 }
 
