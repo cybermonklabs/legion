@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 // TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel: the release_build job stamps its tag into

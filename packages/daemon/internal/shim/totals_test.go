@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // The models of these tests, as the shim names them: the provider, a slash and the model.

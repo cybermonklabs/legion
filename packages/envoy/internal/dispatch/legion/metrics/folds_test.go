@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
 )
 
 // sampleDay is a hand-built sample part of series on day 2026-11-<day>: values, and their sum.

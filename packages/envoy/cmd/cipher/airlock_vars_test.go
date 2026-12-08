@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // fillLine is the refusal of two names whose release puts both in variable.

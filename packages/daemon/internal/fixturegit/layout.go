@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // GitPath is one path of a repository's git directory that git resolves for the repository or

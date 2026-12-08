@@ -20,7 +20,7 @@ go_library(
         "main.go",
         "sweep.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-sweep",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/cmd/bazel-sweep",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/bazelci/github",

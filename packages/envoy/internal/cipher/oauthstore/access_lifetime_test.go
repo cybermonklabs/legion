@@ -6,7 +6,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 )
 
 // TestARestrictedTokensExpiryIsHeldToItsDeadline: an exchange session that decided a lifetime

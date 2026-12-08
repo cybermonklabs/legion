@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 )
 
 // intakeCeilingClauseMark is how these rows recognise the sentence's ceiling clause: its closing

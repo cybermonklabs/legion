@@ -739,11 +739,11 @@ jobs:
           : > "$events"
           tests=()
           if [ -f "$base/cmd/cipher/cipher_backend_count_test/test.log" ]; then
-            go tool test2json -p github.com/sjawhar/envoy/cmd/cipher < "$base/cmd/cipher/cipher_backend_count_test/test.log" >> "$events"
+            go tool test2json -p github.com/cybermonklabs/legion/packages/envoy/cmd/cipher < "$base/cmd/cipher/cipher_backend_count_test/test.log" >> "$events"
             tests+=(TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource)
           fi
           if [ -f "$base/internal/cipher/api/api_backend_count_test/test.log" ]; then
-            go tool test2json -p github.com/sjawhar/envoy/internal/cipher/api < "$base/internal/cipher/api/api_backend_count_test/test.log" >> "$events"
+            go tool test2json -p github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api < "$base/internal/cipher/api/api_backend_count_test/test.log" >> "$events"
             tests+=(TestSettingsNameTheGoogleExchangeAudienceOnEitherStore)
           fi
           if [ "${#tests[@]}" -eq 0 ]; then
@@ -1021,7 +1021,7 @@ jobs:
             pkg_dir=$(dirname "$dir")
             case "$pkg_dir" in
               internal/cipher | internal/cipher/* | cmd/cipherd | internal/holdrecord)
-                go tool test2json -p "github.com/sjawhar/envoy/$pkg_dir" < "$log" >> "$events"
+                go tool test2json -p "github.com/cybermonklabs/legion/packages/envoy/$pkg_dir" < "$log" >> "$events"
                 pkgs+=("./$pkg_dir")
                 ;;
             esac

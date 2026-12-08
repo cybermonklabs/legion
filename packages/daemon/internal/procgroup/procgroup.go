@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 )
 
 // WaitDelay is the one value Configure sets: how long Wait keeps waiting, once the command's own

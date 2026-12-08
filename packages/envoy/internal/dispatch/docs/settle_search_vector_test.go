@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/searchtest"
 )
 
 // A browser edit that grows a document past Postgres's limit on one search vector settles into a

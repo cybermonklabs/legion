@@ -9,7 +9,7 @@ body: |-
   `token()` waits it out the same way while nothing live is in hand, until a trade lands or the
   caller's signal aborts, and logs through `console.warn` unless the caller passes `log`;
   `isFinalRefusal` is false for it. Every other refusal is as final as before. The public
-  `github.com/sjawhar/envoy/brokerclient` package forwards `NewDPoPTransport`.
+  `github.com/cybermonklabs/legion/packages/envoy/brokerclient` package forwards `NewDPoPTransport`.
 time: 2026-11-16T04:15:13Z
 custom:
     Issue: pr4153

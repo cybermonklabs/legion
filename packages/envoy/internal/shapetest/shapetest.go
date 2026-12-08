@@ -7,7 +7,7 @@ package shapetest
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // Topics is about twice the largest registration production has seen (802 topics, 2026-11-16):

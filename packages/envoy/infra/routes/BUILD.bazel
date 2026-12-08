@@ -8,7 +8,7 @@ go_library(
         "log.go",
         "routes.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/routes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/routes",
     visibility = ["//visibility:public"],
 )
 

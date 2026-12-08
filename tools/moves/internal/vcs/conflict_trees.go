@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
 )
 
 // conflictTrees are the three trees jj merges to hold m's conflicts: m.Tree with each conflicted
