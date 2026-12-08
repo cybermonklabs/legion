@@ -35,9 +35,12 @@ It continues from its cursor row in `search_text_versions_fill`, and before each
 After each fill pass that ends without an error, the holder runs the fill's spec vector pass on the same goroutine and connection, which narrows each issue version of the table that a later version of the same issue replaced and marks it in `search_text_versions_spec` (`dispatch-textversions`); with no work left, the pass arms no timer and sends no statement.
 The shutdown waits for the fill, so the fill releases its hold before the pool closes.
 
-The registry of live server processes (`internal/dispatch/processes`) records in each process's `server_processes` row how its build reads the keyword table's issue versions, `keyword_spec_vectors` (migration `20261202072449_search_text_versions_spec`).
-`admit` writes `processes.KeywordSpecVectors`, 1, for a build that reads a narrowed issue version whole through `store.TextVersions`, and a row of an earlier build reads the column's default, 0.
-`processes.EarlierKeywordSpecVectors` answers whether a row at 0 heartbeated within `store.OwnerLockLegacyWindow` of the database's `now()`, through the shared pool or a transaction its caller holds (`store.Queryer`).
+The live-process registry (`internal/dispatch/processes`) stores each build's keyword reading in `server_process_keyword_spec_vectors`, keyed by `server_processes.instance`.
+Migrations `20261202072449_search_text_versions_spec` and `20261206134926_server_process_registrations` create that table, including on databases that ran the replaced column-adding text.
+`admit` writes `processes.KeywordSpecVectors`, 1, when the build reads each narrowed issue version whole through `store.TextVersions`.
+A missing registration row or a row at 0 reads as 0.
+`processes.EarlierKeywordSpecVectors` answers whether such a process heartbeated within `store.OwnerLockLegacyWindow` of the database's `now()`.
+It reads through the shared pool or its caller's transaction (`store.Queryer`).
 Each batch of the spec vector pass reads it in its own transaction and writes nothing while it answers true, since such a build reads a narrowed vector as the version's whole one.
 `envoy-dispatch keyword-versions-restore` (`subcommands.go`, `textversions.RestoreSpecVectors`) is the rollback of the pass: it writes each narrowed issue version whole again and deletes every mark, a mark whose token is not the keyword fill's cursor row's without writing its row and counted in its line's `stale=`, and it refuses while a live process of this build serves and no process of an earlier build is in the fleet (`processes.NarrowingKeywordVersions`).
 It opens and migrates its database and installs no block schema (`openMigratedWithoutBlockSchema`), and `cmd/dispatch/README.md` ("Database migrations") says when to run it.
