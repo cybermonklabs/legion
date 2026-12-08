@@ -61,9 +61,11 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 // user it carries, as machine: a connection, caches, a session delivery and a route record of its
 // own, on the row's clock and with the rig's takeover seams, and with its session registry on the
 // rig's session clock, so it judges each session the rig's registry stamped as the rig's registry
-// does. Its takeover grant's answer is its own session delivery's, as main.go wires it. The rig
-// records no store of its forwards, so the listener reads the stream's own time for each
-// (crashRig.storedAt).
+// does. Its bounds, the route's and its delivery's, are held on clocks of their own that nothing
+// moves (holdRouteBounds, holdDeliveryBounds), as a second process has its own, so no row of a
+// retry is answered by a bound a loaded machine outlasted. Its takeover grant's answer is its own
+// session delivery's, as main.go wires it. The rig records no store of its forwards, so the
+// listener reads the stream's own time for each (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
@@ -83,9 +85,10 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	holdDeliveryBounds(&cfg)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
-	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
-		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)}
+	return holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
+		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})
 }
 
 // routesOf is the /v1 routes of another listener over the server listenerURL names, as machine

@@ -103,6 +103,12 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 
 	reading, resume := make(chan struct{}), make(chan struct{})
+	// The retry's read waits on resume while the row claims the role and waits for the lane to be
+	// idle. The row releases it after both, and the cleanup releases it where the row ends before
+	// that, so no goroutine of the retry stays blocked when the rig stops.
+	var released sync.Once
+	release := func() { released.Do(func() { close(resume) }) }
+	t.Cleanup(release)
 	var once sync.Once
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{lateMarkRead: func(r string, _ uint64) error {
 		if r == role {
@@ -118,7 +124,7 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	testwait.Receive(t, "the retry's read of the withdrawn frame's mark", reading)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
-	close(resume)
+	release()
 
 	answer := requireAnswered(t, "the retry", testwait.Receive(t, "the retry's answer", answered), b)
 	if answer.EventID != withdrawn.eventID {

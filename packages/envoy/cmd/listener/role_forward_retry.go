@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -51,7 +52,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	seq := ack.Sequence
 	// The read has roleForwardTimeout of its own, as the withdrawal's own steps do: the send's
 	// window may have ended while the stream stored the forward.
-	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	readCtx, cancelRead := clock.WithShownTimeout(s.d.delivery.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 	frame, storedAt, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
 	cancelRead()
 	if err != nil {
@@ -224,7 +225,8 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // (packages/envoy-client delivery.ts, createDeliveryDedupe). An edge listener stores nothing on a
 // kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
 // errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
-// and read each have roleForwardTimeout, as the send's window may be ending.
+// and read each have roleForwardTimeout of their own, on the listener's clock (cfg.clk()), as the
+// send's window may be ending.
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
 	if !frameStoredLate(frame, storedAt) {
 		return false, nil
@@ -236,7 +238,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
-	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	copyCtx, cancelCopy := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 	defer cancelCopy()
 	var ack bus.StoredAck
 	var err error
@@ -251,7 +253,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	withdrawn := false
 	if ack.Duplicate {
-		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+		readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
 		if faults.lateMarkRead != nil {
 			err = faults.lateMarkRead(role, ack.Sequence)
