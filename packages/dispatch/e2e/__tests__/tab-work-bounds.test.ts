@@ -33,8 +33,8 @@ import {
   ownerOfRead,
   type RendererCrash,
   type RequestsWindow,
-  readJudgment,
   type RunStop,
+  readJudgment,
   SIGNED_OUT_CLOCK_MS,
   type StopJudgment,
   TAB_WORK_GROUPS,
@@ -1517,7 +1517,10 @@ describe("a stop of the measured run", () => {
       }),
     ]);
     const judgments = withCrashes([measured], [crashed, { ...stopped, breach: null }]);
-    expect(judgments.flatMap((item) => item.breaches)).toEqual([...measured.breaches, crashed.breach]);
+    expect(judgments.flatMap((item) => item.breaches)).toEqual([
+      ...measured.breaches,
+      crashed.breach,
+    ]);
     expect(measured.breaches).toHaveLength(1);
     expect(
       judgments.flatMap((item) => item.unknowns).filter((item) => item.page === "board")
@@ -1622,9 +1625,9 @@ describe("a stop of the measured run", () => {
       expect(judgment.unknowns.every((item) => item.crashOf === undefined)).toBe(true);
       expect(judgment.unknowns.some((item) => item.why === stopped.why)).toBe(false);
     }
-    expect(stopped.unknowns.filter((item) => item.group === "polls").map((item) => item.page)).toEqual(
-      ["issue", "board", "spec"]
-    );
+    expect(
+      stopped.unknowns.filter((item) => item.group === "polls").map((item) => item.page)
+    ).toEqual(["issue", "board", "spec"]);
     expect(stopped.unknowns.filter((item) => item.group === "sign-in")).toEqual([]);
     expect(
       stopped.unknowns.filter((item) => item.page === "inbox" || item.page === "agents")

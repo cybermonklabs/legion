@@ -1284,7 +1284,9 @@ export function judgeStop(
       ...pages
         .filter((page) => !lost.some((item) => item.page === page))
         .flatMap((page) => [
-          ...unmeasured.filter(isEventType).map((classType) => unknown("requests", page, classType)),
+          ...unmeasured
+            .filter(isEventType)
+            .map((classType) => unknown("requests", page, classType)),
           ...(unmeasured.includes("the quiet step") ? [unknown("polls", page)] : []),
           ...(unmeasured.includes("the hidden step") ? [unknown("hidden", page)] : []),
           unknown("lists", page),

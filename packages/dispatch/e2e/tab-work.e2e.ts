@@ -147,8 +147,8 @@ import {
   type QuietRequest,
   receivesEvents,
   SETTLE_MS,
-  STEP_LIMIT_STEPS,
   type ServerFrameReading,
+  STEP_LIMIT_STEPS,
   serverFrame,
   settledWindow,
   stepWindow,
@@ -705,7 +705,14 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     ];
     writeVerdict(
       run.out,
-      verdictOf(options, run.runMeta, [], summaryBlock([], [], unknowns, options.check), [], unknowns)
+      verdictOf(
+        options,
+        run.runMeta,
+        [],
+        summaryBlock([], [], unknowns, options.check),
+        [],
+        unknowns
+      )
     );
     return;
   }
@@ -1215,7 +1222,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
             // Details is clicked only where it is shut. The wait above held `aria-expanded` to
             // `true` or `false`, which the header sets from the reader's choice as it mounts, and
             // that choice does not change after, so this one read is of a settled state.
-            const expanded = await button.getAttribute("aria-expanded", { timeout: LOAD_TIMEOUT_MS });
+            const expanded = await button.getAttribute("aria-expanded", {
+              timeout: LOAD_TIMEOUT_MS,
+            });
             if (expanded === "false") await button.click({ timeout: LOAD_TIMEOUT_MS });
             await expect(
               page.getByTestId("issue-header").getByTestId("issue-details"),
@@ -1817,7 +1826,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const hiddenFrom = log.length;
       for (let round = 1; round <= 2; round += 1) {
         doing(`the hidden step's writes, round ${round}`);
-        await api.createComment(subjects.subjectIssue, { body: `A hidden step note ${round}.` }, bob);
+        await api.createComment(
+          subjects.subjectIssue,
+          { body: `A hidden step note ${round}.` },
+          bob
+        );
         await api.editArtifact(
           subjects.specArtifactId,
           { ops: [{ after: "end", markdown: `Hidden step note ${round}.\n`, op: "insert" }] },
@@ -1845,7 +1858,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const end = clockIndex + QUIET_STEPS;
       while (clockIndex < end) {
         const frames = Object.values(clockState().lastFrameIndex);
-        const to = frames.length === 0 ? end : Math.min(end, Math.min(...frames) + STEP_LIMIT_STEPS);
+        const to =
+          frames.length === 0 ? end : Math.min(end, Math.min(...frames) + STEP_LIMIT_STEPS);
         if (to <= clockIndex) {
           await heartbeat();
           continue;

@@ -31,8 +31,8 @@ import {
   ownerOfRead,
   type PollsTab,
   type RequestsWindow,
-  readJudgment,
   type RunStop,
+  readJudgment,
   type SignInSteps,
   TAB_WORK_GROUPS,
   withCrashes,
@@ -41,7 +41,14 @@ import {
 import { classCall, TAB_WORK_CLASSES } from "./classes";
 import { type ClassLine, formatLine, hiddenPart, summaryBlock, type TabWorkLine } from "./line";
 import type { TabWorkPage } from "./pages";
-import { leftOutLines, readAnswer, readKey, requestKind, type ShownRead, type TabAnswer } from "./reads";
+import {
+  leftOutLines,
+  readAnswer,
+  readKey,
+  requestKind,
+  type ShownRead,
+  type TabAnswer,
+} from "./reads";
 import type { TabWorkRun, TabWorkVerdict } from "./report";
 import {
   accountSpan,
@@ -148,7 +155,8 @@ export async function resolveOwnerIssues(
 ): Promise<OwnerIssueResolution> {
   const ownerReads = new Map<string, OwnerIssueRead>();
   for (const outcome of input.outcomes) {
-    if (outcome.classType === null || TAB_WORK_CLASSES[outcome.classType].source !== "hook") continue;
+    if (outcome.classType === null || TAB_WORK_CLASSES[outcome.classType].source !== "hook")
+      continue;
     for (const entry of input.log.slice(outcome.openedSeq, outcome.flushedSeq)) {
       if (entry.entry !== "request") continue;
       const loss = input.lost.find((item) => item.page === entry.page);
@@ -329,10 +337,14 @@ export function finalizeTabWorkReport(
   }
 
   const judgedSteps = stop === null ? entered : planned;
-  const stopped = stop === null ? null : judgeStop(stop, pages, planned, completed, lost, steps.signIn);
+  const stopped =
+    stop === null ? null : judgeStop(stop, pages, planned, completed, lost, steps.signIn);
   runUnknowns.push(...(stopped?.unknowns.filter((item) => item.group === "run") ?? []));
   // A tab's losses retain their own causes, including never-run windows after the run stops.
-  const lostJudgments = lost.map((item) => ({ judgment: judgeLost(item, judgedSteps), page: item.page }));
+  const lostJudgments = lost.map((item) => ({
+    judgment: judgeLost(item, judgedSteps),
+    page: item.page,
+  }));
   const lossesOf = (page: TabWorkPage) =>
     lostJudgments.filter((item) => item.page === page).map((item) => item.judgment);
   const cutShort = (page: TabWorkPage, where: CrashWhere) =>
@@ -412,14 +424,20 @@ export function finalizeTabWorkReport(
         loadRequests,
         ownerIssues,
         page,
-        reads: reads.map(({ answer: judged, key, requests }) => ({ answer: judged, key, requests })),
+        reads: reads.map(({ answer: judged, key, requests }) => ({
+          answer: judged,
+          key,
+          requests,
+        })),
         source,
         windowUnknown,
       };
       const eventFrames = account.events.filter((event) => event.eventId === eventId).length;
       if (lossUnknowns.length === 0) {
         requestsWindows.push(window);
-        classFrames.get(page)?.push({ changedShownReads: changedReads.length, classType, eventFrames });
+        classFrames
+          .get(page)
+          ?.push({ changedShownReads: changedReads.length, classType, eventFrames });
       } else if (windowUnknown !== null) {
         cutUnknowns.push({ classType, group: "requests", page, why: windowUnknown });
       }
@@ -458,7 +476,11 @@ export function finalizeTabWorkReport(
       ).length,
       load: {
         bytes: load.reads.reduce((sum, read) => sum + read.bytes, 0),
-        reads: load.reads.map((read) => ({ bytes: read.bytes, key: read.key, requests: read.requests })),
+        reads: load.reads.map((read) => ({
+          bytes: read.bytes,
+          key: read.key,
+          requests: read.requests,
+        })),
         requests: loadRequests,
       },
       page,

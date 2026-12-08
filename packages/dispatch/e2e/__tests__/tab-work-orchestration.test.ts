@@ -142,27 +142,29 @@ async function runFixture(
   };
   await completeMeasuredRun({
     at: () => ({ page: onPage, what, where }),
-    cleanup: () => ["captures", "context", "observer"].map((kind) => ({
-      close: async () => {
-        called.push(`close ${kind}`);
-        if (failure === kind || (failure === "load-and-close" && kind === "context")) {
-          throw new Error(`${kind} close failed`);
-        }
-        if (failure === "close-bound" && kind === "captures") {
-          return new Promise<never>(() => undefined);
-        }
-      },
-      page: null,
-      what: `the close of ${kind}`,
-    })),
+    cleanup: () =>
+      ["captures", "context", "observer"].map((kind) => ({
+        close: async () => {
+          called.push(`close ${kind}`);
+          if (failure === kind || (failure === "load-and-close" && kind === "context")) {
+            throw new Error(`${kind} close failed`);
+          }
+          if (failure === "close-bound" && kind === "captures") {
+            return new Promise<never>(() => undefined);
+          }
+        },
+        page: null,
+        what: `the close of ${kind}`,
+      })),
     cleanupMs: 1,
     diagnose: (line) => diagnostics.push(line),
     finalize: async () => {
       const { ownerIssues, ownerUnknowns } = await resolveOwnerIssues(
         { log, lost, origin, outcomes, planned, stop },
-        finalization.ownerLookup ?? (async () => {
-          throw new Error("no owner lookup was expected in this fixture");
-        }),
+        finalization.ownerLookup ??
+          (async () => {
+            throw new Error("no owner lookup was expected in this fixture");
+          }),
         1,
         (line) => diagnostics.push(line)
       );
@@ -170,46 +172,50 @@ async function runFixture(
       if (stop === null) {
         called.push("sign-in");
         signIn = await runSignInStep(
-          finalization.signInStep ?? (async () => ({
-            acceptedConfirms: [],
-            changes: [
-              { change: "the reader signs out", whoamiByTab: [1, 1] },
-              { change: "the reader signs in", whoamiByTab: [1, 1] },
-              { change: "another reader signs in", whoamiByTab: [1, 0] },
-            ],
-            settledSignedOutWhoami: [0, 0],
-            signedOutClockMs: SIGNED_OUT_CLOCK_MS,
-            signedOutStop: null,
-          })),
+          finalization.signInStep ??
+            (async () => ({
+              acceptedConfirms: [],
+              changes: [
+                { change: "the reader signs out", whoamiByTab: [1, 1] },
+                { change: "the reader signs in", whoamiByTab: [1, 1] },
+                { change: "another reader signs in", whoamiByTab: [1, 0] },
+              ],
+              settledSignedOutWhoami: [0, 0],
+              signedOutClockMs: SIGNED_OUT_CLOCK_MS,
+              signedOutStop: null,
+            })),
           (line) => diagnostics.push(line)
         );
       }
-      finalizeTabWorkReport({
-        completed,
-        drewAt: new Map(),
-        entered: planned.filter((step) => completed.includes(step) || step === where),
-        entryChunks: new Map(),
-        hiddenTabs,
-        listReads,
-        loadFrom,
-        loadTo,
-        log,
-        loggedBeforeClose,
-        lost,
-        observedFrames,
-        options,
-        origin,
-        out,
-        outcomes,
-        ownerIssues,
-        ownerUnknowns,
-        planned,
-        quietSpan,
-        runMeta: { commit: "captured", dirty: true, web: "head build" },
-        runUnknowns: [],
-        signIn,
-        stop,
-      }, () => undefined);
+      finalizeTabWorkReport(
+        {
+          completed,
+          drewAt: new Map(),
+          entered: planned.filter((step) => completed.includes(step) || step === where),
+          entryChunks: new Map(),
+          hiddenTabs,
+          listReads,
+          loadFrom,
+          loadTo,
+          log,
+          loggedBeforeClose,
+          lost,
+          observedFrames,
+          options,
+          origin,
+          out,
+          outcomes,
+          ownerIssues,
+          ownerUnknowns,
+          planned,
+          quietSpan,
+          runMeta: { commit: "captured", dirty: true, web: "head build" },
+          runUnknowns: [],
+          signIn,
+          stop,
+        },
+        () => undefined
+      );
     },
     measure: async () => {
       for (const [socket, page] of TAB_WORK_PAGE_NAMES.entries()) {
@@ -352,15 +358,21 @@ async function runFixture(
           readsAfterShow: accountSpan(log, page, shownFrom, log.length, origin).reads.map(
             ({ bytes, key, requests }) => ({ bytes, key, requests })
           ),
-          requestsWhileHidden: accountSpan(log, page, hiddenFrom, fiveMinutes, origin).reads.flatMap(
-            (read) => Array.from({ length: read.requests }, () => read.key)
-          ),
-          subscribedAtLoad: log.slice(0, loadTo).some(
-            (entry) =>
-              entry.entry === "frame-sent" &&
-              entry.page === page &&
-              clientFrame(entry.frameText).type === "subscribe"
-          ),
+          requestsWhileHidden: accountSpan(
+            log,
+            page,
+            hiddenFrom,
+            fiveMinutes,
+            origin
+          ).reads.flatMap((read) => Array.from({ length: read.requests }, () => read.key)),
+          subscribedAtLoad: log
+            .slice(0, loadTo)
+            .some(
+              (entry) =>
+                entry.entry === "frame-sent" &&
+                entry.page === page &&
+                clientFrame(entry.frameText).type === "subscribe"
+            ),
           viewsAtFiveMinutes: held.views,
         });
       }
@@ -391,13 +403,23 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(probes).toBe(0);
     expect(verdict.breaches).toEqual([]);
     expect(verdict.lines).toHaveLength(TAB_WORK_PAGE_NAMES.length);
-    const lines: TabWorkLine[] = readFileSync(join(out, "tab-work.jsonl"), "utf8").trim().split("\n")
+    const lines: TabWorkLine[] = readFileSync(join(out, "tab-work.jsonl"), "utf8")
+      .trim()
+      .split("\n")
       .map((line) => JSON.parse(line.slice(LINE_PREFIX.length)));
     expect(lines[0]?.load).toMatchObject({ bytes: 137, requests: 1 });
-    expect(lines.every((line) => line.classes.length === 0 && line.hidden === null && line.polls === null)).toBe(true);
+    expect(
+      lines.every(
+        (line) => line.classes.length === 0 && line.hidden === null && line.polls === null
+      )
+    ).toBe(true);
     const raw: TabLogEntry[] = JSON.parse(readFileSync(join(out, "raw", "issue.json"), "utf8"));
     expect(raw).toEqual([
-      expect.objectContaining({ entry: "request", page: "issue", url: `${origin}/api/v1/issues/SHAPE-1` }),
+      expect.objectContaining({
+        entry: "request",
+        page: "issue",
+        url: `${origin}/api/v1/issues/SHAPE-1`,
+      }),
       expect.objectContaining({ entry: "finished", responseBytes: 137 }),
     ]);
     for (const page of TAB_WORK_PAGE_NAMES) {
@@ -411,7 +433,9 @@ describe("the measured row and its concrete report finalizer", () => {
         ["sockets", null],
       ]);
       expect(unknowns.every((item) => item.crashOf === undefined)).toBe(true);
-      expect(unknowns.every((item) => item.why.includes("the operation was on the issue page"))).toBe(true);
+      expect(
+        unknowns.every((item) => item.why.includes("the operation was on the issue page"))
+      ).toBe(true);
       if (page !== "issue") {
         expect(JSON.parse(readFileSync(join(out, "raw", `${page}.json`), "utf8"))).toEqual([]);
       }
@@ -434,7 +458,9 @@ describe("the measured row and its concrete report finalizer", () => {
       "window architecture.sync_failed",
       "window comment.created",
       "window ask.answered",
-      "close captures", "close context", "close observer",
+      "close captures",
+      "close context",
+      "close observer",
     ]);
     expect(probes).toBe(TAB_WORK_PAGE_NAMES.length - 1);
     expect(verdict.breaches.filter((item) => item.crash !== undefined)).toEqual([
@@ -445,38 +471,57 @@ describe("the measured row and its concrete report finalizer", () => {
         why: `the renderer crashed at architecture.sync_failed: ${oom}`,
       }),
     ]);
-    expect(verdict.breaches.filter((item) => item.page === "issue").map((item) => item.classType)).toEqual([
-      "architecture.sync_failed", "comment.created",
-    ]);
-    const lines: TabWorkLine[] = readFileSync(join(out, "tab-work.jsonl"), "utf8").trim().split("\n")
+    expect(
+      verdict.breaches.filter((item) => item.page === "issue").map((item) => item.classType)
+    ).toEqual(["architecture.sync_failed", "comment.created"]);
+    const lines: TabWorkLine[] = readFileSync(join(out, "tab-work.jsonl"), "utf8")
+      .trim()
+      .split("\n")
       .map((line) => JSON.parse(line.slice(LINE_PREFIX.length)));
     expect(lines[0]?.classes.map((item) => item.classType)).toEqual([
-      "architecture.sync_failed", "comment.created",
+      "architecture.sync_failed",
+      "comment.created",
     ]);
-    expect(lines[0]?.classes.map((item) => item.reads.map((read) => [read.requests, read.bytes]))).toEqual([
-      [[1, 137]], [[1, 137]],
-    ]);
+    expect(
+      lines[0]?.classes.map((item) => item.reads.map((read) => [read.requests, read.bytes]))
+    ).toEqual([[[1, 137]], [[1, 137]]]);
     expect(lines[0]?.polls).toEqual({
       reads: [{ bytes: 1_370, key: `GET ${githubPath}`, kind: "github", requests: 10 }],
     });
     const raw: TabLogEntry[] = JSON.parse(readFileSync(join(out, "raw", "issue.json"), "utf8"));
-    expect(raw.some((entry) => entry.entry === "request" && entry.url.endsWith("/partial"))).toBe(true);
+    expect(raw.some((entry) => entry.entry === "request" && entry.url.endsWith("/partial"))).toBe(
+      true
+    );
     for (const page of TAB_WORK_PAGE_NAMES) {
       const unknowns = verdict.unknowns.filter((item) => item.page === page);
       if (page === "board") {
-        expect(unknowns.filter((item) => item.group === "requests").map((item) => item.classType)).toEqual(classes);
-        expect(unknowns.every((item) => item.crashOf?.page === "board" && item.crashOf.where === "architecture.sync_failed")).toBe(true);
+        expect(
+          unknowns.filter((item) => item.group === "requests").map((item) => item.classType)
+        ).toEqual(classes);
+        expect(
+          unknowns.every(
+            (item) =>
+              item.crashOf?.page === "board" && item.crashOf.where === "architecture.sync_failed"
+          )
+        ).toBe(true);
       } else {
         expect(unknowns.map((item) => [item.group, item.classType])).toEqual([
-          ["requests", "ask.answered"], ["requests", "issue.created"],
-          ["hidden", null], ["lists", null], ["live", null], ["sockets", null],
+          ["requests", "ask.answered"],
+          ["requests", "issue.created"],
+          ["hidden", null],
+          ["lists", null],
+          ["live", null],
+          ["sockets", null],
         ]);
         expect(unknowns.every((item) => item.crashOf === undefined)).toBe(true);
         expect(unknowns.every((item) => item.why.includes("no page is attributed"))).toBe(true);
       }
     }
     expect(verdict.unknowns.filter((item) => item.group === "run")).toEqual([
-      expect.objectContaining({ page: null, why: expect.stringContaining("context.clock.runFor for ask.answered's settle") }),
+      expect.objectContaining({
+        page: null,
+        why: expect.stringContaining("context.clock.runFor for ask.answered's settle"),
+      }),
     ]);
     expect(diagnostics[0]).toContain("every tab the context holds open answered a probe in 120 s");
     expect(exitOf(verdict)).toBe(2);
@@ -487,10 +532,14 @@ describe("the measured row and its concrete report finalizer", () => {
       const out = directories();
       const { called, diagnostics, verdict } = await runFixture(out, failure);
       expect(called.filter((call) => call.startsWith("close "))).toEqual([
-        "close captures", "close context", "close observer",
+        "close captures",
+        "close context",
+        "close observer",
       ]);
       expect(called).not.toContain("sign-in");
-      const issueLine: TabWorkLine = JSON.parse(verdict.lines[0]?.slice(LINE_PREFIX.length) ?? "null");
+      const issueLine: TabWorkLine = JSON.parse(
+        verdict.lines[0]?.slice(LINE_PREFIX.length) ?? "null"
+      );
       expect(issueLine.classes.map((item) => item.classType)).toEqual(classes);
       expect(issueLine.hidden).not.toBeNull();
       expect(issueLine.polls).not.toBeNull();
@@ -500,12 +549,14 @@ describe("the measured row and its concrete report finalizer", () => {
       expect(issueLine.polls?.reads).toEqual([
         { bytes: 1_370, key: `GET ${githubPath}`, kind: "github", requests: 10 },
       ]);
-      expect(verdict.unknowns.filter((item) => item.page === "issue").map((item) => item.group)).toEqual([
-        "lists", "live", "sockets",
-      ]);
+      expect(
+        verdict.unknowns.filter((item) => item.page === "issue").map((item) => item.group)
+      ).toEqual(["lists", "live", "sockets"]);
       const stopped = verdict.unknowns.filter((item) => item.group === "run");
       expect(stopped).toHaveLength(1);
-      expect(stopped[0]?.why).toContain(`the close of ${failure === "close-bound" ? "captures" : failure}`);
+      expect(stopped[0]?.why).toContain(
+        `the close of ${failure === "close-bound" ? "captures" : failure}`
+      );
       expect(stopped[0]?.crashOf).toBeUndefined();
       expect(verdict.breaches.filter((item) => item.crash !== undefined)).toHaveLength(1);
       const raw: TabLogEntry[] = JSON.parse(readFileSync(join(out, "raw", "issue.json"), "utf8"));
@@ -563,9 +614,10 @@ describe("the measured row and its concrete report finalizer", () => {
         viewsAtFiveMinutes: 0,
       });
       expect(line.polls).toEqual({
-        reads: line.page === "issue"
-          ? [{ bytes: 1_370, key: `GET ${githubPath}`, kind: "github", requests: 10 }]
-          : [],
+        reads:
+          line.page === "issue"
+            ? [{ bytes: 1_370, key: `GET ${githubPath}`, kind: "github", requests: 10 }]
+            : [],
       });
       expect(line.unknowns).toEqual([]);
       const raw: TabLogEntry[] = JSON.parse(
@@ -608,14 +660,20 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(line.classes[0]?.unknown).toContain("owner transport failed");
     expect(line.classes.slice(1).every((item) => item.unknown === null)).toBe(true);
     const raw: TabLogEntry[] = JSON.parse(readFileSync(join(out, "raw", "issue.json"), "utf8"));
-    expect(raw.some((entry) => entry.entry === "request" && entry.url.endsWith("/asks/ask-1"))).toBe(true);
+    expect(
+      raw.some((entry) => entry.entry === "request" && entry.url.endsWith("/asks/ask-1"))
+    ).toBe(true);
     expect(diagnostics[0]).toContain("transport detail");
     expect(diagnostics[0]).toContain("at ");
     expect(exitOf(verdict)).toBe(2);
   });
 
   for (const { name, answer, owner } of [
-    { name: "a named issue", answer: { body: { ask: { issue_key: "SHAPE-1" } }, status: 200 }, owner: true },
+    {
+      name: "a named issue",
+      answer: { body: { ask: { issue_key: "SHAPE-1" } }, status: 200 },
+      owner: true,
+    },
     { name: "no named issue", answer: { body: { ask: {} }, status: 200 }, owner: false },
     { name: "a refused read", answer: { body: {}, status: 404 }, owner: false },
   ]) {
@@ -630,9 +688,13 @@ describe("the measured row and its concrete report finalizer", () => {
       });
       expect(lookups).toBe(1);
       expect(verdict.unknowns).toEqual([]);
-      expect(verdict.breaches.filter((item) => item.read === "GET /api/v1/asks/ask-1")).toHaveLength(owner ? 0 : 1);
+      expect(
+        verdict.breaches.filter((item) => item.read === "GET /api/v1/asks/ask-1")
+      ).toHaveLength(owner ? 0 : 1);
       const line: TabWorkLine = JSON.parse(verdict.lines[0]?.slice(LINE_PREFIX.length) ?? "null");
-      expect(line.classes[0]?.reads.find((read) => read.key === "GET /api/v1/asks/ask-1")).toMatchObject({
+      expect(
+        line.classes[0]?.reads.find((read) => read.key === "GET /api/v1/asks/ask-1")
+      ).toMatchObject({
         bytes: 137,
         judged: owner ? "owner" : "unchanged",
         requests: 1,
@@ -652,7 +714,9 @@ describe("the measured row and its concrete report finalizer", () => {
       page: "issue",
       why: "/api/v1/asks/ask-1: the owner-issue lookup had no answer in 0.001 s",
     });
-    expect(verdict.unknowns.some((item) => item.group === "run" && item.why.includes("ask.answered"))).toBe(true);
+    expect(
+      verdict.unknowns.some((item) => item.group === "run" && item.why.includes("ask.answered"))
+    ).toBe(true);
     expect(verdict.breaches.filter((item) => item.crash !== undefined)).toHaveLength(1);
     expect(exitOf(verdict)).toBe(2);
   });
@@ -677,7 +741,9 @@ describe("the measured row and its concrete report finalizer", () => {
       },
     ]);
     expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
-    const lines: TabWorkLine[] = verdict.lines.map((line) => JSON.parse(line.slice(LINE_PREFIX.length)));
+    const lines: TabWorkLine[] = verdict.lines.map((line) =>
+      JSON.parse(line.slice(LINE_PREFIX.length))
+    );
     for (const line of lines) {
       expect(line.classes.map((item) => item.classType)).toEqual(classes);
       expect(line.classes.every((item) => item.unknown === null)).toBe(true);
