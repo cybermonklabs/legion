@@ -52,6 +52,10 @@ type specs struct {
 	// on whatever the copies hold.
 	instructions string
 	copies       *instructionsCopies
+	// planGuidance is the path of the daemon's copy of the deployment's plan guidance, which copies
+	// refreshes before each launch and an owner's launch reads after its addressing (OwnsPlan); ""
+	// when the deployment sets none.
+	planGuidance string
 	secrets      map[string]string
 	prompts      *prompts.Composer
 	// roleOf is the role of the deployment named name, and whether `roles` defines one
@@ -217,13 +221,14 @@ func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
 
 // SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
 // rule file and the NATS nkey seed, each when the daemon has one), its prompt — the role prompt
-// parts, the addressing sentence, the deployment instructions and the instructions of each arm the
-// claim's unit was drawn into, each file read again first (copies), so a launch carries what the
-// operator's files hold now — and its repository with that repository's default branch, whose
-// workspace is on the daemon's host by then when the runtime leaves workspaces to the daemon
-// (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Both resolve the
-// claim's role once (resolveClaimRole), which names the backend the role runs on and the App it
-// acts as, and both are told the backend's prompt part after the role's parts (backendPart).
+// parts, the addressing sentence, an owner's plan guidance (OwnsPlan), the deployment instructions
+// and the instructions of each arm the claim's unit was drawn into, each file read again first
+// (copies), so a launch carries what the operator's files hold now — and its repository with that
+// repository's default branch, whose workspace is on the daemon's host by then when the runtime
+// leaves workspaces to the daemon (ensureWorkspace). The controller's launch (controllerSpawnSpec)
+// is its own. Both resolve the claim's role once (resolveClaimRole), which names the backend the
+// role runs on and the App it acts as, and both are told the backend's prompt part after the
+// role's parts (backendPart).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
 // same way for both — the controller the daemon launches (`controller: daemon`) is covered like
 // any claim.
@@ -280,6 +285,15 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
 	}
 	return resolved, nil
+}
+
+// OwnsPlan is whether the claim's launch is an owner's, which claim.OwnsPlan decides from its
+// role. It is the one test of an owner's launch: the deployment's plan guidance reaches an owner's
+// prompt and no other. A release whose owner is no longer told by its role alone (an owner that
+// takes a step of its own plan keeps its owner's claim) changes this body; a release that changes
+// which role owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
+func OwnsPlan(c supervise.Claim) bool {
+	return claim.OwnsPlan(c.Role)
 }
 
 // workerSpawnSpec is SpawnSpec's own build for every claim but the controller's. It resolves the
@@ -376,6 +390,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		RolePromptPaths:            promptPaths,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: s.instructions,
+	}
+	if OwnsPlan(c) {
+		spec.Prompt.PlanGuidancePath = s.planGuidance
 	}
 	// The arms are read from the record alone: a unit the daemon drew into an arm keeps that
 	// arm's overlays and its instructions while the project's file names them, whatever the

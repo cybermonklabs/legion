@@ -20,6 +20,8 @@ What the task must deliver.
 
 - The block's id is the role's name, and its text is the role's prompt.
   The role's agent runs on Oh My Pi and starts with that prompt.
+  A step names the role by its name, and the role runs at the phase `step` and reports pass or fail with the commit it read, as a role of the deployment does.
+  It reads no pull request, so its step may stand at any place, within the rule for the type implementation below.
 
 - `type` is the type of the role's step, as in the table of `plan.md`'s roles section; a role with no `type` is taken too.
   A role of the type implementation acts as the implement App, and a role of any other type, or of none, as the review App.
@@ -44,3 +46,6 @@ Under the tmux runtime it is refused for a name `<n>-gh` where `<n>` is another 
 The tmux check also uses the assigned numbered names.
 A role block whose `model` the deployment does not list is refused at the first step of each task that names it (`step <n> of task <t> names the role <role>, whose model <m> the deployment does not list; it lists <m1>, <m2>.`, or `it lists none.`).
 Such a block that no step names is refused as a cause of the whole plan (`the plan defines the role <role> with the model <m>, which the deployment does not list; it lists <m1>, <m2>.`).
+A step that names a role neither the deployment nor the plan defines is refused (`step <n> of task <t> names the role <role>, which neither the deployment nor the plan defines.`), and no release takes it.
+The steps of one key, `<role>:<key>`, are one agent.
+So a key whose steps name roles of two models is refused (`… one agent runs on one model.`), and so is one whose steps name roles of two harnesses (`… one agent runs on one harness.`).

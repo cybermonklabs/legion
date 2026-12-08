@@ -14,6 +14,10 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A later version that changes only the text or the `size` of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 
+- Legion keeps each key's name across versions of the plan, and an agent with no key belongs to its task and step.
+  An agent that needs a name another agent holds gets a numbered name, such as `implementer-2`.
+  A keyed step of another role runs on that role's own claim, so a key shares no session across roles.
+
 - When a later version adds a task or changes its text, name the guides its change matches (`skill://legion-architect/references/plan.md#the-task-block`).
 
 ### A role under a running or done task

@@ -15,7 +15,14 @@ In this release it holds one `plan_task` block, the issue's one task:
 ```markdown
 :::plan_task{#a steps="implementer reviewer" size="2h"}
 What the task must deliver. What the steps after the first need to know, since no planner step
-writes it for them. For each step, a fresh agent or the agent of an earlier step, and why.
+writes it for them. For every step, `acceptance:owner` included where the task has it, the agent
+the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a
+fresh agent, or the agent of a named earlier step of this or an earlier issue)
+and why: what it knows or must not know (the model or model family it runs on is no reason, and
+neither is what the step does or checks; your own `acceptance:owner` step is yours, not a fresh
+agent's or an earlier step's agent's).
+Where this release cannot start that agent, or its session has ended: that choice, and then what
+Legion does in its place.
 :::
 ```
 
@@ -30,17 +37,13 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   Use attributes where the schema declares them for `plan_task`, or a `Skills:` line and a `Docs:` line in the task text where it does not.
   The implementer, tester and reviewer read what those fields name.
 
-- Legion keeps each key's name across versions of the plan, and an agent with no key belongs to its task and step.
-  An agent that needs a name another agent holds gets a numbered name, such as `implementer-2`.
-  A keyed step of another role runs on that role's own claim, so a key shares no session across roles.
+- A step's key, `<role>:<key>`, names its agent: how Legion keeps that name across versions is in `skill://legion-architect/references/plan-changes.md`.
 
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
 A step names one of Legion's roles below, a role the deployment defines, or a role your plan defines (`skill://legion-architect/references/plan-roles.md`).
 A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step, since each of them reads the pull request the implementer opens: a plan that names one of them with no `implementer` step before it is refused with a reason that ends `This release of Legion does not carry it out yet.`
-A role your plan defines runs at the phase `step` and reports pass or fail with the commit it read, as a role of the deployment does.
-It reads no pull request, so it may stand anywhere too, but a role of the type implementation stands before every `implementer` step.
 The table lists the steps in the order of the default steps:
 
 | Step | Type | Phase | What leaving it out means |
@@ -61,9 +64,6 @@ So on a task with no tester, reviewer or `acceptance:owner` step, a check with n
 `register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
 Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
 Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
-A step that names a role neither the deployment nor the plan defines is refused (`step <n> of task <t> names the role <role>, which neither the deployment nor the plan defines.`), and no release takes it.
-The steps of one key, `<role>:<key>`, are one agent.
-So a key whose steps name roles of two models is refused (`… one agent runs on one model.`), and so is one whose steps name roles of two harnesses (`… one agent runs on one harness.`).
 Fix each reason and give a new version; the next refusal names what is left.
 A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the table above.
 
@@ -92,5 +92,6 @@ The version you give replaces them with your own one block: delete theirs, and p
 ## Reading how plans went
 
 `dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended.
-`dispatch plans --project <KEY>` lists each finished issue of a project with its plan and how that plan went.
-Read it before you choose the steps of an issue like one that finished.
+`dispatch plans --project <KEY>` lists the 20 newest finished issues of a project that have a plan or a rating, each with its plan's source and steps, its retro's ratings, its time and its count of failed steps, under a header that counts them and every finished issue.
+`dispatch plans --project <KEY> --since <time>` lists every finished issue of that window, those with no plan too.
+Read how the plans of finished issues went before you choose the steps of an issue like one that finished.
