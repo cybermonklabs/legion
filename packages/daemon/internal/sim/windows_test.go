@@ -64,7 +64,7 @@ var k1Rows = []k1Row{
 	},
 	{
 		file:  "ancestor-hold",
-		fact:  "an ancestor's hold holds a start at its recorded time",
+		fact:  "native main does not inherit an ancestor's own hold, while the record keeps its later child start",
 		rules: []string{"main"},
 	},
 	{

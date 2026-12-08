@@ -601,6 +601,19 @@ Under `main`, an open child also stops a started parent in planning through acce
 It stops no retro and no merging.
 Under `main`, a child that stands open when a parent's last step passes holds the parent before its merge and its retro, with no slot, until the last such child closes; its release starts both and gives the slot of its approval back outside the cap.
 
+Under built-in rules, an issue's own recorded hold still holds its starts.
+An ancestor's own hold holds no descendant start, first or later.
+A descendant still at `admitted`, including after its architect has run but before its first worker phase, waits for the nearest accepted ancestor inside its recorded tree.
+Accepted means standing in retro or merging, including a hold from either phase.
+The reader folds the recorded `awaiting_merge` phase into merging.
+Under `main`, a parent held before retro for its children is not accepted, so that hold cannot stop the children it waits for.
+The walk stops at the recorded tree root and reads that root even where the parent chain has a gap or a cycle.
+A root's external Dispatch parent holds nothing through this predicate.
+The run uses simulated ancestor state where it runs that generation's work and recorded phase state otherwise.
+The saved input has no `NextChange` identity, so the run cannot apply `main`'s `OnNextChange` exemption.
+It may conservatively hold an admitted next change that native `main` would start (assumption 7).
+Opaque caller rules keep their existing recorded ancestor-hold behavior.
+
 A tree's architect must register a row for every step the deployment gates.
 Where the deployment gates no step, the spec row is still required.
 The gate opens only when every required row stands open.
@@ -951,10 +964,22 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.
 
 - **7.** An issue may start once its `todo`, its links, its gate, its ancestors and its tree allow it, at the times recorded.
-  Evidence: The reader holds each hold, each design gate and each ancestor's hold of a recorded window at its own moments, and the loop reads every one of them before a start (`run.waitingOn`).
+  Evidence: Built-in rules preserve an issue's own recorded holds but propagate no ancestor worker hold.
+  Only an issue still at admitted, including after its architect has run, waits for an accepted ancestor inside its recorded tree (`run.waitingOn`).
+  Later starts and a tree root's external Dispatch parent are exempt.
+  Accepted phases are retro and merging, including a hold from either.
+  The reader folds the recorded `awaiting_merge` phase into merging.
+  Under `main` a parent held before retro for its children is not accepted.
+  Simulated ancestors use the run's state, and unworked generations use `phaseCourse` and `HoldSpan.From`.
+  Saved input has no `NextChange` identity, so the run cannot apply `main`'s `OnNextChange` exemption and may hold an admitted next change that native `main` would start.
+  Opaque caller rules keep their recorded ancestor-hold behavior.
   If it is wrong, every measure: A hold the window misses starts an issue early, which favours a rule that starts more issues.
+  Under `main`, the unavailable next-change exemption can lengthen first-start waits and understate completions.
   If it is wrong, `lineWait`: The waits in the admission line are shortened by each hold the window does not hold.
-  The reading that would test it: Read the holds, gates and ancestors' holds the window gives against the daemon's own admission lines of the same span (R9).
+  Under `main`, the unavailable next-change exemption can lengthen first-start waits.
+  The reading that would test it: Compare own holds, accepted-ancestor waits and recorded tree boundaries with the daemon's admission lines and later worker handoffs (R9).
+  Check the modern next-change identity separately.
+  The saved window cannot establish it.
 
 - **8.** The work of an issue that never started in the window is unknown.
   Evidence: A window holds no work segment of an issue the daemon never started in it, and the run counts those issues apart (`Scorecard.NeverStarted`).

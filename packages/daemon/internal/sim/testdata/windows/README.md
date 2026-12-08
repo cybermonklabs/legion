@@ -146,13 +146,15 @@ The record shows the same start, so the record's scorecard is the run's.
 ## ancestor-hold
 
 ACME-1 is a parent the record never started, held by a person from 10:00 to 11:00.
-ACME-2 is its child and reaches the line at 10:00; the hold on its ancestor holds its start until 11:00, and it then works its recorded hour to 12:00.
+ACME-2 is its child and reaches the line at 10:00; under `main`, an ancestor's own hold does not hold a descendant's start, so it starts at 10:00 and works its recorded hour to 11:00.
 ACME-3 reaches the line at 10:00 with no parent and starts at once, working an hour and a half to 11:30, which shows that the cap of two held nothing.
 Two issues reach done and ACME-1 leaves `neverStarted` at 1.
-The hours in flight are 1.5 for ACME-3 and 1 for ACME-2, so `inFlight.hours` is 2.5 and the average is 0.625; both stand in flight from 11:00 to 11:30, so the maximum is 2.
+The hours in flight are 1.5 for ACME-3 and 1 for ACME-2, so `inFlight.hours` is 2.5 and the average is 0.625; both stand in flight from 10:00 to 11:00, so the maximum is 2.
 Every slot is held in a turn, so `slotHours.inTurn` is 2.5.
-The first starts waited 0 and 60 minutes, whose median is 30 and whose 90th percentile is 60.
-The record shows the same two starts, so the record's scorecard is the run's.
+Both first starts have no wait, so their median and 90th percentile are 0 minutes.
+The record deliberately differs: it still shows ACME-2 starting at 11:00 and finishing at 12:00, with first-start waits of 0 and 60 minutes, whose median is 30 and whose 90th percentile is 60.
+Its recorded facts and expectations stay unchanged; only the native `main` run's first-start expectations change.
+The record's hours and maximum stay the same, with its overlap instead from 11:00 to 11:30.
 
 ## link-added-and-removed
 

@@ -138,6 +138,9 @@ func (r *run) readReaders() {
 				r.facts = append(r.facts, readingTurn{at: at, iss: iss})
 			}
 		}
+		r.nativeAncestorFacts(iss, func(at time.Time) {
+			r.schedule(event{at: at, kind: PassTree, issue: iss.key})
+		})
 		// Status changes of unworked issues and of worked children change measured waits,
 		// including a completed child reopened without new work. These observations make
 		// no admission pass; the next ordinary pass keeps its original timing.
@@ -243,6 +246,7 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	out = append(out, entryFacts(in)...)
 	out = append(out, iss.recordedExits()...)
 	r.verifyingFacts(iss, func(at time.Time) { out = append(out, at) })
+	r.nativeAncestorFacts(iss, func(at time.Time) { out = append(out, at) })
 	return out
 }
 
@@ -275,10 +279,10 @@ func newReadsWalk(size int) *readsWalk {
 
 // readsOf is every issue the readings of x read, each named once: in runs, the issues whose
 // work and record they read — x, the issues waiting on it down the chain stateIn walks, the
-// blockers and the children of each of those, and the root of each tree any of those can stand
-// in (owners) — and in records the issues whose record alone they read, the ancestors of each
-// issue of that chain under any parent link of the window. Every link of the window is
-// followed, whenever it stands, so the lists hold every issue a reading at any moment reads.
+// blockers, children and tree roots of each, and, under a built-in rule, the ancestors whose
+// acceptance they read with the children that can hold them before retro. Opaque callers
+// read ancestors' records alone. Every link of the window is followed whenever it stands,
+// so the lists hold every issue a reading at any moment reads.
 func (w *readsWalk) readsOf(r *run, x *issueRun) (runs, records []*issueRun) {
 	w.reader++
 	w.runList, w.recordList = w.runList[:0], w.recordList[:0]
@@ -326,8 +330,8 @@ func (w *readsWalk) run(iss *issueRun) {
 }
 
 // ancestors names every issue the parent links of the window ever stand above iss, as far up
-// as the chain Dispatch walks (raw.AncestorLevels), among the issues whose record a reading
-// reads.
+// as the chain Dispatch walks (raw.AncestorLevels). Opaque callers read the record alone;
+// built-in rules also read simulated acceptance and the children that can hold it.
 func (w *readsWalk) ancestors(r *run, iss *issueRun) {
 	level := []*issueRun{iss}
 	for range raw.AncestorLevels {
@@ -340,10 +344,25 @@ func (w *readsWalk) ancestors(r *run, iss *issueRun) {
 				}
 				w.records[parent.place] = w.reader
 				w.recordList = append(w.recordList, parent)
+				if r.shaped {
+					w.ancestor(r, parent)
+				}
 				next = append(next, parent)
 			}
 		}
 		level = next
+	}
+}
+
+// ancestor names an ancestor's simulated state and, under main, the children retroHold reads
+// to decide whether that ancestor is accepted. Opaque callers keep their old root dependencies.
+func (w *readsWalk) ancestor(r *run, iss *issueRun) {
+	w.run(iss)
+	if iss == nil || !r.shaped || !r.rule.openChildHoldsAcceptance || len(iss.stages) == 0 {
+		return
+	}
+	for _, link := range r.children[iss.key] {
+		w.run(r.issues[link.child])
 	}
 }
 
@@ -382,9 +401,17 @@ func (w *readsWalk) owners(r *run, iss *issueRun) {
 // (issueRun.tree).
 func (w *readsWalk) entryRoots(r *run, iss *issueRun) bool {
 	for _, entry := range iss.in.Timeline.Entries {
-		w.run(r.issues[entry.Tree])
+		if entry.Tree == iss.key {
+			w.run(r.issues[entry.Tree])
+		} else {
+			w.ancestor(r, r.issues[entry.Tree])
+		}
 		for _, moved := range entry.Trees {
-			w.run(r.issues[moved.Tree])
+			if moved.Tree == iss.key {
+				w.run(r.issues[moved.Tree])
+			} else {
+				w.ancestor(r, r.issues[moved.Tree])
+			}
 		}
 	}
 	named := len(iss.stages) > 0

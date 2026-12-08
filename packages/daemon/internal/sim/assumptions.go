@@ -124,12 +124,12 @@ var Assumptions = []Assumption{
 	{
 		Number:   7,
 		Text:     "An issue may start once its todo, its links, its gate, its ancestors and its tree allow it, at the times recorded.",
-		Evidence: "The reader holds each hold, each design gate and each ancestor's hold of a recorded window at its own moments, and the loop reads every one of them before a start (run.waitingOn).",
+		Evidence: "Built-in rules preserve an issue's own recorded holds but propagate no ancestor worker hold. Only an issue still at admitted, including after its architect has run, waits for an accepted ancestor inside its recorded tree (run.waitingOn). Later starts and a tree root's external Dispatch parent are exempt. Accepted phases are retro and merging, including a hold from either. The reader folds the recorded awaiting_merge phase into merging. Under main a parent held before retro for its children is not accepted. Simulated ancestors use the run's state, and unworked generations use phaseCourse and HoldSpan.From. Saved input has no NextChange identity, so the run cannot apply main's OnNextChange exemption and may hold an admitted next change that native main would start. Opaque caller rules keep their recorded ancestor-hold behavior.",
 		Directions: []Direction{
-			{Measure: EveryMeasure, Moves: "A hold the window misses starts an issue early, which favours a rule that starts more issues."},
-			{Measure: "lineWait", Moves: "The waits in the admission line are shortened by each hold the window does not hold."},
+			{Measure: EveryMeasure, Moves: "A hold the window misses starts an issue early, which favours a rule that starts more issues. Under main, the unavailable next-change exemption can lengthen first-start waits and understate completions."},
+			{Measure: "lineWait", Moves: "The waits in the admission line are shortened by each hold the window does not hold. Under main, the unavailable next-change exemption can lengthen first-start waits."},
 		},
-		Reading: "Read the holds, gates and ancestors' holds the window gives against the daemon's own admission lines of the same span (R9).",
+		Reading: "Compare own holds, accepted-ancestor waits and recorded tree boundaries with the daemon's admission lines and later worker handoffs (R9). Check the modern next-change identity separately. The saved window cannot establish it.",
 	},
 	{
 		Number:   8,

@@ -190,6 +190,10 @@ type gapRead struct {
 type issueRun struct {
 	key string
 	in  *window.Issue
+	// ancestorPhases is the immutable recorded phase course used where no simulated
+	// generation supplies an ancestor's state. The flag also caches an empty course.
+	ancestorPhases     phases
+	ancestorPhasesRead bool
 	// recArrival is the arrival the record shows, which a filing moves with its parent's work.
 	recArrival time.Time
 	// filed says the issue's arrival waits on a filing of its parent's own work

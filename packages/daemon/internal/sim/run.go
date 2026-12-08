@@ -1433,25 +1433,25 @@ func (r *run) due(iss *issueRun) bool {
 	return !iss.dueAt.IsZero() && !r.now.Before(iss.dueAt)
 }
 
-// waitingOn is what holds the issue at the run's moment and when that wait began, in the order
-// the daemon's own judgements come: a hold on the issue itself; an open child of a parent whose
-// phases have started, under a rule that holds one (startedHold), or of a parent past its last
-// step, under a rule that holds it before its merge and its retro (retroHold); a hold on an
-// ancestor of it and the design gate of its tree standing closed, in the order of the parent
-// links; a blocked_by link whose blocker is not finished, where the rule lets one stand
-// (slotRule.linkWaitHolds); and an open child holding the first worker phase of an issue standing
-// at admitted (firstPhaseHold). "" is where nothing does. A standing ask alone holds no start:
-// the explicit awaiting_person piece runs the genuine wait. Holds and gates stand at recorded
-// moments, and links and children are read against the run's own work. Links are the
-// issue's own facts (issueRun.factsAt): a child the run brought into being before the record
-// created it waits on each link it was created with from the run's filing on.
+// waitingOn is what holds the issue at the run's moment and when that wait began: its own
+// recorded hold; open children holding a started parent (startedHold) or its merge and retro
+// (retroHold); its tree's closed gate; an unfinished blocked_by link the rule reads; open
+// children holding its first worker phase (firstPhaseHold); and, under a built-in rule, an
+// accepted ancestor holding that admitted boundary (acceptedAncestorHold). An ancestor's own
+// worker hold holds no descendant start under a built-in rule. Opaque callers keep their
+// recorded ancestor-hold walk, with gates read in that walk's order.
+//
+// A standing ask alone holds no start: the explicit awaiting_person piece runs the genuine
+// wait. Own holds and gates keep their recorded moments. Links, children and accepted
+// ancestors read the run's work where it supplies their state. A child the run brought into
+// being early waits on its creation-time links from its simulated filing (issueRun.factsAt).
 //
 // The daemon's stop of a started parent leaves alone one its own hold holds, and reads neither
 // its tree's gate nor its links (admit's childrenWaits, record.StartedParents), which is why it
-// comes between the two kinds of hold. The holds are read up the parent links of Dispatch, and
-// the gate is the one of the tree the daemon's record names the issue in (treeOf, gateOf), as
-// the daemon reads the gate of its entry's tree (record.LineFacts.Gates, keyed by the issue's
-// tree). The gate holds the first worker phase of an issue standing at admitted and no later
+// comes between the two kinds of hold. Opaque callers read holds up the parent links of
+// Dispatch. Every rule reads the gate of the tree the daemon's record names the issue in
+// (treeOf, gateOf), as the daemon reads the gate of its entry's tree (record.LineFacts.Gates).
+// The gate holds the first worker phase of an issue standing at admitted and no later
 // start (record's firstPhaseStartsNow): a tree's own root that the run has not started is held
 // by no gate of its own, since the daemon admits a root that never ran wherever its gate stands
 // (record.QueuedRoot, record.ran), and an issue past admitted by none at all. Nor does the gate
@@ -1490,30 +1490,34 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		rootHousekeeping = next == phase.Admitted || next == phase.AwaitingPerson
 	}
 	gateHolds := !gateOpen && (tree != iss.key || iss.started) && !rootHousekeeping && !iss.worksWithoutSlot()
-	// The gate is read where the walk of the holds meets the tree's root, so a hold above it
-	// and a gate below it are met in the order of the parent links, and after the walk where
-	// the tree's root stands on none of them.
-	met := tree == iss.key
-	if met && gateHolds {
-		return WaitGate, gateSince
-	}
-	for at, levels := r.parentOf(iss.key), 1; at != "" && levels < raw.AncestorLevels; at, levels = r.parentOf(at), levels+1 {
-		in := r.w.Issues[at]
-		if in == nil {
-			break
+	if r.shaped {
+		if gateHolds {
+			return WaitGate, gateSince
 		}
-		if since, held := heldSince(in, r.now); held {
-			return WaitHeld, since
+	} else {
+		// Opaque callers keep the gate's position among recorded ancestor holds.
+		met := tree == iss.key
+		if met && gateHolds {
+			return WaitGate, gateSince
 		}
-		if at == tree {
-			met = true
-			if gateHolds {
-				return WaitGate, gateSince
+		for at, levels := r.parentOf(iss.key), 1; at != "" && levels < raw.AncestorLevels; at, levels = r.parentOf(at), levels+1 {
+			in := r.w.Issues[at]
+			if in == nil {
+				break
+			}
+			if since, held := heldSince(in, r.now); held {
+				return WaitHeld, since
+			}
+			if at == tree {
+				met = true
+				if gateHolds {
+					return WaitGate, gateSince
+				}
 			}
 		}
-	}
-	if gateHolds && !met {
-		return WaitGate, gateSince
+		if gateHolds && !met {
+			return WaitGate, gateSince
+		}
 	}
 	// Every rule reads links at admitted, including after the architect has run but before
 	// the first worker phase. Past admitted, only a rule whose link wait gives the slot back
@@ -1531,7 +1535,147 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 			return WaitChildren, since
 		}
 	}
+	if r.shaped && admitted {
+		if since, held := r.acceptedAncestorHold(iss, tree); held {
+			return WaitHeld, since
+		}
+	}
 	return "", time.Time{}
+}
+
+// acceptedAncestorHold follows record.Ancestors inside this issue's recorded tree, nearest
+// parent first and root last. A root has no ancestor here, even with an external Dispatch
+// parent. A gap, cycle or depth bound still reads the root. The fixed walk storage keeps this
+// per-start judgement allocation-free. The caller has checked the admitted boundary; saved
+// input has no NextChange identity for main's OnNextChange exemption (assumption 7).
+func (r *run) acceptedAncestorHold(iss *issueRun, tree string) (time.Time, bool) {
+	if tree == iss.key {
+		return time.Time{}, false
+	}
+	var seen [raw.AncestorLevels]string
+	seen[0] = iss.key
+	count := 1
+	for at := r.parentOf(iss.key); at != "" && count < len(seen); at = r.parentOf(at) {
+		if slices.Contains(seen[:count], at) {
+			break
+		}
+		seen[count] = at
+		count++
+		above := r.issues[at]
+		if above == nil {
+			break
+		}
+		if since, accepted := r.ancestorAcceptedSince(above); accepted {
+			return since, true
+		}
+		if at == tree {
+			return time.Time{}, false
+		}
+	}
+	if !slices.Contains(seen[:count], tree) {
+		return r.ancestorAcceptedSince(r.issues[tree])
+	}
+	return time.Time{}, false
+}
+
+// ancestorAcceptedSince reads AcceptedPhase of the ancestor's actual simulated stand, or
+// the existing recorded phase reader where no simulated generation supplies it. The reader
+// already folds the old awaiting_merge into merging. A held record stands at HoldSpan.From.
+// Main excludes a parent held before retro for its children (record.Accepted); the recorded
+// releases have no such exclusion. An exited simulated generation cannot be revived by its
+// old recorded phase.
+func (r *run) ancestorAcceptedSince(iss *issueRun) (time.Time, bool) {
+	if iss == nil {
+		return time.Time{}, false
+	}
+	if iss.inStage(r.now) {
+		if iss.standsAtAdmitted() || !record.AcceptedPhase(iss.standsAt()) {
+			return time.Time{}, false
+		}
+		if _, held := r.retroHold(iss); held {
+			return time.Time{}, false
+		}
+		if r.rule.verifyingChildClosed && iss.inQueue == 0 && !iss.current().entering() {
+			// Main has left merging once its merge finishes, even while the retro
+			// beside that merge is still running.
+			for at := min(iss.piece, len(iss.current().pieces)) - 1; at >= 0; at-- {
+				ended := iss.current().pieces[at]
+				if ended.phase == phase.Retro {
+					continue
+				}
+				if ended.merged {
+					return time.Time{}, false
+				}
+				break
+			}
+		}
+		if iss.running {
+			return iss.since, true
+		}
+		return iss.ended, true
+	}
+	if len(iss.stages) > 0 && !iss.recordsGeneration(iss.entryAt(r.now)) || leftByRecord(iss.in, r.now) {
+		return time.Time{}, false
+	}
+	course := iss.ancestorPhaseCourse()
+	at := course.in(r.now)
+	var since time.Time
+	for _, from := range course.from {
+		if from.After(r.now) {
+			break
+		}
+		since = from
+	}
+	if entry := iss.entryAt(r.now); entry != nil && entry.At.After(since) {
+		at, since = phase.Admitted, entry.At
+	}
+	for _, hold := range iss.in.Holds {
+		if !standing(hold.Start, hold.End, r.now) {
+			continue
+		}
+		if r.rule.openChildHoldsAcceptance && hold.Reason == string(record.HoldForChildren) {
+			return time.Time{}, false
+		}
+		at, since = phase.Phase(hold.From), hold.Start
+		break
+	}
+	return since, record.AcceptedPhase(at)
+}
+
+// ancestorPhaseCourse computes a recorded ancestor's immutable phase history once, including
+// where it is empty. Simulated generations never take their standing phase from this course.
+func (iss *issueRun) ancestorPhaseCourse() phases {
+	if !iss.ancestorPhasesRead {
+		iss.ancestorPhases = phaseCourse(iss.in)
+		iss.ancestorPhasesRead = true
+	}
+	return iss.ancestorPhases
+}
+
+// nativeAncestorFacts visits recorded phase edges only in generations the run has no work
+// of and whose state another issue reads. After readReaders builds those dependencies, the
+// edges invalidate kept reads and wake admission together; unrelated histories add no pass.
+func (r *run) nativeAncestorFacts(iss *issueRun, take func(time.Time)) {
+	if !r.shaped || !slices.ContainsFunc(iss.runReaders, func(reader *issueRun) bool { return reader != iss }) {
+		return
+	}
+	if len(iss.stages) > 0 {
+		unworked := false
+		for at := range iss.in.Timeline.Entries {
+			if iss.unworked(&iss.in.Timeline.Entries[at]) {
+				unworked = true
+				break
+			}
+		}
+		if !unworked {
+			return
+		}
+	}
+	for _, at := range iss.ancestorPhaseCourse().from {
+		if len(iss.stages) == 0 || iss.unworked(iss.entryAt(at)) {
+			take(at)
+		}
+	}
 }
 
 // startedHold is when the open children of a parent whose phases have started began to hold it,

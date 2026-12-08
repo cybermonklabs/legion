@@ -32,6 +32,17 @@ body: |-
     implementing. Links still hold an issue at admitted before its first worker phase, even
     after its architect has run. Opaque caller rules, recorded due offsets and measured link
     waits keep their existing behavior.
+    Under built-in rules, an ancestor's own worker hold holds neither a descendant's first start
+    nor a later phase start; the issue's own hold still holds it. An admitted descendant waits
+    for an accepted ancestor in its recorded tree, including an ancestor held from retro or
+    merging, but later starts do not. The walk stops at the recorded tree root. Under `main`, a
+    parent held before retro for its children is not accepted and cannot deadlock their starts.
+    Ancestor state follows simulated work where available and recorded phases otherwise.
+    Saved input has no next-change identity, so assumption 7 discloses the unavailable
+    `OnNextChange` exemption instead of claiming full native parity. Opaque caller rules keep
+    their existing ancestor-hold behavior. The ancestor-hold fixture corrects only native
+    `main`'s first-start median and 90th percentile to zero; all recorded facts and record
+    expectations remain unchanged.
     Stages read exits from their generation's entry, not their first recorded work segment.
     Late admitted housekeeping after an unreversed exit starts no stage and cannot readmit
     the tree; a genuine new entry can return it, including a generation with no recorded work.
