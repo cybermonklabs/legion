@@ -1004,11 +1004,8 @@ check "it finds every step whose if: names the list ($gated_of_text)" "$(is "$ga
 check "each of them names a filter" "$(is "$(grep -c $'\t?$' <<<"$gates_of_text" || true)" 0)"
 check "with no step's filter matched, none of them runs" "$(is "$(running "$none")" "")"
 
-echo "case: a gh-read capture fixture alone selects its actual consumer steps"
-# Each path is evaluated with the generated filters and the workflow's actual quantifier, then
-# through the caller's real with: inputs and ci_router_outputs.py --steps test.
-# No fixture verdict is forced true.
-fixture_rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$repo" "$filters" "$gates_of_text" <<'PY'
+fixture_router_rows() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$repo" "$filters" "$gates_of_text" "$1" <<'PY'
 import json
 import subprocess
 import sys
@@ -1038,22 +1035,18 @@ inventory = {
     "logs-empty302-404.stderr": ["cancel_started_act_test"],
 }
 fixture_dir = repo / ".github/scripts/testdata/gh-read"
-print("capture inventory names every committed trace\t" +
-      str(set(inventory) == {p.name for p in fixture_dir.glob("*.stderr")}).lower())
 workflow = repo / ".github/workflows/ci.yaml"
 document = yaml.safe_load(workflow.read_text())
 filter_step = next(s for s in document["jobs"]["changes"]["steps"] if s.get("id") == "filter")
 quantifier = filter_step["with"].get("predicate-quantifier", "some")
-print("uses the workflow some-with-excludes setting\t" + str(quantifier == "some-with-excludes").lower())
 filter_text = filters_path.read_text()
-print("uses computed filters, not fail-open filters\t" +
-      str(filter_text.startswith("# Every filter of .github/workflows/ci.yaml's changes job, computed by ")).lower())
 filters = yaml.safe_load(filter_text)
 matchers = {name: PathsFilter(patterns, quantifier) for name, patterns in filters.items()}
 names = {}
 for row in sys.argv[3].splitlines():
     step, gate = row.split("\t")
     names.setdefault(gate, []).append(step)
+output_names = set(document["jobs"]["changes"]["outputs"])
 
 @cache
 def evaluate(selected, extra):
@@ -1062,8 +1055,53 @@ def evaluate(selected, extra):
             "--verdicts", "false"]
     for name in selected:
         args += ["--verdict", f"{name}=true"]
-    result = subprocess.run(args + list(extra), check=True, text=True, capture_output=True)
-    return dict(line.rsplit("=", 1) for line in result.stdout.splitlines())
+    lines = subprocess.run(args + list(extra), check=True, text=True, capture_output=True).stdout.splitlines()
+    if extra:
+        # --steps test prints one "<step name>=true|false" line per step, and a step name can hold "=".
+        return dict(line.rsplit("=", 1) for line in lines)
+    # Without --steps, the router prints each output of the changes job as "<name>=<value>".
+    # A value can take more than one line: filter_verdicts is JSON over several lines.
+    # So a line that does not start with an output name and "=" adds to the value above it.
+    values, output = {}, None
+    for line in lines:
+        head, equals, value = line.partition("=")
+        if equals and head in output_names:
+            output = head
+            values[output] = value
+        elif output is None:
+            sys.exit(f"ci_router_outputs.py printed {line!r} before any output of the changes job")
+        else:
+            values[output] += "\n" + line
+    return values
+
+if sys.argv[4] == "reader":
+    selected = ("test", "gh_read_test")
+    expected_list = json.dumps([name for name in filters if name in selected], separators=(",", ":"))
+    expected_verdicts = {name: "true" if name in selected else "false" for name in filters}
+    if "changes" not in filters:
+        expected_verdicts["changes"] = expected_list
+    try:
+        outputs = evaluate(selected, ())
+    except ValueError as error:
+        print(f"multiline router output reader: {error}", file=sys.stderr)
+        outputs = {}
+    multiline = outputs.get("filter_verdicts", "")
+    print("reads the complete multiline filter_verdicts value\t" +
+          str("\n" in multiline and json.loads(multiline) == expected_verdicts).lower())
+    print("reads test beside the multiline value\t" + str(outputs.get("test") == "true").lower())
+    print("reads the exact matched_filters list beside the multiline value\t" +
+          str(outputs.get("matched_filters") == expected_list).lower())
+    print("reads ref_is_main after the multiline value\t" +
+          str(outputs.get("ref_is_main") == "false").lower())
+    print("reads only complete changes output records\t" +
+          str(set(outputs) == set(document["jobs"]["changes"]["outputs"])).lower())
+    sys.exit(0)
+
+print("capture inventory names every committed trace\t" +
+      str(set(inventory) == {p.name for p in fixture_dir.glob("*.stderr")}).lower())
+print("uses the workflow some-with-excludes setting\t" + str(quantifier == "some-with-excludes").lower())
+print("uses computed filters, not fail-open filters\t" +
+      str(filter_text.startswith("# Every filter of .github/workflows/ci.yaml's changes job, computed by ")).lower())
 
 for member, consumers in inventory.items():
     path = f".github/scripts/testdata/gh-read/{member}"
@@ -1087,7 +1125,19 @@ for member, consumers in inventory.items():
               str(not verdicts.get("dispatch_browser_run_reads_test") and
                   all(chosen.get(name) == "false" for name in names["dispatch_browser_run_reads_test"])).lower())
 PY
-)
+}
+
+echo "case: the fixture reader preserves multiline router outputs"
+reader_rows=$(fixture_router_rows reader)
+while IFS=$'\t' read -r description actual; do
+  check "$description" "$actual"
+done <<<"$reader_rows"
+
+echo "case: a gh-read capture fixture alone selects its actual consumer steps"
+# Each path is evaluated with the generated filters and the workflow's actual quantifier, then
+# through the caller's real with: inputs and ci_router_outputs.py --steps test.
+# No fixture verdict is forced true.
+fixture_rows=$(fixture_router_rows fixtures)
 while IFS=$'\t' read -r description actual; do
   check "$description" "$actual"
 done <<<"$fixture_rows"
