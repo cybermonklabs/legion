@@ -425,6 +425,11 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 			key = issue.key
 		}
 	}
+	if key == pod {
+		if issue := r.kube.label(pod, "legion.dev/issue"); issue != "" {
+			key = issue
+		}
+	}
 	wanted := map[string]string{}
 	for role, token := range roles {
 		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) {

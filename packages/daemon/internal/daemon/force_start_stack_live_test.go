@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -444,11 +443,7 @@ func (r *forceStackRig) prerequisiteCases(t *testing.T, started string) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
 	r.broker.call("GET", "/api/v1/issues/"+started, true, nil, 200, &document)
-	token, err := claim.NewToken(r.daemon.project, started, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	architect := r.daemon.agents.role(sandbox.SandboxName(token), string(claim.RoleArchitect))
+	architect := r.daemon.agents.role(started, string(claim.RoleArchitect))
 	grant := sessionGrants(t, r.daemon.api, architect.Session, architect.Secret, started)
 	if status, body := r.daemon.api.request("POST", "/legion/v1/gates/register",
 		api.GateRegisterRequest{GrantID: grant(), Issue: started, ArtifactID: document.PrimaryArtifactID, Version: 1}, false); status != 200 {
