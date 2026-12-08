@@ -171,8 +171,35 @@ describe("transcriptEvents", () => {
     expect(took).toBeLessThan(1_000)
   })
 
-  // A hook prompt's open tag and an internal context item's are read forward once, as Codex's
-  // own matchers in core/src/context/contextual_user_message.rs (0.154.0) read them.
+  test("an external context item of 1,000,010 characters whose name never closes is read within 1,000 ms", () => {
+    const words = `<external_${"a".repeat(1_000_000)}`
+    expect(words).toHaveLength(1_000_010)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("an external context item of 1,000,031 characters is read within 1,000 ms", () => {
+    const words = `<external_tool>${"a".repeat(1_000_000)}</external_tool>`
+    expect(words).toHaveLength(1_000_031)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex context" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  // A hook prompt's open tag, an internal context item's and an external context item's are read
+  // forward once, as Codex's own matchers in core/src/context/contextual_user_message.rs
+  // (0.154.0) read them.
   test.each([
     ["a hook prompt", '<hook_prompt hook_run_id="hook-1">Retry</hook_prompt>', "Codex hook prompt"],
     [
@@ -229,6 +256,18 @@ describe("transcriptEvents", () => {
     [
       "an internal context item whose source holds `-`",
       '<codex_internal_context source="goal-2">goal</codex_internal_context>',
+      undefined,
+    ],
+    ["an external context item", "<external_tool>output</external_tool>", "Codex context"],
+    [
+      "an external context item whose name holds a line break",
+      "<external_a\nb>output</external_a\nb>",
+      "Codex context",
+    ],
+    ["an external context item with no name", "<external_>output</external_>", undefined],
+    [
+      "an external context item whose close tag names another item",
+      "<external_tool>output</external_other>",
       undefined,
     ],
   ] as const)("%s is read as Codex's own matchers read it", (_label, words, origin) => {

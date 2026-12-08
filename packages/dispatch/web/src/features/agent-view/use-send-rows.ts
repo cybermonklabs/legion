@@ -7,7 +7,7 @@ import { type HeldSend, stoppable, useSessionSendLandings } from "../conversatio
 import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
 import {
-  compareStreamIds,
+  compareMessages,
   compareStreamOrder,
   type DispatchTurn,
   matchTurnBody,
@@ -503,12 +503,6 @@ export function placeSendRows(
     return drawn.get(key) ?? (key === row.id ? undefined : drawn.get(row.id));
   }
 
-  // Two streamed rows keep the conversation's own order (`compareMessages`): the sort time, the
-  // publisher's position, the history tie, then the id, so a replay draws them as the live view did.
-  function streamOrder(left: StreamPosition, right: StreamPosition): number {
-    return compareStreamOrder(left, right) || compareStreamIds(left.id, right.id);
-  }
-
   const timeline = [...candidates].sort((left, right) => {
     const at = messageTime(left);
     const byTime = at - messageTime(right);
@@ -522,7 +516,8 @@ export function placeSendRows(
     }
     if (left.stream === undefined) return right.stream === undefined ? 0 : 1;
     if (right.stream === undefined) return -1;
-    return streamOrder(left.stream, right.stream);
+    // Streamed rows keep the live conversation's order, so a replay draws them as it did.
+    return compareMessages(left.stream, right.stream);
   });
   let streamTail: StreamPosition | undefined;
   for (const row of timeline) {
@@ -588,7 +583,7 @@ export function placeSendRows(
     if (rows !== undefined) {
       const inStreamOrder = rows
         .filter((row): row is StreamMessage => row.stream !== undefined)
-        .sort((left, right) => streamOrder(left.stream, right.stream));
+        .sort((left, right) => compareMessages(left.stream, right.stream));
       let next = 0;
       for (const row of rows) messages.push(row.stream === undefined ? row : inStreamOrder[next++]);
       lastRow = messages.at(-1);

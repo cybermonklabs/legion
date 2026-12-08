@@ -187,6 +187,9 @@ const HOOK_PROMPT_CLOSE = "</hook_prompt>"
 const INTERNAL_CONTEXT_OPEN = '<codex_internal_context source="'
 const INTERNAL_CONTEXT_CLOSE = "</codex_internal_context>"
 
+/** An external context item's open tag, up to its name (`isExternalContext`). */
+const EXTERNAL_CONTEXT_OPEN = "<external_"
+
 /** Whether the character at `at` is whitespace as a pattern's `\s` reads it: `trim` takes off
  *  the same characters. */
 function isWhitespace(text: string, at: number): boolean {
@@ -232,6 +235,18 @@ function isInternalContext(trimmed: string): boolean {
   return trimmed.startsWith('">', at)
 }
 
+/** Whether `trimmed` is one whole external context item: `<external_`, a name that is not empty
+ *  and holds no `>`, `>`, the context, and `</external_`, the same name and `>` at its end. The
+ *  name runs to the first `>`, found once forward, and the close is only the text's end, so the
+ *  time grows with the text's length and no faster. */
+function isExternalContext(trimmed: string): boolean {
+  if (!trimmed.startsWith(EXTERNAL_CONTEXT_OPEN)) return false
+  const nameEnd = trimmed.indexOf(">", EXTERNAL_CONTEXT_OPEN.length)
+  if (nameEnd <= EXTERNAL_CONTEXT_OPEN.length) return false
+  const name = trimmed.slice(EXTERNAL_CONTEXT_OPEN.length, nameEnd)
+  return trimmed.endsWith(`</external_${name}>`)
+}
+
 /** The legacy text matchers in Codex core/src/context/contextual_user_message.rs (0.154.0).
  *  Unmatched text is left to item_completed/UserMessage, not guessed to be context. */
 function legacyContextOrigin(words: string): string | undefined {
@@ -250,8 +265,7 @@ function legacyContextOrigin(words: string): string | undefined {
     if (lower.startsWith(start) && lower.endsWith(end)) return origin
   }
   if (isHookPrompt(trimmed)) return "Codex hook prompt"
-  const external = /^<external_([^>]+)>/.exec(trimmed)
-  if (external !== null && trimmed.endsWith(`</external_${external[1]}>`)) return "Codex context"
+  if (isExternalContext(trimmed)) return "Codex context"
   if (
     isInternalContext(trimmed) ||
     (trimmed.startsWith("<goal_context>") && trimmed.endsWith("</goal_context>")) ||

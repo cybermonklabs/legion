@@ -134,7 +134,12 @@ export function compareStreamIds(left: string, right: string): number {
   return left.localeCompare(right) || (left < right ? -1 : left === right ? 0 : 1);
 }
 
-export function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
+/** Two streamed messages, or their positions (`StreamPosition`), in the conversation's order:
+ *  `compareStreamOrder`, then `compareStreamIds`. */
+export function compareMessages(
+  left: StreamOrderKey & { readonly id: string },
+  right: StreamOrderKey & { readonly id: string }
+): number {
   return compareStreamOrder(left, right) || compareStreamIds(left.id, right.id);
 }
 

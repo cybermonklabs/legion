@@ -112,8 +112,9 @@ export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
 
 /** The stream id of the assistant message one `turn.step` is, by the step's id
  *  (`<turnId>:<index>`, the `stepId` a row identity keeps). The live view and the transcript
- *  reader (`./claude-transcript`) take every message id from these builders: a history page or a
- *  restore that gave a message another id than the live view gave it would draw it twice. */
+ *  reader (`./claude-transcript`) take each user and assistant message id from these builders: a
+ *  history page or a restore that gave a message another id than the live view gave it would draw
+ *  it twice. An event keeps its row's own id, which the shared stream contract prefixes. */
 export function claudeStepStreamId(stepId: string): string {
   return `a:${stepId}`
 }
