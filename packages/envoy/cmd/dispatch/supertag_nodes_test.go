@@ -129,7 +129,6 @@ var storeMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	return pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
 })
 
-// loadStoreMigrations is storeMigrations for t, which it fails where the set could not be loaded.
 func loadStoreMigrations(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
 	migrations, err := storeMigrations()
