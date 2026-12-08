@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  The event horizon ignores maintenance locks and prepared transactions that hold no event write. Its lock-table read keeps undated event-write locks conservative and dates prepared writers through their own locks. Migration SQL and the migrated catalog are checked for event-id draws outside the event insert's default. Reads of the event just appended name PostgreSQL's own sequence functions, so a function in another schema cannot draw an id instead.
+time: 2026-12-08T02:15:12Z
