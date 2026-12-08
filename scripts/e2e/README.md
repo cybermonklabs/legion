@@ -137,6 +137,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [plan-ratings-read.sh](docs/plan-ratings-read.md)
 
+## [plan-guidance.sh](docs/plan-guidance.md)
+
 ## [step-models-check.sh](docs/step-models-check.md)
 
 ## [review-range.sh](docs/review-range.md)
