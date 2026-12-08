@@ -27,7 +27,7 @@ type headRefsRow struct {
 var linkTails = strings.Repeat("](dispatch://CORE-1)", (1<<20)/len("](dispatch://CORE-1)"))
 
 // TestHeadRefsMatchesTheSharedHeadTable holds HeadRefs to its rule through the table the
-// dashboard's headRefs is held to as well (`testdata/head-refs.json`, which
+// dashboard's headRefs is held to as well (text's `testdata/head-refs.json`, which
 // `packages/dispatch/web/src/features/refs/head-refs.test.ts` reads), so the two copies cut every
 // row alike: a reference or a code span that crosses the cut moves the cut back to its start, and
 // so does a reference the head would read that the text does not write, while a text with no
