@@ -128,22 +128,15 @@ def by_line(path):
     return f"cites {BACKTICK}{path}{BACKTICK} by a line number; write it as {token(path, 'Name')}"
 
 
-# The token, with the backtick written as \x60 for the reason token() gives.
 TOKEN = re.compile(r"\x60([^\x60\s#]+)#([^\x60\n]+)\x60")
 LINE_NAME = re.compile(r"^L?\d+(?:\s*[-,:]\s*L?\d+)*$")
-# A word that may be a path: path characters after none of them, behind any ./ ../ or /. A word
-# inside a URL is never one, as each part of a URL's path follows a slash.
 CANDIDATE = re.compile(r"(?<![\w.@/~$%+-])((?:\.\.?/)*/?)([\w@%+-][\w.@%+/-]*|\.[\w@%+-][\w.@%+/-]*)")
-# A comment marker at the start of a line of a comment.
 MARKER = r"(?:#+|//+|\*|--)"
-# A line that holds nothing but a comment marker, which ends a paragraph as a blank line does.
 BLANK_LINE = rf"[ \t]*{MARKER}?[ \t]*(?:\n|$)"
 # A code span: a run of backticks, then text up to a run of as many, over as many lines as its
 # paragraph holds, as CommonMark pairs one; a blank line ends the paragraph, and the span with it.
 CODE_SPAN = re.compile(rf"(\x60+)(?=[^\x60])([^\x60\n]*(?:\n(?!{BLANK_LINE})[^\x60\n]*)*)\1(?!\x60)")
 
-# A line break in a comment or a paragraph, past the next line's comment marker: the one place
-# the patterns below that read across a wrap take it from.
 LINE_BREAK = rf"[ \t]*\n[ \t]*{MARKER}?[ \t]*"
 # A line break inside a code span, which its reading joins to one space. There a comment marker
 # is one only where a space or the line's end follows it: a hash with a name right after the
@@ -153,34 +146,23 @@ SPAN_BREAK = re.compile(rf"[ \t]*\n[ \t]*(?:{MARKER}(?=\s))?[ \t]*")
 # or inside a code span that the path does not start. A hash and a number is the line-number
 # rule's.
 HASH_NAME = re.compile(r"#(?!L?\d)([^\s\x60#]+)")
-# The anchor of a Markdown heading, as a link names one, and any closing punctuation after it.
 ANCHOR = re.compile(r"[\w-]+[)\].,;:'\"]*")
-# What may stand between a code span's opening backticks and the path word that starts it.
 SPAN_LEAD = re.compile(r"\s*['\"]?")
-# Whitespace, which may wrap onto the next line.
 GAP = rf"(?:[ \t]+|{LINE_BREAK})"
 GAP0 = f"(?:{GAP})?"
 NUMBERS = rf"\d+(?:{GAP0}(?:-|–|to|and|,){GAP0}\d+)*\b"
-# A line number right after a path word, which may be closed by a backtick or a quote.
 AFTER_PATH = re.compile(
     rf"(?:[\x60\"]|'(?!s\b))?"
     rf"(?::L?\d|#L?\d|:{LINE_BREAK}\d|{GAP}L\d+\b"
     rf"|(?:'s|’s)?,?{GAP0}\(?[ \t]*(?:(?:at|on|in){GAP})?[Ll]ines?{GAP}\d)")
-# A line number written before a path word that starts where this match ends.
 BEFORE_PATH = re.compile(rf"\b[Ll]ines?{GAP}{NUMBERS}{GAP}(?:of|in){GAP}(?:the{GAP})?[\x60\"']?$")
-# Spellings that carry no path of their own, refused in a path word's line and the next.
 NEAR_PATH = re.compile(r"\(l\.\s*\d+\)|\(#\d+\)|\bline\d+\b|(?:\(|\bat\s+|\band\s+|,\s*):\d+\b")
-# What may stand between a path word, or the code span that is that word alone, and a backticked
-# text right after it: a closing quote, a possessive, a comma, a colon or an opening parenthesis,
-# on the same line or the next.
 NAME_AFTER = re.compile(rf"(?:\"|'(?!s\b))?(?:'s|’s|,|:)?{GAP0}\(?[ \t]*")
-# What may stand between a backticked text and the path word after it: in, of or from.
 NAME_FIRST = re.compile(rf"{GAP}(?:in|of|from){GAP}(?:the{GAP})?[\"']?")
 
 TS_KINDS = {"ts", "tsx", "js", "mjs", "cjs"}
 HASH_KINDS = {"sh", "bash", "yaml", "yml", "toml", "jq", "Dockerfile", "Makefile", "CODEOWNERS",
               "gitignore", "dockerignore", "shellcheckrc"}
-# The tokens of a Python file that are no code: its comments and every part of every string.
 PYTHON_TEXT = {getattr(tokenize, kind) for kind in ("COMMENT", "STRING", "FSTRING_START", "FSTRING_MIDDLE",
                                                     "FSTRING_END", "TSTRING_START", "TSTRING_MIDDLE",
                                                     "TSTRING_END") if hasattr(tokenize, kind)}
@@ -189,8 +171,6 @@ PYTHON_TEXT = {getattr(tokenize, kind) for kind in ("COMMENT", "STRING", "FSTRIN
 class ScanFailed(Exception):
     pass
 
-
-# ---- the code of a cited file -----------------------------------------------------------------
 
 def held(name, code):
     pattern = re.escape(name)
@@ -311,7 +291,6 @@ class Repo:
                 # name is a path word only with a dot in it or a capital first letter.
                 if "/" in tail or "." in tail or tail[:1].isupper():
                     self.named.setdefault(tail, set()).add(f)
-        # path: its Code, or why it holds no name.
         self.code = {}
 
     def names(self, word):
@@ -361,7 +340,6 @@ class Citing:
             masked[m.start():m.end()] = " " * (m.end() - m.start())
         self.text = "".join(masked)
         self.starts = [0] + [m.end() for m in re.finditer("\n", body)]
-        # (start, end, word) of each path word.
         self.words = []
         for m in CANDIDATE.finditer(self.text):
             word = m.group(2).rstrip(".")
@@ -465,8 +443,6 @@ def beside_problems(citing, repo):
     spans, opens = citing.spans, citing.opens
     for start, end, word in citing.words:
         shown = repo.shown(word)
-        # The word, or the code span that holds it and nothing else; a word inside a longer span,
-        # such as a command, is no path a name is written beside.
         i = citing.span_at(start)
         if i is not None:
             s, e, inner = spans[i]

@@ -1,3 +1,4 @@
+/** @stack real sends held, refused and retried, and read marks written from a thread */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";

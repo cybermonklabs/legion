@@ -54,7 +54,6 @@ import time
 # them.
 POLL_SECONDS = float(os.environ.get("HARNESS_POOL_LINE_POLL") or 0.05)
 
-# What the log is read in at the end, to check what was stamped against the file itself.
 CHUNK = 1 << 20
 
 

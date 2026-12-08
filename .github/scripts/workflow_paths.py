@@ -3,8 +3,9 @@ them: a walk of the repository's files, a path glob as a regex, an ordered patte
 negates, a dorny/paths-filter filter under its predicate quantifier, and a workflow's events; the
 YAML those filters are written in, read as strictly as those readers read it: a mapping's repeated
 keys, a loader that refuses a file holding one, and the composed-node readers (mapping_get,
-scalar) that rules 5, 6 and 7 of check-workflow-files.sh use. Rule 10 (bun_test_steps.py)
-imports those readers itself. And what a Docker build's context holds: a `.dockerignore` read
+scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7 (postgres_service_steps.py) and
+rule 10 (bun_test_steps.py) import those readers themselves. And what a Docker build's context
+holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
 
@@ -24,7 +25,6 @@ from pathlib import Path
 
 import yaml
 
-# Directories a walk never enters: version control and installed dependencies.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
 # from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
@@ -40,8 +40,7 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # evaluates no name for a job it skips, so every other run posts the expression's text and never
 # the check's name, a skip hands no event a passing required check, and a run no merge group
 # started carries no check of the required name. Those two jobs are the only ones that may carry
-# the check's name (check-workflow-files.sh, rule 9), and check-workflow-secrets.py reads the head's
-# workflow from here.
+# the check's name (check-workflow-files.sh, rule 9).
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
@@ -49,7 +48,6 @@ MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
 
 
 def merge_group_check_name(check: str) -> str:
-    """The one `name:` the ci.yaml job of a MERGE_GROUP_CHECKS check carries."""
     return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
             f"'{check} (not run)' }}}}")
 

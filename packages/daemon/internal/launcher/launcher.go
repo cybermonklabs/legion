@@ -343,7 +343,20 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	// the install's own wait read it, which fails the install with `the served check could not be
 	// run: waitid: no child processes` (or, under gVisor, `wait: no child processes` or `waitid: no
 	// such process`), and the role's launch with it.
-	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, guard.starter())
+	//
+	// The install runs the served check only from its own copy of the served bytes, unpacked
+	// under buildDir (leakguard.ServedInstall.BuildDir), and runs nothing from the staging copy
+	// under the scratch, which every role writes. An issue pod's container passes the role homes
+	// volume (RoleHomesDir): role-init covers the whole roles directory in every role's namespace
+	// (RoleCover.replaced) and binds back only each role's own directories, its homes under
+	// RoleHomesDir among them. The controller's single-role container passes its own
+	// memory-backed private directory: that pod runs one role, so no other role is there to write
+	// it.
+	buildDir := cfg.PrivateDir
+	if cfg.RolesDir != "" {
+		buildDir = filepath.Join(cfg.RolesDir, RoleHomesDir)
+	}
+	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, buildDir, guard.starter())
 	if cfg.RolesDir == "" {
 		return []*manager{{
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
@@ -840,11 +853,9 @@ type request struct {
 type child struct {
 	generation uint64
 	pid        int
-	// agent is the generation's agent executable, the start's AgentExecutable with its links
-	// resolved, as a process's exe link reads it (resolveAgentExecutable): what the pod's
-	// classifier knows the role's agent by (podClassifier, memoryguard.Class.Agent), "" for a
-	// Claude Code start and for a start that names none. It is set once, at the start, and never
-	// written again.
+	// agent is the executable the pod classifier expects in the process's exe link.
+	// resolveAgentExecutable resolves links and returns omp.real for a marked installation wrapper.
+	// agent is empty when the resolver finds no executable or returns an error. It is set only at start.
 	agent string
 	// process is the generation's own handle, through which the launcher signals it: once its
 	// wait has reaped it, a signal through the handle reaches nothing (Go holds the process's
@@ -1234,6 +1245,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// carried, when this launcher serves it, and the environment as it is when it does not
 	// (metadataEnv).
 	env = metadataEnv(env, m.metadataAddress)
+	// The shared check's bytecode pair: the one this launcher's install built, over whatever the
+	// daemon's start command or the container carried, and none where it built none or the role
+	// is told no deployment checker (bytecodeCheckerEnv).
+	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	// The agent's preload: named to a generation under role-init in a microVM pod, whose shim
 	// hands it to the agent alone, and taken out everywhere else (agentPreloadEnv).
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
@@ -1307,7 +1322,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 }
 
 // holdRoleNamespace opens the user namespace of a microVM generation's role-init, which the
-// launcher holds for the generation's sweep (child.user). A test replaces it with one that fails.
+// launcher holds for the generation's sweep (child.user), or of a microVM pod's pack's init, held
+// for the pack's sweep (gitLockSweep.pack). A test replaces it with one that fails.
 var holdRoleNamespace = func(roleInit int) (*os.File, error) {
 	return os.Open("/proc/" + strconv.Itoa(roleInit) + "/ns/user")
 }

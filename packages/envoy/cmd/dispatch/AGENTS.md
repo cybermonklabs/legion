@@ -9,7 +9,7 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 ## Rules
 
-- A setting is a row of the table in `cmd/dispatch/settings.go`, never an `os.Getenv`.
+- A setting is a row declared through `declareSettingGroup` in its `cmd/dispatch/settings_<feature>.go` file, never an `os.Getenv`.
 
 - A route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go`, holding one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`);
   `internal/dispatch/routefile` names the file.

@@ -143,8 +143,9 @@ type rigClock struct {
 }
 
 // newDispatchRig builds both services: one NATS, two listeners over it, the cold one served over
-// HTTP, one migrated Postgres with the person who writes, and Dispatch pointed at the cold
-// listener, publishing on the rig's NATS. Dispatch's bounds run on the real clock, and the
+// HTTP behind the API auth of a listener that names Dispatch's principal (dispatchsListener), one
+// migrated Postgres with the person who writes, and Dispatch pointed at the cold listener on its
+// own identity, publishing on the rig's NATS. Dispatch's bounds run on the real clock, and the
 // listeners' routes on the rig's still session clock (stillRouteListeners).
 func newDispatchRig(t *testing.T) *dispatchRig {
 	t.Helper()
@@ -167,11 +168,14 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 
 	mux := http.NewServeMux()
 	registerV1Routes(mux, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
-	listener := httptest.NewServer(mux)
+	routes, tokenFile := dispatchsListener(t, cold, mux)
+	listener := httptest.NewServer(routes)
 	t.Cleanup(listener.Close)
 
 	rig := &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, clock: clocked.fake, sessionClock: sessionClock}
-	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, dispatchClock)
+	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, dispatchClock, func(input *dispatchapi.DepsInput) {
+		presentAccountToken(input, tokenFile)
+	})
 	return rig
 }
 
@@ -179,9 +183,9 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 // listeners' routes on that clock too (onStillClock), and so the warm one's registration consumer
 // calls once its delivery starts (startListenerDelivery): a fake that stands where it was made
 // until a row moves it, so no budget or read bound a route times on that clock ends a request
-// because the machine is slow, the send route's budget (listenerSendRequestBudget) among them. A
-// bound a route times on the wall clock (the publish route's role delivery window,
-// publishDeliveryWindow, and GET /v1/sessions' read bound) runs as it does in production. A row
+// because the machine is slow, the send route's budget (listenerSendRequestBudget) and the publish
+// route's role delivery window (publishDeliveryWindow) among them. A bound a route times on the
+// wall clock (GET /v1/sessions' read bound) runs as it does in production. A row
 // that asserts one of the bounds on the fake gives the listener a fake of its own and moves it
 // (rigClock.cold); trailingListeners leaves the routes on the real clock.
 //
@@ -337,19 +341,14 @@ func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	return database
 }
 
-// dispatchMux is the real Dispatch API, built the way cmd/dispatch builds it, with the listener
-// under test as its ENVOY_URL and no bus to queue a targeted message on.
-func dispatchMux(t *testing.T, database *dispatchstore.Store, envoyURL string) http.Handler {
-	t.Helper()
-	return queueingDispatchMux(t, database, envoyURL, nil, nil)
-}
-
-// queueingDispatchMux is dispatchMux queueing a person's targeted message for a session no store
-// of the listener's holds through publisher, as cmd/dispatch queues it through its NATS client.
-// A nil publisher is the deployment with no NATS, which queues none. Its bounds and pauses run on
-// clk (DepsInput.Clock), the real clock when clk is nil, as every deployment's do.
+// queueingDispatchMux is the real Dispatch API, built the way cmd/dispatch builds it, with the
+// listener under test as its ENVOY_URL, queueing a person's targeted message for a session no store
+// of the listener's holds through publisher, as cmd/dispatch queues it through its NATS client,
+// and calling the listener with the credential configure gives it, where configure is set. A nil
+// publisher is the deployment with no NATS, which queues none. Its bounds and pauses run on clk
+// (DepsInput.Clock), the real clock when clk is nil, as every deployment's do.
 func queueingDispatchMux(
-	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock,
+	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock, configure func(*dispatchapi.DepsInput),
 ) http.Handler {
 	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
@@ -388,6 +387,9 @@ func queueingDispatchMux(
 	// publisher.
 	if publisher != nil {
 		input.AgentPublisher = publisher
+	}
+	if configure != nil {
+		configure(&input)
 	}
 	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {

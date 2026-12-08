@@ -137,6 +137,9 @@ jobs:
       - name: Test loadtest/cluster/cluster.sh, part typing (fakes kubectl, gh and curl; no cluster)
         run: ../../.github/scripts/harness-pool.sh start --minutes 15 'loadtest/cluster/cluster.test.sh typing' bash -c 'LEGION_PROOF_DEADLINE_MS=$HARNESS_POOL_DEADLINE_MS exec bash loadtest/cluster/cluster.test.sh typing'
         working-directory: packages/envoy
+      - name: Test loadtest/cluster/cluster.sh, part open-docs (fakes kubectl, gh and curl; no cluster)
+        run: ../../.github/scripts/harness-pool.sh start --minutes 15 'loadtest/cluster/cluster.test.sh open-docs' bash -c 'LEGION_PROOF_DEADLINE_MS=$HARNESS_POOL_DEADLINE_MS exec bash loadtest/cluster/cluster.test.sh open-docs'
+        working-directory: packages/envoy
       - name: Test loadtest/cluster/cluster.sh, part stops (fakes kubectl, gh and curl; no cluster)
         run: ../../.github/scripts/harness-pool.sh start --minutes 15 'loadtest/cluster/cluster.test.sh stops' bash -c 'LEGION_PROOF_DEADLINE_MS=$HARNESS_POOL_DEADLINE_MS exec bash loadtest/cluster/cluster.test.sh stops'
         working-directory: packages/envoy

@@ -51,10 +51,11 @@
 // that head up until the pull request's next event.
 //
 // An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
-// own body goes through, so a read over a run the listener already recorded changes nothing: the
-// observation is the one the webhook made, and cistore's write applies an unchanged observation
-// as no change. Reads write with a cistore writer, which binds the listener's bucket and creates
-// none (cistore.OpenWriter), so one record per head is shared by both processes.
+// own body goes through, so a read over a run the listener already recorded changes nothing,
+// except to restore App metadata an earlier writer dropped. Restoring only that metadata writes
+// the record without re-arming the head or changing its quiet period. Reads write with a cistore
+// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
+// per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
@@ -68,6 +69,17 @@
 // not reach for the pass after it. Once an hour a pass also compares the repositories
 // projects default to with the App's installations, and names at WARN each one the App is missing
 // from (checkApp).
+//
+// After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
+// repository a project defaults to, it lists the runs of the two CI-results workflows
+// (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
+// which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
+// each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
+// fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
+// re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
+// sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
+// recorded of with the reader of CI-results runs (delivery.CIResults), at most
+// CIResultsReadsPerPass of them, under the same bound, pace and limits.
 //
 // One pass is bound at the interval its loop runs it on (Reconciler.PassTimeout), so it always
 // ends before the pass after it is due and always logs its one line. The pass is a read of
@@ -85,6 +97,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -186,8 +199,17 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
-	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
-	// is every Reconciler but a test's.
+	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
+	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of a
+	// project's default repository under the name the repository has now, and asks which projects
+	// default to it, under the rename pairs the reader was built with (delivery.CIResults.Renames),
+	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
+	// about those runs.
+	CIResults *delivery.CIResults
+	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
+	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
+	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
+	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
 	passClock clock.Clock
@@ -224,6 +246,12 @@ type Reconciler struct {
 	// them.
 	githubNames  map[string]string
 	appCheckedAt time.Time
+	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
+	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
+	// CIResultsRetention ago, an unfinished sweep's resume position, and when a listing last
+	// finished a sweep of CIResultsSweepReach. It is in memory alone, so a process's first pass
+	// sweeps once. Only Pass touches it.
+	ciRuns map[ciRunsKey]ciRunsListing
 	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
 	// Only Verify touches it.
 	readsListedAt time.Time
@@ -274,13 +302,15 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
 // githubapp.Client.request records GitHub's own limit in the shared ledger itself, so the pass
 // records nothing here; scope is what the request was budgeted under, which a limit GitHub
-// answered with rather than one already held does not carry.
-func stopAt(err error, scope string) *stop {
+// answered with rather than one already held does not carry. The stop ends the limit's wait after
+// the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a
+// moment of the test's own.
+func (r *Reconciler) stopAt(err error, scope string) *stop {
 	limited, ok := githubapp.AsRateLimit(err)
 	if !ok {
 		return nil
 	}
-	at := &stop{scope: limited.Scope, until: time.Now().Add(limited.Wait)}
+	at := &stop{scope: limited.Scope, until: r.clock().Add(limited.Wait)}
 	if at.scope == "" {
 		at.scope = scope
 	}
@@ -306,7 +336,7 @@ func remember[K comparable, V any](held *map[K]V, key K, value V) {
 	(*held)[key] = value
 }
 
-// clock is the time the verify loop's backoffs are timed by (Reconciler.now).
+// clock is the Reconciler's clock (Reconciler.now).
 func (r *Reconciler) clock() time.Time {
 	if r.now != nil {
 		return r.now()

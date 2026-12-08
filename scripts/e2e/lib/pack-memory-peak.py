@@ -115,12 +115,9 @@ TAIL = 400
 # The pod's cgroup memory charge: cgroup v1's file, then cgroup v2's.
 CGROUP_FILES = ("/sys/fs/cgroup/memory/memory.usage_in_bytes", "/sys/fs/cgroup/memory.current")
 CGROUP_FIGURES = ("cgroup_baseline_kib", "cgroup_peak_kib", "cgroup_peak_less_baseline_kib", "cgroup_at_largest_sample_kib")
-# How long a sample waits for every thread of the tree to reach its SIGSTOP, how often it looks,
-# and how many times it lists the tree for a process forked while the rest was being stopped.
 STOP_BOUND = 0.05
 STOP_POLL = 0.001
 STOP_ROUNDS = 3
-# The processes stop_tree stopped and resume has not continued yet.
 STOPPED = []
 PR_SET_CHILD_SUBREAPER = 36
 

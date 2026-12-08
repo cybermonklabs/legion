@@ -18,9 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testkernel"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -284,6 +287,7 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	}
 	checkoutFailed := errors.New("command failed (exit 1): jj sparse reset: No space left on device")
 	provisions, checkedOut := 0, false
+	var turnTaken <-chan struct{}
 	var r *outbox
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
@@ -306,9 +310,8 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 				t.Errorf("read the checkout of %#v, want the issue's workspace %#v", working, located)
 			}
 			turn, release := r.provisions.issues.take(located.Dir)
-			defer release()
-			if turn.TryLock() {
-				turn.Unlock()
+			turnTaken = lockBeside(turn, release)
+			if !stillHeld(turnTaken) {
 				t.Error("the launch read the workspace's checkout outside its issue's turn")
 			}
 			return checkedOut, nil
@@ -334,12 +337,14 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	if _, err := s.SpawnSpec(context.Background(), relaunched); err != nil {
 		t.Fatalf("SpawnSpec after the failed checkout: %v", err)
 	}
+	testwait.Receive(t, "the issue's turn after SpawnSpec finished the failed checkout", turnTaken)
 	if provisions != 2 || !checkedOut {
 		t.Fatalf("the launch after the failed checkout left %d provisions in all and the checkout finished=%t, want a second provision that finished it", provisions, checkedOut)
 	}
 	if _, err := s.SpawnSpec(context.Background(), relaunched); err != nil {
 		t.Fatalf("SpawnSpec into the whole workspace: %v", err)
 	}
+	testwait.Receive(t, "the issue's turn after SpawnSpec into the whole workspace", turnTaken)
 	if provisions != 2 {
 		t.Errorf("a launch into the whole workspace provisioned it again (%d provisions in all), want none", provisions)
 	}
@@ -500,7 +505,7 @@ func newLocalGitHubRunner(t *testing.T, home string, repo ghrepo.Repository, fil
 		tools[name] = wrapper
 	}
 	return localGitHubRunner{
-		Runner: workspace.NewRunnerIn(fixtureenv.Isolated(home), workspace.CommandTimeout, tools),
+		Runner: workspace.NewRunnerIn(procgroup.NoReaper, fixtureenv.Isolated(home), workspace.CommandTimeout, tools),
 		gitHub: workspace.GitHubURL(repo), remote: remote,
 	}
 }
@@ -532,4 +537,94 @@ func hostWorkspace(t *testing.T, stateDir, repo, issue string) {
 		t.Fatal(err)
 	}
 	jj("workspace", "add", "--name", filepath.Base(located.Dir), located.Dir, "-R", located.Clone)
+}
+
+// The store lock of a repository's shared clone is also the clone's lock across processes
+// (workspace.CloneLock), which a pane's shim holds while it adds a task's working copy to the
+// clone: the daemon's provisions and removals of the repository wait for it. The holder here is a
+// CloneLock of this process, which a flock excludes as another process's would; the store lock is
+// seen waiting on it in the kernel's own list of locks, and is taken once it lets go. A kernel with
+// no such list (gVisor's) cannot run the row: it skips there outside CI and fails under CI, before
+// it takes any lock (testkernel.RequireFlockList).
+func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) {
+	t.Parallel()
+	testkernel.RequireFlockList(t)
+	clone := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
+	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := workspace.CloneLock(clone)
+	shim.Lock()
+	held := true
+	defer func() {
+		if held {
+			shim.Unlock()
+		}
+	}()
+	var locks provisionLocks
+	store, release := locks.stores.take(clone)
+	defer release()
+	taken := make(chan struct{})
+	go func() {
+		store.Lock()
+		close(taken)
+	}()
+	testwait.Eventually(t, "the store lock to wait on the clone's flock", func() bool {
+		select {
+		case <-taken:
+			store.Unlock()
+			t.Fatal("the store lock was taken while the clone's lock across processes was held")
+		default:
+		}
+		return testwait.WaitsOnAFlock(t, os.Getpid())
+	})
+	shim.Unlock()
+	held = false
+	testwait.Receive(t, "the store lock once the clone's lock was let go", taken)
+	store.Unlock()
+}
+
+// heldLockWait is how long stillHeld waits to see whether a Lock on a goroutine of its own returns
+// while the holder is still inside its critical section.
+const heldLockWait = 250 * time.Millisecond
+
+// freeLockWait is how long takenFree waits for a Lock on a goroutine of its own to return when the
+// lock is supposed to be free.
+const freeLockWait = 10 * time.Second
+
+// lockBeside takes lock on a goroutine of its own, unlocks it at once, releases the caller's entry
+// through release, and closes the channel it returned. A test that runs inside a holder's critical
+// section uses it to prove through Lock that the lock is held (stillHeld while inside, then
+// testwait.Receive once the holder returns) or free (takenFree).
+func lockBeside(lock sync.Locker, release func()) <-chan struct{} {
+	taken := make(chan struct{})
+	go func() {
+		defer release()
+		lock.Lock()
+		lock.Unlock()
+		close(taken)
+	}()
+	return taken
+}
+
+// stillHeld reports whether lockBeside's Lock has not returned within heldLockWait.
+func stillHeld(taken <-chan struct{}) bool {
+	return !closedWithin(taken, heldLockWait)
+}
+
+// takenFree reports whether lockBeside's Lock returned within freeLockWait.
+func takenFree(taken <-chan struct{}) bool {
+	return closedWithin(taken, freeLockWait)
+}
+
+// closedWithin reports whether taken closes within bound.
+func closedWithin(taken <-chan struct{}, bound time.Duration) bool {
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-taken:
+		return true
+	case <-timer.C:
+		return false
+	}
 }

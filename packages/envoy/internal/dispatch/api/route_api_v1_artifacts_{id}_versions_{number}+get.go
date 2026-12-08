@@ -18,9 +18,16 @@ var _ = declareRoute(routeDecl{
 		"older version, Dispatch adds -v<number> before the last extension, as in report-v2.pdf. If the name " +
 		"has no period after its first character, Dispatch adds the suffix at the end, as in Makefile-v1 or " +
 		".env-v1.\n\n" +
+		"The response keeps the stored bytes and stored type unchanged, but versionAnswerType answers any " +
+		"JavaScript MIME type as text/plain; charset=utf-8. This includes every JavaScript type in the MIME " +
+		"Sniffing standard, even one part of a comma-separated list. With nosniff, a browser cannot run the " +
+		"upload as a script under the page policy's script-src 'self'.\n\n" +
 		"For file or image bytes without ?download=true, Dispatch sends Cache-Control: " + versionCacheControl +
 		" and the bytes' SHA-256 as ETag. The bytes of a version do not change and " +
 		"the route requires authentication. Document JSON and error responses carry no version cache header." +
+		" A browser can still reuse a version response stored under a JavaScript type by an earlier build " +
+		"for the immutable cache lifetime above without contacting Dispatch. A ?download=true response " +
+		"requires revalidation before every use and receives text/plain; charset=utf-8 instead." +
 		"\n\n" +
 		"The web app's Download links use ?download=true. Only the exact value true selects a download. Every " +
 		"kind then uses Content-Disposition: attachment and Cache-Control: private, no-cache. A browser " +
@@ -40,7 +47,7 @@ var _ = declareRoute(routeDecl{
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut a version made after the cut is 404, as JSON and as a download."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: artifactVersionText{}, Params: artifactVersionAsOfQuery{},
-		Opaque:             "a file version answers that file's bytes under its own content type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
+		Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
 })

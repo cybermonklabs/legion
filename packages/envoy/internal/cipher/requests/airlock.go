@@ -261,10 +261,9 @@ func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values
 //
 //   - a stored secret and a google-login access token are one string, so they are the value
 //     slot's placeholder alone;
-//   - a GitHub profile whose github.value is token (gitHubValue, githubname.ValueToken), of a
-//     github-app or a github-installations source (policy.ServesGitHubTokens), is released as the
-//     one account's bare token, which is one string too, so it is the value slot's placeholder
-//     alone;
+//   - a GitHub profile whose github.value is token releases one account's bare token, and an
+//     app profile releases the App's JSON Web Token. Each is one string, so the session is
+//     given the value slot's placeholder alone;
 //   - a stored AWS key pair, whose way is sign (the aws kind), is the stored object re-emitted
 //     with each of its three credential fields replaced;
 //   - the installations object of a GitHub profile of either source, and an azure-login's minted
@@ -280,7 +279,7 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 	var split airlockSplit
 	var err error
 	switch {
-	case policy.ServesGitHubTokens(secretType) && gitHubValue == githubname.ValueToken:
+	case policy.ServesGitHubTokens(secretType) && (gitHubValue == githubname.ValueToken || gitHubValue == githubname.ValueApp):
 		return valueSplit(value), nil
 	case policy.ServesGitHubTokens(secretType):
 		split, err = githubAppSplit(value)
@@ -688,6 +687,22 @@ func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, h
 	return names, nil
 }
 
+// proxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement: enrollment $1's live grants
+// (grantAndEnrollmentLive) but $2 that hold a placeholder of one of $3, one row per placeholder,
+// in grant id, name and slot order: a grant holds one placeholder per name and slot, so no two
+// rows tie, and the statement answers its rows in one order on every plan.
+var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
+		p.name, p.slot, p.placeholder,
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
+		from grants g
+		join enrollments e on e.id = g.enrollment_id
+		join requests r on r.id = g.request_id
+		join airlock_placeholders p on p.grant_id = g.id
+		left join launcher_credentials c on c.id = e.launcher_credential_id
+		where g.enrollment_id = $1 and g.id::text <> $2 and ` + grantAndEnrollmentLive("g", "e") + `
+		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
+		order by g.id, p.name, p.slot`
+
 // ProxyGrantsOfEnrollment is every live grant of enrollment enrollmentID but exceptGrantID that
 // holds a placeholder of one of names, each answered as AirlockConnection answers a connection
 // opened with one of that grant's own placeholders, in grant id order. names are the secrets whose
@@ -713,24 +728,14 @@ func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, h
 // the project rule ends, is left out rather than refused, since no connection names it; a
 // restricted member's person ends every grant listed, as a connection of each would, and is
 // refused with ErrGrantNotLive. An enrollment that is not live has no live grant. Besides those
-// two questions it is two indexed reads: the enrollment's live grants by enrollment_id
-// (grants_enrollment_live), joined to their enrollment, their requests and their placeholders,
-// and the enrollment's withheld names.
+// two questions it is two indexed reads: the enrollment's live grants by enrollment_id and expiry
+// (proxyGrantsOfEnrollmentQuery), joined to their enrollment, their requests and their
+// placeholders, and the enrollment's withheld names.
 func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]AirlockConnection, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	rows, err := m.Store.Pool.Query(ctx, `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
-		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
-		from grants g
-		join enrollments e on e.id = g.enrollment_id
-		join requests r on r.id = g.request_id
-		join airlock_placeholders p on p.grant_id = g.id
-		left join launcher_credentials c on c.id = e.launcher_credential_id
-		where g.enrollment_id = $1 and g.id::text <> $2 and `+grantAndEnrollmentLive("g", "e")+`
-		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
-		order by g.id`, enrollmentID, exceptGrantID, names)
+	rows, err := m.Store.Pool.Query(ctx, proxyGrantsOfEnrollmentQuery, enrollmentID, exceptGrantID, names)
 	if err != nil {
 		return nil, err
 	}
@@ -860,6 +865,9 @@ type AirlockSecret struct {
 	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
+	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
+	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
+	GitHubValue string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
 	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
@@ -940,7 +948,10 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		if !recheck.IsZero() && (expires.IsZero() || expires.After(recheck)) {
 			expires = recheck
 		}
-		value := AirlockSecret{Slots: released.split.values, Expires: expires, Type: released.secretType, Azure: released.split.azure}
+		value := AirlockSecret{
+			Slots: released.split.values, Expires: expires, Type: released.secretType,
+			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels

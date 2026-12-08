@@ -197,8 +197,6 @@ signalable() {
 # nothing. A second source of this file keeps what is recorded.
 declare -gA started_at
 
-# record_start PID records PID's start time in started_at, for stop_pid to hold PID to, and fails
-# with 1 when PID has no live process to read it from.
 record_start() {
   local start
   start=$(proc_start "$1")
@@ -435,14 +433,6 @@ kill_frozen() {
   return "$status"
 }
 
-# kill_held DIR NAME… reads `PID START` lines on stdin, as a walk of the run's processes prints them
-# (procs_naming), and ends each with everything under it (kill_frozen) once freeze_if has stopped it
-# while it is still the process that started at START and its environment still gives one of the
-# NAMEs the value DIR or a path under it (names_dir). A pid that passed to another process since
-# the walk gets no signal, and a blank line is skipped. The run's sweep (stop_marked_processes, with
-# run_marks) and the skill-scenario rig's stop_env_processes (with SKILL_SCENARIO_RUN) end their
-# walks' processes through it, so the loop and its rows are written once. It fails with 2 when a
-# tree's processes could not all be read (kill_frozen).
 kill_held() {
   local dir=$1 pid start status=0
   shift

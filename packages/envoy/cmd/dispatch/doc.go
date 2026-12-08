@@ -13,7 +13,7 @@
 //
 // GET /healthz is the readiness probe. It needs no credential.
 //
-// Postgres alone determines readiness. If it answers within store.healthProbeTimeout, the response
+// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
 // is 200 and ok is true.
 //
 // The probe uses the dedicated health pool, not the shared pool.
@@ -43,7 +43,7 @@
 // discovery and null if its issuer is not configured.
 //
 // The process checks the database and file store in parallel. Each check has its own deadline:
-// store.healthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
+// store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
 // Compose health check and auto-deployer probe, and the five-second default for an
 // Application Load Balancer with IP or instance targets.
 //
@@ -297,6 +297,18 @@
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
+//
+// envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
+// /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
+// format is csp-report or reports+json. The labels are bounded even though anyone reaching the
+// route can submit reports.
+//
+// envoy_dispatch_csp_reports_refused_total{reason} counts requests whose reports were all refused.
+// reason is too_large, not_a_report, content_type or rate.
+//
+// envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
+// with no label, are the process's cache of parsed question blocks: the document versions it holds
+// and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.

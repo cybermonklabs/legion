@@ -19,9 +19,8 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { DocumentReading } from "@legion/proof-editor/reading";
-
-import type { DocumentJSON } from "../features/refs/markdown-parse.worker";
 
 /** One corpus document and everything the engine answers for it. */
 export interface PmdocFixture {

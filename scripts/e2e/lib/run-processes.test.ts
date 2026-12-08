@@ -40,7 +40,6 @@ const root = join(import.meta.dir, "..", "..", "..");
 // the file as "(unnamed) … a beforeEach/afterEach hook timed out" while every row passed.
 const waits = rowWaits(libRowBoundMs);
 const dir = temporaryDirectory("run-processes-test");
-// perl: every process a row starts, and every harness, runs through ownGroup (lib/own-group.ts).
 const host = hostGate({ programs: ["perl"] });
 // python3: the newline-name row renames its process through prctl (ctypes), and fails by name
 // without it rather than skipping (requireHostTools).
@@ -48,8 +47,6 @@ const bin = join(dir, "bin");
 const calls = join(dir, "calls");
 beforeAll(() => {
   mkdirSync(bin);
-  // A readlink that records each call and answers nothing, and a grep that records each call and
-  // then runs the real one: a walk that ran one of them for each /proc entry says so in the log.
   writeFileSync(
     join(bin, "readlink"),
     `#!/bin/sh\nprintf 'readlink %s\\n' "$*" >>"${calls}"\nexit 1\n`,
@@ -283,10 +280,6 @@ marked_processes "$work"`
 argMax.test(
   "listening_holders names the holder of a listening socket where a program handed every /proc/<pid>/fd would not start",
   () => {
-    // listening_holders (lib/rig.sh) walks every process for the one holding a socket, held_only_by's
-    // reading of a port. Under the same force, over the row's proc root and its synthetic entries,
-    // its walk must still name this test process, which holds the listener, or fail naming why; no
-    // holder at all is the defect.
     const work = join(dir, "holders");
     mkdirSync(work);
     const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -582,7 +575,6 @@ host.test(
     expect(r.out).toBe("status 0\n");
     await untilGone(marked, "the marked process", waits.end());
     await untilGone(escaped, "the escaped marked process", waits.end());
-    // Running, and not left stopped either.
     expect({ shell: stateOf(shell), tail: stateOf(tail) }).toEqual({ shell: "S", tail: "S" });
   }
 );
@@ -660,8 +652,6 @@ grep -qw -- ${pid} "$work/kills" && echo "its own start: the record holds its st
 host.test(
   "stop_marked_processes ends a child that cleared its environment with the marked process that started it",
   async () => {
-    // A marked bash starts a child under `env -i`, which carries no mark and no other variable of the
-    // run's: the sweep takes it with the tree of the marked process that started it (kill_frozen).
     const work = join(dir, "cleared");
     mkdirSync(join(work, "ws"), { recursive: true });
     const childFile = join(dir, "cleared-child.pid");

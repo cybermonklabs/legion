@@ -56,10 +56,11 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # go-envoy-smoke holds what this job's three go commands compile: the smoke test in the root
-      # workspace, and envoy-infra's host live tests and plugin in the infra module's go.work, whose
-      # dependencies (the Pulumi SDKs among them) took 182 s of the live step to compile from
-      # nothing. .github/workflows/ci-caches.yaml fills it again on every push to main.
+      # go-envoy-smoke holds what this job's three go commands compile: the smoke test in
+      # packages/envoy's own workspace, and envoy-infra's host live tests and plugin in the infra
+      # module's go.work, whose dependencies (the Pulumi SDKs among them) took 182 s of the live
+      # step to compile from nothing. .github/workflows/ci-caches.yaml fills it again on every push
+      # to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -140,11 +141,17 @@ jobs:
           provenance: false
           tags: ${{ env.ENVOY_SMOKE_HELD_PORT_IMAGE }}
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
-      # be determined, and the listing shows the image ships both files.
+      # be determined, and the listing shows the image ships both files. The grep prints the
+      # section of the notices that holds ce-noslop's MIT license, which ships because
+      # envoy-dispatch embeds ce-noslop's plain-words rules
+      # (packages/envoy/internal/dispatch/writingcheck/plainwords/skill/LICENSE), and fails the
+      # step when no line of the notices names ce-noslop.
       - name: List the image's third-party notices
-        run: >-
-          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l
-          /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+        run: |
+          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+          docker run --rm --entrypoint grep "$ENVOY_SMOKE_IMAGE" -F -A 4 'ce-noslop' \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert. This job has measured 1.82 s, 3.16 s and 1.88 s (the
       # last in run 36508580490), and 2.2–20.7 s across four runs on a devbox at load average
@@ -211,7 +218,7 @@ jobs:
         working-directory: packages/envoy/infra
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

@@ -22,7 +22,7 @@ import (
 
 // startLeftLine is the line the outbox writes when the machine refuses to bring a claim back for a
 // start whose work the issue has left (supervise.ErrStartLeft).
-const startLeftLine = "outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting"
+const startLeftLine = "outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it"
 
 // startLeftBound is the real time each wait of the test is given: the outbox's run of the row,
 // which hands the claim's machine its request and waits for its decision, and the machine's own
@@ -50,10 +50,9 @@ func startLeftWithin[T any](t *testing.T, what string, wait func() T) T {
 // the spawn of a queued claim, the resume by rule of a claim the daemon suspended, and the retry
 // of a failed or a retired claim alike. Each start row then ends once, with the outbox's one line
 // saying so: the row is not kept to run again, no error is kept on it and no "outbox row failed"
-// line is written, no refused retry is recorded (retryRefused, whose cyber-policy branch would
-// write its own line), no process starts, and the claim is left as it was. The negative control is
+// line is written, no process starts, and the claim is left as it was. The negative control is
 // an outbox that hands the machine's refusal back to the row: it keeps the row with the error, to
-// run again at its backoff, and a failed or retired claim's refusal goes through retryRefused.
+// run again at its backoff.
 func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

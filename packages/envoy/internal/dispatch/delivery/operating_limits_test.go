@@ -4,10 +4,11 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/oplimit"
+	"github.com/sjawhar/envoy/oplimit"
 )
 
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
+	t.Parallel()
 	want := map[string]string{
 		"attributionCandidateBound": strconv.Itoa(attributionCandidateBound),
 		"intakeHoldTTL":             intakeHoldTTL.String(),

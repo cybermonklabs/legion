@@ -18,15 +18,10 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// ReconnectErrorInterval is how often one connection reports a failed reconnect attempt. nats.go
-// retries about once a second forever (ReconnectWait, MaxReconnect -1), so an outage of an hour
-// would be thousands of identical lines; one a minute still names the outage in every log window
-// that matters.
-const ReconnectErrorInterval = time.Minute
-
 // reconnectErrThrottle lets the first failed reconnect attempt of an outage through and then one
-// per ReconnectErrorInterval of its clock. now is the clock so a test can pass a fake one: ./internal/bus
-// runs under -race with parallel tests, so there is no package-level clock any test could swap.
+// per natsconn.ReconnectErrorInterval of its clock. now is the clock so a test can pass a fake
+// one: ./internal/bus runs under -race with parallel tests, so there is no package-level clock any
+// test could swap.
 type reconnectErrThrottle struct {
 	mu   sync.Mutex
 	now  func() time.Time
@@ -34,12 +29,12 @@ type reconnectErrThrottle struct {
 }
 
 // allow reports whether this failure is logged: the first one is, and after it only one per
-// ReconnectErrorInterval.
+// natsconn.ReconnectErrorInterval.
 func (t *reconnectErrThrottle) allow() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	at := t.now()
-	if !t.last.IsZero() && at.Sub(t.last) < ReconnectErrorInterval {
+	if !t.last.IsZero() && at.Sub(t.last) < natsconn.ReconnectErrorInterval {
 		return false
 	}
 	t.last = at
@@ -97,7 +92,7 @@ const (
 )
 
 // promptRedialWait is a connection's wait, made WithPromptReconnect, in the pass'th round of an
-// outage's dials over the servers of its pool. It is the connection's CustomReconnectDelayCB:
+// outage's dials over the servers of its pool. The connection's CustomReconnectDelayCB draws it:
 // nats.go calls it once each round, with the round's number counted from 1 again in each outage,
 // so the waits start over at every connect (nats.go v1.55.0 doReconnect, :3413 and :3480-3528).
 // With one server it is the wait before each redial; a pool of n servers is dialled n times for
@@ -114,9 +109,19 @@ func promptRedialWait(pass int, draw func(n int64) int64) time.Duration {
 }
 
 // promptRedial is the nats.Option WithPromptReconnect adds to every connection of a client.
-func promptRedial(o *nats.Options) error {
-	o.CustomReconnectDelayCB = func(pass int) time.Duration { return promptRedialWait(pass, rand.Int64N) }
-	return nil
+// It draws each wait with promptRedialWait. When take (WithRedialWait) is set, it hands take
+// the pass and the drawn wait and waits what take returns.
+func promptRedial(take func(pass int, wait time.Duration) time.Duration) nats.Option {
+	return func(o *nats.Options) error {
+		o.CustomReconnectDelayCB = func(pass int) time.Duration {
+			wait := promptRedialWait(pass, rand.Int64N)
+			if take != nil {
+				return take(pass, wait)
+			}
+			return wait
+		}
+		return nil
+	}
 }
 
 // allOf applies each option that is not nil, in order.
@@ -143,10 +148,10 @@ func allOf(options ...nats.Option) nats.Option {
 // nats.go has sent the core subscriptions made before it.
 //
 // A refusal of the credential (authorizationRefusal) is logged at ERROR, at most once per
-// ReconnectErrorInterval of refusals: a refusal that lasts is a grant someone has to fix, and nats.go
-// retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap, promptRedialWait).
-// Once the connection has connected, nats.go reports each refusal to the async error callback,
-// which takes the line here in place of its own; before then it reports none, and
+// natsconn.ReconnectErrorInterval of refusals: a refusal that lasts is a grant someone has to fix,
+// and nats.go retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap,
+// promptRedialWait). Once the connection has connected, nats.go reports each refusal to the async
+// error callback, which takes the line here in place of its own; before then it reports none, and
 // reportRefusalsUntilConnected logs them on the same throttle.
 //
 // Its callbacks write no line on nats.go's callback goroutine, as none of options' does: each

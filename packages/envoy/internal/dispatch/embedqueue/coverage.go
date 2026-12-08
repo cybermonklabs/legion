@@ -340,16 +340,55 @@ var settleDeadNothingToEmbed = `
 	from picked
 	where e.kind = picked.kind and e.id = picked.id`
 
-// foreignRows tells whether any row of the covered kinds ($1) holds what dropForeignVectors
-// or readmitForeignDead would change for the configured identity ($2): a vector another identity
-// made, or a row dead under another identity. Each exists stops at the first such row, so a
-// database that holds some answers quickly; one that holds none reads every row once.
-const foreignRows = `
-	select exists (
-		select 1 from embeddings where kind = any($1) and embedding is not null and model is distinct from $2
-	) or exists (
-		select 1 from embeddings where kind = any($1) and dead and dead_model is distinct from $2
-	)`
+// foreignRows tells whether any row of the covered kinds (coverageKinds) holds what
+// dropForeignVectors or readmitForeignDead would change for the configured identity ($1): a vector
+// another identity made (`embedding is not null and model is distinct from $1`), or a row dead
+// under another identity (`dead and dead_model is distinct from $1`). It reads a few blocks of two
+// indexes to answer it, however many rows the covered kinds hold.
+//
+// No index reads `is distinct from`, so a statement that tests it reads every row of the covered
+// kinds when no row of another identity exists, which is what the pass finds on every run but those
+// after an embedder change. The identity is never null, being a Go string, and for text under a
+// deterministic collation, as the database's default is, a <> b holds exactly where a < b or a >
+// b does. So a column is distinct from the identity exactly where it sorts below it, sorts above
+// it or is null, and each arm asks those three: the first entry below the identity, the first
+// above it and the first null, of migration 20261204071104_embeddings_vector_model's index (model,
+// over the covered kinds' rows with a vector) for the vector arm and of
+// 20261204071105_embeddings_dead_model's (dead_model, over their dead rows) for the dead arm.
+// coalesce answers its first argument that is not null and evaluates none after it, so the
+// statement stops at the first probe that finds a row.
+//
+// Each probe orders by its index's key and stops at its first row, and is a scalar subquery.
+// Postgres prices an exists, and an unordered limit 1, for the first row it expects to meet, and
+// under the generic plan it takes `model < $1` to keep a third of the rows, so a sequential scan
+// looks as cheap as the index: written as the three tests in exists arms, the statement still read
+// embeddings by a Seq Scan there (66,630 blocks). A sequential scan must read and sort every
+// matching row to answer an ordered probe, so the ordered read of the index is the plan whatever
+// the statistics say, and each probe reads one descent of its index (12 blocks for all six,
+// measured locally under both plans). An exists would not keep the order: simplify_EXISTS_query
+// strips the order by and the limit inside one.
+//
+// The kinds are literals (coverageKindsIn), not a parameter: the planner reads a partial index only
+// where it proves the index's predicate from the statement's conditions, and under the generic plan
+// `kind = any($1)` has no value to prove one from. The list is the two indexes' kind test word for
+// word, so a change to coverageKinds is a change to both indexes too, and owes a migration that
+// builds them again with it; without one the answer stays right and each probe reads embeddings
+// by a scan again. TestForeignRowsAnswersWhatMainsStatementAnswers holds its answers, and
+// TestForeignRowsReadsEmbeddingsThroughTheModelIndexes holds its plans.
+var foreignRows = func() string {
+	probe := func(rows, test, order string) string {
+		return `(select true from embeddings where ` + coverageKindsIn + ` and ` + rows + ` and ` + test + ` order by ` + order + ` limit 1)`
+	}
+	return `
+	select coalesce(
+	       ` + probe("embedding is not null", "model < $1", "model") + `,
+	       ` + probe("embedding is not null", "model > $1", "model desc") + `,
+	       ` + probe("embedding is not null", "model is null", "model") + `,
+	       ` + probe("dead", "dead_model < $1", "dead_model") + `,
+	       ` + probe("dead", "dead_model > $1", "dead_model desc") + `,
+	       ` + probe("dead", "dead_model is null", "dead_model") + `,
+	       false)`
+}()
 
 // foreignRowsLeft counts the rows foreignRows looks for, the vectors and the dead rows apart, for
 // the warning Cover logs when it leaves them in place.
@@ -359,9 +398,17 @@ const foreignRowsLeft = `
 	from embeddings where kind = any($1)`
 
 // coverageKinds is every kind meaning search covers, the one this pass builds (issueKind)
-// and the window kinds the indexers own (windowCoverageKinds), and the argument foreignRows and
-// foreignRowsLeft take.
+// and the window kinds the indexers own (windowCoverageKinds), and the argument foreignRowsLeft
+// takes. foreignRows names them as literals instead (coverageKindsIn).
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
+
+// coverageKindsIn is the test a row of embeddings meets to be of a covered kind (coverageKinds),
+// each kind a literal, as foreignRows' probes name it: `kind in ('issue', 'document_block', …)`, in
+// coverageKinds' order. It is, word for word, the kind test of the predicates of the two indexes
+// those probes read (migrations 20261204071104_embeddings_vector_model and
+// 20261204071105_embeddings_dead_model), so the planner proves each index's predicate from it
+// under any plan; foreignRows says why the kinds are no parameter there.
+var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
 
 // coverStep is one statement of the coverage pass, run until it changes nothing.
 type coverStep struct {
@@ -401,7 +448,7 @@ func recordSources(ctx context.Context, database *store.Store, recorded *int64) 
 // identity other than identity: a vector another model or place made, or a row dead under one.
 func foreignRowsExist(ctx context.Context, deps Deps, identity string) (bool, error) {
 	var foreign bool
-	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, coverageKinds, identity).Scan(&foreign); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, identity).Scan(&foreign); err != nil {
 		return false, fmt.Errorf("coverage pass: find other identities' rows: %w", err)
 	}
 	return foreign, nil
@@ -635,17 +682,17 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 // where recording them only at boot would let that cost grow for as long as the process lives.
 //
 // What that costs, while there is nothing to do, is activeIdentity's reads - the one
-// embedder_active row and the live server processes - and two statements more: foreignRows, the
-// two exists over the covered kinds, which stops at the first row of another identity and
-// otherwise reads their rows once, and recordIssueSources, which reads every issue's inputs (the
-// latest primary version's id and xmin, never its markdown) and its recorded source, and builds
-// and hashes the text only of an issue whose inputs are not the recorded ones: with nothing to
-// do, none (about 5 ms over 335 issues on a test Postgres, where hashing every issue's text took
-// 150 ms). A run that finds a row of another identity pays two statements per kind on top, each
-// repeated until it changes nothing, and only while such rows remain and this process's embedder
-// holds the active identity. One read of the queue's rows every ten minutes is the right price
-// for what it buys: without it a vector another identity commits after this process's boot pass
-// is matched by no search and reached by no scan for as long as this process lives.
+// embedder_active row and the live server processes - and two statements more: foreignRows, six
+// probes that each read one descent of an index of embeddings, whatever the covered kinds hold,
+// and recordIssueSources, which reads every issue's inputs (the latest primary version's id and
+// xmin, never its markdown) and its recorded source, and builds and hashes the text only of an
+// issue whose inputs are not the recorded ones: with nothing to do, none (about 5 ms over 335
+// issues on a test Postgres, where hashing every issue's text took 150 ms). A run that finds a
+// row of another identity pays two statements per kind on top, each repeated until it changes
+// nothing, and only while such rows remain and this process's embedder holds the active identity.
+// Six probes of two indexes of embeddings every ten minutes are the right price for what they buy:
+// without them a vector another identity commits after this process's boot pass is matched by no
+// search and reached by no scan for as long as this process lives.
 //
 // A run that skipped the steps because the embedder had not answered runs them again as soon as
 // it does (Deps.proven: the queue's first successful embed), not ten minutes later; one that

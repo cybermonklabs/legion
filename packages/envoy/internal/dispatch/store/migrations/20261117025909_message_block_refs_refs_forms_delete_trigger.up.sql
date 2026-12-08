@@ -1,5 +1,6 @@
 -- 20261117025909_message_block_refs_refs_forms_delete_trigger.up.sql
 -- replaces: 20261117025909_message_block_refs_refs_forms_delete_trigger.up.sql sha256:fed40ca833f45f1cd298d8000b18589eb281fcc1e51def614bc1945966f53734
+-- replaces: 20261117025909_message_block_refs_refs_forms_delete_trigger.up.sql sha256:59363ea10a92e6c80e981cb33945521efeb96327a9d01ba23f741c9162c89879
 -- Every delete from message_block_refs owes refs_forms_owed (20261117025900) each issue message
 -- whose block edges it deleted, as 20261117025908 owes each comment, for that migration's reasons.
 -- A direct message holds no block edge and is indexed by nothing, so only a message with an issue
@@ -30,6 +31,27 @@
 -- `docs.Service.RunRefsFormsReconciliation`, under its own `refs-forms` lease. Edges for these
 -- forms in text stored before the release or rewritten by the preceding release appear with no edit
 -- or command run.
+--
+-- This release settles a source's row only in a transaction that indexed the source's whole text,
+-- its blocks too, after every delete that index made:
+-- `refs.replaceRefs` after the block index the same write made before it, an ask's parts index
+-- after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the
+-- question reconciled after the parts on a write that holds the parts alone, as an answer, a
+-- resolution and the block index of an owed ask do), a gone source's re-index and
+-- `refs.ForgetDocument` after their delete, and `rebuild-refs`' orphan sweep, which deletes the
+-- edges of every gone source and then what the queue holds for every gone source, in one
+-- transaction.
+-- A write that leaves the source's blocks for later settles nothing of this queue: `rebuild-refs`'
+-- re-index of each source, and a document version with no rendering, leave the source owed until
+-- this release's own block index of it, which a process of the previous release may otherwise take
+-- and write without these forms.
+-- So only a delete by a build that does not settle the queue, or a write of this release that left
+-- the blocks to its block index, leaves a source owed.
+-- The server drains the queue itself, in a duty of its own
+-- (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms-store`,
+-- `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or
+-- rewritten by the release before it, appear with no edit and no command run.
+
 create or replace function refs_forms_owe_deleted_message_block_refs() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)

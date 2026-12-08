@@ -1,4 +1,5 @@
-/** the rows write an issue's due date through the page's PATCH and read the day Dispatch stored
+/** @stack real
+ *  the rows write an issue's due date through the page's PATCH and read the day Dispatch stored
  *  back from `GET /api/v1/issues/<key>`; a refused write is read back from the stored issue
  *  unchanged */
 

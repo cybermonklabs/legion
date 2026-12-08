@@ -1,3 +1,5 @@
+/** @stack real completion reads the session's commands from the replay the live relay carries, and
+ *  what Send hands over is read back from the fake Envoy */
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";

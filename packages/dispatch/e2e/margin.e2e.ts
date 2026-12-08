@@ -1,3 +1,4 @@
+/** @stack real two contexts, live document marks, suggestion accepts */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   acceptSuggestion,
@@ -75,6 +76,7 @@ test("the selection bar comments, suggests, and asks on marks that both users se
       "Comment",
       "Suggest",
       "Ask",
+      "Define",
     ]);
     await barAction(alicePage, "Comment");
     const cancelledComposer = alicePage.getByRole("form", { name: "Comment composer" });
@@ -812,8 +814,9 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
       if (box === null || textBox === null) throw new Error("an option row has no layout box");
       expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
       expect(textBox.x + textBox.width).toBeLessThanOrEqual(box.x + box.width);
-      // A row is its text plus 24 px of padding, never shorter than the 44 px touch minimum.
-      expect(box.height).toBeLessThanOrEqual(Math.max(44, textBox.height + 24));
+      // A row is its text plus 12 px of padding above and below it and its 1 px border, never
+      // shorter than the 44 px touch minimum.
+      expect(box.height).toBeLessThanOrEqual(Math.max(44, textBox.height + 26));
     }
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
@@ -904,8 +907,8 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
 
     await transport.release();
     // The provider waits a draw from [0, RECONNECT_SPREAD_MS) set at the previous open
-    // (`web/src/features/doc/connection.ts`) before it dials again; the close that armed it is
-    // already observed above, so one jump spends it.
+    // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) before it dials
+    // again; the close that armed it is already observed above, so one jump spends it.
     await page.clock.fastForward(RECONNECT_SPREAD_MS);
     await expect(connected).toHaveText("connected");
     await expect(documentEditor(page)).toHaveText("The quick red fox");

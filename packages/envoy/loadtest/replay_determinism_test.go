@@ -247,7 +247,7 @@ func TestReplayCountsRequestConnectionFailure(t *testing.T) {
 	rr.do(t.Context(), srv.URL, "tok", act, start, recs)
 
 	reqs := recs.snapshot()
-	sum := summarizeRequests(reqs, 0, 0, 1)
+	sum := summarizeRequests(reqs, 0, nil, 0, 1)
 	if got := sum.Refusals.ConnectionFailures[connReset]; got != 1 {
 		t.Errorf("counted %d replay connection resets, want 1", got)
 	}

@@ -2,7 +2,6 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
@@ -48,6 +47,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { type TextSource, textSourceOf } from "./text-references";
+import { WorkspaceLink } from "./WorkspaceLink";
 
 /** Every hover-card trigger: a Markdown anchor `collectReferenceAnchors` tagged, a Proof link
  * mark (`data-dispatch-href`, the sanitized mark's real target), or a React link that set
@@ -739,9 +739,9 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
         {href === undefined ? (
           <PreviewContent route={target.route} />
         ) : (
-          <Link className="block" tabIndex={-1} to={href}>
+          <WorkspaceLink className="block" tabIndex={-1} to={href}>
             <PreviewContent route={target.route} />
-          </Link>
+          </WorkspaceLink>
         )}
       </ReferenceHostIs>
     </div>

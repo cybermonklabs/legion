@@ -152,9 +152,20 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 	const retry = readRigWait
 
 	t.Run("unknown five times and then CONFLICTING is recorded and reaches R0's decision", func(t *testing.T) {
+		// The second read's CONFLICTING REST answer, at the head of a first read that stands in
+		// implementing, takes the whole answer, which reads the head's checks (applyMergeability).
+		// That query is timed by the real clock (queryChunk), which here
+		// stands before the minute the row's clock is moved on, so an answer from it would date the
+		// read inside the confirmation's minute; the rig answers it 502 (unavailablePull at read
+		// wholeAnswer), and the read decides on its REST answer, at the row's clock, with no rollup:
+		// as checks that ended.
+		wholeAnswer := int32(mergeStateLadderReads + 3)
 		rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
-			if read <= mergeStateLadderReads {
+			switch {
+			case read <= mergeStateLadderReads:
 				return unknownPull
+			case read == wholeAnswer:
+				return unavailablePull
 			}
 			return conflictingPull
 		})
@@ -196,8 +207,8 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		if asked := loggedLines(t, rig.logs.String(), "workflow: merge forward asked"); len(asked) != 1 {
 			t.Fatalf("the workflow logged %v, want one merge forward asked", asked)
 		}
-		if got := rig.reads.Load(); got != mergeStateLadderReads+2 {
-			t.Fatalf("GitHub was read %d times, want the ladder's, the one after it and the second read", got)
+		if got := rig.reads.Load(); got != wholeAnswer {
+			t.Fatalf("GitHub was read %d times, want the ladder's, the one after it, and the second read with the whole answer it asked for", got)
 		}
 	})
 
@@ -417,7 +428,7 @@ func TestAnIncompleteStartReadQueuesALadderWhenTheIssueRecordReadFails(t *testin
 	armed := &armedFailure{}
 	rig.w.records = failingIssueRecords{Store: rig.w.records, armed: armed}
 	ctx := context.Background()
-	if computing, err := rig.w.readIssuePullRequest(ctx, "CAPTURE-1"); !computing || err != nil {
+	if computing, err := rig.w.readIssuePullRequest(ctx, "CAPTURE-1", ""); !computing || err != nil {
 		t.Fatalf("start read reports computing %t with error %v, want an incomplete merge state", computing, err)
 	}
 	armed.on.Store(true)
@@ -545,13 +556,17 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 		got, _ := capturePhase(t, pool)
 		return got == phase.Accepting
 	})
+	// The ladder takes its mark off after the read whose answer moved the issue (mergeStateEnds),
+	// so the counts wait for its end: a mark that stays fails this wait, and GitHub's reads are
+	// counted once no climb is left to read it again.
+	testwait.Eventually(t, "the ladder to take its mark off once the climbs are over", func() bool {
+		running, _ := ladders(w)
+		return running == 0
+	})
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("GitHub was read %d times, want two: the first answer ended one climb, and the request that arrived during it asked for another", got)
 	}
-	w.mergeStateMu.Lock()
-	running := len(w.mergeStateRunning)
-	w.mergeStateMu.Unlock()
-	if running != 0 {
+	if running, _ := ladders(w); running != 0 {
 		t.Fatalf("%d ladders are still marked as running, want none once the climbs are over", running)
 	}
 }
@@ -614,10 +629,11 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads", waiting, running)
 	}
-	recorded, pr, err := issueRecord(context.Background(), rig.pool, rig.w.records, "CAPTURE-1")
+	read, err := issueRecord(context.Background(), rig.pool, rig.w.records, "CAPTURE-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	recorded, pr := read.issue, read.pullRequest()
 	if recorded == nil || recorded.Phase != phase.Merging || recorded.Status != "retro" {
 		t.Fatalf("after the reads the issue is %+v, want it still in merging with retro", recorded)
 	}

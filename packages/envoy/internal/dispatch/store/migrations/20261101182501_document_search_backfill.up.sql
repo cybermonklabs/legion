@@ -1,5 +1,6 @@
 -- 20261101182501_document_search_backfill.up.sql
 -- replaces: 20261101182501_document_search_backfill.up.sql sha256:05606645cb093c1367571cad30a50acd7ab30dec9f54cc8f11fba882725ea66c
+-- replaces: 20261101182501_document_search_backfill.up.sql sha256:08d2581e95e046ecb174b991a84045ca7a52ce62a560038d08007ccba52df50d
 -- How far the fill of 20261101182447's document_search has got, and nothing else: one row
 -- holding the keyset cursor and whether the pass is finished. This migration writes no
 -- document_search row and reads no large table, so it takes no lock that grows with any table
@@ -47,6 +48,44 @@
 -- a rolling deployment the earlier release serves until the fill completes and the new process is
 -- ready. The first boot waits for the fill (about 35 s on the measured production shape); the boot
 -- logs each batch and the total.
+--
+-- The fill itself is `store.FillDocumentSearch`, which the boot runs immediately after the
+-- migrations and before the server serves (`cmd/dispatch/startup_database.go`), not a migration.
+-- A migration is one transaction, and the single statement this used to be
+-- — `insert … select distinct on (artifact_id) … from artifact_versions where markdown is not null
+-- order by artifact_id, number desc` — measured 35.5 s on a production-shaped database
+-- (`artifact_versions` 3337 MB, 200,000 versions, 40,000 documents), with every row it wrote
+-- uncommitted for those 35.5 s.
+-- `20261101182454`'s trigger is live by then, so a version write to a document the statement had
+-- already written ran its own `insert … on conflict (artifact_id) do update` on that key and
+-- waited for the whole statement;
+-- that writer holds its issue's owner lock (`store.LockOwner`) and its document's room for the
+-- whole wait, every other write on that issue queues behind it, and an API writer sets no
+-- `lock_timeout`.
+-- Each batch is instead one short transaction that takes the next `store.DocumentSearchFillBatch`
+-- documents by keyset above the cursor, writes their latest versions under the same write guard as
+-- `20261101182454`'s trigger (`on conflict (artifact_id) do update … where excluded.number >=
+-- document_search.number`, so a row the trigger wrote while the pass runs is never replaced by an
+-- older one), moves the cursor and commits.
+-- The batch is 1,000 documents, about 0.9 ms a document on the shape above, so a batch is about a
+-- second and the pass about forty of them, and a writer that meets a key the pass holds waits for
+-- one batch rather than for the whole fill.
+-- The cursor is taken from the ids the batch read and never from the insert's `returning`, because
+-- a row the guard skips returns nothing and the cursor would stall on it;
+-- the pass is finished when a batch takes no further id, and each batch is idempotent, so running
+-- it twice, or from two processes at once, writes the same table.
+-- A boot after the pass has finished reads that one row and stops, so it costs no read of
+-- `artifact_versions` at all.
+-- A failure stops the boot (`slog.Error`, then exit 1), unlike the `asks_anchor_artifact_id` count
+-- beside it:
+-- this release's search reads `document_search` alone, so a process serving with the table
+-- unfilled would answer a search with documents missing.
+-- The rolling deploy keeps that correct — the release before this one serves every request until
+-- the new process has filled the table and begins serving
+-- — and the operator follow-up is that wait:
+-- a pod of this release takes the fill's time (about 35 s on production's shape) to become ready
+-- on the first boot after the deploy, and the boot logs each batch and the total.
+
 create table document_search_backfill (
   singleton boolean primary key default true check (singleton),
   artifact_id uuid not null default '00000000-0000-0000-0000-000000000000',

@@ -12,6 +12,7 @@ import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -21,7 +22,6 @@ import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureSource,
-  ArtifactApproval,
   Issue,
   IssueComponents,
   IssueDetails,
@@ -48,6 +48,7 @@ import {
   doc,
   draw,
   SPEC_ID,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
@@ -295,8 +296,12 @@ test("the four control names are those of today's pages", async () => {
   );
   try {
     const scope = within(view.container);
-    expect(scope.getByRole("combobox", { name: "Assignee of CORE-1" })).toBeInTheDocument();
-    expect(scope.getByRole("combobox", { name: "Repository of CORE-1" })).toBeInTheDocument();
+    expect(
+      scope.getByRole("button", { name: pickNamed("Assignee of CORE-1") })
+    ).toBeInTheDocument();
+    expect(
+      scope.getByRole("button", { name: pickNamed("Repository of CORE-1") })
+    ).toBeInTheDocument();
     expect(
       await scope.findByRole("button", { name: "Edit components of CORE-1" })
     ).toBeInTheDocument();
@@ -733,6 +738,7 @@ function answerReviews(artifactId: string) {
     actor: { id: "alice", kind: "user" },
     artifact_id: artifactId,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -827,8 +833,8 @@ test("ApprovalSteps draws Approve and Request changes on each entry of actionsOn
 // approval's Approve draws its version, and its name says the version of the document. Naming
 // one document, each action is named by its words alone, as on `main`.
 test("ApprovalSteps names each document's actions when actionsOn holds two documents", async () => {
-  const awaiting: ArtifactApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
-  const stepsWith = (specApproval: ArtifactApproval): StepEntry[] => [
+  const awaiting: UncarriedApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
+  const stepsWith = (specApproval: UncarriedApproval): StepEntry[] => [
     { document: doc(SPEC_ID, "spec.md", specApproval), label: "Spec", step: "spec" },
     {
       document: doc(VERIFICATION_ID, "verification.md", awaiting),

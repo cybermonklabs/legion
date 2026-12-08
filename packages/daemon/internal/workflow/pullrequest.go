@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -71,6 +70,17 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	// move no head.
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
+	}
+	if recorded == nil || recorded.Number != pr.Number {
+		issue, err := e.store.Issue(ctx, tx, pr.Issue)
+		if err != nil {
+			return err
+		}
+		if issue != nil && issue.SlotBinding != nil && issue.SlotBinding.PullRequest != pr.Number {
+			if err := e.endSlotBinding(ctx, tx, issue); err != nil {
+				return err
+			}
+		}
 	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
@@ -163,13 +173,18 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
 // it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
 // deletes a pull request that is not open, and all of them with it. An issue that waits to close on
-// its recorded merge (awaitsMerge) keeps that merge: GitHub never sends the merge again, so a pull
-// request opened from its branch is not recorded, while an issue set back to todo reruns and its
-// branch's new pull request replaces the merged one. The pull request is the row of its branch
+// its recorded merge (waitsToCloseOnMerge: one that awaits its merge, and a parent held for its
+// children, whose release leads it into merging, which takes that merge), or that waits in
+// verifying on it, keeps that merge: GitHub never sends the merge again, so a pull request opened
+// from its branch is not recorded, while an issue set back to todo reruns and its branch's new pull
+// request replaces the merged one. The pull request is the row of its branch
 // (record.Store.PutPullRequest), so it is recorded for the task whose branch it is
 // (record.PullRequest.Task), and the row it is judged against is the one it replaces, its branch's,
 // read whole (record.Store.PullRequestOnBranch): the pull request of one task of an issue never
-// takes the place of another's.
+// takes the place of another's. Whether the issue waits on its merge, and whether the opened lets
+// an implementation move, are read on that task's scope (pullRequestScope), never on the phase the
+// issue's tasks derive: the merge it waits on is the task's, and the implementer's completion it
+// moves on is the task's.
 //
 // It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
 // the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
@@ -182,11 +197,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	if fact.Branch != claim.IssueBranch(issue.Key) {
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		held := false
 		if stored != nil {
 			_, held = stored.TaskOfBranch(issue.Key, fact.Branch)
@@ -199,6 +214,10 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
 		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen}
+	s, err := pullRequestScopeIn(*issue, stored, pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	recorded, err := e.store.PullRequestOnBranch(ctx, tx, issue.Key, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
@@ -234,7 +253,14 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, nil
 		}
 	}
-	if recorded != nil && recorded.State == record.PullRequestMerged && recorded.Number != fact.Number && awaitsMerge(*issue) {
+	// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of
+	// the issue, so the issue waits on no merge of it, and a later pull request from its branch is
+	// recorded as any other. The merge and the wait are those of the task whose branch it is (s):
+	// the copy of the task that merges stands in verifying while its issue does (scopeStanding). A
+	// parent held for its children waits on the merge too (waitsToCloseOnMerge): the release of its
+	// hold leads it into merging, which takes the merge already made.
+	if record.IssueMerged(recorded) && recorded.Number != fact.Number &&
+		(waitsToCloseOnMerge(s.issue) || s.issue.Phase == phase.Verifying) {
 		e.logOnCommit(ctx, "workflow: a pull request opened from a branch whose issue waits to close on its merge is not recorded",
 			"issue", issue.Key, "merged", recorded.Number, "opened", fact.Number)
 		return intake.Result{}, nil
@@ -293,26 +319,24 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	if reopened {
 		// A head pushed while closed is the merge landing a synchronize would have recorded.
-		// Record it first so the reopen only requeues an ask and hold for a merge still owed.
-		if err := e.mergeForwardLanded(ctx, tx, *issue, &pr); err != nil {
+		// Record it first so the reopen only requeues an ask and hold for a merge still owed. Both
+		// are read on the scope of the task whose branch the pull request is on
+		// (pullRequestScopeIn), as every fact of a pull request is.
+		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAtReopen(ctx, tx, *issue, pr); err != nil {
+		if err := e.askAtReopen(ctx, tx, s.issue, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
-	if issue.Phase != phase.Implementing {
-		// A reopen lands under whatever phase the issue stands in, a reviewing round with an
+	if s.issue.Phase != phase.Implementing {
+		// A reopen lands under whatever phase the task stands in, a reviewing round with an
 		// approval standing among them, and GitHub recomputes the merge state of a pull request
 		// it reopens; the read for it is asked for once, after this handler (Apply's
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
-	if err != nil || !row.Completed() {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, &pr)
+	return intake.Result{}, e.heldImplementationReady(ctx, tx, s, &pr, !fact.ForCompletion)
 }
 
 // pullRequestSynchronized records the pull request's new head and what the move leaves standing
@@ -332,8 +356,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 // the branch to the recorded head, still names the push its move took, by its sender, while a head
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
-// implementing a head that arrives once the implementer has completed is the pull request its
-// completion waited for.
+// implementing a head that arrives at the commit the implementer's held completion reports is the
+// pull request that completion waited for, and a head it moves to at any other commit moves
+// nothing and is told to the architect (heldImplementationReady).
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
@@ -373,12 +398,13 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	issue := &s.issue
 	if moved {
-		if err := e.mergeForwardLanded(ctx, tx, *issue, pr); err != nil {
+		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -391,13 +417,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if !moved {
 			return intake.Result{}, nil
 		}
-		return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byPush)
+		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
 	case phase.Implementing:
-		row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
-		if err != nil || !row.Completed() {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, pr)
+		return intake.Result{}, e.heldImplementationReady(ctx, tx, s, pr, moved)
 	}
 	return intake.Result{}, nil
 }
@@ -449,43 +471,54 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 	// arrived (checks, dispatch://INFRA-714/spec R1). In reviewing the push can be what shows the
 	// head the reviewer approved is about to be replaced, so the round is settled again; the
 	// round's re-ask is reviewing's alone.
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byPush)
+	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
 }
 
-// reaskRound re-asks issue's review round (settleRound) after a fact that changed the pull
+// reaskRound re-asks the review round of s's task (settleRound) after a fact that changed the pull
 // request - a push, the head it left arriving, GitHub's merge state, the merge - with by the
 // fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
 // the fact found it. The round as prior had it is the before a round stuck the same way is
 // deduped against (stuckAs), so a fact at the head the round was already told stuck at tells
 // nothing again. An issue outside reviewing has no round to re-ask, and nothing is read for it.
-func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, prior record.PullRequest, by string) error {
+func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
+	issue := s.issue
 	if issue.Phase != phase.Reviewing {
 		return nil
 	}
-	reviewer, err := phaseRowNow(ctx, e.store, tx, issue, claim.RoleReviewer)
+	reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
-	_, err = e.settleRound(ctx, tx, issue, reviewer, pr, e.reviewRound(issue, reviewer, &prior), by)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pr, e.reviewRound(issue, reviewer, &prior), by)
 	return err
 }
 
-// merged records the pull request merged, with its merge commit, whatever the issue's phase, and
-// closes an issue that awaits its merge (awaitsMerge; closeMerged): one in merging, where the
-// merger merges and the merge is what ends that phase, and one held from merging, by a failed
-// merger's claim, an escalation, its owner's stop of its task at its merge or the upgrade's data
-// move, since the merge is the one fact GitHub never sends again. A merge before merging is the
-// architect's to act on, as the shipped daemon routes it: it is told, and the merge closes the
-// issue once it reaches merging (transition). A merge into the branch of another issue's pull
-// request records the merge and tells the owning architect once (otherIssueBaseReason). It
-// closes no issue, moves no phase and settles no review round.
-// In either case, a merge advances production checks waiting for its branch:
-// they open when a later merge reaches the default branch or a base that is not another issue's branch.
-// A redelivered merge changes nothing.
+// merged records the pull request merged, with its merge commit, whatever the issue's phase, and,
+// where it is the issue's merge, the pull request of its task that merges, the issue's merge
+// snapshot on its own row (record.Store.PutMergeSnapshot: the pull request, its final head, the
+// merge commit, the base it merged into, the repository the fact names and GitHub's merged_at),
+// whichever row of the table the merge then takes. Every handler of a fact of a pull request reads
+// the task whose branch it is on (pullRequestScope), so the merge is taken on that task's copy of
+// the issue (awaitsMerge; closeMerged), which only the task that merges walks to merging: one in
+// merging, where the merger merges and the
+// merge is what ends that phase, and one held from merging, by a failed merger's claim, an
+// escalation, its owner's stop of its task at its merge or the upgrade's data move, since the merge
+// is the one fact GitHub never sends again. A merge before merging is the architect's to act on, as
+// the shipped daemon routes it: it is told, and the merge is taken once the issue reaches merging
+// (transition, through startMove). So is a merge while a parent is held from merging for its
+// children, which awaits no merge (awaitsMerge): the release of that hold moves it into merging,
+// which takes the merge (StartHeldRetro, through startMove). A merge into the branch of another
+// issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull request
+// merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot,
+// and tells the owning architect once (otherIssueBaseReason). It takes no merge, here or at a
+// later move into merging (mergeClosesAtMove), moves no phase and settles no review round. In
+// each case, a merge advances production checks waiting for its branch: they open when a later
+// merge reaches the default branch or a base that is not another issue's branch. A redelivered
+// merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's
@@ -536,7 +569,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	base, err := e.otherIssueBase(ctx, tx, issue.DefaultBranch, pr)
+	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -547,6 +580,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	issue = &s.issue
 	if pr.MergedIntoIssueBase {
 		var path stackedCheckPath
 		if issue.Phase != phase.Done {
@@ -561,8 +599,53 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
+	// The issue's merge is the pull request of its task that merges (Walk.Merges: the task of a run
+	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the
+	// scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
+	// merge of that task, and takes only that merge (closeMerged): a merged pull request of a task
+	// another task needs is no merge of the issue, and the architect is told of it below as of a
+	// merge outside merging, since that task's line holds no merging. The store writes the snapshot
+	// too, and filters no row by its task's merge (record.PullRequest.merges, which
+	// record.Store.PullRequestsOf reads). record.Store.PutPullRequest saves the merge of the merged
+	// row it replaces on a branch with another number, whatever that row's task. The clear saves the
+	// merge of one merged row it deletes (record's clearPullRequests): clearedMerge prefers the row
+	// of the task that merges among several, and takes a lone merged row of any task. Both save the
+	// merge of the task that merges only because plan.Supported refuses a plan of more than one
+	// task, so every merged row of an issue is that task's row. The take of a merge (closeMerged)
+	// fills the fields the snapshot lacks too, the whole merge where the issue holds none, for a
+	// merge a release before recorded on the pull request's row alone, which the move into merging
+	// and the boot's sweep (sweepMerged) take: it fills them from the merged row of the task that
+	// merges (completeSnapshotFromRow), and never from a row that merged into another issue's
+	// branch (record.PullRequest.MergedIntoIssueBase).
+	if s.walk.Merges {
+		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
+		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		// The issue is read again, and the scope taken again on it, on the plan the scope above
+		// read (pullRequestScopeIn): the snapshot is a field of the issue's row (record.Issue.Merge),
+		// which the put of the pull request may also have written, and the move below reads it on
+		// the scope's copy. The write of the snapshot writes no plan row.
+		fresh, err := e.store.Issue(ctx, tx, pr.Issue)
+		if err != nil || fresh == nil {
+			return intake.Result{}, err
+		}
+		if s, err = pullRequestScopeIn(*fresh, s.plan, *pr); err != nil {
+			return intake.Result{}, err
+		}
+		issue = &s.issue
+		// The merge of the issue's current pull request is its newest (PutMergeSnapshot's one case),
+		// so a snapshot that refuses it and names another merge is a record this release cannot
+		// judge the close on: the close would read the checks at that other merge commit. Say so
+		// rather than go on.
+		if !written && (issue.Merge.Number != pr.Number || issue.Merge.SHA != fact.MergeSHA) {
+			return intake.Result{}, fmt.Errorf("record the merge of %s's pull request #%d at %s: the snapshot of #%d at %s refused it",
+				issue.Key, pr.Number, fact.MergeSHA, issue.Merge.Number, issue.Merge.SHA)
+		}
+	}
 	if awaitsMerge(*issue) {
-		if err := e.closeMergedTelling(ctx, tx, *issue, pr); err != nil {
+		if err := e.closeMerged(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 	} else {
@@ -570,17 +653,20 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			Reason: fmt.Sprintf("pull request #%d merged while %s was in %s, not merging", pr.Number, issue.Key, issue.Phase)}); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.reaskRound(ctx, tx, *issue, pr, prior, byMerge); err != nil {
+		if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// otherIssueBase returns the recorded pull request whose head is pr's non-default base and
+// OtherIssueBase returns the recorded pull request whose head is pr's non-default base and
 // whose issue differs from pr's in the same repository, regardless of pull request state.
-// It returns nil if either branch name is unknown or no such pull request is recorded.
-func (e *Engine) otherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*record.PullRequest, error) {
+// It returns nil if either branch name is unknown or no such pull request is recorded. It is the
+// one judge of whether a merge went into another issue's branch: merged records its answer on the
+// merged pull request (record.PullRequest.MergedIntoIssueBase), which every later reader of that
+// row reads, and the daemon's merge read asks it of each merged candidate GitHub answers.
+func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*record.PullRequest, error) {
 	if pr.Base == "" || defaultBranch == "" || pr.Base == defaultBranch {
 		return nil, nil
 	}
@@ -684,7 +770,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 				return err
 			}
 		}
-		if err := e.openCheck(ctx, tx, *issue, *path.carrier, wake); err != nil {
+		if err := e.openCheck(ctx, tx, *issue, carriedMerge(*issue, *path.carrier), wake); err != nil {
 			return err
 		}
 	}
@@ -725,16 +811,6 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 	return nil
 }
 
-// waitingForTree is what the architect that owns a merged issue is told when the merge of its pull
-// request finds issues beneath it still in the workflow (for a root, the rest of its tree): the
-// close is waiting, and for whom. It also says how a child leaves without its own merge, which is
-// the architect's status write (record.EndChildRule), and that such a write counts once the daemon
-// has taken it (record.StatusNotTakenYet).
-func waitingForTree(issue string, number int, waiting []string) string {
-	return fmt.Sprintf("pull request #%d merged, and %s's close is waiting for %s, still in the workflow. %s closes once the last of them leaves the workflow.",
-		number, issue, strings.Join(waiting, ", "), issue) + " " + endChildWords
-}
-
 // otherIssueBaseReason tells the architect what the merge means for the default branch and
 // how the issue leaves the workflow. A child's departure does not depend on the base merging.
 func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
@@ -748,7 +824,7 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 		reason += stackedCheckClause(issue.DefaultBranch, path)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return reason + " A person closes the root issue. `close_root` refuses it once its phase has started."
+		return reason + " " + endRootWords
 	}
 	return reason + " " + endChildWords
 }
@@ -785,109 +861,101 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 	}
 }
 
-// closeMergedTelling closes issue on its merged pull request (closeMerged) and, when the close
-// waited for the issues beneath it instead, tells the architect that owns the issue once. It is
-// the two places a wait is newly entered — the merge arriving at an issue that awaits it (merged),
-// and an issue reaching merging on a pull request already merged (transition) — and nowhere else:
-// notices never de-duplicate (notice writes a row per call) and closeMerged is re-entered on the
-// departure of every issue beneath it (closeAwaitingMerge) and on every boot (sweepMerged), so
-// those two tell nobody.
-func (e *Engine) closeMergedTelling(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
-	waiting, err := e.closeMerged(ctx, tx, issue, pr)
-	if err != nil || len(waiting) == 0 {
-		return err
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-		Reason: waitingForTree(issue.Key, pr.Number, waiting)})
-}
-
-// closeMerged closes issue, which awaits its merge in merging (or is held from merging, a hold the
-// close clears: a failed merger's claim, an escalation, a stopped task's or the upgrade's data
-// move's), on its merged pull request pr, and reports
-// the issues it waited for instead, empty when it closed. In a running tree the close is the
-// table's row to done (transition), which leaves: a child's close retires five of its claims and
-// opens its production check in the live session of the role the project's `production_check`
-// names, and retires all six and opens no check where that setting is off; a root's close lingers
-// its tree and opens its check behind the linger's rows (leave). A merge is the one fact GitHub
-// never sends again, so one that lands while the tree lingers, where no transition runs, still
-// closes the issue: it writes what leave would that a lingering tree allows — the phase done, the
-// status done, the pull request disarmed, the architect above a child told child-closed — and
-// opens the check, whose first look is a wake, since the linger suspended that role. It retires
-// nobody and suspends nothing: the linger's own rows already did, and the tree's close retires
-// every member's claims. The boot's sweep closes a migrated issue the same way (booted).
-//
-// A merged issue's close waits for the issues beneath it, on the one set both acceptance rules
-// read (OpenBeneath): for a tree root that is every other member of the tree still in the
-// workflow, read from the flat tree rather than the parent relation because the linger its close
-// begins stops every member whatever it hangs under — a child's finished phase would be refused
-// 409 TREE_LINGERING and its work lost — and for an issue below the root it is the issues whose
-// chain of recorded parents reaches it, whose merges its own head is meant to carry. The set
-// leaves out an issue the daemon itself holds at admitted beneath this one — without that the
-// two would wait on each other for ever, as OpenBeneath's own comment sets out. The departure of
-// any of them re-reads this wait (leave's closeAwaitingMerge), so the close happens as soon as
-// the last one leaves. The wait is kept inside the branch where the tree does not linger: a
-// member of a tree that already lingers must still close at its merge, which suspends nothing
-// further and is the one thing that still moves there.
-func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) ([]string, error) {
+// closeMerged takes the merge of s's task, the task that merges (Walk.Merges), whose copy of the
+// issue awaits it in merging (or is held from merging, a hold the move clears: a failed merger's
+// claim, an escalation, a stopped task's or the upgrade's data move's), on its merged pull request
+// pr, the issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task
+// another task needs never reaches it: its copy never stands in merging. In a tree that does not
+// linger the move is the table's: the merge's row into verifying, where the close waits for
+// anything, which is every merge, since no read of the checks made before it counts
+// (enterVerifying), and its row into done where it waits for nothing (transition). The issues
+// beneath it are a term of what the close waits for (record.CloseFacts.Beneath, which reads
+// record.OpenBeneath), so it waits for them in verifying and holds no slot there; a child that
+// waits in verifying is among them, though it holds neither the sign-off nor a parent's hold
+// before its retro, which read record.WorkBeneath. A merge is the one fact GitHub never sends
+// again, so one that lands while the tree lingers, where no transition runs, still stands the
+// member in verifying: it writes what the move would that a lingering tree allows — the task done
+// at its merge, the phase, the status testing, the stored wait, its document's row and the first
+// read — and tells nobody child-closed, since the member has not closed. It retires nobody and
+// suspends nothing: the linger's own rows already did. Its next change, if one comes, waits until
+// the tree runs again (D10), and its close on its checks comes from the judge, as in a running
+// tree (judgeClose). The boot's sweep takes a migrated issue's merge the same way (sweepMerged).
+// Its callers never pass a merge recorded as one into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
+// it stands. It first completes an incomplete merge snapshot from pr (completeSnapshotFromRow), so
+// every reading of the close at this merge reads the merge the close will read.
+func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
-	// predicate written over that wait), and the close goes on from the phase itself, so every
+	// predicate written over that wait), and the move goes on from the phase itself, so every
 	// row below reads one shape.
-	if !awaitsMerge(issue) {
-		return nil, nil
+	if !awaitsMerge(s.issue) {
+		return nil
 	}
 	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
-	// keeps too (moveTask), and the close below writes the move to done.
-	issue.Phase, issue.Hold = phase.Merging, nil
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	// keeps too (moveTask), and the move below writes the move to verifying or done.
+	s.issue.Phase, s.issue.Hold = phase.Merging, nil
+	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
+		return err
+	}
+	lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !lingers {
-		waiting, err := e.openBeneath(ctx, tx, issue)
-		if err != nil {
-			return nil, err
-		}
-		if len(waiting) > 0 {
-			e.logOnCommit(ctx, "workflow: a merged issue's close waits for the issues beneath it", "issue", issue.Key, "tree", issue.Tree,
-				"pullRequest", pr.Number, "waitingFor", strings.Join(waiting, ", "))
-			return waiting, nil
-		}
-		return nil, e.transition(ctx, tx, issue, TriggerPullRequestMerged, "", record.PhaseRow{}, pr, "")
+		return e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	}
-	w, err := e.walk(ctx, tx, issue)
+	w := s.walk
+	now := e.now()
+	ended, err := e.mergedEntry(ctx, tx, &s, pr, now)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	row, ok := w.row(issue.Phase, TriggerPullRequestMerged, "", Snapshot{Phase: issue.Phase})
+	entering := s.issue
+	entering.Phase = phase.Verifying
+	view, err := e.closeWaitFrom(ctx, tx, entering, now)
+	if err != nil {
+		return err
+	}
+	row, ok := w.row(s.issue.Phase, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: s.issue.Phase, CloseWaits: !view.wait.Done()})
 	if !ok {
-		return nil, nil
+		return nil
+	}
+	// The move out of merging ends the slot binding of its approval (enterVerifying ends it on the
+	// table's move, and leave on a move to done): verifying holds no slot (record.MainRule), and a
+	// binding left live there would mark a start in retro, an implementer's phase while the issue
+	// waits (phase.RoleFor), for a slot no pass gives.
+	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+		return err
 	}
 	status := PhaseStatus(row.To)
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
-		return nil, err
+	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
+		return err
 	}
 	// The merge ends the merge step the linger left open, passed: no transition runs in a lingering
-	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd).
-	if err := e.nameMoveEnd(ctx, w, issue, TriggerPullRequestMerged, row.To, record.PhaseRow{}); err != nil {
-		return nil, err
+	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
+	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), whether the member
+	// waits in verifying or closes.
+	if err := e.nameMoveEnd(ctx, w, s.issue, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
+		return err
 	}
-	if err := e.moveTask(ctx, tx, &issue, &w, row.To, record.TaskDone); err != nil {
-		return nil, err
+	if err := e.moveTask(ctx, tx, &s, row.To, row.ToPlace, record.TaskDone); err != nil {
+		return err
 	}
-	issue.Hold = nil
+	s.issue.Hold = nil
 	if status != "" {
-		issue.Status = status
+		s.issue.Status = status
 	}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
-		return nil, err
+	if err := e.enterWait(&s.issue, view, ended, now); err != nil {
+		return err
 	}
-	e.logOnCommit(ctx, "workflow: a lingering tree's member closed at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", pr.Number, "status", issue.Status)
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)}); err != nil {
-			return nil, err
-		}
+	// The issue is written where its tasks put it (putScope): its task that merges done at its
+	// merge, and the issue in verifying over that done (derivedStanding).
+	issue, err := e.putScope(ctx, tx, &s)
+	if err != nil {
+		return err
 	}
-	return nil, e.openCheck(ctx, tx, issue, *pr, true)
+	e.logOnCommit(ctx, "workflow: a lingering tree's member waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", pr.Number, "status", issue.Status)
+	return e.waitEntered(ctx, tx, issue, view, pr)
 }
 
 // closed records the pull request closed unmerged, which a re-admitted generation drops, and tells
@@ -899,7 +967,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // whose reopen has not been delivered yet, and the architect is told; at the record's clock or with
 // no clock it is a redelivery, and it tells the architect nothing more. A close of a merged pull
 // request changes nothing: GitHub never closes one, so the close is older than the merge, which
-// carries no clock to fence it.
+// carries no clock to fence it. The phase the notice names is the one the task whose branch the
+// pull request is on stands in (issueOfPullRequest), not the one the issue's tasks derive.
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
@@ -914,10 +983,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil || repeated {
 		return intake.Result{}, err
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	issue := s.issue
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("pull request #%d closed without merging while %s was in %s", pr.Number, issue.Key, issue.Phase)})
 }
@@ -989,15 +1059,16 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 }
 
 // MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree
-// lingers (record.TreeLingers) and the pull request the record holds for it. It returns the issue
-// and that pull request, with why the workflow no longer works the issue's merging phase at head
-// of pull request number (leftMergingAt), "" while it does. An issue the record does not hold is a
-// nil issue, no pull request and no reason. The facts that write the read and the merger's
-// message (dequeued, mergeQueueReadDone) and the daemon's outbox rows that read the pull request
-// and deliver the message read the issue through this one read, so all four judge it from the
-// same records. It is exported for those outbox rows (the daemon's mergingAt). The pull request
-// is its row alone (record.Store.PullRequestRow): no caller writes it back, and none reads
-// what it remembers of its settled heads.
+// lingers (record.TreeLingers) and the pull request of its merge, the task that merges, which the
+// merger merges and the merge queue holds. It returns the issue and that pull request, with why the
+// workflow no longer works the issue's merging phase at head of pull request number
+// (leftMergingAt), "" while it does. An issue the record does not hold is a nil issue, no pull
+// request and no reason. The facts that write the read and the merger's message (dequeued,
+// mergeQueueReadDone) and the daemon's outbox rows that read the pull request and deliver the
+// message read the issue through this one read, so all four judge it from the same records. It is
+// exported for those outbox rows (the daemon's mergingAt). The pull request is its row alone
+// (record.Store.MergePullRequestRow): no caller writes it back, and none reads what it remembers of
+// its settled heads.
 func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, number int, head string) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1007,7 +1078,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, n
 	if err != nil {
 		return nil, nil, "", err
 	}
-	pr, err := store.PullRequestRow(ctx, tx, key)
+	pr, err := store.MergePullRequestRow(ctx, tx, key)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -1046,39 +1117,67 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, num
 
 // pullRequestMissing tells the architect that the issue's implementer completed and GitHub shows
 // no open pull request on its branch (intake.PullRequestMissing, the daemon's per-issue read of
-// GitHub): the issue waits in implementing for a pull request record (implementationReady), and
-// nothing else tells anybody it is missing - the implementer's completion was applied with GitHub
-// unread, or the pull request it read was closed without merging since. The notice names the
-// issue, the repository, the branch and the handoff commit, and the topic of the implementer to
-// tell: the claim that works the implementer's step (record.WorkerClaim over the implementer's
-// row, read here), not a topic spelled from the role. It says what to do. It tells nothing
-// when the issue has left implementing, its implementer's handoff is another commit, or an open or
-// merged pull request is recorded: the read asked GitHub before the record changed, or the merge
-// told the architect (merged) and a completion moves the issue on it.
+// GitHub): the issue waits in implementing for a pull request recorded open at the handoff commit
+// (heldImplementationReady), and nothing else tells anybody it is missing - the implementer's
+// completion was applied with GitHub unread, or the pull request it read was closed without
+// merging since. The notice names the issue, the repository, the branch and the handoff commit,
+// and the topic of the implementer to tell: the claim that works the implementer's step
+// (rowWorker, over the implementer's row read here). It says what to do. It tells
+// nothing when the issue has left implementing, its implementer's handoff is another commit, or an
+// open or merged pull request is recorded: the read asked GitHub before the record changed, or the
+// merge told the architect (merged) and a completion moves the issue on it. A pull request
+// recorded open at another head than the handoff commit is told where the workflow records it
+// (tellPullRequestAtAnotherHead). The fact is of the task whose branch it names
+// (issueOfPullRequest), read on that task's copy of the issue, so a held task, whose copy stands
+// held, is told nothing; the pull request that lets it move is the row of that branch, the task's
+// own.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Implementing {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
+	if err != nil || !ok || s.issue.Phase != phase.Implementing {
 		return intake.Result{}, err
 	}
-	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
+	issue := s.issue
+	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
 	if err != nil || row.HandoffCommit != fact.HandoffCommit {
 		return intake.Result{}, err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestRowOnBranch(ctx, tx, issue.Key, fact.Branch)
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	worker, err := record.WorkerClaim(project, issue.Key, claim.RoleImplementer, []record.PhaseRow{row})
+	worker, err := rowWorker(issue, claim.RoleImplementer, row)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. "+
+			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, issue.Key)})
+			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+}
+
+// tellPullRequestAtAnotherHead tells issue's architect, under pullRequestMissing's kind, that the
+// completion its implementer's row holds waits on a pull request at its own commit while pr, the
+// pull request the record holds open for the issue, stands at another head: the issue stays in
+// implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
+// unread). The reason names both heads and the topic of the implementer to tell
+// (rowWorker), and says what moves the issue on in a way the `legion` tool takes, which
+// holds an implementing round's record to the commit the workspace stands on, `@-`, and that
+// commit to the branch at origin: where the pull request's head holds the completion's commit,
+// the implementer stands on that head and completes there; where the completion's commit is newer,
+// GitHub did not move the pull request onto the push, and the implementer carries it with an empty
+// commit of its own, pushes it and completes there.
+func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr record.PullRequest) error {
+	worker, err := rowWorker(issue, claim.RoleImplementer, row)
+	if err != nil {
+		return err
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
+			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write its handoff record with `head` set to %s and complete again; "+
+			"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. "+
+			"The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
+			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
+			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker,
+			pr.HeadSHA, row.HandoffCommit, pr.Branch, pr.HeadSHA, row.HandoffCommit, issue.Key, issue.Key, issue.Key)})
 }

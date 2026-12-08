@@ -87,7 +87,6 @@ elif [ "$downloaded" != success ]; then
 else
   input=selection
 fi
-# how_ended <conclusion>: the words for a step that did not succeed.
 how_ended() {
   case "$1" in
     skipped) echo "did not run (it concluded skipped)" ;;
@@ -229,9 +228,6 @@ if [ -f "$report" ]; then
     esac
   fi
 fi
-# With no whole number of rows from a merged report there is nothing to hold against the legs'
-# counts, so the notice and the summary say what this job saw instead, and give each leg's count
-# as this job read it.
 if [ "$report_state" = read ]; then
   if [ -z "$unread_legs" ]; then
     printed_words="$printed_total printed by the legs"

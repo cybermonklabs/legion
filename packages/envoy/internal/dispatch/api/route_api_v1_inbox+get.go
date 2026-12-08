@@ -15,7 +15,9 @@ var _ = declareRoute(routeDecl{
 		"and assignee. assignee=me uses the caller's email. An email matches asks waiting on that " +
 		"person. The server uses the person the ask was handed to, then the issue assignee, then the project " +
 		"default assignee. unassigned matches only when this chain names nobody. A project's default assignee " +
-		"prevents that outcome.",
+		"prevents that outcome. An ask on an issue carries approval_gate: the root's configured steps in " +
+		"order, or one line for the issue's primary document when no steps apply. Each line has step when " +
+		"configured, artifact_id and the document's approval. A missing document has null artifact_id and approval.",
 	Handler:     (*server).listInbox,
 	Successor:   successorIs(http.MethodGet, "/asks?state=open"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},

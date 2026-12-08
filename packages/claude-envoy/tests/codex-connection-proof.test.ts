@@ -30,7 +30,6 @@ afterEach(async () => {
 }, 20_000)
 const makeDirectory = temporaryDirectories("codex-connection-proof")
 
-/** One part of a compact JWS as JSON. */
 function part(compact: string, at: number): Record<string, unknown> {
   return JSON.parse(Buffer.from(compact.split(".")[at] ?? "", "base64url").toString("utf8"))
 }
@@ -144,10 +143,8 @@ describe("the Codex server's NATS CONNECT", () => {
       const { nonce, connect } = nats.connects[0] ?? { nonce: "", connect: {} }
       const token = connect["auth_token"]
       expect(typeof token).toBe("string")
-      // The token the broker minted for this session's trade, and no other.
       const minted = trades.minted.find((entry) => entry.token === token)
       expect(minted).toBeDefined()
-      // Traded for the session the Codex session's record names, and no other.
       expect(minted?.session).toBe(session)
       expect(typeof connect["sig"]).toBe("string")
       const proof = Buffer.from(String(connect["sig"]), "base64url").toString("utf8")
@@ -159,8 +156,6 @@ describe("the Codex server's NATS CONNECT", () => {
       expect(said["htu"]).toBe("nats:connect")
       expect(said["nonce"]).toBe(nonce)
       expect(said["ath"]).toBe(createHash("sha256").update(String(token)).digest("base64url"))
-      // Signed by the key the proof embeds, and that key is the one the token was bound to.
-      // The proof's header names it as a JWK, which the key object reads.
       const jwk = part(proof, 0)["jwk"] as JsonWebKeyInput["key"] & Record<string, unknown>
       const signed = verify(
         "sha256",

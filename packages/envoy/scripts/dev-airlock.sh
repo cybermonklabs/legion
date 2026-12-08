@@ -66,10 +66,10 @@
 #     profiles are the github-app secret's own, with the github block every github-app profile
 #     carries, that narrowed secret's, and AIRLOCK_PLAIN_GITHUB, a profile with no proxy whose
 #     release is the value itself: its source is a second github-app secret of the same App with
-#     no proxy tag, since a profile takes its source's tag, a github-app secret no profile names
-#     is refused (github-app-no-profile), and the broker reads profiles at boot alone, so a
-#     check's control that needs a GitHub token released to the command finds one here rather
-#     than adding one at run time.
+#     no proxy tag, since a profile takes its source's tag, an uppercase github-app secret no
+#     profile names is refused (github-app-by-name), and the broker reads profiles at boot
+#     alone, so a check's control that needs a GitHub token released to the command finds one
+#     here rather than adding one at run time.
 #   - TWO broker processes, each with the whole BROKER_AIRLOCK_* block, both on one database and
 #     each on three ports of its own, its API, proxy and metrics ports (--one-broker starts one).
 #   - One TCP front over both brokers' API ports and one over both proxy ports

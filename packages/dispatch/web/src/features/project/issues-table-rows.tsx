@@ -217,9 +217,10 @@ export function GroupRow({
  *  these actions are drawn in as well (`onMerge`, `IssuesTable`), and the action's hold keeps that
  *  press live through the merge (`holdHandOff`), so the heading line's going reads as the reader's
  *  own (`causedByReader`). The table counts its heading line as a row for its hand-off
- *  (`DataTable`, `HAND_OFF_CONTAINER`), which then walks the focus back over the main content from
- *  where the trigger stood, to the nearest control before it that the reader can see, rather than
- *  leave it on the body. */
+ *  (`DataTable`, `HAND_OFF_CONTAINER`), which then hands the focus to the Epic actions of the
+ *  heading line now at that line's place - the target's, once its line moves up into the place -
+ *  else of the one before it, each only while the reader can see it, else to the table's own
+ *  stop, rather than leave it on the body (`DataTable`'s `headingAtPlace`). */
 function EpicActions({
   busy,
   epicKey,

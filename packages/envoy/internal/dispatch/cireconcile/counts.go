@@ -43,6 +43,27 @@ type counts struct {
 	// deadline says the pass's own bound ended it, so the heads it did not reach are the next
 	// pass's to take up.
 	deadline bool
+	// runCalls counts the calls the pass made of GitHub for CI-results runs (readCIResultsRuns):
+	// each page of a listing of one workflow's runs of one repository and each read of one run,
+	// which sends several requests that restRequests, a head's requests alone, does not count. The
+	// pass paces each of them (pace). runPages counts the pages alone.
+	runCalls int
+	runPages int
+	// runsListed counts the completed CI-results runs the pass listed, and runsRead those of them
+	// whose latest attempt no read was recorded of, which it read (delivery.CIResults.Read). Of the
+	// runs read, runsRecorded is those whose read recorded the run's results, runsRefused those whose
+	// read refused the run and runsPending those GitHub had not completed; a run another reader
+	// recorded in between is none of these. runsFailed counts the runs whose read failed, and those
+	// whose record of a read the pass could not ask for, and runsCapped the runs no read was
+	// recorded of that the pass left unread once it had read CIResultsReadsPerPass: each waits for
+	// the next pass.
+	runsListed   int
+	runsRead     int
+	runsRecorded int
+	runsRefused  int
+	runsPending  int
+	runsFailed   int
+	runsCapped   int
 	// firstHead and lastHead are the first and the last head the pass read from GitHub, kept as the
 	// head's own parts and spelled `owner/repo#number` for the line alone (report).
 	firstHead headName
@@ -88,12 +109,21 @@ func (c *counts) mark(head pullHead) {
 // it left out because they wait still (heads_held), the heads it gave up for a failure no later
 // read mends (heads_given_up), whether it ran beside a listener that marks records
 // (listener_marks), whether its own read of the bucket's webhook marks succeeded (marks_read),
-// whether its own bound ended it (deadline_reached) and how long it took. Last, what this
-// process's verify loop spent on the listener's read requests since the line before
-// (read_requests_read, read_request_requests). Read requests another process answers are on that
-// process's verify lines ("ci verify read a held head from GitHub", requests), and the hourly
-// check of the App's installations (checkApp) is counted under the CI reconcile's caller kind in
-// the rate reading, not here.
+// whether its own bound ended it (deadline_reached) and how long it took. Then the pages of the
+// listings of CI-results runs it asked GitHub for after the heads (ci_results_run_pages), the
+// completed runs those listed (ci_results_runs_listed), those it read because no read of their
+// latest attempt was recorded (ci_results_runs_read), and of those the reads that recorded the
+// run's results (ci_results_runs_recorded), refused the run (ci_results_runs_refused), found it
+// not completed (ci_results_runs_pending) or failed (ci_results_runs_failed), and the runs it left
+// unread once it had read CIResultsReadsPerPass (ci_results_runs_capped). These stay in the
+// line alone, and ci_reconcile_passes gets no column for them: each read is recorded once, with its
+// outcome, in spec_check_run_reads, and a column would change the passes routes' documents (both
+// OpenAPI documents' PassCounts) for counts the line already carries. Last, what this process's
+// verify loop spent on the listener's read requests since the line before (read_requests_read,
+// read_request_requests). Read requests another process answers are on that process's verify
+// lines ("ci verify read a held head from GitHub", requests), and the hourly check of the App's
+// installations (checkApp) is counted under the CI reconcile's caller kind in the rate reading,
+// not here.
 func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 	attrs := []any{
 		"heads_unread", c.unread,
@@ -117,6 +147,14 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"last_head", c.lastHead.String(),
 		"deadline_reached", c.deadline,
 		"duration", took.String(),
+		"ci_results_run_pages", c.runPages,
+		"ci_results_runs_listed", c.runsListed,
+		"ci_results_runs_read", c.runsRead,
+		"ci_results_runs_recorded", c.runsRecorded,
+		"ci_results_runs_refused", c.runsRefused,
+		"ci_results_runs_pending", c.runsPending,
+		"ci_results_runs_failed", c.runsFailed,
+		"ci_results_runs_capped", c.runsCapped,
 		"read_requests_read", r.readRequestsRead.Swap(0),
 		"read_request_requests", r.readRequestCalls.Swap(0))
 	r.Logger.Info("ci reconcile pass", attrs...)

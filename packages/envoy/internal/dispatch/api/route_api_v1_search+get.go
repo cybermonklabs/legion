@@ -54,7 +54,7 @@ var _ = declareRoute(routeDecl{
 })
 
 func searchTimingDescription() string {
-	meaning, keyword := searchBoundsAtACut()
+	meaning, keyword := searchBoundsAtACut(SearchStatementBound)
 	return fmt.Sprintf(
 		"A regular search statement has a %d-second limit. At a cut the meaning statement has %s. "+
 			"Search scans check every %s whether the client disconnected. When a "+

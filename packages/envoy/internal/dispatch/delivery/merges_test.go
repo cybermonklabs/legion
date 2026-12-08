@@ -25,6 +25,8 @@ const (
 	headOfFive   = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
 	headOfSix    = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
 	headOfSeven  = "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7"
+	headOfNine   = "f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9"
+	headOfTen    = "fafafafafafafafafafafafafafafafafafafafa"
 )
 
 // mergeTestTime reads an RFC 3339 time a test writes as a literal.
@@ -465,6 +467,63 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	own, err := unrenamed().MergeIn(ctx, pool, issue, "acme/widgets", HeadAnswers{})
 	if err != nil || len(own) != 0 {
 		t.Fatalf("MergeIn(%s, acme/widgets) = %v, %v; want none: it is the issue's own repository", issue, numbersOf(own), err)
+	}
+}
+
+// The merged pull request that merged last is marked twice among an issue's heads
+// (HeadsAttributedTo), each by newestMergeFirst: NewestMerged across every repository, and
+// NewestMergedInRepo within each repository, its name compared without case. The issue holds
+// acme/widgets#5, which merged last there; acme/widgets#6, which merged before it, with the higher
+// number; Acme/Widgets#7, the same repository spelled with capitals, which merged between them;
+// acme/tools#9, which merged after all three; and acme/tools#10, which is open. NewestMerged marks
+// #9 alone, and NewestMergedInRepo #5 and #9 alone: never the open #10, and never #6 or #7, which
+// an order by number or a repository compared with its case would mark.
+func TestTheNewestMergeIsMarkedInTheIssueAndInEachRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 54)
+	write := func(repo string, number int, head, state, mergedAt string) {
+		t.Helper()
+		row := PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main",
+			State: state, IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+		}
+		if mergedAt != "" {
+			merged := mergeTestTime(t, mergedAt)
+			row.EventAt, row.MergedAt = &merged, &merged
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+			t.Fatalf("store %s#%d: %v", repo, number, err)
+		}
+	}
+	write("acme/widgets", 6, headOfSix, "merged", "2026-03-01T10:00:00Z")
+	write("Acme/Widgets", 7, headOfSeven, "merged", "2026-03-02T10:00:00Z")
+	write("acme/widgets", 5, headOfFive, "merged", "2026-03-03T10:00:00Z")
+	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
+	write("acme/tools", 10, headOfTen, "open", "")
+
+	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
+	}
+	if len(heads) != 5 {
+		t.Fatalf("HeadsAttributedTo(%s) = %+v, want the five pull requests stored for it", issue, heads)
+	}
+	newest, inRepo := map[string]bool{}, map[string]bool{}
+	for _, head := range heads {
+		name := head.Repo + "#" + strconv.Itoa(head.Number)
+		if head.NewestMerged {
+			newest[name] = true
+		}
+		if head.NewestMergedInRepo {
+			inRepo[name] = true
+		}
+	}
+	if len(newest) != 1 || !newest["acme/tools#9"] {
+		t.Errorf("NewestMerged marks %v, want acme/tools#9 alone: it merged last of the issue's pull requests", newest)
+	}
+	if len(inRepo) != 2 || !inRepo["acme/widgets#5"] || !inRepo["acme/tools#9"] {
+		t.Errorf("NewestMergedInRepo marks %v, want acme/widgets#5 and acme/tools#9 alone: each merged last in its repository", inRepo)
 	}
 }
 

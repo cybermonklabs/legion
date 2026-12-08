@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 var _ = declareRoute(routeDecl{
@@ -40,7 +40,7 @@ var _ = declareRoute(routeDecl{
 		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +
 		fmt.Sprintf("the next session to claim an unheld role. It can keep it for %s at a time, at most %s, ",
-			countInWords(wholeDurationUnits(bus.KeptRoleWindow, time.Hour), "hour"), countInWords(bus.MaxRoleKeeps, "time")) +
+			countInWords(wholeDurationUnits(roleholder.KeptRoleWindow, time.Hour), "hour"), countInWords(roleholder.MaxRoleKeeps, "time")) +
 		"before recording role.undelivered. If the role holder is unresponsive, delivery stays pending " +
 		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +

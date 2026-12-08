@@ -13,7 +13,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/rebuild",
 	Auth:    authAny,
-	Description: "Rebuild a document history ygo cannot load from its latest saved markdown; a live document is 409 DOCUMENT_LIVE and one that loads is 409 DOCUMENT_LOADS." +
+	Description: "Rebuild a document history ygo cannot load from its latest saved markdown; a live document is 409 DOCUMENT_LIVE and one that loads is 409 DOCUMENT_LOADS, whether or not it is retired. A retired document whose history does not load, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; it is 409 DECISIONS_ARE_NODES instead where it is an issue's decisions document: a decision is a `decision` block in the spec." +
 		"\n\n" +
 		"Rebuild only a document whose durable history cannot load. Reads of that document give 409 " +
 		"DOCUMENT_UNLOADABLE.\n\n" +
@@ -27,7 +27,7 @@ var _ = declareRoute(routeDecl{
 		"CAP_EXCEEDED. " +
 		routeDescriptionNumbers.Sprintf("Dispatch allows at most %d weighted elements in the supplied and stored Markdown. The stored Markdown can be at most %d MiB. ",
 			pmdoc.MaxDocumentElements, pmdoc.MaxDocumentBytes>>20) +
-		"An invalid ci_check gives 400 INVALID_CI_CHECK. The latest saved version is not " +
+		"An invalid ci_check or ci_repo gives 400 INVALID_CI_CHECK. The latest saved version is not " +
 		"subject to new-document size or element limits. From either source, more than " +
 		routeDescriptionNumbers.Sprintf("%d", docs.MaxUpdateItems()) + " items in one " +
 		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +

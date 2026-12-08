@@ -82,6 +82,41 @@
 //
 // Dispatch refuses an unknown query key before the route looks up or writes data.
 //
+// # Conditional reads
+//
+// Every /api/v2 GET whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a
+// conditional read (conditional_reads.go, tagAnswers). Its 200 carries a strong ETag, the quoted
+// hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and
+// Cache-Control: private, no-cache unless its route sets a Cache-Control of its own.
+//
+// On /api/v2, If-None-Match is read as RFC 9110 section 13.1.2 reads it: a list of tags compared
+// weakly (W/"x" matches "x"), or *, and a field that does not parse matches nothing. A read whose
+// If-None-Match matches is answered 304 with no body, carrying the ETag, Cache-Control and Vary of
+// the 200 and no Content-Type, Content-Encoding or Content-Length.
+//
+// A route that sets its own ETag keeps it and answers its own 304: the comment lists of an issue
+// and of a document and an issue's events read their validators from metadata before they read
+// their rows, and an issue's references and GET /api/v2/reference-targets hash their own answer
+// once they have read it. GET /api/v2/artifacts/{id}/versions/{number} tags a file's or an image's
+// bytes, inline or with download=true, and a document's Markdown download with the quoted hex
+// SHA-256 of the stored SHA-256, or of the Markdown, a newline, the file name that
+// Content-Disposition names, another newline and the Content-Type the 200 sends. A rename or a
+// type change, such as a JavaScript type answered as text/plain; charset=utf-8, moves the tag.
+// Its own 304 carries the ETag and Cache-Control of its 200 and no Content-Type, Content-Length or
+// Content-Disposition. A document version's JSON is tagged as every other answer is.
+//
+// A row whose answer carries no ETag names why in its shape (routeShape.NoETag).
+//
+// A /api/v1 answer carries none of this: the five list routes keep their own ETags and answer 304
+// only where the first If-None-Match field line is exactly the tag, and a file version keeps its
+// bare stored hash and answers no 304.
+//
+// A version read with its blocks (include=blocks, and /api/v1's blocks=true) gives each block the
+// same id on each read, the id its stored text names or one named from the stored text and the
+// block's place (docs.VersionRenderingBlocks), so an unchanged version with include=blocks answers
+// 304. For the same reason the /api/v1 blocks reads of an issue's and a project's artifact, read at
+// a past time (as_of), give a typed block whose stored text names no id the same id on each read.
+//
 // # API v1 deprecation and successors
 //
 // A v1 response, including an unknown path, carries Deprecation: @<Unix seconds> (RFC 9745).
@@ -166,9 +201,26 @@
 //
 // An agent view ends as behind when its queued frames exceed agentStreamBufferBytes.
 //
+// Every agent view that is open when Dispatch's agent-stream NATS connection drops or closes also
+// ends as behind, because a frame that a session publishes before the reconnect reaches no view.
+// The connection's own log line, envoy nats disconnected with a name that begins with
+// dispatch-agent-stream, marks each outage.
+//
+// A session can listen on its control subject but answer no replay request within
+// agentStreamReplayTimeout. Its view then sends none of the session's frames until the session
+// answers the request of a later re-arm, every agentStreamWatchInterval. The page marks a gap
+// before a frame that comes ahead of any replay, but it can load that gap only from the cursor
+// that a replay gives, so the replay goes first. A session that nobody listens for gets its
+// frames at once.
+//
+// Such a held view ends as behind when its queue passes agentStreamBufferBytes first, and the view
+// that the page opens again asks the session for its replay once more. It also ends as behind
+// when a re-arm finds nobody listening, and the view that the page opens again is told that the
+// session is not answering.
+//
 // If a page stops reading, the socket writer reaches its own deadline. The agent view’s budget
 // (agentStreamBufferBytes) applies while the socket writes more slowly than the agent produces
-// frames.
+// frames, and to what a held view buffers until the session answers.
 //
 // The writer uses liveSocketWriteWait and separate queue bounds liveSocketQueue for hub frames and
 // liveSocketStream for stream frames.
@@ -203,7 +255,9 @@
 //
 // Dispatch accepts a retired build’s socket, then closes it with 4002 and reason build retired.
 // The close log message is "dispatch: live socket closed: its page's build is retired".
-// It reports the live entry in live_entry. The upgrade log reports the page entry in web_build.
+// It reports the live build's entry in live_entry and the page's own build in web_build, the
+// upgrade's parameter cut as the request line cuts it, so the line alone says which build's socket
+// was closed.
 //
 // Completing the upgrade lets the browser see the close code. A rejected upgrade only exposes 1006
 // to the page.

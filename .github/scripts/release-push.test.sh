@@ -11,7 +11,9 @@
 # a plugin's released version or its newest tag's and refuses a released
 # version that is not X.Y.Z; for
 # `release-push.sh release`, which makes a GitHub release carry the run's
-# assets; for `release-push.sh release-section`, which writes one section into
+# assets; for `release-push.sh add-asset`, which puts one new asset on a
+# published release and never over an asset it holds; for
+# `release-push.sh release-section`, which writes one section into
 # a release's body, replacing the one that heading already holds and editing
 # nothing when the body already holds it; for `release-push.sh restart`, which
 # leaves a lost version's commit to a later unfinished run or starts a run for
@@ -57,6 +59,11 @@
 # The `release` cases run against a stub `gh` first on PATH, which answers the
 # GraphQL release lookup for a release that does not exist, is a draft or is
 # published, can fail an upload, an edit or a create, and logs every call it gets. The
+# `add-asset` cases drive that stub too: a draft and a missing release (the
+# REST tag route's 404) are refused after that read alone, a read that fails
+# otherwise is a failed lookup, and an asset name the release holds, refused
+# by gh's own read or by GitHub's already_exists, exits 3, with --clobber
+# passed to gh by none of them. The
 # `release-section` cases drive that stub too: it answers `gh release view
 # --json body` with the body each case leaves it and keeps what an edit's
 # --notes-file held, so each case reads the body release-section would write,
@@ -68,11 +75,11 @@
 # of the script whose pinned key GitHub does not hold. Those, and a comparison
 # of the pinned keys with `gh api meta`, print a SKIP line and count nothing
 # when the network or a gh sign-in is missing.
-# The `release`, `release-section` and `push-tag` cases all reach a write the
+# The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
-# drives each of the six guarded writes twice, with a stand-in that finds the
+# drives each of the seven guarded writes twice, with a stand-in that finds the
 # invented MagicDNS host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
@@ -183,9 +190,6 @@ leak_refuse=''
 # it in what a write publishes.
 tailnet_suffix="ts.net"
 leak_host="quartz-lantern.marble-otter.$tailnet_suffix"
-# The rule file the leak guard reads out of the checkout the script under test runs from, and
-# leak_rules_into <tree>, which puts a copy of it where a copy of that script at
-# <tree>/.github/scripts/release-push.sh looks for it, as a real checkout holds both.
 leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
   mkdir -p "$1/.github"
@@ -221,8 +225,6 @@ seed_lock() {
 LOCK
 }
 
-# setup <dir>: bare origin at <dir>/origin.git holding the seed commit, and
-# clones <dir>/a and <dir>/b of it, both still at the seed commit.
 setup() {
   local dir=$1
   mkdir -p "$dir/seed/packages/pkg"
@@ -240,8 +242,6 @@ setup() {
   identity "$dir/b"
 }
 
-# change <clone> <path> <subject>: a commit with <subject> that appends a line
-# to <path>, creating it as needed.
 change() {
   local clone=$1 path=$2 subject=$3
   mkdir -p "$(dirname "$clone/$path")"
@@ -254,9 +254,6 @@ change() {
 # TMPDIR; each case gives it a fresh one and checks it is left empty.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
-# record_hook <origin.git>: a pre-receive hook that records what TMPDIR held
-# while the push ran (mode and name of each file, sorted) in $PUSH_SEEN, and
-# rejects the push when PUSH_REJECT is set.
 record_hook() {
   cat > "$1/hooks/pre-receive" <<'HOOK'
 #!/usr/bin/env bash
@@ -266,12 +263,6 @@ HOOK
   chmod +x "$1/hooks/pre-receive"
 }
 
-# deploy_run <clone> [VAR=value...] -- <command> <arg>...: runs `release-push.sh
-# <command> <arg>...` from <clone> with the deploy key, a fresh TMPDIR and the
-# GitHub URL rewritten to the case's origin, <clone>/../origin.git, so git
-# pushes locally, each VAR=value set after those; leaves its exit code in rc,
-# its combined output in out, what a recording hook saw in seen (nothing when
-# no push reached origin) and what TMPDIR holds afterwards in left.
 deploy_run() {
   local clone=$1 dir vars=()
   dir=$(dirname "$clone")
@@ -294,9 +285,6 @@ deploy_run() {
   left=$(find "$dir/tmp" -mindepth 1 | wc -l)
 }
 
-# tagged <clone> <tag-prefix>: runs the script under test's `tagged` from
-# <clone>; leaves its exit code in rc, its stdout (the tag the version step
-# reads) in out and its stderr in err.
 tagged() {
   local clone=$1
   shift
@@ -319,18 +307,15 @@ check "no tag: prints nothing" "$(is "$out" "")"
 git -C "$clone" tag pkg-v1.0.1
 tagged "$clone" pkg-v
 check "the tag on HEAD: printed" "$(is "$rc $out" "0 pkg-v1.0.1")"
-# Another package's release from the same commit: its own prefix's tag, on that same commit.
 git -C "$clone" tag other-v2.0.1
 tagged "$clone" other-v
 check "each prefix finds its own package's tag" "$(is "$out" other-v2.0.1)"
 tagged "$clone" pkg-v
 check "another package's tag on the same commit changes nothing" "$(is "$out" pkg-v1.0.1)"
-# Two releases of one package on one commit: the newer version is this checkout's.
 git -C "$clone" tag pkg-v1.0.2
 tagged "$clone" pkg-v
 check "two tags of the prefix on HEAD: the newer version" "$(is "$out" pkg-v1.0.2)"
 git -C "$clone" tag -d pkg-v1.0.2 >/dev/null
-# A later release: the next run tags its own commit, which is no tag of this one.
 change "$clone" packages/pkg/index.js "fix: later change"
 later=$(git -C "$clone" rev-parse HEAD)
 git -C "$clone" tag pkg-v1.1.0
@@ -340,9 +325,6 @@ check "a later release on a descendant is not this checkout's" "$(is "$out" pkg-
 git -C "$clone" checkout -q --detach "$later"
 tagged "$clone" pkg-v
 check "the later run's checkout finds its own tag" "$(is "$out" pkg-v1.1.0)"
-# No release commits anything any more, so a tagged child of HEAD is another commit's release,
-# whatever it changes: the manifest and the lockfile alone, the shape the bump commit had, counts
-# no more than any other child.
 git -C "$clone" checkout -q --detach "$seed"
 jq '.version = "1.0.3"' "$clone/packages/pkg/package.json" > "$clone/tmp.json" \
   && mv "$clone/tmp.json" "$clone/packages/pkg/package.json"
@@ -453,7 +435,6 @@ version_run() {
   summary_md=$(<"$work/version.summary")
   npm_calls=$(<"$work/npm-calls")
 }
-# outputs <version> <tag> <skip>: the three lines `version` prints, as is compares them.
 outputs() { printf 'version=%s\ntag=%s\nskip=%s' "$@"; }
 setup "$work/v"
 clone="$work/v/a"
@@ -463,8 +444,6 @@ version_run "$clone" pkg-v -- packages/pkg/
 check "a tag on HEAD: exits 0" "$(is "$rc" 0)"
 check "a tag on HEAD: prints its version, the tag and skip=false, nothing else" "$(is "$out" "$(outputs 1.0.0 pkg-v1.0.0 false)")"
 check "a tag on HEAD: says it was already pushed" "$(contains "$err" '^Releasing pkg-v1\.0\.0, already pushed for this checkout$')"
-# What `tag` leaves a re-run: the release tag on the commit the run released, made by the script
-# under test with $GITHUB_SHA naming that commit.
 vb="$work/v/b"
 vb_sha=$(git -C "$vb" rev-parse HEAD)
 set +e
@@ -477,13 +456,10 @@ check "tag on this checkout: committed nothing, leaving the work tree as it was"
 version_run "$vb" pkg-v -- packages/pkg/
 check "the tag tag made on HEAD: its version, the tag and skip=false" "$(is "$rc $out" "0 $(outputs 1.0.1 pkg-v1.0.1 false)")"
 check "the tag tag made on HEAD: says it was already pushed" "$(contains "$err" '^Releasing pkg-v1\.0\.1, already pushed for this checkout$')"
-# A commit after that release: the next version comes from the tag alone, since no commit of the
-# release itself sits on the branch to read a version from.
 change "$vb" packages/pkg/index.js "fix: a bug after the release"
 version_run "$vb" pkg-v -- packages/pkg/
 check "a commit after the tag: the next version from the tag alone" "$(is "$rc $out" "0 $(outputs 1.0.2 pkg-v1.0.2 false)")"
 check "a commit after the tag: logs the bump from that tag" "$(contains "$err" '^Bumping pkg-v1\.0\.1 -> pkg-v1\.0\.2$')"
-# Commits since the tag, each kind from the tagged commit.
 change "$clone" packages/pkg/index.js "feat: add an export"
 feat=$(git -C "$clone" rev-parse HEAD)
 version_run "$clone" pkg-v -- packages/pkg/
@@ -512,7 +488,6 @@ git -C "$clone" checkout -q --detach pkg-v1.0.0
 change "$clone" docs/guide.md "docs: a guide the package ships"
 version_run "$clone" pkg-v --patch-path docs/ -- packages/pkg/ docs/
 check "a docs: commit on a --patch-path: bumps patch" "$(is "$rc $out" "0 $(outputs 1.0.1 pkg-v1.0.1 false)")"
-# A first release: no tag of the prefix anywhere (origin never got one).
 git clone -q "$work/v/origin.git" "$work/v/c"
 identity "$work/v/c"
 change "$work/v/c" packages/pkg/index.js "fix: a bug"
@@ -601,33 +576,25 @@ check "--expect where there is nothing to release: the notice says nothing is le
   "$(contains "$err" '^::notice title=Nothing left to release::release-push\.sh version: the build job handed v1\.0\.1; the tags now give nothing to release: another run took the tag first, and nothing of this checkout is left to release$')"
 check "--expect where there is nothing to release: no error, no other notice, no job summary" \
   "$(is "$(contains "$err" '::error')|$(contains "$err" 'No release published')|$summary_md" 'false|false|')"
-# Two fixes land on pkg-v1.0.0. The first two shapes are two overlapping runs
-# whose build jobs both handed 1.0.1 before either published; the third is two
-# runs of one commit, the other run deciding after a third run's release.
 git -C "$clone" checkout -q --detach pkg-v1.0.0
 change "$clone" packages/pkg/index.js "fix: the first bug"
 first=$(git -C "$clone" rev-parse HEAD)
 change "$clone" packages/pkg/index.js "fix: the second bug"
 second=$(git -C "$clone" rev-parse HEAD)
-# The first fix's run published first: the second's commit is in no release.
 git -C "$clone" tag pkg-v1.0.1 "$first"
 version_run "$clone" pkg-v --expect 1.0.1 -- packages/pkg/
 check "--expect, another run tagged an ancestor first: exits 4, the tags giving 1.0.2" \
   "$(is "$rc|$out|$(contains "$err" 'the tags now give 1\.0\.2: another run took the tag first, and this checkout holds commits no release holds yet')" '4||true')"
-# Another run tagged an ancestor first, but the version is still the one handed:
-# a feat: since pkg-v1.0.1 gives 1.1.0 as a feat: since pkg-v1.0.0 did.
 change "$clone" packages/pkg/index.js "feat: an export after the second fix"
 version_run "$clone" pkg-v --expect 1.1.0 -- packages/pkg/
 check "--expect, another run tagged an ancestor but the version handed is still next: exits 0 with the three lines" \
   "$(is "$rc $out" "0 $(outputs 1.1.0 pkg-v1.1.0 false)")"
-# The second fix's run published first: its release holds the first fix too.
 git -C "$clone" tag -d pkg-v1.0.1 >/dev/null
 git -C "$clone" tag pkg-v1.0.1 "$second"
 git -C "$clone" checkout -q --detach "$first"
 version_run "$clone" pkg-v --expect 1.0.1 -- packages/pkg/
 check "--expect, another run tagged a descendant first: exits 3, nothing left to release" \
   "$(is "$rc|$out|$(contains "$err" 'the tags now give nothing to release: another run took the tag first, and nothing of this checkout is left to release')" '3||true')"
-# A run on this very commit published another version first.
 git -C "$clone" tag -d pkg-v1.0.1 >/dev/null
 git -C "$clone" tag pkg-v1.0.2 "$first"
 version_run "$clone" pkg-v --expect 1.0.1 -- packages/pkg/
@@ -638,7 +605,6 @@ version_run "$clone" pkg-v --expect 1.0.2 -- packages/pkg/
 check "--expect, the tag on this checkout is the version handed: exits 0, releasing it again" \
   "$(is "$rc|$out|$(contains "$err" '^Releasing pkg-v1\.0\.2, already pushed for this checkout$')" "0|$(outputs 1.0.2 pkg-v1.0.2 false)|true")"
 git -C "$clone" tag -d pkg-v1.0.2 >/dev/null
-# Refusals, each printing nothing.
 git -C "$clone" checkout -q --detach "$feat"
 git -C "$clone" tag pkg-v1.0.0-rc.1 "$seed"
 version_run "$clone" pkg-v -- packages/pkg/
@@ -726,8 +692,6 @@ tag_run() {
   rc=$?
   set -e
 }
-# state <clone>: what `tag` leaves as it was — HEAD, how many commits the branch holds, the blob
-# of every file under packages/ and of bun.lock, and whatever the work tree and index carry.
 state() {
   git -C "$1" rev-parse HEAD
   git -C "$1" rev-list --count HEAD
@@ -754,7 +718,6 @@ check "the tag already on this commit: exits 0, reusing it" \
   "$(is "$rc|$(contains "$out" '^Tag pkg-v1\.0\.1 already exists for version 1\.0\.1; reusing it$')" '0|true')"
 check "the tag already on this commit: still no commit, and still nothing on origin" \
   "$(is "$(state "$clone")|$(git -C "$work/t/origin.git" tag -l)" "$before|")"
-# The tag on another commit: the run releases a commit the tag does not name.
 change "$clone" packages/pkg/index.js "fix: a later commit"
 later=$(git -C "$clone" rev-parse HEAD)
 before=$(state "$clone")
@@ -766,7 +729,6 @@ check "the tag on another commit: the tag still names the commit it named" \
   "$(is "$(git -C "$clone" rev-list -n 1 pkg-v1.0.1)" "$run")"
 check "the tag on another commit: nothing else is tagged and nothing is committed" \
   "$(is "$(git -C "$clone" tag -l)|$(state "$clone")" "pkg-v1.0.1|$before")"
-# A version that is not X.Y.Z, each refused before anything is tagged.
 for v in 1.0 1.0.1-rc.1 01.0.0; do
   tag_run "$clone" "$v" "pkg-v$v"
   check "a version that is not X.Y.Z ($v): exits 1" "$(is "$rc" 1)"
@@ -774,7 +736,6 @@ for v in 1.0 1.0.1-rc.1 01.0.0; do
     "$(contains "$out" "^::error::release-push.sh tag: the release version ${v//./\\.} is not X\.Y\.Z")"
   check "a version that is not X.Y.Z ($v): nothing is tagged" "$(is "$(git -C "$clone" tag -l)" pkg-v1.0.1)"
 done
-# A $GITHUB_SHA that is not a commit sha: empty, not hex, short, or upper-case hex.
 for bad in '' not-a-sha "${run:0:12}" "${run^^}"; do
   printf -v shown '%q' "$bad"
   tag_run "$clone" 1.0.2 pkg-v1.0.2 "$bad"
@@ -789,8 +750,6 @@ rc=$?
 set -e
 check "an unset \$GITHUB_SHA: exits 1 naming it, with nothing tagged" \
   "$(is "$rc|$(contains "$out" '^::error::release-push.sh tag: GITHUB_SHA names the commit this run releases; ')|$(git -C "$clone" tag -l)" '1|true|pkg-v1.0.1')"
-# The tags are fetched, so a tag another attempt pushed since the checkout is seen: one on this
-# run's commit is reused, one on another commit is refused.
 setup "$work/t2"
 run=$(git -C "$work/t2/a" rev-parse HEAD)
 git -C "$work/t2/b" tag pkg-v1.2.0
@@ -832,16 +791,10 @@ change "$pj/a" packages/other/index.js "fix: a bug in other"
 run=$(git -C "$pj/a" rev-parse HEAD)
 git -C "$pj/a" push -q --tags origin main
 record_hook "$pj/origin.git"
-# from_run <clone>: what each package's hand-over check does first, putting <clone> back on the
-# run's commit.
 from_run() {
   git -C "$1" checkout -q --force --detach "$run"
   git -C "$1" clean -q -ffdx
 }
-# publish_package <clone> <version> <tag>: one package's steps after its hand-over check, from the
-# run's commit: `tag`, then `push-tag`, stopping at the first that fails. Leaves the failed step's
-# name in failed (empty when every step succeeded), the output of `tag` in tag_out, rc and out
-# from the last step run, and in pushed how many of its pushes reached origin.
 publish_package() {
   local clone=$1 v=$2 tag=$3
   failed='' pushed=0
@@ -852,11 +805,9 @@ publish_package() {
   [ -z "$seen" ] || pushed=$((pushed + 1))
   [ "$rc" = 0 ] || failed=push-tag
 }
-# publish_refs: every ref the publish-job case's origin holds, with the object it names.
 publish_refs() { git -C "$pj/origin.git" for-each-ref --format='%(refname) %(objectname)'; }
 o="$pj/origin.git"
 
-# The run: its build jobs read the version from the run's commit, then publish releases both.
 git clone -q "$o" "$pj/job"
 version_run "$pj/job" pkg-v -- packages/pkg/
 check "the build of pkg: releases 1.0.1" "$(is "$rc $out" "0 $(outputs 1.0.1 pkg-v1.0.1 false)")"
@@ -877,7 +828,6 @@ check "first attempt: the clone added no commit, and left the manifests and the 
 check "first attempt: the pushes went through the deploy key" "$(is "$seen" "600 key"$'\n'"600 known_hosts")"
 refs=$(publish_refs)
 
-# A re-run: the same commit, with every tag the first attempt pushed.
 git clone -q "$o" "$pj/rerun"
 git -C "$pj/rerun" checkout -q --detach "$run"
 git -C "$pj/rerun" fetch -q --tags origin
@@ -915,8 +865,6 @@ git -C "$pm" add -A
 git -C "$pm" commit -q -m "seed"
 git -C "$pm" tag pi-envoy-v1.9.0
 git -C "$pm" tag pi-envoy-v1.10.0
-# pair_version <arg>...: runs `release-push.sh pair-version <arg>...` in that repository; leaves
-# its exit code in rc, its stdout in out and its stderr in err.
 pair_version() {
   set +e
   out=$(cd "$pm" && "$release_push" pair-version "$@" 2>"$work/pair.err")
@@ -966,8 +914,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # line, each argument in brackets, so an argument the script splits or joins
 # shows up as a different log line. The REST tag route (`gh api
 # repos/example/repo/releases/tags/<tag> --jq .draft`) answers a published
-# release (false, what its --jq prints) and a 404 otherwise, as GitHub serves a
-# published release alone there. The GraphQL release lookup (`gh api graphql
+# release ($GH_TEST_DRAFT, else false, what its --jq prints) and a 404
+# otherwise, as GitHub serves a published release alone there; with --jq
+# '.assets[].name' it prints the names in $GH_TEST_ASSETS, the assets the
+# published release holds, one a line; where $GH_TEST_FAIL is read it fails as
+# a 502. The GraphQL release lookup (`gh api graphql
 # ... -f tag=<tag> --jq ...`) answers for $GH_TEST_RELEASE what its --jq prints:
 # none (GitHub answers a release that does not exist with null), draft or
 # published (true or false), or odd (a value the lookup never prints), and is
@@ -976,7 +927,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # release's body as the case left it, for the release-section cases below, and
 # `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
 # the lane reads back before it publishes it. An upload, edit or create fails
-# when $GH_TEST_FAIL names it, and the file an
+# when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
+# asset name taken since gh read the release (422, already_exists) where it is
+# upload-taken. An upload without --clobber of a file named as one of
+# $GH_TEST_ASSETS fails with gh 2.98.0's own refusal, which gh makes from its
+# read of the release before it uploads anything. The file an
 # edit's --notes-file names is copied to $GH_TEST_DIR/edited.md, the body that
 # edit would write. Any other call fails as unexpected, so a call the command
 # should not make shows up as an error. gh-read.sh's own read of the rate_limit
@@ -999,11 +954,16 @@ fi
 { printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
 case "$1 $2" in
   "api repos/example/repo/releases/tags/"*)
-    if [ "$GH_TEST_RELEASE" = published ]; then
-      echo false
-    else
+    if [ "${GH_TEST_FAIL:-}" = read ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    elif [ "$GH_TEST_RELEASE" != published ]; then
       echo "gh: Not Found (HTTP 404)" >&2
       exit 1
+    elif [[ " $* " == *" .assets[].name "* ]]; then
+      [ -z "${GH_TEST_ASSETS:-}" ] || printf '%s\n' "$GH_TEST_ASSETS"
+    else
+      echo "${GH_TEST_DRAFT:-false}"
     fi ;;
   "api graphql")
     if [[ " $* " != *" -f tag="* ]]; then
@@ -1036,6 +996,20 @@ case "$1 $2" in
       echo "HTTP 502: the test failed this $2" >&2
       exit 1
     fi
+    if [ "$GH_TEST_FAIL" = "$2-taken" ]; then
+      echo "HTTP 422: Validation Failed (https://uploads.github.com/repos/example/repo/releases/1/assets)" >&2
+      echo "ReleaseAsset.name already exists" >&2
+      exit 1
+    fi
+    if [ "$2" = upload ] && [[ " $* " != *" --clobber "* ]]; then
+      for arg in "${@:4}"; do
+        [ "$arg" != --repo ] || break
+        if grep -qxF -- "${arg##*/}" <<< "${GH_TEST_ASSETS:-}"; then
+          echo "asset under the same name already exists: [${arg##*/}]" >&2
+          exit 1
+        fi
+      done
+    fi
     while [ $# -gt 1 ]; do
       [ "$1" != --notes-file ] || cp "$2" "$GH_TEST_DIR/edited.md"
       shift
@@ -1044,9 +1018,6 @@ case "$1 $2" in
 esac
 GH
 chmod +x "$work/bin/gh"
-# release_run <state> <fail> <args...>: runs `release-push.sh release <args...>`
-# against the stub; leaves its exit code in rc, its combined output in out and
-# the stub's call log in calls.
 release_run() {
   local state=$1 fail=$2
   shift 2
@@ -1060,10 +1031,7 @@ release_run() {
   set -e
   calls=$(<"$work/calls")
 }
-# argv <arg>...: one call as the stub logs it.
 argv() { printf '[%s]' "$@"; }
-# The release lookups release-push.sh makes, as the stub logs them: the REST tag route, then, where
-# that answers no published release, the GraphQL lookup. A published release takes the first alone.
 lookup_query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }'
 lookup_jq='.data.repository.release | if . == null then "none" else .isDraft end'
 rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
@@ -1130,17 +1098,81 @@ release_run none "" --draft pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "an unknown option: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 
 echo
+echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
+# The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
+# with the published release holding the assets $held_assets names and answering $draft_field for
+# draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
+# carry --clobber in.
+add_asset_calls=''
+add_asset_run() {
+  local state=$1 fail=$2
+  shift 2
+  : > "$work/calls"
+  : > "$work/rate-calls"
+  set +e
+  out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
+    GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
+    LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
+  rc=$?
+  set -e
+  calls=$(<"$work/calls")
+  add_asset_calls+=$calls$'\n'
+}
+printf '{"publish": {"allow": [], "deny": []}}\n' > "$work/grant.json"
+names_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq '.assets[].name')
+grant_upload=$(argv release upload pkg-v1.0.1 grant.json --repo example/repo)
+held_assets=$'SHA256SUMS\nlegion-envoy-amd64.tar.gz'
+add_asset_run published "" pkg-v1.0.1 grant.json
+check "published, lacking the name: exits 0" "$(is "$rc" 0)"
+check "published, lacking the name: reads the release through the tag route, then uploads without --clobber, and nothing else" \
+  "$(is "$calls" "$rest_view"$'\n'"$grant_upload")"
+check "published, lacking the name: says it put the asset there" "$(contains "$out" '^Put grant\.json on the published release pkg-v1\.0\.1$')"
+add_asset_run draft "" pkg-v1.0.1 grant.json
+check "a draft (the tag route's 404): exits 1, after the read alone, uploading and publishing nothing" "$(is "$rc|$calls" "1|$rest_view")"
+check "a draft: the error says it is no published release" \
+  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
+add_asset_run none "" pkg-v1.0.1 grant.json
+check "no release (the tag route's 404): exits 1, after the read alone, creating nothing" "$(is "$rc|$calls" "1|$rest_view")"
+check "no release: the error says it is no published release" \
+  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
+add_asset_run published read pkg-v1.0.1 grant.json
+check "a read that fails as a 502: exits 1, after the read alone" "$(is "$rc|$calls" "1|$rest_view")"
+check "a read that fails as a 502: gh's words, then a failed lookup, not a missing release" \
+  "$(is "$(contains "$out" '^gh: Server Error (HTTP 502)$')|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 failed, as gh says above, so nothing was put on it$")|$(contains "$out" 'is no published release')" 'true|true|false')"
+draft_field=true
+add_asset_run published "" pkg-v1.0.1 grant.json
+draft_field=''
+check "a tag route that answers draft true: exits 1, after the read alone, naming the answer" \
+  "$(is "$rc|$calls|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 answered true for draft, not false, so nothing was put on it$")" "1|$rest_view|true")"
+held_assets=$'SHA256SUMS\ngrant.json'
+add_asset_run published "" pkg-v1.0.1 grant.json
+check "an asset of that name, which gh's own read finds: exits 3, the upload refused and the release read again" \
+  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
+check "an asset of that name: says it was not replaced, for the caller to compare" \
+  "$(contains "$out" '^release-push\.sh add-asset: pkg-v1\.0\.1 holds an asset named grant\.json already, and it was not replaced; compare it with grant\.json$')"
+add_asset_run published upload-taken pkg-v1.0.1 grant.json
+check "an asset that took the name after gh's read, refused by GitHub (already_exists): exits 3, the release read again" \
+  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
+held_assets=SHA256SUMS
+add_asset_run published upload pkg-v1.0.1 grant.json
+check "an upload that fails otherwise (502), the name still free: exits 1, naming the failed upload" \
+  "$(is "$rc|$calls|$(contains "$out" '^::error::release-push\.sh add-asset: uploading grant\.json to the published release pkg-v1\.0\.1 failed, as gh says above$')" "1|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view|true")"
+check "an upload that fails otherwise: gh's own error is shown" "$(contains "$out" '^HTTP 502: the test failed this upload$')"
+held_assets=''
+add_asset_run published "" pkg-v1.0.1
+check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+add_asset_run published "" pkg-v1.0.1 grant.json other.json
+check "two assets: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+check "no add-asset case above passed --clobber to gh, and they did upload" \
+  "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
+
+echo
 echo "Case 11a: release-section writes one section into the release's body, replacing the one it holds"
 # The content a changelog step hands over: markdown of its own, with "###" headings and list
 # items, which must reach the body unchanged.
 entries="$work/section-entries.md"
 printf '### Added\n\n- an entry\n- another entry\n\n### Fixed\n\n- a bug\n' > "$entries"
 : > "$work/section-stdin.md"
-# section_run <arg>...: runs `release-push.sh release-section pkg-v1.0.1 <arg>...` against the
-# stub, which answers the body view with $work/body.md as the case left it, and with standard
-# input from $work/section-stdin.md, empty unless the case wrote it; leaves its exit code in rc,
-# its combined output in out, the stub's call log in calls and the body the edit was handed in
-# edited, emptied first so a case can tell that no edit came.
 section_run() {
   rm -f "$work/edited.md"
   : > "$work/calls"
@@ -1154,9 +1186,6 @@ section_run() {
   edited=''
   [ ! -e "$work/edited.md" ] || edited=$(<"$work/edited.md")
 }
-# edited_is <kept> <heading> <content-file>: true when the body the edit was handed holds, byte
-# for byte, <kept> — the body's other lines as release-section keeps them, empty for none — then
-# the heading, a blank line and the content file.
 edited_is() {
   { [ -z "$1" ] || printf '%s\n\n' "$1"; printf '%s\n\n' "$2"; cat "$3"; } > "$work/expected-body.md"
   cmp -s "$work/edited.md" "$work/expected-body.md" && echo true || echo false
@@ -1166,8 +1195,6 @@ body_view=$(argv release view pkg-v1.0.1 --repo example/repo --json body -q .bod
 # line is read by its shape; one_edit: the body view and one edit, and nothing else.
 notes_edit='^\[release\]\[edit\]\[pkg-v1\.0\.1\]\[--repo\]\[example/repo\]\[--notes-file\]\[/'
 one_edit() { is "$(grep -c . <<<"$calls")|$(contains "$calls" "$notes_edit")" '2|true'; }
-# A body holding no such section: the section is appended under its heading, and every other line
-# is kept as it was.
 printf 'Pkg v1.0.1, built from the tag.\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n' > "$work/body.md"
 kept=$(<"$work/body.md")
 section_run '## Changelog' "$entries"
@@ -1178,15 +1205,12 @@ check "no such section: says it wrote the section" \
   "$(contains "$out" '^Wrote the ## Changelog section into the body of release pkg-v1\.0\.1$')"
 check "no such section: the content's own markdown goes through unchanged" \
   "$(is "$(contains "$edited" '^### Added$')|$(contains "$edited" '^- another entry$')|$(contains "$edited" '^### Fixed$')" 'true|true|true')"
-# The same body, now holding that section with other content, between two others.
 printf 'Pkg v1.0.1, built from the tag.\n\n## Changelog\n\n### Added\n\n- an older entry\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n' > "$work/body.md"
 section_run '## Changelog' "$entries"
 check "a section already there: exits 0, viewing the body and editing it once" "$(is "$rc|$(one_edit)" '0|true')"
 check "a section already there: replaced, the body's other lines in their order and the next heading kept" \
   "$(edited_is "$kept" '## Changelog' "$entries")"
 check "a section already there: nothing of what it held is left" "$(is "$(contains "$edited" 'an older entry')" false)"
-# The body already holding exactly what would be written, which a re-run of the step hands over
-# again: nothing is edited, a difference in trailing newlines alone included.
 cp "$work/expected-body.md" "$work/body.md"
 section_run '## Changelog' "$entries"
 check "a body already holding it: exits 0, viewing the body and editing nothing" "$(is "$rc|$calls|$edited" "0|$body_view|")"
@@ -1195,7 +1219,6 @@ check "a body already holding it: says the release already holds it" \
 printf '\n\n' >> "$work/body.md"
 section_run '## Changelog' "$entries"
 check "a body differing in trailing newlines alone: still edits nothing" "$(is "$rc|$calls" "0|$body_view")"
-# The section at the end of the body, and one followed by a heading of level one.
 printf 'Lead sentence.\n\n## Changelog\n\n- an older entry\n' > "$work/body.md"
 section_run '## Changelog' "$entries"
 check "a section at the end of the body: replaced, the lead kept" \
@@ -1204,7 +1227,6 @@ printf 'Lead sentence.\n\n## Changelog\n\n- an older entry\n\n# Notes\n\nTail se
 section_run '## Changelog' "$entries"
 check "a section followed by a heading of level one: that heading and what follows it survive" \
   "$(is "$rc|$(edited_is "$(printf 'Lead sentence.\n\n# Notes\n\nTail sentence.')" '## Changelog' "$entries")" '0|true')"
-# The worker-image caller's shape: one line of content on standard input, under its own heading.
 printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
 # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
 printf '`%s`\n' 'ghcr.io/example/worker@sha256:b2' > "$work/section-stdin.md"
@@ -1251,8 +1273,6 @@ echo "Case: release.yaml's worker_image_release names the image on the release f
 # checkout leaves it. That the job has the checkout is check-release-credentials.sh's rule 6, not
 # a text match here.
 workflow="$script_dir/../workflows/release.yaml"
-# workflow_step_run <job> <step name>: the body of that step's `run:` block in the workflow,
-# dedented, so the case runs the workflow's own code.
 workflow_step_run() {
   awk -v job="  $1:" -v name="      - name: $2" '
     $0 == job { in_job = 1; next }
@@ -1359,10 +1379,6 @@ runs() {
   done
   printf '[%s]' "$json"
 }
-# restart_run <lost-races> [VAR=value]...: runs `release-push.sh restart release.yaml
-# <lost-races>` from clone a as run number 100 of example/repo on main, with those settings,
-# against the stub; leaves its exit code in rc, its combined output in out and the stub's call
-# log in calls.
 restart_run() {
   local lost=$1
   shift
@@ -1378,7 +1394,6 @@ restart_run() {
 list=$(argv run list --repo example/repo --workflow release.yaml --branch main --limit 50 --json databaseId,number,headSha,status)
 dispatch() { argv workflow run release.yaml --repo example/repo --ref main -f "lost_races=$1"; }
 by_hand='gh workflow run release\.yaml --repo example/repo --ref main'
-# First, before anything has fetched x3 into clone a.
 check "clone a does not hold the third fix yet" "$(git -C "$ra" cat-file -e "$x3^{commit}" 2>/dev/null && echo false || echo true)"
 restart_run 0 GH_TEST_RUNS="$(runs 100 in_progress "$x1" 101 in_progress "$x3")"
 check "a later unfinished run on a commit only origin holds: exits 0, starting nothing" "$(is "$rc|$calls" "0|$list")"
@@ -1453,7 +1468,6 @@ identity "$pt/a"
 git -C "$pt/a" commit -q --allow-empty -m seed
 git -C "$pt/a" tag pkg-v1.0.1
 record_hook "$pt/origin.git"
-# push_tag <tag> [VAR=value...]: deploy_run's `push-tag <tag>` in clone a.
 push_tag() {
   local tag=$1
   shift
@@ -1483,8 +1497,8 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
-echo "Case: the leak guard refuses each of the six writes to GitHub, and lets a clean one through"
-# Each of the six writes runs this repository's own private-name rules over what it is about to
+echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
+# Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
 # MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
@@ -1500,7 +1514,6 @@ printf 'd41d8cd98f00b204e9800998ecf8427e  legion-%s.tar.gz\n' "$leak_host" > "$w
 printf 'not a gzipped tar at all\n' > "$work/broken.tgz"
 leaky_member_upload=$(argv release upload pkg-v1.0.1 leaky-member.tgz --repo example/repo --clobber)
 leaky_name_upload=$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo --clobber)
-# 1. The create: its tag, its title, its assets and the notes this lane writes itself.
 leak_refuse=$leak_host
 release_run none "" --notes "Fixed notes naming $leak_host." pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "the create, refused over its notes: exits 1, the stub logged the view alone and no create" \
@@ -1512,7 +1525,6 @@ leak_refuse=''
 release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_host" a.tgz
 check "the create, a passing engine: created, with the title it was given" \
   "$(is "$rc|$calls" "0|$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz --repo example/repo --title "Pkg v1.0.1 for $leak_host" --generate-notes --verify-tag)")"
-# 2. The upload to the draft: the asset names and the member names of each asset.
 leak_refuse=$leak_host
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" leaky-member.tgz
 check "the upload to the draft, refused over an asset's member name: exits 1, the stub logged the view alone" \
@@ -1521,7 +1533,6 @@ leak_refuse=''
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" leaky-member.tgz
 check "the upload to the draft, a passing engine: uploaded, read back and published" \
   "$(is "$rc|$calls" "0|$view"$'\n'"$leaky_member_upload"$'\n'"$draft_view"$'\n'"$publish")"
-# 3. The draft publish: the title and body GitHub holds, read back before the publish.
 leak_refuse=$leak_host
 printf 'Pkg v1.0.1, as an earlier attempt left it, on %s\n' "$leak_host" > "$work/body.md"
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
@@ -1537,7 +1548,6 @@ release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "the draft publish, a passing engine: published" \
   "$(is "$rc|$calls" "0|$view"$'\n'"$(argv release upload pkg-v1.0.1 a.tgz --repo example/repo --clobber)"$'\n'"$draft_view"$'\n'"$publish")"
 printf 'Pkg v1.0.1\n' > "$work/name.md"
-# 4. The upload to a published release: its asset's own file name here.
 leak_refuse=$leak_host
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
 check "the upload to the published release, refused over an asset's file name: exits 1, the stub logged the view alone" \
@@ -1546,6 +1556,14 @@ leak_refuse=''
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
 check "the upload to the published release, a passing engine: uploaded" \
   "$(is "$rc|$calls" "0|$rest_view"$'\n'"$leaky_name_upload")"
+leak_refuse=$leak_host
+add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
+  "$(is "$rc|$calls" "1|$rest_view")"
+leak_refuse=''
+add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+check "add-asset's upload, a passing engine: uploaded, without --clobber" \
+  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
 # An asset that is no archive this lane lists is read as the file it is, which is the SHA256SUMS
 # a legion and an envoy-infra release each ship; an asset it cannot list at all is a setup
 # failure, named by its position so the log carries no name of its own.
@@ -1559,7 +1577,6 @@ check "an asset the lane cannot list: refused as a setup failure, the stub logge
   "$(is "$rc|$calls" "1|$view")"
 check "an asset the lane cannot list: the failure names its position, never its name" \
   "$(is "$(contains "$out" 'asset 1 of 1 could not be listed as a gzipped tar')|$(contains "$out" 'broken\.tgz')" 'true|false')"
-# 5. The release-section write: the file whose bytes become the release's public body.
 printf 'Lead sentence.\n' > "$work/body.md"
 printf '### Added\n\n- an entry naming %s\n' "$leak_host" > "$work/leaky-entries.md"
 leak_refuse=$leak_host
@@ -1614,7 +1631,6 @@ check "the cached bytes are checked again before publishing" \
 rm -f "$work/bin/curl"
 
 printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
-# 6. The tag push: the tag name, the only ref it writes.
 leak_tag="pkg-v1.0.3-$leak_host"
 git -C "$pt/a" tag "$leak_tag"
 push_tag "$leak_tag" LEAK_REFUSE="$leak_host"
@@ -1768,10 +1784,6 @@ built_tar() {
   tar -cf "$dir.tar" -C "$dir" "$@" 2>/dev/null
 }
 cb="$pb/cb"
-# check_built <tar> [<arg>...]: runs `release-push.sh check-built <tar> [<arg>...]` from the empty
-# directory $cb/run with TMPDIR=$cb/tmp; leaves its exit code in rc, its combined output in out,
-# and in written how many entries those two directories hold afterwards and whether the trees
-# directory's listing and checksums changed.
 check_built() {
   local before
   rm -rf "$cb" && mkdir -p "$cb/run" "$cb/tmp"
@@ -1782,8 +1794,6 @@ check_built() {
   set -e
   written="$(find "$cb/run" "$cb/tmp" -mindepth 1 | wc -l)|$(is "$(cd "$tars" && find . -printf '%m %p\n' | sort && find . -type f -exec sha256sum {} + | sort)" "$before")"
 }
-# check_refused <description> <regex>: exit 1, an ::error:: of check-built matching <regex>, and
-# nothing written.
 check_refused() {
   check "check-built, $1: exits 1, writing nothing" "$(is "$rc|$written" "1|0|true")"
   check "check-built, $1: the error names it" "$(contains "$out" "^::error::release-push\.sh check-built: $2")"
@@ -1867,8 +1877,6 @@ extract_built() {
   rc=$?
   set -e
 }
-# x_tree: every entry under the checkout's two directories, with its type and mode, then every
-# file's checksum.
 x_tree() {
   (cd "$xa/packages/claude-envoy" && find dist legion -printf '%y %m %p\n' | LC_ALL=C sort &&
     find dist legion -type f -exec sha256sum {} + | LC_ALL=C sort)
@@ -1912,7 +1920,6 @@ if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
   check "the pinned keys: GitHub's host key is accepted and the throwaway key refused" \
     "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
   check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
-  # A copy of the script whose only pinned key is one GitHub does not hold.
   mkdir -p "$pt/swapped/.github/scripts"
   leak_rules_into "$pt/swapped"
   ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
@@ -1957,8 +1964,6 @@ echo "Case: handed refuses a version or a hand-over a compromised build could ma
 hd="$work/handed"
 mkdir -p "$hd"
 handed_targets=(linux-amd64 linux-arm64 darwin-amd64 darwin-arm64)
-# handed_run <case> <version> [<mutation>]: fills $hd/<case> with the 0.1.0 archives, runs the
-# shell text <mutation> in it, then runs handed; leaves rc, out (stdout) and err (stderr).
 handed_run() {
   local name=$1 version=$2 mutation=${3:-} dir="$hd/$1" target names=()
   mkdir "$dir"
@@ -1975,7 +1980,6 @@ handed_run() {
   set -e
   err=$(<"$hd/$name.err")
 }
-# refused <description>: the three things every refusal shares, checked at once.
 refused() {
   check "$1: exits non-zero, prints no tag" "$([ "$rc" != 0 ] && [ -z "$out" ] && echo true || echo false)"
 }
@@ -2061,8 +2065,6 @@ echo "Case: legion-targets prints the legion targets, one a line, and refuses on
 lt="$work/legion-targets"
 mkdir -p "$lt/.github/scripts"
 cp "$release_push" "$lt/.github/scripts/release-push.sh"
-# legion_targets_run <legion value>: the copy's target list with <legion value> as its legion key,
-# then legion-targets; leaves rc, out (stdout) and err (stderr).
 legion_targets_run() {
   printf '{\n  "legion": %s,\n  "envoy": ["amd64"]\n}\n' "$1" > "$lt/.github/go-release-targets.json"
   set +e
@@ -2074,7 +2076,6 @@ legion_targets_run() {
 legion_targets_run '["linux/amd64", "darwin/arm64"]'
 check "the real shape: exits 0, printing each target on a line of its own in the list's order" \
   "$(is "$rc|$out|$err" $'0|linux/amd64\ndarwin/arm64|')"
-# The one message an empty list gets, at every caller.
 empty_list='::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list'
 legion_targets_run '[]'
 check "an empty list: exits 1 printing nothing, saying so" "$(is "$rc|$out|$err" "1||$empty_list")"
@@ -2088,7 +2089,6 @@ done
 legion_targets_run '"linux/amd64"'
 check "a legion key that is no list: exits 1 printing nothing, saying it could not read it" \
   "$(is "$rc|$out|$(contains "$err" '^::error file=\.github/go-release-targets\.json::release-push\.sh legion-targets: could not read the legion targets of .*its legion key is no list')" '1||true')"
-# A file jq cannot read and a file with no legion key are refused as a missing file is.
 for form in 'not json' '{"envoy": ["amd64"]}'; do
   printf '%s\n' "$form" > "$lt/.github/go-release-targets.json"
   set +e
@@ -2125,9 +2125,6 @@ mkdir -p "$pub/repo/.github/scripts"
 git init -q -b main "$pub/repo"
 identity "$pub/repo"
 cp "$release_push" "$pub/repo/.github/scripts/release-push.sh"
-# archive_step_run <legion value>: commits the target list with <legion value> as its legion key,
-# then runs the step over a handed linux/amd64 and darwin/arm64 archive; leaves rc, out (combined)
-# and what it wrote to $GITHUB_OUTPUT in outputs.
 archive_step_run() {
   local archive
   printf '{\n  "legion": %s,\n  "envoy": ["amd64"]\n}\n' "$1" > "$pub/repo/.github/go-release-targets.json"
@@ -2222,10 +2219,6 @@ echo "Case: go-release-notices.sh builds and links legion for each target before
 # and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
 # line's by the loop's export.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-# notices_build_run <name> [VAR=value...]: runs go-release-notices.sh into $nf/<name> with its own
-# calls file, $nf/<name>.calls, and the stubs first on PATH, each VAR=value set after those; leaves
-# its exit code in rc, its stdout in out, its calls in calls and the notices directory, as the
-# script resolves it, in nd.
 notices_build_run() {
   local name=$1
   shift
@@ -2257,14 +2250,9 @@ check "linux/amd64's notices are written, darwin/arm64's are not" \
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
-# Each case runs the tripwire from a clean clone under an environment of only PATH, a throwaway
-# HOME and the hermetic git settings, plants one credential at a time and checks the output names
-# it without showing its value (each value carries a marker the output must lack).
 nc="$work/nc"
 setup "$nc"
 mkdir "$nc/home"
-# no_credential [VAR=value...]: runs `release-push.sh no-credential` in clone a; leaves its exit
-# code in rc and its combined output in out.
 no_credential() {
   set +e
   out=$(cd "$nc/a" && env -i PATH="$PATH" HOME="$nc/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -2272,7 +2260,6 @@ no_credential() {
   rc=$?
   set -e
 }
-# lacks <marker>: true when the output never shows <marker>, for check.
 lacks() { is "$(contains "$out" "$1")" false; }
 clean='git config entries matching credential|insteadof|sshcommand|extraheader (names only):
   none
@@ -2362,8 +2349,6 @@ ft="$work/fold-template"
 mkdir -p "$ft/a"
 git init -q -b main "$ft/a"
 identity "$ft/a"
-# commit_at <date> <subject>: commit everything in the template's clone with <date> as its
-# author and committer date.
 commit_at() {
   git -C "$ft/a" add -A
   GIT_AUTHOR_DATE=$1 GIT_COMMITTER_DATE=$1 git -C "$ft/a" commit -q -m "$2"
@@ -2374,9 +2359,6 @@ fragment() {
   mkdir -p "$ft/a/packages/$1/.changes/unreleased"
   printf 'kind: %s\nbody: %s\n' "$3" "$4" > "$ft/a/packages/$1/.changes/unreleased/$2.yaml"
 }
-# changie_config <package dir>: this file's own minimal changie configuration, which renders a
-# fragment of a kind and a body and nothing else. The shipped configuration gets a case of its
-# own below.
 changie_config() {
   cat > "$1/.changie.yaml" <<'CHANGIE'
 changesDir: .changes
@@ -2455,8 +2437,6 @@ for prefix in '' 'rel v' rel/v; do
   check "fold-notes: the tag prefix $shown is refused: a release line is what bounds a release" \
     "$(is "$rc|$wrote|$(contains "$err" '^::error::release-push\.sh fold-notes: tag prefix .* holds more than letters, digits')" "1|false|true")"
 done
-# usage_run <arg>...: runs fold-notes with those arguments in the template's clone, as it stands;
-# leaves rc and out (combined).
 usage_run() {
   set +e
   out=$(cd "$ft/a" && "$release_push" fold-notes "$@" 2>&1)
@@ -2512,8 +2492,6 @@ echo "the stub changie was run" >&2
 exit 1
 STUB
 chmod +x "$work/stub-bin/changie"
-# refuse_run <command> <arg>...: runs that command of the script under test in the refusal
-# repository, with the stub changie on PATH; leaves rc, out and err.
 refuse_run() {
   rm -f "$refuse_notes"
   set +e
@@ -2540,9 +2518,6 @@ refuse_run fold-check
 check "fold-check: no package directory is refused" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-check: no package directory given')" "1||true")"
 
-# Only a listing git made counts as no fragment. packages/quiet holds a .changie.yaml and no
-# fragment, a package with nothing to render; packages/absent and packages/missing are no
-# directory HEAD holds, so neither is a package, alone or as a wrong line of a list.
 refuse_run fold-check packages/quiet
 check "fold-check: a package with a .changie.yaml and no fragment at HEAD exits 0, saying nothing" \
   "$(is "$rc|$out|$err" "0||")"
@@ -2562,7 +2537,6 @@ check "fold-notes: a directory holding no .changie.yaml at HEAD is refused with 
 nr="$work/fold-no-repo"
 cp -R "$rt" "$nr"
 rm -rf "$nr/.git"
-# no_repo_run <command> <arg>...: refuse_run's run in that copy, git kept from looking above it.
 no_repo_run() {
   rm -f "$refuse_notes"
   set +e
@@ -2622,9 +2596,6 @@ for tool in sort mktemp; do
     "$tool" "$tool" "$(command -v "$tool")" > "$work/tool-fail-bin/$tool"
   chmod +x "$work/tool-fail-bin/$tool"
 done
-# fail_run <dir> <git glob> <tool> <command> <arg>...: runs that command of the script under
-# test in <dir>, with the stub git failing <git glob>, the stub <tool> failing (neither when
-# empty) and the stub changie first on PATH; leaves rc, out and err.
 fail_run() {
   local dir=$1 git_fail=$2 tool_fail=$3
   shift 3
@@ -2680,10 +2651,6 @@ for command in fold-check fold-notes; do
     "$(is "$rc|$(contains "$err" "^::error::release-push\.sh $command: putting packages/plain.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run\$")|$(contains "$err" 'no \.changie\.yaml')|$(ran_changie)" "1|true|false|false")"
 done
 git_fail_notes="$work/git-fail.md"
-# git_fail_run <commit> <git glob> <command> <arg>...: runs that command of the script under
-# test in the template's clone at <commit>, detached, with the stub git failing <git glob>
-# (nothing when empty) and no stub changie, so a render that runs uses the real one; leaves rc,
-# out and err, and removes the notes file first.
 git_fail_run() {
   local commit=$1 git_fail=$2
   shift 2
@@ -2865,9 +2832,6 @@ YAML
   set -e
   check "the shipped config: fold-notes exits 0, writing the release's notes file" \
     "$(is "$rc|$([ -f "$shipped_notes" ] && echo true || echo false)" "0|true")"
-  # What that config's kindFormat, changeFormat and newlines render, byte for byte: a heading per
-  # kind in the config's order, one bullet per entry, and the second and later lines of a body two
-  # spaces under the bullet, with its blank line left empty.
   printf '\n\n### Added\n\n- a plain addition\n\n### Changed\n\n- a change whose entry runs\n  onto a second line\n\n  and a second paragraph' \
     > "$work/shipped-expected.md"
   check "the shipped config: the entries render under their kind, each body line after the first two spaces under the bullet" \
@@ -2945,7 +2909,6 @@ printf 'kind: Added\nbody: a daemon entry\n' > "$ot/packages/daemon/$u/pr-1-daem
 git -C "$ot" add -A
 GIT_COMMITTER_DATE=2026-07-01T12:00:00+00:00 git -C "$ot" commit -q -m "feat: two fragments"
 git -C "$ot" tag envoy-v1.0.0
-# orphans_run <package-dir>...: runs fold-orphans in that repository; leaves rc, out and err.
 orphans_run() {
   set +e
   out=$(cd "$ot" && "$release_push" fold-orphans "$@" 2>"$work/fold-orphans.err")
@@ -2966,7 +2929,6 @@ git -C "$ot" rm -q "packages/daemon/$u/pr-1-daemon.yaml"
 GIT_COMMITTER_DATE=2026-07-02T12:00:00+00:00 git -C "$ot" commit -q -m "chore: remove the daemon fragment"
 orphans_run packages/envoy
 check "fold-orphans: with the file removed in a commit, it exits 0 saying nothing" "$(is "$rc|$out|$err" "0||")"
-# Only HEAD's tree counts: a file the working tree alone holds is no fragment of this repository.
 mkdir -p "$ot/packages/daemon/$u"
 printf 'kind: Added\nbody: uncommitted\n' > "$ot/packages/daemon/$u/pr-2-daemon.yaml"
 orphans_run packages/envoy
@@ -3014,8 +2976,6 @@ case $BUILDX_ANSWER in
 esac
 SH
 chmod +x "$work/buildx-bin/docker"
-# latest_read <answer>: the step's `if image_digest latest` under the shell the step runs in, with
-# the image the job reads; leaves rc and out (combined).
 latest_read() {
   set +e
   out=$(PATH="$work/buildx-bin:$PATH" IMAGE=ghcr.io/example/repo/envoy BUILDX_ANSWER="$1" \
@@ -3035,4 +2995,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

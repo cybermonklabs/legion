@@ -18,6 +18,13 @@
  * Each row writes `readingText` where its page reads it from: into the component model file the
  * fake GitHub serves, whose body is the component's prose, into the issue's reason through the
  * API, and into comments a person writes through the API.
+ *
+ * @stack real each row reads a text the server stored and resolves - a component's prose that the
+ * source sync read from the fake GitHub, a priority's description and an issue's reason for
+ * touching no component written through the API, and the comments a person wrote, which their page
+ * lists from the authored_by tuples the server wrote - and the server decides what each bare key,
+ * address, `#id` and party in it reads as, which a recording would freeze at the state it was
+ * recorded in
  */
 import { createComment, patchIssue, putArchitectureSource, syncArchitectureSource } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";

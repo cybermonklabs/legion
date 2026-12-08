@@ -213,8 +213,6 @@ host.describe("loopback-dsn.py refuses the host libpq reads", () => {
 });
 
 host.describe("loopback-dsn.py refuses what it cannot read as one host", () => {
-  // Each DSN below carries the password in its userinfo, and each refusal is read back whole, so
-  // the assertion itself says that no part of that userinfo reached the refusal.
   test("a newline hides the `host=` key from a line reader, not from libpq", () => {
     const answer = guard(
       `postgres://legion_test:${password}@localhost:5433/db?application_name=x\n&host=evil.example`
@@ -260,8 +258,6 @@ host.describe("loopback-dsn.py refuses what it cannot read as one host", () => {
     expect(answer.refusal).toBe(`${variable} is no connection string libpq can parse`);
   });
 
-  // libpq decodes a percent sign, so each of these three reaches it as a host holding a
-  // character that does not print.
   test("a percent-encoded newline in the host is refused in one line", () => {
     const answer = guard(`postgres://legion_test:${password}@evil%0aFAKE%20LINE/db`);
     expect(answer.code).toBe(1);
@@ -448,7 +444,6 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
       expect(run.trace).toContain(`+ ${name} answer ${variable} `);
       expect(run.trace).not.toContain(password);
       expect(run.code).toBe(0);
-      // The stand-in python3 answers 127.0.0.1 for the host and the rebuilt string alike.
       expect(run.answer).toBe("127.0.0.1");
     });
   }

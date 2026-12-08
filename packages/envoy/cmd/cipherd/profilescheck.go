@@ -87,11 +87,15 @@ const removedAirlockCheckCommand = "airlock-check"
 //
 // On a file it would serve it writes the report on stdout: what the file adds and removes against
 // the file --against names, or against an empty profiles file, by which a whole file reads as
-// added; first the kinds, then the profiles. A kind or profile added or removed is written whole,
-// every field of it, the ones the file leaves out among them, and a block a profile does not have
-// as that block's none. For one both files hold it writes each value of a list added or removed and
-// each other field as old → new. Every field decides what a credential may reach or who may have
-// it, so what is left for the reviewer is whether each is right.
+// added; first the kinds, then the profiles, then the namespaces. A kind or profile added or
+// removed is written whole, every field of it, the ones the file leaves out among them, and a block
+// a profile does not have as that block's none. For one both files hold it writes each value of a
+// list added or removed and each other field as old → new. Every field decides what a credential
+// may reach or who may have it, so what is left for the reviewer is whether each is right. A
+// namespace added or removed is one line, since a namespace is a name alone; and a file that
+// declares namespaces gets, after the line that says it is valid, one line naming them all on
+// every run, whether or not they changed, since which namespaces are the deployment's own and no
+// person's decides who may own each dotted name in them.
 //
 // On a file it would not serve it exits 1 with one line on stderr per fault naming the file and
 // what the refusal says: a file ParseProfiles refuses (naming the kind or the profile and the field,
@@ -100,7 +104,9 @@ const removedAirlockCheckCommand = "airlock-check"
 // for which the policy load
 // refuses a name behind the proxy, in the load's words (proxyFaults). The file gives a profile's
 // proxy string; a source's tags are in the store, which --secrets-json reads, the output of `gcloud
-// secrets list --format='json(name,annotations)'` for the agent secrets. Without it a profile with
+// secrets list --format='json(name,annotations,expireTime)'` for the agent secrets, in which a
+// secret with an expireTime is scheduled for deletion and is not read, as the load's list leaves
+// it out. Without --secrets-json a profile with
 // a proxy string is held to all the file decides of it, and one with none, in a file that declares
 // a kind, to nothing, since its kind is its source's tag: such a profile gets an UNKNOWN line, and
 // a run that refuses nothing exits 3 (exitUnknown) after the whole report, never 0.
@@ -134,7 +140,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, profilesCheckUsage) }
 	against := flags.String("against", "", "the profiles file in force now, the one the report is made against")
-	secretsJSON := flags.String("secrets-json", "", "the agent secrets and their annotations, as gcloud secrets list --format='json(name,annotations)' prints them, whose proxy and proxy-narrowed tags the policy load reads")
+	secretsJSON := flags.String("secrets-json", "", "the agent secrets, their annotations and the expireTime of one scheduled for deletion, as gcloud secrets list --format='json(name,annotations,expireTime)' prints them: the policy load's rules read each secret's owner, type (or the older kind), max-grant, default-grant, proxy-narrowed and proxy tags, and a secret with an expireTime is not read, as the load's list leaves it out")
 	upstreamFlag := flags.String(privateUpstreamFlag, "", "the <host>=<url> entries the broker's BROKER_PROXY_PRIVATE_UPSTREAM holds, against which the dpop blocks' hosts and each destination's address are checked")
 	clusterRanges := flags.String(clusterRangesFlag, "", "the value BROKER_AIRLOCK_CLUSTER_RANGES gives the broker, comma-separated CIDR prefixes, against which each destination's address is checked")
 	// The subcommand's form puts the file first and the flag after it, and flag.Parse stops at
@@ -265,6 +271,9 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		oldName = name
 	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
+	if namespaces := now.Namespaces(); len(namespaces) > 0 {
+		fmt.Fprintf(stdout, "%s: %s declares the namespaces %s\n", profilesCheckName, path, strings.Join(namespaces, ", "))
+	}
 	if !upstreamGiven {
 		for _, b := range rules.Names {
 			if b.Inline != nil && b.Way == proxyrules.WayDPoP {
@@ -483,10 +492,10 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	return report
 }
 
-// writeFileChanges writes the report: the kinds and then the profiles, one line per fact, each
-// part in name order and then each entry's fields in the file's order, so that two runs on the
-// same pair of files write the same bytes and a reviewer can read two reports against each other.
-// It writes one line saying so when the two files say the same thing.
+// writeFileChanges writes the report: the kinds, then the profiles and then the namespaces, one
+// line per fact, each part in name order and then each entry's fields in the file's order, so that
+// two runs on the same pair of files write the same bytes and a reviewer can read two reports
+// against each other. It writes one line saying so when the two files say the same thing.
 //
 // Where a file repeats a name, the entry read is the first one, as policy.Profiles.Lookup and
 // proxyrules.Rules.Kind, and so the broker itself, read it. The new file is validated before this
@@ -511,9 +520,19 @@ func writeFileChanges(out io.Writer, old, now policy.Profiles) {
 			return nil
 		}
 	}
+	// A namespace is a name and no fields, so it is added or removed and never changed.
+	namespaceOf := func(file policy.Profiles) func(string) *entryReport {
+		return func(name string) *entryReport {
+			if _, held := slices.BinarySearch(file.Namespaces(), name); held {
+				return &entryReport{}
+			}
+			return nil
+		}
+	}
 	kinds := writeChanges(out, "kind", sortedUnion(kindNames(old), kindNames(now)), kindOf(old), kindOf(now))
 	profiles := writeChanges(out, "profile", sortedUnion(old.Names(), now.Names()), profileOf(old), profileOf(now))
-	if !kinds && !profiles {
+	namespaces := writeChanges(out, "namespace", sortedUnion(old.Namespaces(), now.Namespaces()), namespaceOf(old), namespaceOf(now))
+	if !kinds && !profiles && !namespaces {
 		fmt.Fprintf(out, "%s: nothing changed\n", profilesCheckName)
 	}
 }
@@ -535,10 +554,10 @@ func declaredKinds(file policy.Profiles) proxyrules.Rules {
 	return proxyrules.Rules{Kinds: file.Kinds()}
 }
 
-// writeChanges writes what the entries of one part of the file, its kinds or its profiles, named
-// subject in each line, have changed between the old file and the new one, over names, and reports
-// whether it wrote anything. was and is answer an entry of a name in the old and the new file, nil
-// for a name the file holds none of.
+// writeChanges writes what the entries of one part of the file, its kinds, its profiles or its
+// namespaces, named subject in each line, have changed between the old file and the new one, over
+// names, and reports whether it wrote anything. was and is answer an entry of a name in the old and
+// the new file, nil for a name the file holds none of.
 func writeChanges(out io.Writer, subject string, names []string, was, is func(string) *entryReport) bool {
 	changed := false
 	for _, name := range names {

@@ -40,6 +40,10 @@ import (
 // test names another.
 const headSHA = "c0de0000000000000000000000000000000000ff"
 
+// pushedSHA is a head pushed to legion/LEGION-208 after headSHA, where a test has the pull
+// request and a completion stand at two commits.
+const pushedSHA = "b0de0000000000000000000000000000000000ee"
+
 // handoffTokens leases each App a token of its own for each owner, so a test can tell which App's
 // token, minted for which owner, reached GitHub.
 type handoffTokens struct{}
@@ -157,8 +161,8 @@ func (g *handoffGitHub) serves() []string {
 
 // newHandoffHarness serves the daemon's routes over a real Postgres, reading GitHub at github as
 // the implement App for the implementer's completion, with facts recording every
-// fact the routes apply, refused as refusal says. The issue's repository is acme/widgets, so a
-// read minted for anyone but acme shows.
+// fact the routes apply, refused as refusal says, and every call of the completion route's hook.
+// The issue's repository is acme/widgets, so a read minted for anyone but acme shows.
 func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -172,7 +176,7 @@ func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.G
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
-		Tokens: handoffTokens{}, GitHubAPI: github.url,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
 	}).Handler
 	return h, facts
 }
@@ -202,7 +206,7 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := handoffEngine()
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -212,6 +216,13 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
 	return h
+}
+
+// handoffEngine is the workflow newWorkflowHandoffHarness decides facts with, for a test that
+// applies a fact no route of the harness carries, such as a pull request's webhook.
+func handoffEngine() *workflow.Engine {
+	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // seedIssueAt records key as a root at the given phase, on acme/widgets, which is where the handoff
@@ -559,6 +570,148 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 	}
 	if warnings != 1 {
 		t.Fatalf("logged %d warnings naming the failed read, want 1; log:\n%s", warnings, logs.String())
+	}
+}
+
+// A completion applied with GitHub's read failing is held in implementing (above), and a pull
+// request recorded after it moves the issue on it only at the commit it reports: the head its
+// handoff record names, which the next step's task names. A pull request that opens at another
+// head moves nothing. The implementer's next completion at the held commit is then refused
+// HANDOFF_NO_PULL_REQUEST, naming both heads, and records nothing; its completion at the pull
+// request's head moves the issue to its task's next step (testing, in the default steps this
+// issue walks). A pull request that opens at the held commit moves the issue, as before.
+func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		opened string
+		want   phase.Phase
+	}{
+		{"a pull request opened at another head", pushedSHA, phase.Implementing},
+		{"a pull request opened at the held commit", headSHA, phase.Testing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newHandoffGitHub(t)
+			github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+			h := newWorkflowHandoffHarness(t, github, io.Discard)
+			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			complete := func(commit string, version int) *httptest.ResponseRecorder {
+				t.Helper()
+				return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit,
+					HandoffID: implementer.writeHandoff("implement", version), HandoffVersion: version})
+			}
+
+			completion(t, complete(headSHA, 1))
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
+				t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
+					at, row, pr, headSHA)
+			}
+
+			// The pull request opens, as its webhook tells the workflow.
+			applyEntryFact(t, h, handoffEngine(), "opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+				HeadSHA: tc.opened, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+			at, row, pr := handoffRecord(t, h, "LEGION-208")
+			if at != tc.want || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != tc.opened {
+				t.Fatalf("after #42 opened at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want %s with the completion at %s and #42 open at %s",
+					tc.opened, at, row, pr, tc.want, headSHA, tc.opened)
+			}
+			if tc.want != phase.Implementing {
+				return
+			}
+
+			// GitHub answers again, and lists #42 open at the head it opened at.
+			github.set(func(g *handoffGitHub) {
+				delete(g.fail, "pulls")
+				g.pullHead = pushedSHA
+			})
+			message := refused(t, complete(headSHA, 2), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+			if want := "the open pull request #42 on acme/widgets legion/LEGION-208 is at head " + pushedSHA + ", not at this completion's commit " + headSHA + "; nothing was recorded. " +
+				"If " + pushedSHA + " holds " + headSHA + ", stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), write the handoff record with `head` set to " + pushedSHA + ", and complete again. " +
+				"If " + headSHA + " is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m 'LEGION-208: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there."; message != want {
+				t.Fatalf("refusal = %q, want %q", message, want)
+			}
+			if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || row.HandoffVersion != 1 {
+				t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v, want implementing with version 1 at %s still the completion held", at, row, headSHA)
+			}
+
+			completion(t, complete(pushedSHA, 3))
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || row.HandoffVersion != 3 || pr == nil || pr.HeadSHA != pushedSHA {
+				t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s, version 3, on #42 at %s",
+					pushedSHA, at, row, pr, pushedSHA, pushedSHA)
+			}
+		})
+	}
+}
+
+// A completion applied with GitHub's read failing has only the record to say where its pull
+// request stands. With the record holding the pull request open at another head than the
+// completion's commit, the completion is held in implementing, as with none recorded, and the
+// synchronize that brings the head to its commit moves the issue to its task's next step
+// (testing, in the default steps this issue walks).
+func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *testing.T) {
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedPullRequest(t, h, "LEGION-208", pushedSHA)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
+		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != pushedSHA {
+		t.Fatalf("after the completion at %s GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion held and #42 still at %s",
+			headSHA, at, row, pr, pushedSHA)
+	}
+
+	// The push of the completion's commit reaches the record, as its synchronize tells the workflow.
+	applyEntryFact(t, h, handoffEngine(), "synchronize", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208",
+		Base: "main", Before: pushedSHA, HeadSHA: headSHA, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != headSHA {
+		t.Fatalf("after #42 moved to %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
+			headSHA, at, row, pr, headSHA, headSHA)
+	}
+}
+
+// The opened a completion's own read of GitHub applies ahead of that completion tells the
+// architect nothing of the completion the issue holds at another commit: the completion in the
+// same request decides. Held at headSHA with no pull request recorded, the implementer's completion
+// at the head GitHub shows the pull request open at moves the issue to its task's next step
+// (testing, in the default steps this issue walks), and no pull-request-missing is queued.
+func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) {
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	complete := func(commit string, version int) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit,
+			HandoffID: implementer.writeHandoff("implement", version), HandoffVersion: version})
+	}
+	completion(t, complete(headSHA, 1))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
+		t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
+			at, row, pr, headSHA)
+	}
+
+	// The implementer opens #42 at a later push and completes there before its opened webhook
+	// arrives: GitHub answers again, listing #42 open at that head.
+	github.set(func(g *handoffGitHub) {
+		delete(g.fail, "pulls")
+		g.pullHead = pushedSHA
+	})
+	completion(t, complete(pushedSHA, 2))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || pr == nil || pr.HeadSHA != pushedSHA {
+		t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
+			pushedSHA, at, row, pr, pushedSHA, pushedSHA)
+	}
+	var told int
+	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox
+		where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&told); err != nil {
+		t.Fatalf("count the pull-request-missing notices: %v", err)
+	}
+	if told != 0 {
+		t.Fatalf("the architect was told pull-request-missing %d times, want none: the completion that moved the issue came in the request whose read applied #42's opened", told)
 	}
 }
 
@@ -1215,7 +1368,7 @@ func recordedCheck(t *testing.T, h *harness, key string) record.ProductionCheck 
 	var check *record.ProductionCheck
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		check, err = record.NewStore().ProductionCheck(context.Background(), tx, key)
+		check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
 		return err
 	}); err != nil || check == nil {
 		t.Fatalf("read the production check of %s = %v, %v", key, check, err)
@@ -1385,9 +1538,9 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 	now = now.Add(-time.Minute)
 	grant := implementer.grant(t)
 	written := implementer.writeHandoff("implement", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: "bbccdd", HandoffID: written, HandoffVersion: 1}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
 	// The same command's grant still authenticates a second call; the phase's dedupe answers it.
-	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: "bbccdd", HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 
 	implementer.replaceRegistration(t)
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented again", Commit: "ccddee", HandoffID: implementer.writeHandoff("implement", 2), HandoffVersion: 2}), http.StatusForbidden, "GRANT_REVOKED")
@@ -1397,10 +1550,10 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 }
 
 // A completion the workflow refused while the child's tree lingered is recorded as processed under
-// its key. Re-admission starts a new generation of the tree, bumping only the root's generation,
-// and restarts the child's worker in the phase it stood in; the same completion there belongs to
-// the new generation, so the key names the tree's generation and the completion is applied rather
-// than answered already received.
+// its key. Re-admission starts a new generation of the tree, raising the root's generation and the
+// tree's run and no member's, and restarts the child's worker in the phase it stood in; the same
+// completion there belongs to the new generation, so the key names the tree's run and the
+// completion is applied rather than answered already received.
 func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
@@ -1417,7 +1570,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	facts.mu.Lock()
 	facts.refusal = nil
 	facts.mu.Unlock()
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Generation++ })
+	readmitRoot(t, h, "LEGION-208")
 	request.GrantID = planner.grant(t)
 	completion(t, h.complete(request))
 	if got := facts.recorded(); len(got) != 2 {
@@ -1540,6 +1693,8 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 // the key is built on.
 func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	github := newHandoffGitHub(t)
+	// GitHub lists #42 at the head each pass pushed, the commit its completion reports.
+	github.set(func(g *handoffGitHub) { g.pullHead = "head" })
 	h := newHarness(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3}, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -1607,6 +1762,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 
 	// It fixes the head, pushes, and completes without writing a new handoff: the newest record
 	// of the phase is still the first pass's.
+	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
 	if message := refused(t, complete("fixed", first, 1), http.StatusConflict, "HANDOFF_NOT_NEW"); !strings.Contains(message,
 		"named handoff record "+first+" for its previous phase of LEGION-208; write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase implement") {
 		t.Fatalf("the completion with no new handoff says %q, want it to name the record and the handoff to write", message)
@@ -2321,5 +2477,26 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				t.Fatalf("the completion names generation %d, want the delivery's %d", completion.Generation, delivered)
 			}
 		})
+	}
+}
+
+// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, on the
+// tester's step, and the tester's own claim. The same report from each is a completion of its own,
+// so the two take two keys, and the workflow's refusal of the one, recorded under its key, never
+// answers the other's completion HANDOFF_ALREADY_RECORDED. The role's own claim, and a grant that
+// names no claim, keep the key a completion had before.
+func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
+	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
+	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
+	if completionWho(keyed) == completionWho(own) {
+		t.Fatalf("key a's agent and the tester's own claim both complete as %q, want a key each", completionWho(own))
+	}
+	for _, grant := range []credential.Grant{own, {Issue: "LEGION-209", Role: claim.RoleTester}} {
+		if got := completionWho(grant); got != "tester" {
+			t.Fatalf("the claim %q of the tester completes as %q, want the key it had, tester", grant.Claim, got)
+		}
+	}
+	if got := completionWho(keyed); got != "tester@implementer" {
+		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
 	}
 }

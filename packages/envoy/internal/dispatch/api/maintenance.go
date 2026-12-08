@@ -27,10 +27,11 @@ const maintenanceLease = "suggestion-outcomes"
 
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (store.DPoPProofs.Sweep). It finishes
-// expired answer runs with no terminal event and removes runs past their TTL (sweepGoingRequests).
+// expired answer runs with no terminal event, states runs past their TTL gone, and removes
+// their rows (sweepGoingRequests).
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and calls resumeDeliveries for deliveries a
-// dead process left owed (resumeOwedDeliveries). A nil callback skips that step.
+// dead process left owed. A nil callback skips that step.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate

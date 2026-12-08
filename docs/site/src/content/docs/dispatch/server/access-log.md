@@ -14,3 +14,6 @@ It records the caller and request timing without logging token or cookie values,
 See “Field names in the order write emits them” in [`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) for the meaning of each field.
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
+The live-stream relay also writes agent-stop and late-answer diagnostic lines.
+[`createAgentInterrupt`, `recordLateAgentStop` and `logAgentStop`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/agent_interrupts.go) define their timing, asynchronous registry lookup and withdrawal fields.
+

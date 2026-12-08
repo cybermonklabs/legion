@@ -1,11 +1,12 @@
 -- 0139_related_checks.up.sql
 -- replaces: 0139_related_checks.up.sql sha256:553125f4eb1774e4cccc4be19b60f40dca57bb6f6894b41959b3d3a79854e2d8
--- The related-item check that runs on every issue create, ask and new decision block
+-- replaces: 0139_related_checks.up.sql sha256:a0215f377943bcf6511de50b09b4bf0759f8fd3d0947c3c961540ca1fa455ba1
+-- The related-item check that runs on every issue create, ask and new ask block
 -- searches by meaning first and by the project's rarest words, and says what it did. These tables
 -- record each check, so how often it completed, how long it took and why it was not made can be
 -- counted, and hold the word statistics it picks its keywords from.
 --
--- One row per check of an issue, an ask or a decision block added by a document edit, written by
+-- One row per check of an issue, an ask or a ask block added by a document edit, written by
 -- the check itself (api's related check) under its own short context once it has answered, so a
 -- check that ran out of time is recorded too. The no-write related route checks without recording.
 --
@@ -27,6 +28,31 @@
 -- document or ask. The tables are new, so the migration refuses and rewrites no row and its census
 -- answers `0`. Its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s
 -- did.
+--
+-- Migration `0139_related_checks` adds three tables for the related-item check, which this release
+-- makes search by meaning first and by the project's rarest words.
+-- `related_checks` holds one row per check of an issue, an ask or an ask block a document edit
+-- adds, written by the check itself once it has answered (a check that ran out of time, or whose
+-- request ended first, included;
+-- the no-write related route records nothing):
+-- its project and source, the actor, the outcome (`found`, `none` or `not_made`), how it searched
+-- (`meaning_and_keywords` or `keywords_only`, none when not made), the reason it was not made
+-- (`timeout` for the check's own allowance running out, apart from `cancelled` for the request
+-- that ran it ending first:
+-- its client leaving for a write sent without an `Idempotency-Key`, the keyed run's own 10-minute
+-- bound for a keyed one) or searched by keywords alone, the lexemes it searched for, its keyword,
+-- meaning and total milliseconds and how many items it listed.
+-- `search_term_stats` (how many of a project's searchable items hold each lexeme) and
+-- `search_term_totals` (how many searchable items the project has, and when they were counted) are
+-- the statistics the check picks its keywords from;
+-- the term-statistics refresh, added with it, rebuilt a project's rows whole at boot and every 10
+-- minutes, where `20261101182508`-`20261101182522` have it apply what changed, and the check only
+-- reads them.
+-- Every row names its project with `on
+-- delete cascade`, and a check's row also cascades from its issue, document or ask.
+-- The tables are new, so the migration rewrites and refuses no row and its census answers `0`;
+-- its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s did.
+
 create table related_checks (
   id uuid primary key default gen_random_uuid(),
   created_at timestamptz not null default now(),

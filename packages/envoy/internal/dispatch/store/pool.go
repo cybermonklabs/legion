@@ -239,10 +239,13 @@ type Pool struct {
 	// leaseCallers is the registry Leases hands out, holding the reservations of the lease
 	// pool above: one registry per pool, so every caller's reservation is counted together.
 	leaseCallers *LeaseCallers
+	leaseExit    time.Time
 	outbox       *pgxpool.Pool
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
+	// sizes is what Sizes answers.
+	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
 	// (healthPool).
@@ -250,10 +253,16 @@ type Pool struct {
 	healthClosed bool
 }
 
-// NewPool wraps an open pgx pool.
+// NewPool wraps an open pgx pool, whose separate pools open at production's sizes.
 func NewPool(pool *pgxpool.Pool) *Pool {
-	return &Pool{pool: pool}
+	return &Pool{pool: pool, sizes: productionPoolSizes}
 }
+
+// Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
+// process's connection budget scaled them (OpenWithin). On a Pool NewPool wraps, Outbox's and
+// TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds, so it states no
+// wrapper's own limit.
+func (p *Pool) Sizes() PoolSizes { return p.sizes }
 
 // sharedPoolSize bounds the shared pool, deliberately and in code. pgx's default,
 // max(4, NumCPU), is four on production's one Fargate task at cpu="512", and a connection per
@@ -335,6 +344,13 @@ const healthApplicationName = "dispatch-health"
 // unbounded case whenever the connection was already open.
 const healthProbeTimeout = 2 * time.Second
 
+// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatch: its shutdown's health probes each
+// run within it (shutdownProbes), its boot refuses a test process's
+// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT longer than it, and a row of its tests
+// (TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound) holds that it ends a
+// probe over an open connection, the warm case above.
+const HealthProbeTimeout = healthProbeTimeout
+
 // ErrPoolClosed is a connection asked for after the pool was released.
 var ErrPoolClosed = errors.New("connection pool is closed")
 
@@ -346,7 +362,7 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
 func (p *Pool) Rooms() (*pgxpool.Pool, error) {
-	return p.separate(&p.rooms, RoomsPoolSize, "document rooms", roomsApplicationName)
+	return p.separate(&p.rooms, p.sizes.Rooms, "document rooms", roomsApplicationName)
 }
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
@@ -355,7 +371,7 @@ func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 // the appends wait for no request and hold no connection a request could use, and a request
 // waits for none of them.
 func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
-	return p.separate(&p.roomAppends, roomAppendsPoolSize, "document room appends", roomAppendsApplicationName)
+	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName)
 }
 
 // Healthy reports the highest schema migration Postgres has applied, read within
@@ -517,7 +533,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // (api.RunMaintenanceSweep, which keeps the lease name suggestion-outcomes the suggestion sweep
 // carried that work under), the reference-excerpt reconciliation, the block-index reconciliation,
 // the reference forms drain (docs.RefsFormsLease, beside the block index on a goroutine of its
-// own), the term-statistics refresh, the GitHub webhook redelivery sweep, the CI reconcile pass
+// own, one lease for its four queues), the term-statistics refresh, the GitHub webhook
+// redelivery sweep, the CI reconcile pass
 // (cireconcile.Lease), the CI verify loop (cireconcile.VerifyLease, taken only by a pass with a
 // verify request to answer, beside a reconcile pass that holds its own for minutes), the
 // architecture import, the delivery reconcile, the edit-notice sweep, the
@@ -580,7 +597,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
-// (LeaseCallers.For, cmd/dispatch/main.go), and the server refuses to serve unless the
+// (LeaseCallers.For, cmd/dispatch/startup_leases.go), and the server refuses to serve unless the
 // reservations are exactly LeasePoolSize (LeaseCallers.Complete). So a leased loop or a hold
 // added without a connection here, and a connection added here without a caller, stops the
 // process at its start rather than leaving a renewal to wait behind a pass that runs for
@@ -607,17 +624,17 @@ const LeasePoolSize = 33
 // wires. Every call returns the one registry this pool keeps, so every caller counts in the same
 // place.
 func (p *Pool) Leases() (*LeaseCallers, error) {
-	leases, err := p.separate(&p.leases, LeasePoolSize, "loop leases", "")
-	if err != nil {
-		return nil, err
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, ErrPoolClosed
 	}
 	if p.leaseCallers == nil {
-		p.leaseCallers = &LeaseCallers{pool: leases}
+		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "")
+		if err != nil {
+			return nil, err
+		}
+		p.leaseCallers = &LeaseCallers{pool: LeasePool{pool: leases}}
 	}
 	return p.leaseCallers, nil
 }
@@ -631,7 +648,7 @@ func (p *Pool) Leases() (*LeaseCallers, error) {
 // reservation, and a reservation passed to a second consumer, are both outside what Complete can
 // see.
 type LeaseCallers struct {
-	pool *pgxpool.Pool
+	pool LeasePool
 	// mu guards the reserved names: the server takes them one at a time from the goroutine
 	// that wires it, and a caller reserving from a goroutine of its own must not be lost from
 	// the count.
@@ -639,20 +656,17 @@ type LeaseCallers struct {
 	reserved []string
 }
 
-// For reserves a connection of the lease pool for the caller named name and returns the pool it
-// takes that connection from: a *pgxpool.Pool is the duty.Leases a lease is taken on and the
-// duty.Holds a hold's statements run on. Every caller that can be inside a lease or a hold
-// statement while another is reserves a name of its own - one intake's hold is two callers, its
-// renewal goroutine and the intake's own - and a name reserved already is refused, since two
-// callers cannot share one connection.
-func (c *LeaseCallers) For(name string) (*pgxpool.Pool, error) {
+// For reserves a connection of the lease pool for name and returns the pool it comes from.
+// Each caller that can hold a connection while another does reserves its own name. The pool
+// tracks callbacks run under duty.Exclusive so serving shutdown can stop waiting for them.
+func (c *LeaseCallers) For(name string) (*LeasePool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if slices.Contains(c.reserved, name) {
 		return nil, fmt.Errorf("%q has reserved a connection of the lease pool already: each caller that can hold one while another does reserves a name of its own", name)
 	}
 	c.reserved = append(c.reserved, name)
-	return c.pool, nil
+	return &c.pool, nil
 }
 
 // ForAll reserves a connection of the lease pool for each caller of names, in order (For), and
@@ -660,6 +674,9 @@ func (c *LeaseCallers) For(name string) (*pgxpool.Pool, error) {
 // holder and its renewal goroutine, reserves them here at once. The error of a name For refuses
 // names that caller, and the names before it stay reserved. No name at all is refused too, since
 // a caller reaches the pool only through a reservation.
+//
+// These callers use the underlying pool directly: shutdown joins the intakes and keyword fill
+// before closing the pool, and hold statements are not leased callbacks.
 func (c *LeaseCallers) ForAll(names ...string) (*pgxpool.Pool, error) {
 	if len(names) == 0 {
 		return nil, errors.New("reserve the lease pool: no caller named")
@@ -669,7 +686,7 @@ func (c *LeaseCallers) ForAll(names ...string) (*pgxpool.Pool, error) {
 			return nil, fmt.Errorf("reserve the lease pool for %s: %w", name, err)
 		}
 	}
-	return c.pool, nil
+	return c.pool.pool, nil
 }
 
 // Reserved is the names that have reserved a connection, in the order they took it.
@@ -683,7 +700,11 @@ func (c *LeaseCallers) Reserved() []string {
 // and names them when they are not. The server calls it once every reservation is taken and
 // before it starts any loop, and refuses to serve on its error: a caller short of a connection
 // waits for one for as long as the longest pass, which is minutes for the compaction, and a
-// connection short of a caller is one the process opens and nothing uses.
+// connection short of a caller is one the process counts (ConnectionsPerProcess) and nothing
+// uses: the pool sets no minimum and dials only on an acquire, so that connection is never
+// opened. It holds the callers to LeasePoolSize, production's size, in a test process whose
+// connection budget opened the pool smaller (ScaledPoolSizes) too: what it checks is the wiring a
+// deployment runs, and that process's callers take turns at the connections its budget left them.
 func (c *LeaseCallers) Complete() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -692,6 +713,67 @@ func (c *LeaseCallers) Complete() error {
 	}
 	return fmt.Errorf("%d callers reserved a connection of the lease pool and it has %d: it holds one connection per caller that can be inside a lease or a hold statement at the same moment, so a caller added here is a connection added in store.LeasePoolSize; reserved: %s",
 		len(c.reserved), LeasePoolSize, strings.Join(c.reserved, ", "))
+}
+
+// LeasePool is the pool handed to a named lease caller. SQL runs on an acquired connection;
+// duty.Exclusive registers that connection while running its pass.
+type LeasePool struct {
+	pool *pgxpool.Pool
+
+	mu         sync.Mutex
+	exitPassed bool
+	active     map[*pgxpool.Conn]leasePass
+}
+
+type leasePass struct {
+	ctx      context.Context
+	detached *pgx.Conn
+}
+
+func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	return p.pool.Acquire(ctx)
+}
+
+func (p *LeasePool) Stat() *pgxpool.Stat { return p.pool.Stat() }
+
+// StartLeasePass registers the session only for the callback, which does not use conn.
+// A cancelled callback that has not started by the exit deadline must not start one now.
+func (p *LeasePool) StartLeasePass(ctx context.Context, conn *pgxpool.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.exitPassed && ctx.Err() != nil {
+		return false
+	}
+	if p.active == nil {
+		p.active = make(map[*pgxpool.Conn]leasePass)
+	}
+	p.active[conn] = leasePass{ctx: ctx}
+	return true
+}
+
+// FinishLeasePass stops tracking conn before the caller can touch it again. A non-nil return
+// hands the caller the detached session to close instead of recording or unlocking through conn.
+func (p *LeasePool) FinishLeasePass(conn *pgxpool.Conn) *pgx.Conn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pass := p.active[conn]
+	delete(p.active, conn)
+	return pass.detached
+}
+
+func (p *LeasePool) detachStoppedPasses() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.exitPassed = true
+	for conn, pass := range p.active {
+		if pass.ctx.Err() == nil {
+			continue
+		}
+		// Hijack removes the session from pgxpool's close wait without using the socket or
+		// unlocking. Only the callback's return (or process exit) may end the session.
+		pass.detached = conn.Hijack()
+		p.active[conn] = pass
+	}
 }
 
 // outboxPoolSize bounds the pool the events outbox reads and records events through, and takes
@@ -724,13 +806,135 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // production never sets, so it is not counted here.
 const listenerConnections = 5
 
-// ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:
-// every pool's size - the shared, rooms, room-appends, health, lease, outbox, compaction and
-// display-tree-fill pools, the registry's own pool (processes.Register) and the event horizon's
-// (Horizon) - and one
-// connection per listener it may hold at once, which the listener pool dials and hands off rather
-// than holds.
+// ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
+// production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
+// room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
+// pool (processes.Register) and the event horizon's (Horizon) - and one connection per listener it
+// may hold at once, which the listener pool dials and hands off rather than holds. A test process
+// given a connection budget opens at most that budget instead (ScaledPoolSizes).
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
+
+// PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
+// pool and the separate pools Pool opens on demand. Only a test process given a connection budget
+// runs smaller sizes than productionPoolSizes (OpenWithin, ScaledPoolSizes), so that the Dispatch
+// processes a test suite starts fit a test server too small for production's. The health probe's
+// and the registry's pools and the listener connections are the same whatever the budget
+// (unscaledConnections), so none of them is here.
+type PoolSizes struct {
+	Shared      int32
+	Rooms       int32
+	RoomAppends int32
+	Leases      int32
+	Outbox      int32
+	Compaction  int32
+	TextTrees   int32
+	Horizon     int32
+}
+
+// productionPoolSizes is every pool at its constant: what Open and NewPool give, and so what every
+// deployment runs.
+var productionPoolSizes = PoolSizes{
+	Shared: sharedPoolSize, Rooms: RoomsPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
+	Outbox: outboxPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize, Horizon: horizonPoolSize,
+}
+
+// minimumPoolSizes is the smallest size at which each pool still serves every caller without a
+// deadlock, the floor ScaledPoolSizes keeps it at:
+//
+//   - Shared, 2: a caller that holds a connection asks for no second one on the same context
+//     (ErrNestedAcquire), except the decisions step, which holds one for its session lock while
+//     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
+//     acquireStepConn), so two connections serve every caller.
+//   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
+//   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
+//     for one of these (roomAppendsPoolSize).
+//   - Leases, 4: an intake's take-over holds its consumer lease's connection while its SetToken
+//     takes a second (LeasePoolSize), and the three intakes - the two delivery intakes and the
+//     Legion state intake, which runs with or without the GitHub App - take their durables over
+//     independently, so three connections can be held while all three take-overs wait for a
+//     fourth. Every other caller holds one at a time.
+//   - Outbox, 1: the scan and the hold's renewal take turns. Production's second connection is
+//     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
+//   - Compaction, 1: one serves one compaction (compactionPoolSize).
+//   - TextTrees, 1: the fill never asks for a second connection while it holds one (Pool.TextTrees).
+//   - Horizon, 1: one connection serves every observation (horizonPoolSize).
+var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1}
+
+// testHooksListenerConnections is the listener connection a process holds beyond
+// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
+// (api/test_hooks_fanout.go). No deployment sets the hooks, so ConnectionsPerProcess leaves it out;
+// a connection budget is only ever a test process's, which runs with them, so a budget counts it.
+const testHooksListenerConnections = 1
+
+// ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
+// production's pool sizes: ConnectionsPerProcess and the test hooks' listener
+// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
+// process started without the hooks it is one more than it opens, an upper bound. It is the
+// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
+const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
+
+// unscaledConnections is what a process given a connection budget opens outside PoolSizes,
+// whatever its budget: the health probe's pool, the registry's, and one connection per listener
+// it may hold at once, the test hooks' included.
+const unscaledConnections = healthPoolSize + registryPoolSize + listenerConnections + testHooksListenerConnections
+
+// MinBudget is the fewest connections a test process can be given (OpenWithin): every pool at its
+// minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
+func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
+
+// ScaledPoolSizes is the pool sizes of a test process that may open budget connections to Postgres
+// in all, the test hooks' listener among them. Every pool starts at its minimum
+// (minimumPoolSizes); what the budget leaves beyond the minimums and the connections no budget
+// scales (unscaledConnections) is shared among the pools in proportion to what each gives up from
+// its production size, rounded down, and the connections the rounding leaves go one each to the
+// pools it took most from, so the sizes use the whole budget. A budget that holds production's
+// sizes gets exactly them. A budget below MinBudget is refused.
+func ScaledPoolSizes(budget int) (PoolSizes, error) {
+	least := MinBudget()
+	if budget < least {
+		return PoolSizes{}, fmt.Errorf("a budget of %d connections is below the %d one Dispatch process opens with every pool at its smallest (store.MinBudget)",
+			budget, least)
+	}
+	givenUp := productionPoolSizes.total() - minimumPoolSizes.total()
+	spare := budget - least
+	if spare >= givenUp {
+		return productionPoolSizes, nil
+	}
+	sizes := minimumPoolSizes
+	scaled, production := sizes.fields(), productionPoolSizes.fields()
+	handed := 0
+	remainders := make([]int, len(scaled))
+	for i, size := range scaled {
+		share := spare * int(*production[i]-*size)
+		*size += int32(share / givenUp)
+		handed += share / givenUp
+		remainders[i] = share % givenUp
+	}
+	// The order the fields are in breaks a tie, so one budget always gives the same sizes.
+	order := make([]int, len(scaled))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return remainders[b] - remainders[a] })
+	for _, i := range order[:spare-handed] {
+		*scaled[i]++
+	}
+	return sizes, nil
+}
+
+// fields is every size in s, in the order PoolSizes declares them.
+func (s *PoolSizes) fields() []*int32 {
+	return []*int32{&s.Shared, &s.Rooms, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Compaction, &s.TextTrees, &s.Horizon}
+}
+
+// total is the connections the pools of s may hold together.
+func (s PoolSizes) total() int {
+	total := 0
+	for _, size := range s.fields() {
+		total += int(*size)
+	}
+	return total
+}
 
 // Outbox is the pool the events outbox reads and records events through, reads the
 // followers and authors a publish routes to, and holds its publisher hold on. Under load the API's
@@ -738,7 +942,7 @@ const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSi
 // holds back every event behind it, or lets the hold lapse; on a pool of its own it waits for none
 // of them, and holds no connection a request could use.
 func (p *Pool) Outbox() (*Pool, error) {
-	opened, err := p.separate(&p.outbox, outboxPoolSize, "events outbox", "")
+	opened, err := p.separate(&p.outbox, p.sizes.Outbox, "events outbox", "")
 	if err != nil {
 		return nil, err
 	}
@@ -759,7 +963,7 @@ const compactionPoolSize = 2
 // its own it takes neither. Like the rooms pool it is outside the nested-acquire guard, because a
 // separate pool cannot close the cycle the guard prevents.
 func (p *Pool) Compaction() (*pgxpool.Pool, error) {
-	return p.separate(&p.compaction, compactionPoolSize, "document compaction", compactionApplicationName)
+	return p.separate(&p.compaction, p.sizes.Compaction, "document compaction", compactionApplicationName)
 }
 
 // compactionApplicationName is how a connection of the compaction pool (Pool.Compaction) names
@@ -784,7 +988,7 @@ const textTreePoolSize = 2
 // through texttrees.Table, which takes a *Pool: the fill drains each batch's cursor before it
 // stores anything, so it never asks for a second connection while it holds one.
 func (p *Pool) TextTrees() (*Pool, error) {
-	opened, err := p.separate(&p.textTrees, textTreePoolSize, "display tree fill", "")
+	opened, err := p.separate(&p.textTrees, p.sizes.TextTrees, "display tree fill", "")
 	if err != nil {
 		return nil, err
 	}
@@ -810,7 +1014,7 @@ const horizonPoolSize = 2
 // close the cycle the guard prevents: none of those statements (each one batch or one row) asks
 // for a second connection while it holds one.
 func (p *Pool) Horizon() (*pgxpool.Pool, error) {
-	return p.separate(&p.horizon, horizonPoolSize, "event horizon", "")
+	return p.separate(&p.horizon, p.sizes.Horizon, "event horizon", "")
 }
 
 // separate opens the pool held at field on demand (openSeparateLocked) and closes it with the
@@ -868,12 +1072,19 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 	return opened, nil
 }
 
-// Close releases every connection the pool holds, the separate pools' - the document rooms, their
-// appends, the compaction, the display tree fill, the health probe, the listener, the leases, the
-// outbox and the event horizon - included, and returns once every connection in use has come back. It closes the health
-// probe's pool last, after every other pool has closed: Healthy answers for as long as Close
-// waits, and Use keeps counting the closing pools' connections. No other separate pool opens or is
-// handed out once Close has begun.
+// ArmLeaseExit gives serving shutdown's deadline to Close. It bounds only Close's wait for
+// cancelled callbacks still running under duty.Exclusive, not its wait for database statements.
+func (p *Pool) ArmLeaseExit(deadline time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.leaseExit = deadline
+}
+
+// Close closes the shared pool and its separate pools. It waits for acquired connections to
+// come back, except for cancelled lease callbacks still running at the armed exit deadline.
+// Healthy answers while Close waits, because Close closes the health probe's pool last. Use
+// keeps counting the closing pools' connections. No other separate pool opens or is handed
+// out once Close has begun.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -882,10 +1093,15 @@ func (p *Pool) Close() {
 	}
 	p.closed = true
 	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}
+	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
 	p.leaseCallers = nil
 	p.mu.Unlock()
+	if leaseCallers != nil && !leaseExit.IsZero() {
+		timer := time.AfterFunc(time.Until(leaseExit), leaseCallers.pool.detachStoppedPasses)
+		defer timer.Stop()
+	}
 	for _, separate := range separates {
 		if separate != nil {
 			separate.Close()
@@ -1182,7 +1398,10 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // writes none of the request's own work: the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
 // the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made.
+// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
+// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
+// of the request's write and no part of that write, so its transaction must not take the step
+// that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }

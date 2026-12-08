@@ -1,0 +1,46 @@
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:70d7d4df5321e5d69ad66964146461162d1f313defc267d6b40b7388730cd49d
+-- 20261206113015_pull_request_window_facts_conflicting_head.up.sql — the head and base branch at
+-- which the merge window's read of GitHub answered a pull request CONFLICTING.
+--
+-- The window reconcile reads each pull request it holds an approval, a queue place or unread
+-- reviews of in the same GraphQL fields as its reviews (delivery.windowPullSelection), GitHub's
+-- mergeable among them: CONFLICTING where its merge conflicts with its base branch, MERGEABLE
+-- where it does not, and UNKNOWN while GitHub has not computed it. Outside the queue, a pull
+-- request GitHub answers CONFLICTING is not ready (mergewindow.Ready) and holds nothing.
+-- A queued pull request keeps its hold. The two columns record the conflict answer as a pair:
+--   conflicting_head      the head GitHub answered the pull request CONFLICTING at, written by the
+--                         reconcile's read in the write that writes head_sha, under the same fence
+--                         against events (delivery.WindowReconcile, writePull); null while no read
+--                         has answered so, or since a read answered MERGEABLE. A read that answers
+--                         UNKNOWN, or no mergeable at all, leaves both columns as they are.
+--   conflicting_base_ref  the base branch that read answered it CONFLICTING on, written and
+--                         cleared with conflicting_head.
+-- The window reads the conflict only while both are the head row's head_sha and base_ref
+-- (delivery.readWindowPullRequests): a conflict GitHub answered at an old head or on another base
+-- says nothing of the pull request after a push or a retarget, whether an event or a read
+-- carried it.
+-- It writes nothing in pull_request_heads.
+--
+-- The columns are nullable with no default and no check, so the ALTER writes only the catalog.
+-- It reads and rewrites no rows. The migration holds the table lock through commit.
+-- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
+-- Every row holds null, which is what the release before this one leaves: it names its own
+-- columns of the table in every write, so it serves on this schema, and a rollback finds the
+-- columns unread. A pull request such a release reads leaves the record as this release last
+-- wrote it, and the window reads it only at that same head and base, so it is GitHub's own answer
+-- for that pair until a read of this release answers again.
+--
+-- Migration `20261206113015_pull_request_window_facts_conflicting_head` adds nullable
+-- `conflicting_head` and `conflicting_base_ref` columns.
+-- A `CONFLICTING` answer records the head and base branch together, and a `MERGEABLE` answer
+-- clears them.
+-- `UNKNOWN`, null or an omitted answer preserves the last observation, which applies only at that
+-- same head and base branch.
+-- The columns have no defaults or checks, so the migration reads and rewrites no rows.
+-- The runner bounds acquisition of the table lock, which lasts through commit.
+-- Older builds ignore the columns and leave existing observations unchanged.
+-- Its census answers `0`.
+
+alter table pull_request_window_facts
+    add column conflicting_head text,
+    add column conflicting_base_ref text;

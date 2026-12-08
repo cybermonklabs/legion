@@ -1,6 +1,6 @@
 package processes
 
-import "github.com/sjawhar/envoy/internal/oplimit"
+import "github.com/sjawhar/envoy/oplimit"
 
 var _ = oplimit.Declare(
 	oplimit.Duration("HeartbeatInterval", HeartbeatInterval, "Default interval at which a process stamps its registry row, even while it refuses a restart. A test boot with DISPATCH_TEST_PROCESS_HEARTBEAT uses that setting instead of this interval. A process waiting for admission retries at the same interval."),

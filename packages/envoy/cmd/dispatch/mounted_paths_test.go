@@ -15,7 +15,7 @@ import (
 func TestTheProbesMountedAreTheDeclaredRows(t *testing.T) {
 	t.Parallel()
 	mux := &routing.RecordingMux{}
-	mountDispatchHandlers(mux, http.NewServeMux(), metrics.New(), nil, nil, nil, nil, "", nil, issuers{}, nil)
+	mountDispatchHandlers(mux, http.NewServeMux(), metrics.New(), nil, nil, nil, nil, "", nil, nil, issuers{}, nil)
 	if faults := routing.CompareMounts(mux.Mounts, routing.All(), routing.ProcessMux); len(faults) != 0 {
 		t.Fatalf("process mount faults: %q", faults)
 	}
@@ -51,7 +51,9 @@ func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
 		{process, "process", "GET", "/livez"},
 		{process, "process", "GET", "/metrics"},
 		{routes, "router", "", "/"},
+		{routes, "router", "POST", "/api/csp-reports"},
 		{routes, "router", "", "/api/github/rest/"},
+		{routes, "router", "POST", "/api/v2/rum/forward"},
 		{routes, "router", "GET", "/auth/_dev/signin"},
 		{routes, "router", "GET", "/auth/callback"},
 		{routes, "router", "POST", "/auth/logout"},

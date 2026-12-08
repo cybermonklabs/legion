@@ -1,4 +1,5 @@
 -- replaces: 20261203101734_priority_members_fill.up.sql sha256:17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
+-- replaces: 20261203101734_priority_members_fill.up.sql sha256:39c75b84a3e78e9426f6e881abae5e663d8778777cbe3317d9d41d307191ff3d
 --
 -- 20261203101734_priority_members_fill.up.sql — the single progress row for the batched boot fill
 -- of `priority_members` (store.FillPriorityMembers).
@@ -80,6 +81,48 @@
 -- A rollback to the preceding release leaves the table, functions, triggers and progress row in
 -- place. That release neither reads nor fills the table, but its writes fire the triggers to keep
 -- the rows current. When the newer release restarts, an interrupted fill resumes at its cursor.
+--
+-- Migrations `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and
+-- `20261203101734_priority_members_fill` store the `advances` membership that `GET
+-- /api/v1/priorities` otherwise walks on every request, the walk from each asserted `advances`
+-- relation down `issues.parent_key`.
+-- `priority_members` holds one row for each priority and each issue its walk reaches: `own` where
+-- the issue's own newest `advances` tuple for that priority asserts it, `inherited` where an issue
+-- 1 to 32 links above it along `parent_key` does, and a row exists exactly when one of the two
+-- holds.
+-- It keeps the pairs of a priority that has gone, which the reads leave out as they leave out its
+-- relations, and it declares no foreign key, so the census sizes no other table for it.
+-- `20261203101732` creates the table, its index on `issue_key`, the functions
+-- `priority_members_lock` and `priority_members_recompute`, and two deferred constraint triggers
+-- on `issues`: after an insert with a parent, and after an update that changes `parent_key`.
+-- `20261203101733` creates the deferred constraint trigger on `priority_tuples`, after an insert
+-- of an `advances` fact.
+-- `priority_members_recompute` is the table's one writer: each trigger calls it at the commit of
+-- the write that fired it, for the subtree of the issue the write names, and the boot fill
+-- calls it for each batch of issues; no Go code writes a row and no script reconciles the table.
+-- It takes `priority_members_lock`, one advisory transaction lock, before it reads a source row,
+-- so two writes that each change what the other's recompute reads are recomputed one after the
+-- other, and it refuses to run under REPEATABLE READ or SERIALIZABLE, whose snapshot would not see
+-- a write committed while it waited for that lock.
+-- An event append's update of `issues` sets no `parent_key`, so it fires neither trigger; it fires
+-- `issues_priority_members_pair` (20261206010101).
+-- Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that
+-- table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock
+-- on any existing table.
+-- The two tables' triggers are two migrations because a priority write locks `priority_tuples` and
+-- then `issues`, and an issue write `issues` and then `priority_tuples`: one migration that held
+-- the lock of one table while it waited for the other would wait for a write that waits for it,
+-- until its `lock_timeout` ended the attempt
+-- (`TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in
+-- `internal/dispatch/store`).
+-- `20261203101734` creates `priority_members_fill`, the fill's one progress row: its cursor,
+-- `done`, and `migration_xid`, the migration's own transaction id, later than the commits of both
+-- trigger migrations.
+-- Every statement of the two trigger migrations is catalog-only, so the census exempts them from
+-- its table-size limit, and `20261203101734` locks only the table it creates
+-- (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
+-- Each census answers `0`.
+
 create table priority_members_fill (
   singleton boolean primary key default true check (singleton),
   cursor text not null default '',

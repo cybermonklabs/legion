@@ -1,5 +1,6 @@
 -- 20261201075933_graph_supertags_plan_role.up.sql
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:de1fcf5c1e8dd0b683c085cf48a98a88396baadceba41fb4b4d94f35ff9dcc3a
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:0f2a971b7207506d42078f7ddf5f633fd3c7495bd5bb046dea57f7ad8d1cee0c
 --
 -- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gives the schema an
 -- eighth typed block type, `plan_role`, declared last, after `reading`, whose content is `block+`
@@ -82,6 +83,28 @@
 -- file's types counted from 0 (callout, ask, requirement, plan_task and check hold 0 to 4, and
 -- 20261129151022 gives decision 5 and reading 6, so plan_role holds 7), its `since`, 13, and its
 -- `creatable_since`, 14.
+--
+-- Migration `20261201075933` requires `20261129151022` to be applied first.
+-- It adds the typed block `plan_role`, after `reading`, with its `type` and `model` attribute
+-- nodes, read from version 13 and created from version 14, and moves every block type from 12 to
+-- 13, writing on each type node the attributes `20261129151022` left on it but the version.
+-- It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the attribute nodes
+-- of `decision`'s eight attributes and `ask`'s `shaped`, which `20261129151022` wrote, and leaves
+-- their `since` at 12, so a build at version 13 creates none of them: a raise of the version by a
+-- change that is not an element's writer sets that element's `creatable_since` to the new version
+-- plus one.
+-- It also requires `20261129073743_pull_request_window_facts` to be applied first: that
+-- migration's `create sequence` takes the census's size exemptions from every later pending
+-- migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is
+-- applied before this one, and
+-- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's
+-- census with the migrations through `20261129073743` applied first.
+-- `TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it, `20261201081635`
+-- and `20261201193844` over a backfilled store of the release before (`releaseBeforePlanRole` in
+-- `supertag_nodes_test.go`), where the three are the pending type migrations: the census at a
+-- one-byte table limit must judge all three and admit each for bounded writes, and the store they
+-- leave must build the file's schema.
+
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('supertag', 'plan_role', 'supertag', 'project', 'live',
         '{"block_type": true, "content": "block+", "render": "host", "version": 13, "position": 7, "since": 13, "creatable_since": 14}'::jsonb,

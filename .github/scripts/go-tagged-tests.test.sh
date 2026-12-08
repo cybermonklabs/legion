@@ -19,7 +19,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: an empty package directory. Echoes its path.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -30,8 +29,6 @@ fixture() {
   echo "$root"
 }
 
-# gofile <path> <constraint> <declaration>...: a Go file carrying that `//go:build` constraint
-# (empty for a file with no constraint at all), then one line per declaration.
 gofile() {
   local path=$1 constraint=$2
   shift 2

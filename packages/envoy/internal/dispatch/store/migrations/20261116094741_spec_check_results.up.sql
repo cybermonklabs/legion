@@ -1,5 +1,6 @@
 -- 20261116094741_spec_check_results.up.sql
 -- replaces: 20261116094741_spec_check_results.up.sql sha256:5356fef3c095ed30edaa36d6c15bcf3b595861725c7a48eafc274ccaca75739c
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:bc79a2499618c4e68c5565f2c2ce845c4bbaf8a6fb40cc0311f8c4f4d7bb5018
 --
 -- One row per result a CI job wrote for a check of the spec files of its commit
 -- (POST /api/v1/projects/{key}/results, with a results token the secrets broker minted for the
@@ -34,6 +35,24 @@
 --
 -- `spec_check_results_commit` on `(project_key, commit_sha, check_id)` serves the read of one
 -- project's results at one commit.
+--
+-- Migration `20261116094741_spec_check_results` creates `spec_check_results`, one row per result
+-- of a check of the spec files at the commit a CI run tested, which a CI job wrote with its
+-- results token (`POST /api/v1/projects/{key}/results`) or Dispatch's own read of a CI-results run
+-- wrote (`20261201131239_spec_check_run_reads.up.sql`).
+-- A row names the project, the repository, the check, the commit, the check's procedure digest,
+-- the job and the leg read from the run's check run, the check run, the workflow run and its
+-- attempt, the verdict (`pass`, `fail` or `could_not_run`), the in-toto statement the read
+-- answers, the session of the token (`dispatch:ci-results-read` on a result Dispatch's own read of
+-- the run wrote, `20261201131239_spec_check_run_reads.up.sql`) and `recorded_at`, and `seq`, Dispatch's record order,
+-- which the read orders by.
+-- Nothing updates or deletes a row: another run, attempt or leg is another row, and the table has
+-- no foreign key, so no delete of another table removes one.
+-- `spec_check_results_commit` on `(project_key, commit_sha, check_id)` serves the read of one
+-- project's results at one commit.
+-- A new table: nothing existing is read, locked or rewritten, the previous release neither reads
+-- nor writes it, and its census answers `0`.
+
 create table spec_check_results (
     id uuid primary key default gen_random_uuid(),
     seq bigint generated always as identity unique,

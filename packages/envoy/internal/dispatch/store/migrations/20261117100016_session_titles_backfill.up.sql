@@ -1,5 +1,6 @@
 -- 20261117100016_session_titles_backfill.up.sql
 -- replaces: 20261117100016_session_titles_backfill.up.sql sha256:d75a88ebe5d7a0fe1affd7e02047696701c72ca592da4e29b5a23141e41444b0
+-- replaces: 20261117100016_session_titles_backfill.up.sql sha256:9e706c3e9cbc59224300ee571da2f12cb8e9c0114347523c74cf57100a6cf329
 --
 -- The fill of 20261117100008's session_titles for the events stored before 20261117100015's
 -- trigger, as one row: the fill is owed while the row is there, and the row holds how far it has
@@ -41,6 +42,38 @@
 -- least 1.5 million titled session events. The run used more than 1.25 times
 -- production's newest event id and finished within 60 s, leaving the rest of the Compose deployer's
 -- 90 s health wait for the rest of boot.
+--
+-- Migration `20261117100016_session_titles_backfill` creates `session_titles_backfill`, the one
+-- row that stands for the fill of `20261117100008`'s table for the events stored before
+-- `20261117100015`'s trigger: `session_id`, the keyset cursor, `''` before the first batch.
+-- It writes no `session_titles` row and reads no other table, so it locks only the table it
+-- creates; its census answers `0`.
+-- The fill is `store.FillSessionTitles`, which the boot runs after `store.FillDocumentSearch` and
+-- before the server listens (`cmd/dispatch/startup_database.go`), not a migration, for
+-- `20261101182501`'s reason: one statement would read every session's events in one transaction
+-- while the trigger is live, and a write of a session the statement had already written would wait
+-- for the whole statement at its commit.
+-- Production runs two replicas under `strategy: RollingUpdate`.
+-- A new pod listens only after the migrations and the fill, so the old pods serve requests while
+-- the migrations and the fill run.
+-- The old build reads titles from `events`, and `20261117100015`'s trigger stores the titles of
+-- the events the old pods write.
+-- A failed fill exits the new pod, stops the rollout and leaves the old pods serving.
+-- Each batch is one short transaction that takes the next `store.SessionTitlesFillBatch` (1,000)
+-- sessions above the cursor, writes each one's newest title under the trigger's own guard, so a
+-- row the trigger wrote meanwhile is never replaced by an older one, moves the cursor and commits.
+-- The batch that takes no further session deletes the row, so a boot after the pass has finished
+-- reads one empty table and stops, and a database emptied of its rows owes no fill.
+-- A failure stops the boot (`slog.Error`, then exit 1): this release reads titles from
+-- `session_titles` alone, so a process serving with the table unfilled would name every earlier
+-- session by its id.
+-- The operator follow-up is the wait for the migrations and the fill on the first boot of this
+-- release:
+-- `packages/envoy/scripts/session-titles-scale.sh` times the four migrations and the fill together
+-- on 1.5 million titled session events, more than 1.25 times production's newest event id on
+-- 2026-11-24, and they end inside the 60 s that leaves the compose deployer's 90 s room for the
+-- rest of the boot.
+
 create table session_titles_backfill (
   singleton boolean primary key default true check (singleton),
   session_id text not null default ''

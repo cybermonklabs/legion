@@ -70,7 +70,7 @@ export function createStallAborter(deps: StallAborterDeps): StallWatchdogAborter
     },
 
     sendMessage: (text: string): void => {
-      deps.sendMessage(
+      void deps.sendMessage(
         { customType: STALL_RESTART_MESSAGE, content: text, display: true },
         { deliverAs: "steer", triggerTurn: true }
       );

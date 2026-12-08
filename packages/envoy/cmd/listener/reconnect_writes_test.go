@@ -315,7 +315,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 			name, reason string
 			answer       reconnectWritesAnswer
 		}{
-			{"role claim refresh", "confirm role claimant registration:", claimAnswer},
+			{"role claim refresh", "refresh role claimant registration:", claimAnswer},
 			{"publish", reconnectingReason + ": context deadline exceeded", publishAnswer},
 		} {
 			if want.answer.err != nil || want.answer.status != http.StatusServiceUnavailable ||

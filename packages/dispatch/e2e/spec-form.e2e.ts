@@ -1,3 +1,5 @@
+/** @stack real the server's refusal of an approval for the form of The Spec is the assertion, read
+ *  through the real `dispatch` command and the page */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

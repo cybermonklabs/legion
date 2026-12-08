@@ -270,8 +270,9 @@ type resultRole struct {
 }
 
 // resultRoleOf is the role a result recorded on issueKey by actor stores: the role actor's session
-// holds on issueKey, as the Legion daemon published it (issue_role_holders), and "" for a session
-// that holds none and for a person, whose actor names no session. While the issue's project
+// holds on issueKey, as the Legion daemon published it (issue_role_session_holders), and "" for a
+// session that holds none and for a person, whose actor names no session. It reads the by-session
+// table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
 // session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
 // architect's, so a credential that proves no session, such as the shared token, records with no
@@ -289,7 +290,7 @@ func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.A
 		select p.key, p.proven_sessions, coalesce(h.role, '')
 		from issues i
 		join projects p on p.key = i.project_key
-		left join issue_role_holders h on h.issue_key = i.key and h.session = $2
+		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
 	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -307,12 +308,14 @@ func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.A
 // POST /api/v1/issues/{key}/results/dry-run  (any authenticated actor)
 //
 // The record's dry run: it takes the record's body, makes every refusal the record makes before
-// it opens its transaction (readResultRequest), and answers the pull-request body line the record
-// would answer, writing nothing. The refusals the record makes under its locks - a closed issue,
-// a screenshot of another issue, a check a document version rewords at every attempt - are the
-// record's alone. It is a path of its own, not a flag on the record's, because a release that
-// does not serve it answers a path it does not know 404, where it would drop a flag it does not
-// know and record the result.
+// it opens its transaction (readResultRequest) and refuses a pass of a before_merge check whose
+// negative_control is empty or whitespace (refuseMissingNegativeControl, which the record judges
+// again under its locks after the closed-issue refusal), and answers the pull-request body line
+// the record would answer, writing nothing. The refusals the record makes under its locks alone -
+// a closed issue, a screenshot of another issue, a check a document version rewords at every
+// attempt - stay the record's. It is a path of its own, not a flag on the record's, because a
+// release that does not serve it answers a path it does not know 404, where it would drop a flag
+// it does not know and record the result.
 func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input checkResultInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -327,6 +330,10 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
+		return
+	}
+	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The role the record would store, read outside the record's transaction by the same rule,
@@ -345,6 +352,18 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, model.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
+}
+
+// refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
+// absent, empty or whitespace alone. The dry run asks it of the resolved check, and the record
+// asks it again under its locks, after the closed-issue refusal, against the check version those
+// locks confirm.
+func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
+	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+		return errorf(apicode.NegativeControlRequired,
+			"negative_control is required: a pass of %s, a before_merge check, states the negative control that would have caught its failure (the deliberately broken input and the refusal seen)", blockID)
+	}
+	return nil
 }
 
 // readResultRequest judges a result's body, as the route's version decoded it, as far as the
@@ -630,6 +649,14 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, indexedCheck{}, errorf(apicode.IssueClosed,
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
+	// A passing before_merge result states the negative control that would have caught its
+	// failure: the deliberately broken input and the refusal seen. A pass of an after_merge or
+	// default_branch check and any fail may leave it empty, and a row stored with an empty one
+	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
+	// so a closed issue answers ISSUE_CLOSED whatever the result states.
+	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
@@ -697,24 +724,29 @@ type issueCheckResults struct {
 // none is open at the final head of the merged one that merged last, and its results are the one
 // derived from the run its `ci_check` names at each head (deriveCIResults), each judged as a
 // recorded result is. A reader of one result of such a check finds the derived one by its id
-// (ci-run:<check run id>).
+// (ci-run:<check run id>). Such a check that names the repository its CI runs in (`ci_repo`) is
+// read at the heads of the issue's pull requests in that repository alone, compared without case
+// (R3): its open ones there, or where none is open there the one that merged last there. Those
+// heads alone are its subjects, no check run of another repository is read for it, and where the
+// issue has no pull request there its `ci` is the case no_head and names that repository.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
 // The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
 // issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
-// (fillMergeTimes), which orders the merged heads. The check runs are read at each head a read
-// naming no commit selects, and at the named commit too in each repository where it heads an
-// open or a merged pull request of the issue (ciHeadsOf): the derived result of each is that
-// head's, and stands at the named commit only where that commit is the head. Where no pull
-// request is open and Dispatch cannot order the merged ones, ciHeadsOf returns before it joins
-// the named commit's heads, so Dispatch reads no check run at any head or at the named commit,
-// and every check CI proves answers unread for the case read_failed. The check's `ci` is the
-// read at the first head the named commit is, and its pass_stands, not its `ci`, is the verdict
-// at that commit, read from every head the commit is (namedCommitStands). Where the commit heads
-// no open or merged pull request of the issue, `ci` holds no result there for the case
-// not_derived_at, which names each head the check is derived at (ciAt), and where the issue holds
-// no open or merged pull request head at all, no result for the case no_head (deriveCIResults):
-// either way Dispatch reads no check run at that commit.
+// (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
+// check a read naming no commit selects, and at the named commit too in each repository where it
+// heads an open or a merged pull request of the issue (ciHeadsOf), of the check's repository alone
+// where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
+// named commit only where that commit is the head. Where no pull request is open and Dispatch
+// cannot order the merged ones, ciHeadsOf returns before it joins the named commit's heads, so
+// Dispatch reads no check run at any head or at the named commit, and every check CI proves of
+// those rows answers unread for the case read_failed. The check's `ci` is the read at the first
+// head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read
+// from every head of the check the commit is (namedCommitStands). Where the commit is none of the
+// check's heads, `ci` holds no result there for the case not_derived_at, which names each head the
+// check is derived at and no other (ciAt), and where the check's rows hold no open or merged pull
+// request head at all, no result for the case no_head (deriveCIResults): either way Dispatch reads
+// no check run at that commit.
 //
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
@@ -1140,7 +1172,7 @@ type lineWords struct {
 
 // plainPunctuation is the punctuation a word of a pull-request body line may hold besides visible
 // letters and digits (plainWord).
-// Runes: . , ; : ! ? ' " - ( ) /
+// Runes: . , ; : ! ? ' " - + ( ) /
 // The line drops whole every word that holds any other rune: every other ASCII punctuation mark
 // and symbol (`*`, `_` and `~` for emphasis and strikethrough, where `_X_` at a word's edge hides
 // where a key ends; the backtick; `<` and `>` for HTML tags and comments; `[` and `]` for links;
@@ -1161,7 +1193,7 @@ type lineWords struct {
 // `:` would drop from the line every word of ordinary prose that ends in `:`.
 // The cost is that a word such as `Vec<u8>`, `$PATH`, `ENVOY_TOKEN`, `a->b` or `it’s` leaves the
 // line, while the record keeps the whole reading.
-const plainPunctuation = `.,;:!?'"-()/`
+const plainPunctuation = `.,;:!?'"-+()/`
 
 // plainWord reports whether every rune of word is a visible letter, a digit or one of
 // punctuation. A letter that is a default-ignorable code point, such as the Hangul fillers
@@ -1303,8 +1335,7 @@ func blockContent(node *pmdoc.Node) string {
 	}
 	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", id, "error", err)
+		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", err)
 		return ""
 	}
 	return markdown

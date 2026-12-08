@@ -337,9 +337,12 @@ async function awaitCommitStands(
 }
 
 /** Records one result through `POST /api/v1/issues/{key}/results`, and answers what Dispatch
- *  says about it: the stored row and the line the pull-request body carries. */
+ *  says about it: the stored row and the line the pull-request body carries. It states a negative
+ *  control, since Dispatch refuses a pass of a before_merge check that states none
+ *  (400 NEGATIVE_CONTROL_REQUIRED); a case that sends its own replaces it. */
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   return (await asSession("POST", issuePath(key, "/results"), {
+    negative_control: "Broke what the check proves and the run failed.",
     role: "tester",
     verdict: "pass",
     ...input,
@@ -517,7 +520,8 @@ async function resultsCommand(key: string, at?: string): Promise<string> {
 }
 
 /** The head line the command prints for each check: `- <block id> (<when>). Compared with …`,
- *  which is where the command names the bases. */
+ *  which names each branch or named commit it compares with, and counts the open pull requests
+ *  whose heads each get a line of their own under it. */
 function commandHeadLines(printed: string): string[] {
   return printed.split("\n").filter((line) => line.startsWith("- "));
 }
@@ -1313,12 +1317,14 @@ A default-branch result is compared with the default branch alone.
   );
   if (atOwnHead !== "at_basis") return `the result at A2 stands ${atOwnHead} before any read`;
 
-  // The command, with no commit named. Its head line is where it names the bases.
+  // The command, with no commit named. Its head line names the branches and counts the open
+  // pull requests; the line under it of each open head names that head's commit.
   const printed = await resultsCommand(basesIssue);
   for (const line of commandHeadLines(printed)) note(`dispatch results: ${line}`);
   const wantedLines = [
-    `the head of pull request #21 at ${commits.comparedHeadA}`,
-    `the head of pull request #22 at ${commits.comparedHeadA2}`,
+    "Compared with the heads of 2 open pull requests",
+    `  - #21 at ${commits.comparedHeadA} (`,
+    `  - #22 at ${commits.comparedHeadA2} (`,
     `branch release/old, merged at ${commits.comparedMergeCommit}`,
     `branch main, merged at ${commits.comparedLandingMerge}`,
   ];
@@ -1889,7 +1895,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
 // The three cases of dispatch://INFRA-2618. Each runs the `dispatch` command as a process against
 // the run's own server (runDispatch) and judges each step by its exit code and what it printed.
 // Their negative controls name another build's bin/dispatch.ts in
-// VERIFICATION_RESULTS_E2E_DISPATCH_CLI (scripts/e2e/README.md, "Negative control").
+// VERIFICATION_RESULTS_E2E_DISPATCH_CLI (scripts/e2e/docs/verification-results.md, "Negative control").
 
 /** The first text of R1 of dispatch://INFRA-2618/spec, which `dispatch result` prints for the
  *  reported call. Its example is the command's own help example, not a value of this run. It is
@@ -1898,7 +1904,7 @@ const reportedCallRefusal = `dispatch result was not called: 3 problems
 - --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.
 - --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.
 - --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.
-- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111`;
+- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'`;
 
 /** The second text of that requirement, which `dispatch issue --title -` prints, written out the
  *  same way. */
@@ -2237,10 +2243,16 @@ await runCase("values-kept", async () => {
         want: { negative_control: "-", observed: passLine, run: "" },
       },
       {
-        argv: [...resultArgv(issue, "v3", commits.valuesKept), "--observed-file", "-"],
+        argv: [
+          ...resultArgv(issue, "v3", commits.valuesKept),
+          "--observed-file",
+          "-",
+          "--negative-control",
+          control,
+        ],
         check: "v3",
         stdin: "-",
-        want: { negative_control: "", observed: "-", run: "" },
+        want: { negative_control: control, observed: "-", run: "" },
       },
     ];
     for (const [index, step] of steps.entries()) {

@@ -1009,13 +1009,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got \"GCP_ADMIN=someone@example.com\"",
 		},
 		{
-			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-name",
-			site:    "config.go:1595",
-			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com"},
-			nats:    false,
-			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS names the secret \"gcp-admin\", which is not an agent secret name: uppercase letters, digits and single underscores, starting with a letter, got \"gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com\": write the uppercase name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug",
-		},
-		{
 			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-twice",
 			site:    "config.go:1604",
 			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com GCP_ADMIN=other-admin@example-project.iam.gserviceaccount.com"},

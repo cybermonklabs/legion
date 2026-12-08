@@ -305,6 +305,7 @@ func TestOnlyATransportFailureOfGhIsReadThroughCurl(t *testing.T) {
 		fails     string
 	}{
 		{name: "a TLS handshake timeout", rest: ghTLSTimeout, transport: true},
+		{name: "a relay that reached no answer", rest: ghFailsOn("EOF"), transport: true},
 		{name: "a dial timeout", rest: ghFailsOn("dial tcp 140.82.112.5:443: i/o timeout"), transport: true},
 		{name: "a connection reset", rest: ghFailsOn("read tcp 10.42.0.17:51234->140.82.112.5:443: read: connection reset by peer"), transport: true},
 		{name: "a proxy that refuses the connection", rest: ghFailsOn("proxyconnect tcp: dial tcp 127.0.0.1:3128: connect: connection refused"), transport: true},

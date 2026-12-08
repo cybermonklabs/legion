@@ -3018,6 +3018,25 @@ console.log(JSON.stringify(args, null, 2));
     // What can hang here is the five dry runs, real `dispatch` subprocesses the gate spawns
     // through bash, or the model calls the harness answers.
   });
+  // An answer records a person's answer to an ask in their name, so the gate reviews it: its
+  // options and its text are what the person would have written.
+  test("dispatch answer is reviewed under dispatch_answer, on its options and its text", async () => {
+    enterRow();
+    const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+    await g.bash(
+      "a",
+      "dispatch answer --ask 01234567-0000-4000-8000-000000000001 --option Hold --text 'Hold until Monday.' --edited-at null"
+    );
+    expect(g.entries.map((e) => [e.toolCallId, e.tool, e.outcome])).toEqual([
+      ["a", "dispatch_answer", "verdict"],
+    ]);
+    expect(g.calls).toHaveLength(1);
+    expect(g.calls[0].user).toContain(toolLine("dispatch answer"));
+    expect(g.calls[0].user).toContain('"text": "Hold until Monday."');
+    expect(g.calls[0].user).toContain('"edited_at": "null"');
+    // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through
+    // bash, or the model call the harness answers.
+  });
   // A correction writes or takes down the text a reviewed `comment` or `message` posted, so the
   // gate reviews it too: without this, an agent could post a reviewed comment and rewrite it
   // unreviewed with the very command the warn note names.

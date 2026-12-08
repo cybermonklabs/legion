@@ -184,8 +184,17 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // pass of a process, or one whose last such read began more than MarkWindow before, the metadata of
 // every record and the records written in the last MarkWindow (cistore's ReadMarks).
 //
-// Dispatch runs Pass with duty.RunLeased under Lease, recording served periods in duty_passes.
-// On timeout the pass logs where it stopped and leaves untouched heads for a later pass.
+// A pass that took up its heads with no rate limit ending it then reads each CI-results run an
+// event missed (readCIResultsRuns): the completed runs of the two CI-results workflows of each
+// repository a project defaults to, created since the listing's watermark, or once each
+// CIResultsSweepInterval since CIResultsSweepReach ago, the longest a run can hold a fresh report,
+// resumed from the sweep's own position where a pass cut it short (readRunsOf), whose latest
+// attempt no read is recorded of, at most CIResultsReadsPerPass of them, each read with the reader
+// of CI-results runs (CIResults) under the same bound, pace and limits as the heads. Its counts are
+// on the pass's one line (report).
+//
+// PassTimeout bounds the pass; its caller owns the loop and its lease.
+// On timeout the pass logs where it stopped and leaves untouched heads and runs for a later pass.
 // A rate-limit record can finish after that timeout (githubapp.LimitRecordTimeout).
 //
 // Pass binds bus.CIStateBucket (envoy_ci_state) through cistore.OpenWriter. It never creates the bucket.
@@ -245,6 +254,9 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	c.marks = r.besideMarks(now)
 	var where string
 	at, where = r.takeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now))
+	if at == nil {
+		at, where = r.readCIResultsRuns(ctx, &c)
+	}
 	if at != nil {
 		// A limit GitHub answered is noted already by the client, and stays the cause; a limit
 		// the pass read from the shared ledger is noted here alone.
@@ -326,7 +338,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			"retry_in", retry.String(), "error", err)
 	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
-	if at := stopAt(err, githubapp.AppScope); at != nil {
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return at
 	}
 	if err != nil {
@@ -342,7 +354,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
-		if at := stopAt(err, scope); at != nil {
+		if at := r.stopAt(err, scope); at != nil {
 			return at
 		}
 		if !r.cutShort(ctx, c) {

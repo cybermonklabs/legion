@@ -209,7 +209,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, operator or probe")
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id
@@ -247,6 +247,56 @@ func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t 
 		"stepdown/host-a/*=" + account: "names a machine id, which a stepdown's grant does not take",
 		"stepdown/-/-=" + account:      "holds the leader step-down service to its exchange projects, which its grant cannot be held to",
 		"stepdown/-/ACME=" + account:   "must be <kind>/<machine id or ->/<* or ->=<account> entries",
+	} {
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// The OSS Verify find-index runner's entry and the entry of the Job that makes its durable are
+// each of a kind of its own, ossv-find and ossv-find-consumers, each with no machine id and the
+// whole grant (natsgrant.OSSVFind, natsgrant.OSSVFindConsumers). Each is named <kind>/<account>,
+// as a server's connection listing reports it, and is asked for with the CONNECT user service
+// (natscred.ServiceUser), as an entry of every kind but stepdown is.
+func TestParseNATSServicesReadsTheOSSVFindKinds(t *testing.T) {
+	const (
+		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
+		consumers = "system:serviceaccount:ossv-find:ossv-find-consumers"
+	)
+	find, job := "ossv-find/-/*="+runner, "ossv-find-consumers/-/*="+consumers
+	services, err := ParseNATSServices(find + " " + job)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSOSSVFind, Account: inCluster(runner), AllProjects: true, Text: find},
+		{Kind: NATSOSSVFindConsumers, Account: inCluster(consumers), AllProjects: true, Text: job},
+	}, services)
+	require.Equal(t, "ossv-find/"+runner, services[0].Name())
+	require.Equal(t, "ossv-find-consumers/"+consumers, services[1].Name())
+	for _, entry := range services {
+		require.Equal(t, natscred.ServiceUser, entry.User(), "the CONNECT user that asks for %q", entry.Text)
+	}
+}
+
+// An ossv-find or ossv-find-consumers entry is refused at the broker's start, naming the entry,
+// when it names a machine id, which its grant does not take, or holds its service to anything
+// narrower than every project: its exchange projects (-), which its grant cannot be held to, since
+// it names a consumer of the notification stream, which serves every project, or a list of
+// projects, which only an edge listener's entry writes.
+func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
+	const (
+		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
+		consumers = "system:serviceaccount:ossv-find:ossv-find-consumers"
+		heldBy    = "which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *"
+		form      = "must be <kind>/<machine id or ->/<* or ->=<account> entries"
+	)
+	for raw, why := range map[string]string{
+		"ossv-find/host-a/*=" + runner:              "names a machine id, which a ossv-find's grant does not take",
+		"ossv-find/-/-=" + runner:                   "holds the OSS Verify find-index runner to its exchange projects, " + heldBy,
+		"ossv-find/-/ACME=" + runner:                form,
+		"ossv-find-consumers/host-a/*=" + consumers: "names a machine id, which a ossv-find-consumers's grant does not take",
+		"ossv-find-consumers/-/-=" + consumers:      "holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, " + heldBy,
+		"ossv-find-consumers/-/ACME=" + consumers:   form,
 	} {
 		_, err := ParseNATSServices(raw)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)

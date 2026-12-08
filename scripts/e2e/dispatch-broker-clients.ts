@@ -59,7 +59,6 @@ import { sessionDispatchClient } from "../../packages/pi-envoy/src/dispatch-sess
  *  packages/pi-envoy/extensions/envoy.ts). */
 const PLUGIN_USER_AGENT = `pi-envoy/${piEnvoyVersion}`;
 
-/** The client methods a request may name: every write a role makes that the rig drives. */
 const WRITES: Record<string, true> = {
   agentArtifact: true,
   artifact: true,
@@ -131,8 +130,6 @@ async function pluginClient(): Promise<DispatchClient> {
   return made.client;
 }
 
-/** A request's arguments as the method takes them: each `{"$picture": path}` is that file's
- *  bytes as a PNG blob, and everything else is as it was sent. */
 function decoded(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(decoded);
   if (value === null || typeof value !== "object") return value;

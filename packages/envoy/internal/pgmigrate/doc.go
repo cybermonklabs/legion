@@ -22,8 +22,8 @@
 //   - A census is not one SELECT, contains a Unicode escape, or names a forbidden function
 //     such as pg_sleep, an advisory-lock function or a function that runs SQL given as text
 //     (checkCensus).
-//   - A replaces line or a non-transactional marker breaks the rules below, or the marked
-//     statement is not a single, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS.
+//   - A replaces line or non-transactional marker breaks the rules below, or the marked
+//     statement is neither an admitted concurrent index build nor an admitted concurrent drop.
 //
 // [LoadBuilt] omits only the parse of each marked statement with libpg_query's WebAssembly.
 // The stores' tests run [Load] on the embedded sets. At boot [ExecNonTransactional] parses a
@@ -87,7 +87,7 @@
 //
 // An identity refusal at preparation reads as follows (the checksums are substituted):
 //
-//	migrations refused, none applied: version 20261117022936 is recorded as 20261117022936_legion_current.up.sql sha256:<recorded>, and this build's file of version 20261117022936 is 20261117022936_legion_current.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say); a database that ran an edited schema migration is reset instead), add this line to 20261117022936_legion_current.up.sql, after the replaces lines it has (its first replaces line names the identity version 20261117022936 first shipped with): -- replaces: 20261117022936_legion_current.up.sql sha256:<recorded>
+//	migrations refused, none applied: version 20261117022936 is recorded as 20261117022936_legion_current.up.sql sha256:<recorded>, and this build's file of version 20261117022936 is 20261117022936_legion_current.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 20261117022936_legion_current.up.sql, after the replaces lines it has (its first replaces line names the identity version 20261117022936 first shipped with): -- replaces: 20261117022936_legion_current.up.sql sha256:<recorded>
 //
 // When the file has replaces lines, [Refusal] appends ", whose replaces lines name only
 // <identities>" to the file's identity. When the recorded identity cannot be named in a
@@ -103,10 +103,15 @@
 // Otherwise it ends with "no replaces line can name that text, so a reset is the one remedy".
 //
 // Reset a disposable database that ran another branch's or commit's migration text that this
-// build refuses. Do not add a replaces line to excuse a schema edit: it accepts the database as
-// it is and does not apply the edit. Roll production back only to a release that ran against it;
-// Dispatch's auto-deployer returns to the previous image only if no version changed
-// (deploy/scripts/autodeploy.sh, roll_back_or_stop).
+// build refuses. A replaces line accepts the existing schema and repairs none of it. A schema
+// edit can name an earlier text only where every later release supports both schema histories,
+// as the edited file's header explains and its tests demonstrate. Otherwise reset the database.
+// In one history the database ran the earlier text, and in the other it ran the edit. A separate
+// forward migration can support both by supplying the edit's new schema while keeping the
+// earlier schema and preserving every earlier reader and writer. Accepting a checksum supplies
+// none of that schema: without such support a database that ran the earlier text must be reset.
+// Roll production back only to a release that ran against it. Dispatch's auto-deployer returns
+// to the previous image only if no version changed (deploy/scripts/autodeploy.sh, roll_back_or_stop).
 //
 // For an intentional rename or edit that changes no schema, put the line the refusal names at
 // the start of a line of its own, outside every literal and below the marker if present:
@@ -157,11 +162,15 @@
 // # Non-transactional migrations
 //
 // The marker -- pgmigrate:non-transactional must be exactly the first line. A marker on a line
-// of its own elsewhere is refused by both loaders because the file would otherwise run in a
-// transaction. Dispatch commits an unmarked migration and its version together. For a marked
-// migration, it holds the same session-level advisory key on an owned connection through the
-// build and separate version insert, then closes the connection. If recording fails after a
-// successful build, IF NOT EXISTS makes the build safe to repeat.
+// of its own elsewhere is refused because the file would otherwise run in a transaction.
+// [concurrentIndexOf] admits exactly one non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS,
+// or one DROP INDEX CONCURRENTLY IF EXISTS of one index with RESTRICT, the default.
+// A UNIQUE build, a CASCADE drop, a drop of multiple objects or of anything but an index,
+// missing flags, multiple statements and every other command are refused.
+// Dispatch commits an unmarked migration and its version together. For a marked migration,
+// it holds the migration key's session advisory lock on an owned connection through the
+// statement and separate version insert, then closes it. Both admitted statements are idempotent,
+// so a successful statement whose version record failed can safely run again.
 //
 // Dispatch's lockMigrations (internal/dispatch/store/store.go) and the auto-deployer's
 // schema_applied poll pg_try_advisory_lock in separate statements, with no transaction open
@@ -178,14 +187,17 @@
 // or remove. IF NOT EXISTS would otherwise silently skip the build. An index with a different
 // name is neither dropped nor refused.
 //
+// A marked concurrent drop needs no leftover-index check: IF EXISTS skips an index already
+// gone, and another attempt finishes a drop that failed after marking the index INVALID.
+//
 // # Lock waits and retries
 //
 // Once the advisory lock is held, [Exec] sets [LockTimeout] for each transactional statement's
-// lock waits, and [ExecNonTransactional] sets [IndexBuildLockTimeout] for each wait of the
-// concurrent build and its leftover drop. The former is transaction-local; the latter is a
-// session setting restored on return. A concurrent build takes no first lock. It waits for
-// older snapshots, and a concurrent drop waits for transactions holding locks on the table,
-// as ShareLock waits on virtual transaction IDs. These waits are not bounds on whole
+// lock waits, and [ExecNonTransactional] sets [IndexBuildLockTimeout] for every wait of a
+// concurrent build or drop, including the drop of a build's leftover. The former is transaction-local;
+// the latter is a session setting restored on return. Concurrent operations take no first lock.
+// A concurrent build waits for older snapshots, and a concurrent drop for transactions holding
+// locks on the table, as ShareLock waits on virtual transaction IDs. These waits do not bound whole
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //

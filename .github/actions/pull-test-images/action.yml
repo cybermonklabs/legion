@@ -1,21 +1,21 @@
 name: Pull the images tests start
 description: >-
-  Pulls each image a job's tests start, before the tests run. Testcontainers pulls a missing
-  image when a test first asks for it. The Docker daemon reports a registry connection reset as
-  an internal error, and testcontainers does not retry it. One such reset failed every test that
-  shared that container. The pull itself does not retry either. Every image comes from
-  ghcr.io/cybermonklabs/legion/ci, a registry this repository publishes, so a failed pull is a fault of
-  this repository and must be seen. The action reads each image from the Go string constant that
-  declares it (testnats.Image and testnats.HubImage, tests3.Image), so the tests and the pull
-  never name two images.
+  Pulls pinned images before the tests or builds that use them. Testcontainers can fail a test
+  if Docker loses its connection while pulling a missing image. The action reads the same
+  Go image constants as the tests. It also pulls any extra images the job lists.
+  The action stops on manifest unknown, not found (including a missing repository), denied, or
+  unauthorized errors.
+  For other pull errors, the action warns and retries the same image once.
+  It logs each error and stops without pulling more images if the retry fails.
 inputs:
   consts:
     description: >-
       One per line: a Go file, relative to the repository root, and the name of the string
       constant in it whose value is an image, as `packages/envoy/internal/testnats/nats.go Image`.
-    required: true
+    required: false
+    default: ""
   images:
-    description: More images to pull, one per line, as a job's build reads from a Dockerfile.
+    description: Image references to pull, one per line.
     required: false
     default: ""
 runs:
@@ -39,6 +39,31 @@ runs:
           [ -z "$image" ] || images+=("$image")
         done <<<"$IMAGES"
         [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }
+        pull_stderr=$(mktemp)
+        trap 'rm -f -- "$pull_stderr"' EXIT
+        # Match Docker's answer at the start of a line or after ": ".
+        # HTTP statuses can follow other words. References and URLs do not contain spaces.
+        permanent_error='((^|:[[:blank:]]+)[[:blank:]]*'
+        permanent_error+='(manifest unknown|not found|denied|unauthorized|pull access denied'
+        permanent_error+='|(manifest for|image|repository) [^[:space:]]+ not found)'
+        permanent_error+='|(^|[[:blank:]])(401 unauthorized|404 not found))'
+        permanent_error+='($|[[:space:]]|[.,:]([[:space:]]|$))'
         for image in "${images[@]}"; do
-          docker pull "$image"
+          for attempt in 1 2; do
+            status=0
+            docker pull "$image" 2>"$pull_stderr" || status=$?
+            if [[ -s "$pull_stderr" ]]; then
+              # Keep registry text visible without letting the runner interpret it as a command.
+              sed -e 's/\r/\\r/g' -e 's/##\[/#\\x23[/g' -e 's/^/docker pull: /' "$pull_stderr" >&2
+            fi
+            if (( status == 0 )); then
+              break
+            fi
+            if (( attempt == 1 )) && ! grep -Eiq "$permanent_error" "$pull_stderr"; then
+              printf '%s\n' '::warning::Docker pull failed. Retrying the same image once.'
+              continue
+            fi
+            printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status"
+            exit "$status"
+          done
         done

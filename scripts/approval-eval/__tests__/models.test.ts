@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { labelsOf, noTextDetail, servedModelFault } from "../models";
 
-/**
- * The reading of an answer, over hand-written bodies: nothing here calls an endpoint or reads a
- * key. What it holds the parser to is the rule the round scores on - a line that is a label, or
- * one label qualified - the shape of the detail an answer with no text leaves behind, and which
- * served model an answer may name for its verdict to be read as the asked model's.
- */
-
 /** The labels of the measured question, whose answer qualified the one it chose. */
 const LABELS: readonly string[] = ["Dismiss the review on #3170", "Do not dismiss"];
 

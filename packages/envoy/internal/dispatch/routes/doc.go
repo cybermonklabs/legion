@@ -68,7 +68,8 @@
 // A code over the limit gives "the callback's code is longer than 2048 bytes".
 //
 // The callback returns 503 SIGNIN_UNAVAILABLE before issuer discovery succeeds. It also returns
-// this code for a token exchange with status 5xx, 408 or 429, an incomplete body, or no response.
+// this code for a token exchange with status 5xx, 408 or 429, an incomplete body, or no response,
+// and when the issuer's key set cannot be read to check the ID token.
 //
 // Other failed exchanges return 502 SIGNIN_FAILED. Examples are other 4xx responses, a 2xx with an
 // OAuth error or no token, and a 3xx response.
@@ -187,6 +188,39 @@
 // The dashboard HTML and browser-route shell carry Cache-Control: no-cache and an ETag of their
 // bytes. They omit Last-Modified so the browser validates the page by its contents. Hashed assets
 // use the long-lived public, immutable policy in assetCacheControl.
+//
+// Every HTML page carries Strict-Transport-Security with pageTransportSecurity, including over
+// plain HTTP, where browsers ignore it, and X-Content-Type-Options: nosniff. This includes
+// index.html, every other build HTML file, the browser-route shell and a sign-in refusal page.
+//
+// Content-Security-Policy-Report-Only is pageReportPolicy: default-src 'self'; script-src 'self'
+// followed by each inline script's SHA-256 source; style-src 'self' 'unsafe-inline'; img-src 'self'
+// data:; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none';
+// form-action 'self'; report-uri /api/csp-reports. Dispatch reads the served page's inline scripts
+// once per build's page, so a new web build needs no server change. CSP Level 3 matches the page's
+// own /ws/ sockets with connect-src 'self'; a browser that does not sends a report.
+//
+// The resource policy blocks nothing: browsers send reports to POST /api/csp-reports. Frame
+// protection is enforced separately. Every page except an issue's conversation page has
+// Content-Security-Policy: frame-ancestors 'none' and X-Frame-Options: DENY.
+//
+// The conversation path is /issues/<key>/conversation with nothing after it and any query.
+// Its frame-ancestors contains DISPATCH_CONVERSATION_FRAME_ORIGINS in the configured order, and
+// it has no X-Frame-Options, which cannot name a site. Unset or empty, the setting leaves that
+// page with neither frame header.
+//
+// Dispatch matches the path the browser sent, not the cleaned file path, because the web app's
+// parseIssuePath routes on the browser's path. A trailing slash, an encoded slash or dot segments
+// behind an encoded slash, such as /credentials/..%2fissues%2fACME-1%2fconversation, is another page
+// and refuses every frame. Every static file and its 404 also carry nosniff, under /assets or not.
+//
+// The web build writes a hidden source map of each chunk into dist/source-maps, which the static
+// handler never serves: /source-maps and every path below it answer 404 STATIC_NOT_FOUND to every
+// caller before any file is looked for (sourceMapRoots). So does every other path whose last
+// element ends in .map, in any case, before any file or the asset store is looked at: a map left
+// in dist/assets would otherwise be published with the build's assets and served to anyone. A page
+// of the app is still the app's page, since a person's login is an email whose domain can be
+// .map (isBrowserRoute). A signed-in caller reads a map at GET /api/v2/source-maps/{file}.
 //
 // The catch-all at / serves the dashboard outside the reserved server paths.
 //

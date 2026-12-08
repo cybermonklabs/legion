@@ -210,6 +210,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_gh_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-gh-version.test.sh .github/scripts/check-gh-version.test.sh
 
+      - name: Test the Azure CLI lock check
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_azure_cli_lock_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-azure-cli-lock.test.sh .github/scripts/check-azure-cli-lock.test.sh
+
       - name: Test the gitleaks version check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_gitleaks_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-gitleaks-version.test.sh .github/scripts/check-gitleaks-version.test.sh
@@ -310,10 +314,6 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_release_credentials_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
 
-      - name: Test the workflow secret check
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_workflow_secrets_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-secrets.test.sh .github/scripts/check-workflow-secrets.test.sh
-
       - name: Test the private-names sweep
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"private_names_sweep_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
@@ -327,6 +327,12 @@ jobs:
       - name: Test the e2e proof selector
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"select_e2e_proofs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/select-e2e-proofs.test.sh .github/scripts/select-e2e-proofs.test.sh
+
+      # The dispatch e2e.yaml's head-worker-image job makes of worker-image.yaml, and its wait for
+      # that run, against a stand-in gh that answers with GitHub's captured answers.
+      - name: Test the worker-image dispatch (a stand-in gh)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_worker_image_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-worker-image.test.sh .github/scripts/dispatch-worker-image.test.sh
 
       # The lister the build-tag steps take their `-run` from, over fixture packages and over
       # this repository's own tagged test files.
@@ -381,11 +387,19 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"edited_migrations_base_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/edited-migrations-base.test.sh .github/scripts/edited-migrations-base.test.sh
 
-      # The fetch edited-migrations-base.sh and ci-filters-generate.sh take a commit through: a depth
-      # in a shallow checkout, none in a whole clone, which a depth would make shallow.
+      # The fetch edited-migrations-base.sh, ci-filters-generate.sh and dispatch-modules-mode.sh take
+      # a commit through: a depth in a shallow checkout, none in a whole clone, which a depth would
+      # make shallow.
       - name: Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"fetch_depth_if_shallow_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/fetch-depth-if-shallow.test.sh .github/scripts/fetch-depth-if-shallow.test.sh
+
+      # The check lint's step "Dispatch reaches Envoy through public packages" runs first, per
+      # event and change, over fixture remotes cloned one commit deep as actions/checkout leaves a
+      # run's tree.
+      - name: Test the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_modules_mode_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-modules-mode.test.sh .github/scripts/dispatch-modules-mode.test.sh
 
       # The attempt selection dispatch-browser.yaml's merge job runs over the legs' blob
       # artifacts. A run holds every attempt's artifacts, so the newest of each leg has to be
@@ -484,9 +498,11 @@ jobs:
       # prompts, grades missing pairs and saves judgments (quality_judge_test). The outcome tests
       # check the production command, baseline comparisons and date exclusions (quality_outcome_test).
       # The gate tests check both modes, thresholds, rank losses and record history (quality_gate_test).
+      # The candidate tests check reading search records, filtering, row shape and uploading part (c) candidates (quality_candidates_test).
+      # The client tests check reads through a dispatch proxy socket with no bearer, and with a bearer to any other server or when the caller names a token (dispatch_read_test).
       # Stand-ins answer for psql, Dispatch and the model gateway, so the tests need no Postgres or external network.
       - name: Test the search-measure helpers
-        run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test
+        run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
 
       # Go, but no Actions cache: the go-daemon entry holds what compiling packages/daemon
@@ -495,9 +511,10 @@ jobs:
       # the CI-filter check's go list over a scratch module, the legion release path check's over
       # a scratch pair of modules, the build-cache prune's builds of a scratch module, the
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
-      # a scratch module, the go.work.sum check's download of the root workspace, its harness's
-      # downloads over fixture workspaces from a file proxy, the build-tag lister and the go test
-      # runs of the red-at-base harness's scratch repository, none of which
+      # a scratch module, the go.work.sum check's downloads of the root workspace and of
+      # packages/envoy's, its harness's downloads over fixture workspaces from a file proxy, the
+      # build-tag lister and the go test runs of the red-at-base harness's scratch repository,
+      # none of which
       # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
       # three modules that a job without one of its own reads.
       - id: setup-go
@@ -582,7 +599,7 @@ jobs:
       # Beside the two checks above, and needing no Go either: every case is text, read by the
       # line and step readers of .github/scripts/go-test-step-expansion.py (the step reader over
       # every go test step of ci.yaml and the workflows its jobs call, so a step it would refuse
-      # fails here), the hash of a script .github/scripts/audited_scripts.py's AUDITED_SCRIPTS
+      # fails here), the hash of a script that a record in .github/scripts/audited-scripts/
       # pins, or check-ci-filters.sh's TAG_RUNS reading of each step that is such a script, which
       # must be the expansion tool's. The script's own run compiles the three Go modules it covers
       # and is run by hand rather than by any job.
@@ -609,10 +626,11 @@ jobs:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
 
-      # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work pins the same
-      # version, so the check switches no toolchain. After the harnesses above are queued, so they
-      # run beside its download rather than after it.
-      - name: Check that every checksum a root workspace download needs is committed
+      # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work and
+      # packages/envoy/go.work pin the same version, so the check switches no toolchain in either
+      # workspace. After the harnesses above are queued, so they run beside its downloads rather
+      # than after them.
+      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         run: .github/scripts/check-go-work-sum.sh
 
@@ -671,7 +689,8 @@ jobs:
 
       # When each of those harnesses ran each of its cases: the pool stamps every line of every
       # harness's log with the time it was written, and this keeps that record for 90 days, the
-      # repository's default (.github/actions/harness-times-upload, docs/testing.md). GitHub
+      # repository's default (.github/actions/harness-times-upload,
+      # docs/testing/when-each-shell-harness-ran-its-cases.md). GitHub
       # stamps a job's log by the line and the wait above prints each harness's log at the end,
       # so the job's own log says only when the wait printed it. `always()`, so a cancelled or
       # timed-out job keeps what was stamped before it ended. `continue-on-error`, since nothing the
@@ -743,13 +762,20 @@ jobs:
 
       # The guides' own layout, in this job because it installs Bun's dependencies, which the
       # test's Markdown parser needs (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The
-      # step has a filter of its own, guide_layout. It names the six guides,
-      # every docs/rollbacks/*.md file and each Dispatch server guide page that the test reads,
-      # and the checker it spawns. No other step of this job reads one of them, so a run that
-      # changed none of them skips this step.
+      # step has a filter of its own, guide_layout, naming the repository guides, every Markdown
+      # file under scripts/e2e/docs, every docs/testing/*.md rule and every docs/rollbacks/*.md and
+      # docs/rollbacks/sections/*.md file, the README among them, every Dispatch server guide page, and the
+      # checker it spawns, so a run that changed none of them skips this step.
+      # No other step of this job reads one of those Markdown files; the typecheck below compiles
+      # the checker and its tests.
       - name: Check the guides' semantic line breaks
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts
+
+      # scripts/tsconfig.guide-layout.json, the project the quality report reads too, includes the
+      # checker and its tests.
+      - name: Typecheck the semantic line-break scripts
+        run: bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint the Dispatch census script

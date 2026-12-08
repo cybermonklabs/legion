@@ -10,7 +10,6 @@ export const IDEMPOTENCY_KEY_FLAG = "--idempotency-key"
 export type SendArguments = {
   readonly targetSession: string
   readonly message: string
-  /** The key the send goes under, where the caller names one; one is minted otherwise. */
   readonly idempotencyKey?: string
 }
 
@@ -45,9 +44,7 @@ export function shellWord(value: string): string {
     : `'${value.replaceAll("'", "'\\''")}'`
 }
 
-/** What the resend command an unconfirmed send prints is built of. */
 export interface Resend {
-  /** The command's own script (`bun <script>`). */
   readonly script: string
   /** The directory the send ran in: a checkout's own `.envoy/envoy.json` is read from it. */
   readonly cwd: string
@@ -68,7 +65,6 @@ export interface Resend {
  */
 export type ResendCommand = { readonly command: string } | { readonly unprinted: string }
 
-/** Whether `name` names a URL setting (`ENVOY_URL`), which prints only as `isCleanUrl` allows. */
 const URL_SETTING = /_URL$/
 
 /**

@@ -16,7 +16,9 @@ var _ = declareRoute(routeDecl{
 		"length limit. The response is {from, to, links}. Each link contains kind, both block nodes and the " +
 		"source block’s created_at and created_version for the link. The newest link comes first. Each " +
 		"document and block node exposes made_by, made_at, changed_by, changed_at, parent and parent_version " +
-		"where available. Both blocks must still be current. A block[] pointer appears only while the target " +
+		"where available, and always state (live, gone, proposed, settled or overtaken) and visibility " +
+		"(project, or author for a node its author alone reads), live and project for a node the node and " +
+		"tuple store holds no row of. Both blocks must still be current. A block[] pointer appears only while the target " +
 		"has an allowed type. An invalid document reference returns 400 INVALID_REFERENCE. A missing document " +
 		"returns 404 NOT_FOUND.",
 	Handler:   (*server).getBlockLinks,

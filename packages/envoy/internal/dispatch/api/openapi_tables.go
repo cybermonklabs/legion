@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // schemaNames overrides the schema name a Go type is declared under. It exists so a Go type whose
@@ -56,6 +58,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
+	// A person's definition is the route's whole answer, so it takes the plain name; the meaning of
+	// each selection the component answers is a part of it, named apart from it.
+	reflect.TypeOf(definitionRead{}):      "Definition",
+	reflect.TypeOf(reviewer.Definition{}): "DefinitionMeaning",
 
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
@@ -176,16 +182,23 @@ type rawField struct {
 }
 
 // rawFieldSchemas describes fields that hold raw JSON so a handler can distinguish
-// absence, null, and a value, or decide whether to parse the field.
+// absence, null, and a value, or decide whether to parse the field: the pre-mortem conversion's
+// prevented_by is read entry by entry.
 //
-// A field that always refuses absence, such as answerAskInput's expected_edited_at, uses
-// `required:"true"`, the tag jsonschema-go reads.
+// A field that always refuses absence, such as answerAskInput's expected_edited_at and
+// premortemConvertInput's prevented_by, uses `required:"true"`, the tag jsonschema-go reads.
 // An entry whose key names no field that a struct of any emitted object declares fails the emit.
 //
 // A row is keyed by the struct that declares the field, and serves every object that embeds that
 // struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
 // answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
+	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
+		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
+		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+	}},
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
 	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
@@ -241,6 +254,10 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
+	// decodePremortemEntries (premortem_convert.go) reads prevented_by entry by entry, so an entry
+	// of the wrong shape or type is refused naming its position rather than failing the whole body
+	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
+	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
@@ -302,10 +319,8 @@ var (
 	}
 )
 
-// openAPIMultipartSchema is the multipart/form-data body the three upload routes take beside
-// their JSON one: the fields multipartArtifactUpload reads (artifacts.go, around the
-// content-type switch). `primary` and `content` are refused in a multipart body, so neither is
-// here; the file is the one part an upload cannot leave out.
+// openAPIMultipartSchema is shared by the v1 and v2 upload routes. The file is the only
+// required part. Multipart uploads refuse primary and content, so neither is here.
 var openAPIMultipartSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
@@ -329,6 +344,11 @@ var openAPIMultipartSchema = map[string]any{
 			"type": "string",
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
+		},
+		contracts.DispatchUploadSourceField: map[string]any{
+			"type": "string",
+			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	},
 	"required": []any{"file"},

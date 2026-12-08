@@ -100,13 +100,8 @@ type TmuxPlace struct {
 	Zoomed bool   `json:"zoomed"`
 }
 
-// APIError is the body of a /v1 error answer. Code names an answer a caller acts on beyond its
-// status (the list routes' refilling 503, code refilling; a send's or publish's 503 that may have
-// stored the message, CodeMaybeStored; a role claim's 503 that stands with no handover recorded,
-// CodeHandoverUnrecorded; the Legion agent registry's 500 for a record it cannot decode,
-// CodeMalformedRecord; and the 404 of a send marked with a role that kept nothing,
-// CodeRoleNotKept, whose body is a RoleRefusal); every other answer leaves it out. Expected names
-// the request fields the refusal is about.
+// APIError is the body of a /v1 error answer. Code, where an answer has one, names it beyond its
+// status; Expected names the request fields the refusal is about.
 //
 // Two answers say more in Error than their status says. A request whose work on the message bus
 // got no answer, as in a NATS reconnect, is 503 with Retry-After: 1, and its Error begins with
@@ -119,6 +114,22 @@ type APIError struct {
 	Expected []string `json:"expected,omitempty"`
 }
 
+// SenderRateLimited is the 429 a send or a publish gets when the sending session's count on the
+// listener pod that took it is empty. Error is what the agent reads: each client shows a refusal's
+// error as it is written and does not send the request again on a 429 (packages/envoy-client's
+// transport sends a request again only on a 5xx or a 408), so the sentence alone says that the
+// session's sending is limited, that this message went nowhere, and when to send it again. Reason
+// is sender_rate_limited, the outcome the listener's request log line records. RetryAfterSeconds
+// is the whole seconds the Retry-After header names too, and MessagesPerMinute and Burst are the
+// pod's limit.
+type SenderRateLimited struct {
+	Error             string `json:"error"`
+	Reason            string `json:"reason"`
+	RetryAfterSeconds int    `json:"retry_after_seconds"`
+	MessagesPerMinute int    `json:"messages_per_minute"`
+	Burst             int    `json:"burst"`
+}
+
 // CodeMaybeStored is the code of a send's or a publish's 503 after which the stream may hold the
 // message: its publish went out and was never acknowledged, or its request ended while the stream
 // was still storing an earlier publish under the same message id, an earlier attempt of the same
@@ -126,6 +137,13 @@ type APIError struct {
 // same idempotency key is recognised - and not as a send that stored nothing. Every other 503 of
 // those routes leaves the code out.
 const CodeMaybeStored = "maybe_stored"
+
+// CodeIdentityUnchecked is the code of the 503 a /v1 request gets when the listener could not check
+// its identity token: it has not read the discovery document or key set of the issuer it checks the
+// token against within the check's budget, from its start while that issuer cannot be read or
+// during a key rotation. The answer carries Retry-After: 1, and it is given before any route runs,
+// so the request did nothing and the same request made again after that wait is no repeat.
+const CodeIdentityUnchecked = "identity_unchecked"
 
 // CodeHandoverUnrecorded is the code of POST /v1/roles/set's 503 for a claim that landed and
 // stands, and names the session it replaces (previous_session_id), whose handover of that
@@ -424,9 +442,12 @@ type PublishResponse struct {
 	// many of those are live now. They are pointers so that a count of zero is carried rather
 	// than omitted - "no other session subscribes" is the answer that matters most - and nil,
 	// left out, where there is no count to give: a listener whose known-session store does not
-	// answer, or whose interest copy cannot be served, sends neither; one whose session registry
-	// copy cannot be served sends recipients alone; and a role send sends neither, its answer
-	// naming its holder. An older client reads neither field.
+	// answer, or whose interest copy cannot be served, sends neither, and so does one that takes
+	// the publish over core NATS, since whether the stream stores it is then unknown, and one
+	// whose count's read of a controller notice lane's claim did not answer (the listener's
+	// recipientCounts); one whose session registry copy cannot be served sends recipients alone;
+	// and a role send sends neither, its answer naming its holder. An older client reads neither
+	// field.
 	Recipients          *int `json:"recipients,omitempty"`
 	RecipientsConnected *int `json:"recipients_connected,omitempty"`
 	// Duplicate reports that the stream already held another request's copy of this message,
@@ -674,7 +695,10 @@ type SubscribeResume struct {
 }
 
 // SubscribeResponse is the answer to a registration the listener stored: the interest record it
-// wrote, the warnings naming each topic it left out, and the session's delivery.
+// wrote, its warnings, and the session's delivery. A topic reaching a private stream subject that
+// is not the session's own is left out of the record and named in a warning; a topic no stream
+// subject captures yet is kept in the record and in the consumer's filter and named in a warning
+// too (UncapturedTopicWarning), as is a GitHub topic the listener has a note on.
 type SubscribeResponse struct {
 	Interest
 	Warnings []string `json:"warnings,omitempty"`
@@ -889,7 +913,7 @@ type LegionAgent struct {
 // Answering is the flag the entry's project last stated in its answering record (LegionProject),
 // false while the project has stated none: the condition the listener's hand-off reads on the
 // project (its answeringAgent). A reader that sends a message to a stopped agent so that its
-// daemon answers it (Dispatch's registeredAgent and unheldRoleTarget) sends it only while this is
+// daemon answers it sends it only while this is
 // true, since a send the listener hands to no daemon is stored for a session that will not run
 // again. A listener that predates the field leaves it out, which decodes as false.
 type LegionAgentAnswer struct {
@@ -907,8 +931,8 @@ type LegionAgentList struct {
 // role token's entries, newest first, the first being its current holder, and Answering, the flag
 // the role token's own project last stated in its answering record, false while the project has
 // stated none. It is written out whether the read holds entries or not, so a reader learns whether
-// a daemon answers for a role the registry holds no entry for: Dispatch keeps a message for such a
-// role for its first holder only while one does (unheldRoleTarget). An edge listener answers it
+// a daemon answers for a role the registry holds no entry for: a reader that keeps a message for
+// such a role for its first holder does so only while one does. An edge listener answers it
 // only for a role of one of its token's projects, and false for any other. A listener that
 // predates the field leaves it out, which decodes as false.
 type LegionRoleAgentList struct {

@@ -12,14 +12,22 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
 // apply applies the map id, read from the checkout's head H, to the tree of onto (H where onto is
 // empty). Onto H, the result is written as uncommitted changes. Onto another commit (main), the
 // map's registry directory is kept from H and the result is left as the merge of onto into H,
-// parents [H, onto], for the author to commit: a move taking main forward.
-func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
+// parents [H, onto], for the author to commit: a move taking main forward. The map test of H and
+// the map's application share one bridge to TypeScript, which stops before anything is written.
+func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) (err error) {
+	ctx, stopBridge := tsbridge.With(ctx)
+	defer func() {
+		if stopErr := stopBridge(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
+	}()
 	co, err := vcs.Detect(ctx, dir)
 	if err != nil {
 		return err
@@ -58,6 +66,9 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 	}
 	tree, err := transform.Apply(ctx, r, target+"^{tree}", loaded.Manifest)
 	if err != nil {
+		return err
+	}
+	if err := stopBridge(); err != nil {
 		return err
 	}
 	if target == head {

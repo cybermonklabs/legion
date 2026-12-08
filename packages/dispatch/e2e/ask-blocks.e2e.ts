@@ -1,3 +1,4 @@
+/** @stack real decision answers the server records */
 import {
   answerAsk,
   createComment,
@@ -11,7 +12,8 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted, hostedCard } from "./ask-blocks-rows";
-import { documentEditor, indexedBlockAsk } from "./editor";
+import { startAskBack } from "./ask-card";
+import { documentEditor, indexedBlockAsk, pickVersion } from "./editor";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -89,9 +91,10 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     const hosted = await expectHosted(ask);
     await expect(ask.locator("[data-dispatch-ask-pill]")).toHaveText("High");
     await expect(ask).toHaveAttribute("data-dispatch-ask-urgency", "high");
-    // The block hosts the Inbox's ask card for its indexed ask; the card, not the block header,
-    // says when it was asked (and by whom, once the server records the editing actor).
-    await expect(hosted.locator("time")).toBeVisible();
+    // The block hosts the Inbox's ask card for its indexed ask; the card's provenance line, which
+    // the block draws in its own header, says when it was asked (and by whom, once the server
+    // records the editing actor).
+    await expect(ask.locator("time")).toBeVisible();
     await expect(ask.locator("[data-dispatch-ask-asked]")).toHaveCount(0);
     // The question is the editor's text; the card does not repeat it.
     await expect(ask.getByText("Should we ship?")).toHaveCount(1);
@@ -162,8 +165,10 @@ test("a reader asks back from a decision block: the question threads under the b
     const hosted = await expectHosted(block);
     // No exchange yet: nothing to disclose.
     await expect(block.getByRole("button", { name: /repl/ })).toHaveCount(0);
-    // The same two-row composer as the Inbox card: the words can answer or ask back.
-    const askBack = hosted.getByRole("button", { name: "Ask back" });
+    // The same composer as the Inbox card: Ask back from the split button's menu turns its action
+    // into Ask back, which waits for words.
+    await startAskBack(hosted);
+    const askBack = hosted.locator("[data-ask-action]");
     await expect(askBack).toBeDisabled();
     await hosted.getByLabel("Your answer").fill(question);
     await expect(askBack).toBeEnabled();
@@ -572,7 +577,7 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     // answer, no card.
     await page.emulateMedia({ colorScheme: "light" });
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.getByRole("combobox", { name: "Version" }).selectOption("2");
+    await pickVersion(page, 2);
     const versionView = page.getByTestId("version-view");
     const historical = versionView.locator('[data-dispatch-ask-block="storage"]');
     await expect(historical.locator("[data-dispatch-ask-pill]")).toHaveText("Blocking");

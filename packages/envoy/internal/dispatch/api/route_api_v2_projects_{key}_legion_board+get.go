@@ -30,7 +30,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: readNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts. " +
 			"The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. " +
-			"The board has " + legionBoardColumnsText + ". The step column holds an issue at a step of a role the deployment defines. " +
+			"The board has " + legionBoardColumnsText + ". The step column holds an issue at a step of a role the deployment defines, " +
+			"and the verifying column a merged issue whose close waits for the checks of its Verification document. " +
 			"Each card gives its issue key, title, priority, resolved_priority (its own priority, else that of the nearest ancestor with a priority), " +
 			"priority_from (the key of that ancestor, or null for its own priority), phase, phase start time, slot, and roles now in a turn. " +
 			"slot_use is working, between_turns, held_children, held_person, or held_idle. It is null for an issue without its own slot. " +
@@ -67,8 +68,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:    s.getLegionBoard,
-		Shape:      routeShape{Status: http.StatusOK, Response: legionBoardResponse{}},
+		Handler: s.getLegionBoard,
+		Shape: routeShape{
+			Status: http.StatusOK, Response: legionBoardResponse{},
+			NoETag: "Its computed_at is the clock (getLegionBoard).",
+		},
 		OfINFRA979: true,
 	}
 })

@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { AskRead, DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
+import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { RelatedItems } from "./RelatedItems";
 import { RELATED_DEBOUNCE_MS } from "./related-timing";
@@ -17,7 +17,17 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const answer = { at: "2026-10-01T00:00:00Z", selected: [], text: null, user: "alice" };
+const answerText = "Use the private worksheet for the first example.";
+const previousAsk = {
+  state: "answered" as const,
+  answer: {
+    at: "2026-10-01T00:00:00Z",
+    selected: [],
+    text: answerText,
+    text_tree: displayTree(answerText) as DisplayTree,
+    user: "alice",
+  },
+};
 
 const issueItem: WriteSuggestion = {
   href: "/issues/CORE-12",
@@ -42,7 +52,7 @@ const documentItem: WriteSuggestion = {
 };
 
 const askItem: WriteSuggestion = {
-  ask: { answer, state: "answered" },
+  ask: previousAsk,
   href: "/issues/CORE-30/asks/ask-1",
   id: "ask-1",
   kind: "ask",
@@ -97,59 +107,9 @@ test("lists each related item as a link named by its owner, with where an ask st
     expect(askLink.getAttribute("href")).toBe("/issues/CORE-30/asks/ask-1");
     expect(askLink.getAttribute("target")).toBe("_blank");
     expect(screen.getByText("Answered")).toBeTruthy();
+    expect(screen.queryByText(answerText)).toBeNull();
   } finally {
     view.unmount();
-  }
-});
-
-// A related ask's status line draws its answer's chosen labels and text as records of that ask,
-// so a `#id` in them is read against the question map of the document the ask belongs to, which
-// the server answers for the ask itself (`refs.ScopeOf`). Mounted with no source, the line asks
-// for no map and the `#q1` stays the characters written.
-test("a #id in a related ask's chosen label resolves against the ask's own question map", async () => {
-  await warmMarkdownRenderer();
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
-    document: "spec-30",
-    questions: [{ ask: "ask-9", block_id: "q1", reference: "dispatch://CORE-30/ask/ask-9" }],
-  });
-  // The ask the `#q1` names, which its link reads its title from.
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    answers: [],
-    ask: { id: "ask-9", issue_key: "CORE-30", options: [], question: "Which order first?" },
-    edits: [],
-    followers: [],
-    replies: [],
-  } as unknown as AskRead);
-  const label = "Settled in #q1";
-  const view = renderRelated(async () => ({
-    outcome: "found",
-    related: [
-      {
-        ...askItem,
-        ask: {
-          answer: {
-            ...answer,
-            selected: [label],
-            selected_trees: [displayTree(label) as DisplayTree],
-          },
-          state: "answered",
-        },
-      },
-    ],
-    search: "keywords_only",
-  }));
-  try {
-    await screen.findByText("Related items (searched by keywords only):");
-    await waitFor(() => expect(getReferenceQuestions).toHaveBeenCalledWith("ask", "ask-1"));
-    await waitFor(() =>
-      expect(
-        document.querySelector('[data-dispatch-ref="dispatch://CORE-30/ask/ask-9"]')
-      ).not.toBeNull()
-    );
-  } finally {
-    view.unmount();
-    getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
   }
 });
 

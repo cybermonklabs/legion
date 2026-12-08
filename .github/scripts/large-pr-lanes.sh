@@ -30,8 +30,8 @@
 #          (`run=false`, the run it follows named in its log). It follows the earliest earlier run
 #          of that workflow at HEAD_SHA whose ci-ok job is still open or passed (to_follow). So
 #          two approval-time runs never test one head at once, unless GitHub refuses this read:
-#          ci.yaml's concurrency group on this event is the merge commit, and browser-image.yaml's
-#          build group too, and GitHub keeps one pending run per group, cancelling it when a
+#          ci.yaml's concurrency group on this event is the merge commit. The CI image builds
+#          key on image and commit, and GitHub keeps one pending run per group, cancelling it when a
 #          third arrives, which would fail a ci-ok with nothing failed. A refused read runs the
 #          suites, with a warning that says what a second run then does (the third case below).
 #          If the run list cannot be sorted, `lead` fails without writing a decision.
@@ -242,8 +242,6 @@ lead() {
   echo "run=true" >>"$GITHUB_OUTPUT"
 }
 
-# conclude <job name> <conclusion> <url> <what it is>: the hold's verdict, from one ci-ok, with the
-# remedy when it failed.
 conclude() {
   echo "$1 concluded $2: $3"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

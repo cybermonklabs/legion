@@ -12,7 +12,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/artifacts",
 	Auth:    authAny,
-	Description: fmt.Sprintf("Upload an issue document or file (JSON or multipart). A text/markdown upload is a document; any other is an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are whatever was declared, and otherwise a file under its declared type. The issue's plan, Verification document and decisions document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md, decisions.md; plan-md, verification-md, decisions-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A name no artifact has yet is 400 INVALID_ARTIFACT when it, or the reference key <owner>/<slug> it gives the new artifact, is over %d bytes; an upload under an existing artifact's name is never refused for its length. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT."+
+	Description: fmt.Sprintf("Upload an issue document or file (JSON or multipart). A text/markdown upload is a document; any other is an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are whatever was declared, and otherwise a file under its declared type. The issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A name no artifact has yet is 400 INVALID_ARTIFACT when it, or the reference key <owner>/<slug> it gives the new artifact, is over %d bytes; an upload under an existing artifact's name is never refused for its length. A new version that is not a person's own and leaves out or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, as POST /api/v1/artifacts/{id}/edits answers it, and writes no version. An upload under the name or slug of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing. A new document whose name gives the slug of a decisions document is 409 DECISIONS_ARE_NODES, and so is an upload of that name once the issue's decisions document is retired, rather than DOCUMENT_RETIRED: a decision is a `decision` block in the spec. An upload of that name while the issue's decisions document an earlier release stored still stands is that document's next version. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT."+
 		"\n\n"+
 		"Upload a multipart file or JSON {name, content, summary?, actor?} to create a version.\n\n"+
 		"Use Content-Type: application/json for the JSON form. A file with media type text/markdown is a "+
@@ -21,12 +21,14 @@ var _ = declareRoute(routeDecl{
 		"image/png has mime image/jpeg. An SVG is a file under its declared type.\n\n"+
 		"An upload matches an existing issue artifact by name or slug. Uploading as plan-md when the artifact "+
 		"is plan.md creates its next version, not a second artifact.\n\n"+
-		"An issue has at most one document in each role. The reserved slugs for verification.md, plan.md and "+
-		"decisions.md set the verification, plan and decisions roles. Later uploads keep the role on the same "+
-		"artifact. The issue read gives verification_artifact_id, plan_artifact_id and decisions_artifact_id "+
-		"for the documents that exist.\n\n"+
-		"The Verification tab uses verification_artifact_id and the Plan tab uses plan_artifact_id. "+
-		"The design gate's decisions step uses decisions_artifact_id.\n\n"+
+		"An issue has at most one document in each role. The reserved slugs for verification.md and plan.md "+
+		"set the verification and plan roles. Later uploads keep the role on the same artifact. The issue read "+
+		"gives verification_artifact_id and plan_artifact_id for the documents that exist.\n\n"+
+		"The Verification tab uses verification_artifact_id and the Plan tab uses plan_artifact_id.\n\n"+
+		"An upload of the name of a decisions document an earlier release stored gives the document no role. "+
+		"The issue read's decisions_artifact_id names that document while it stands and is \"\" once it is "+
+		"retired, for one release. The refusal of a new decisions document stays: a route keeps a thing it "+
+		"stops taking declared and refuses it by name.\n\n"+
 		"An older document with a reserved slug but no stored role is readable by its slug. The next upload "+
 		"for that artifact sets its role without creating a new artifact.\n\n"+
 		"Plan reviews take only the plan document. Approval requests refuse the plan document. Use "+
@@ -43,7 +45,7 @@ var _ = declareRoute(routeDecl{
 		"INVALID_ARTIFACT names the bound whether the name or the resulting <owner>/<slug> is too long.\n\n"+
 		"An ask block must have one or more paragraphs followed by at most one final bullet list. A new "+
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A "+
-		"check block that breaks a ci_check rule gives 400 INVALID_CI_CHECK.\n\n"+
+		"check block that breaks a ci_check or ci_repo rule gives 400 INVALID_CI_CHECK.\n\n"+
 		"%s"+
 		"If a process may hold an open room, Dispatch instead gives 413 CAP_EXCEEDED and gives the cause and "+
 		"next step. Close the document in all browsers and wait two minutes if a room is open. Wait two "+

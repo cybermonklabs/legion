@@ -9,7 +9,7 @@ See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api
 
 ## Required configuration
 
-[`cmd/dispatch/settings.go`](settings.go) defines every setting.
+Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`settings.go`](settings.go) orders their rows into one table.
 `envoy-dispatch settings` prints that table.
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
@@ -83,6 +83,14 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
 
+- [Merge-group cancel](../../../../docs/site/src/content/docs/dispatch/server/merge-group-cancel.md)
+
+- [Rewrite and Define](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md)
+
+- [Adding a lens kind](../../../../docs/site/src/content/docs/dispatch/server/adding-a-lens-kind.md)
+
+- [Converting a pre-mortem](../../../../docs/site/src/content/docs/dispatch/server/converting-a-pre-mortem.md)
+
 ## Input errors
 
 [Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
@@ -131,6 +139,42 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 [The view over the store](../../internal/dispatch/store/migrations/20261109215947_graph_edges_tuples.up.sql)
 
+### Merge-group cancel
+
+[Merge-group cancel](../../../../docs/site/src/content/docs/dispatch/server/merge-group-cancel.md)
+
+### Rewrite and Define
+
+[Rewrite and Define](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md)
+
+### Adding a lens kind
+
+[Adding a lens kind](../../../../docs/site/src/content/docs/dispatch/server/adding-a-lens-kind.md)
+
+### Converting a pre-mortem
+
+[Converting a pre-mortem](../../../../docs/site/src/content/docs/dispatch/server/converting-a-pre-mortem.md)
+
+### The one removal of a queue's tail
+
+[The one removal of a queue's tail](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-one-removal-of-a-queues-tail)
+
+### Expert press corpus
+
+[Expert press corpus](../../../../docs/site/src/content/docs/dispatch/server/large-test-database.md#expert-press-corpus)
+
+### One pacer per deployment
+
+[One pacer per deployment](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#one-pacer-per-deployment)
+
+### The stand-in model
+
+[The stand-in model](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-stand-in-model)
+
+### The test models
+
+[The test models](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-test-models)
+
 ## Reads at a past time
 
 [Reads at a past time](../../../../docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md)
@@ -148,8 +192,8 @@ go vet ./...
 Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go testing guide](../../../../docs/testing.md#gos-package-deadline) recommends.
 
 `./scripts/dev-postgres.sh` prints the database URL to set ([Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
-Its server preloads `pg_stat_statements` (`-c shared_preload_libraries=pg_stat_statements`), which the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from; that test stops where the server does not preload the module.
-When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where `pg_stat_statements` is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with the module preloaded.
+Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`, replacing the image's own preload argument); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where that module is not preloaded.
+When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where either library is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with both libraries preloaded.
 To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` with the test's name.
 
 The commands above do not run the opt-in memory, multiprocess and two-build suites.

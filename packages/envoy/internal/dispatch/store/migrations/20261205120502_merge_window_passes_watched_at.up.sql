@@ -1,0 +1,23 @@
+-- replaces: 20261205120502_merge_window_passes_watched_at.up.sql sha256:9d78abdc2ec48bc542ed02063e1a2e36b32ba39fc04bf7ff194ebcabd1f34cf7
+-- When the merge window's evaluator began reading each repository: the first replica's first pass
+-- of it creates the row with its own time, and no later write moves it. Every replica counts a
+-- never-read repository's 15 minutes (mergewindow.GitHubReadBound) from this one stored time, and
+-- names it in the give-way's title, so two replicas post the same verdict. An existing row gets
+-- the migration's time, which can only delay a give-way. Additive: the release before names its
+-- columns of merge_window_passes and never reads this one, and now() is a stable default, which
+-- Postgres stores once in the catalog, so the add rewrites no row.
+--
+-- Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`,
+-- `timestamptz not null default now()`: when the merge window's evaluator began reading each
+-- repository.
+-- The first write that inserts a repository's row stores the pass's watched time, whether it is
+-- the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
+-- No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes
+-- from that first stored time and names it in the give-way's title.
+-- It is additive: the release before names its columns of the table and never reads this one, so
+-- the two roll side by side, and rolling back past it is an image rollback alone.
+-- An existing row gets the migration's time, which only delays a give-way.
+-- `now()` is a stable default, which Postgres stores once in the catalog, so the add rewrites no
+-- row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
+
+alter table merge_window_passes add column watched_at timestamptz not null default now();

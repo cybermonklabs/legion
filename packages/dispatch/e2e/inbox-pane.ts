@@ -23,9 +23,10 @@ import { expandedState, settledState } from "./settled";
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
  */
 
-/** The list column, which is the whole Inbox where no row is open below the column's width. */
-export function inboxList(page: Page): Locator {
-  return page.getByTestId("inbox-list");
+/** The list column, which is the whole Inbox where no row is open below the column's width,
+ *  inside `within`: the page, or a drawer. */
+export function inboxList(within: Page | Locator): Locator {
+  return within.getByTestId("inbox-list");
 }
 
 /** The open row's surface: the reading column, or below its width the reading view's body.
@@ -67,15 +68,22 @@ export function selectedRow(page: Page): Locator {
  * the question's length leaves on the line. From the column's width it selects the row and
  * leaves the focus on it; below it, it opens the row's reading view in place of the list, back
  * to the list first if another row's view is open.
+ *
+ * From the column's width the click waits for the column's own pick and its pane first. Once
+ * every row the list will draw has arrived, the column selects one by itself
+ * (`pane-selection.ts`), opens its pane and narrows the list. A click pressed before that pick
+ * can be released over the pane the pick opened, and then it selects nothing.
  */
 export async function selectRow(page: Page, askId: string): Promise<void> {
   const row = inboxRow(page, askId);
   if (hasReadingPane(page)) {
+    await expect(inboxPane(page)).toBeVisible();
+    await expect(selectedRow(page)).toHaveCount(1);
     await row.locator("time").first().click();
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
-  const open = readingView(page).and(page.locator(`[data-inbox-reading-row="${askId}"]`));
+  const open = readingViewOf(page, askId);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
     ["another open", readingView(page)],

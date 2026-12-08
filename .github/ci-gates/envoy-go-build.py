@@ -6,29 +6,49 @@
 # repository's notes through the composite action, the spec-file check over its spec
 # directory through the other one, and the guard that no CI file compares the spec files with
 # the approved spec. Its gofmt step reads the whole module, so no closure stands for it.
+#
+# Sixteen independent check, build, vet and test steps queue through .github/scripts/harness-pool.sh
+# (pooled / pooled_script), so every pooled step that runs a go command is outside the simple form
+# check-ci-filters.sh reduces: each is pinned whole to its pooled text, with Runs for what it
+# compiles, and the gate reads the pool (harness_pool_reads).
 PMDOC = f"{ENVOY}/internal/dispatch/pmdoc"
 PMDOC_FIXTURES_STEP = "Check pmdoc fixtures are up to date"
 PMDOC_TYPECHECK_STEP = "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)"
 PMDOC_DIFF_STEP = "Compare pmdoc's reading with the browser editor's"
+SERVICE_BUILD_PKGS = ["./cmd/dispatch", "./cmd/listener", "./internal/cipher/wake", "./internal/dispatch/envoy",
+                      "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"]
 
 GATE = gate("envoy_go_build", "envoy-go-build", runs=[
-    step_run("envoy-go-build", "Build envoy services", "go build ./cmd/dispatch ./cmd/listener", ENVOY,
-             ["./cmd/dispatch", "./cmd/listener"], mode="build"),
     script_run(OPERATING_LIMITS_LINK_SCRIPT, OPERATING_LIMITS_LINK_GO,
                at("envoy-go-build", OPERATING_LIMITS_LINK_STEP), ENVOY, ["./cmd/dispatch"], mode="build"),
-    # The architecture-note and spec-file rules and their commands: the closure of the five
+], exact=[
+    # The services, and listenerwire's four envoy client packages, queued right before the
+    # listenerwire step so its clients test's go list -deps -export reads their export data from the
+    # cache where the build has written it.
+    pinned_step("envoy-go-build", "Build envoy services", ENVOY,
+                pooled(ENVOY, "build-envoy-services", f"go build {' '.join(SERVICE_BUILD_PKGS)}"), [
+        (ENVOY, SERVICE_BUILD_PKGS, f"go build {' '.join(SERVICE_BUILD_PKGS)}", {"mode": "build"}),
+    ]),
+    # The architecture-note and spec-file rules and their commands: the closure of the six
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`
     # names them in, which keeps them out of envoy-go's unit legs.
-    step_run("envoy-go-build", NOTE_AND_SPEC_STEP, NOTE_AND_SPEC_TEXT, ENVOY, NOTE_AND_SPEC_PKGS),
+    pinned_step("envoy-go-build", NOTE_AND_SPEC_STEP, ENVOY,
+                pooled(ENVOY, "architecture-notes-and-specs",
+                       f"{gotestsum_prefix('architecture-notes-and-specs')} -count=1 {' '.join(NOTE_AND_SPEC_PKGS)}"), [
+        (ENVOY, NOTE_AND_SPEC_PKGS, f"go test -count=1 {' '.join(NOTE_AND_SPEC_PKGS)}", {}),
+    ]),
     # LISTENERWIRE_PACKAGES' tests (listenerwire's, its clients test's type check of the daemon's
     # listener clients among them, and internal/wirecheck's), built from the list
     # `.github/go-legs.yaml#elsewhere` names them in, which keeps them out of the unit legs.
-    step_run("envoy-go-build", LISTENERWIRE_STEP, LISTENERWIRE_TEXT, ENVOY, LISTENERWIRE_PKGS),
-], exact=[
+    pinned_step("envoy-go-build", LISTENERWIRE_STEP, ENVOY,
+                pooled(ENVOY, "listener-wire",
+                       f"{gotestsum_prefix('listener-wire')} -count=1 {' '.join(LISTENERWIRE_PKGS)}"), [
+        (ENVOY, LISTENERWIRE_PKGS, f"go test -count=1 {' '.join(LISTENERWIRE_PKGS)}", {}),
+    ]),
     # `go run` is not one of the three forms the reducer reads, so the step is pinned whole
     # and this Run stands for the command it compiles.
     pinned_step("envoy-go-build", "Check the OpenAPI document is generated from the route table", ENVOY,
-                "go run ./cmd/dispatch openapi --check", [
+                pooled(ENVOY, "openapi-check", "go run ./cmd/dispatch openapi --check"), [
                     (ENVOY, ["./cmd/dispatch"],
                      "go run ./cmd/dispatch openapi --check, which emits the document from the "
                      "route table and compares it with the committed one", {"mode": "build"}),
@@ -36,43 +56,50 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     # The guard that no CI file runs the comparison of the spec files with the approved spec:
     # `go run` again, so pinned whole, and the Run stands for the command it builds.
     pinned_step("envoy-go-build", "Check that no CI file of this repository compares the spec files", ENVOY,
-                "go run ./cmd/spec-check guard --root ../..", [
+                pooled(ENVOY, "spec-check-guard", "go run ./cmd/spec-check guard --root ../.."), [
                     (ENVOY, ["./cmd/spec-check"],
                      "go run ./cmd/spec-check guard, which builds the command and runs it over the "
                      "repository root", {"mode": "build"}),
                 ]),
-    pinned_step("envoy-go-build", EDITED_MIGRATIONS_STEP, ENVOY, EDITED_MIGRATIONS_SCRIPT, [
+    pinned_step("envoy-go-build", EDITED_MIGRATIONS_STEP, ENVOY,
+                pooled_script(ENVOY, "edited-migrations", EDITED_MIGRATIONS_SCRIPT), [
         (ENVOY, ["./internal/pgmigrate/cmd/edited-migrations"],
          "go build of ./internal/pgmigrate/cmd/edited-migrations, whose binary the step then runs to "
          "compare each store's migrations with the base's", {"mode": "build"}),
     ]),
-    pinned_step("envoy-go-build", DISPATCH_README_GUARD_STEP, ENVOY, DISPATCH_README_GUARD_SCRIPT, [
+    pinned_step("envoy-go-build", DISPATCH_README_GUARD_STEP, ENVOY,
+                pooled_script(ENVOY, "dispatch-readme-guard", DISPATCH_README_GUARD_SCRIPT), [
         (ENVOY, ["./cmd/dispatch-readme-guard"], "go build of the README guard", {"mode": "build"}),
         (ENVOY, ["./cmd/dispatch"], "the guard builds the base and head servers if the README changed",
          {"mode": "build"}),
     ]),
     # One linux build of the listener per architecture the loop reads from the target list.
-    pinned_step("envoy-go-build", PACK_STEP, ENVOY, PACK_SCRIPT, [
+    pinned_step("envoy-go-build", PACK_STEP, ENVOY,
+                pooled_script(ENVOY, "pack-envoy-binaries", PACK_SCRIPT), [
         (ENVOY, ["./cmd/listener"], f"GOOS=linux GOARCH={arch} go build ./cmd/listener",
          {"mode": "build", "env": {"GOOS": "linux", "GOARCH": arch}})
         for arch in targets(GO_TARGETS, "envoy")
     ]),
     # differential.sh builds a pmdoc test binary at each revision with the same command.
     pinned_step("envoy-go-build", PMDOC_DIFF_STEP, PMDOC,
-        'bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported', [
+        pooled(PMDOC, "pmdoc-differential",
+               'bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported',
+               minutes=3), [
         (PMDOC, ["."], "differential.sh's GOWORK=off go test -c . at the base and head",
          {"env": {"GOWORK": "off"}}),
     ]),
     # The display-tree fixture check: one test of pmdoc, which compiles that package.
-    pinned_step("envoy-go-build", FIXTURE_STEP, ENVOY, FIXTURE_SCRIPT, [
+    pinned_step("envoy-go-build", FIXTURE_STEP, ENVOY,
+                pooled(ENVOY, "web-display-fixture", FIXTURE_SCRIPT), [
         (ENVOY, ["./internal/dispatch/pmdoc/"], "go test ./internal/dispatch/pmdoc/", {}),
     ]),
     # The table tests of pmdoc in a build without inlining: the same package, compiled again
     # with -gcflags=all=-l.
-    pinned_step("envoy-go-build", NO_INLINE_TABLE_STEP, ENVOY, NO_INLINE_TABLE_SCRIPT, [
+    pinned_step("envoy-go-build", NO_INLINE_TABLE_STEP, ENVOY,
+                pooled(ENVOY, "pmdoc-tables-no-inline", NO_INLINE_TABLE_SCRIPT), [
         (ENVOY, ["./internal/dispatch/pmdoc/"], "go test -gcflags=all=-l ./internal/dispatch/pmdoc/", {}),
     ]),
-    darwin_vet("envoy-go-build", ENVOY_DARWIN_VET, ENVOY),
+    darwin_vet("envoy-go-build", ENVOY_DARWIN_VET, ENVOY, pool="darwin-vet"),
 ], reads=reads(
     (f"{ENVOY}/**", f"{at('envoy-go-build', 'Check Go formatting')}: gofmt -l . in packages/envoy reads every .go file under it, infra included"),
     (OPERATING_LIMITS_LINK_SCRIPT, f"{at('envoy-go-build', OPERATING_LIMITS_LINK_STEP)} runs this script"),
@@ -108,8 +135,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
                                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                                     "gen/engine.ts imports the @legion/proof-editor headless entry point, "
                                     "and gen/gen.ts imports @legion/proof-editor/reading"),
-    ("packages/proof-editor/upstream/**", f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
-                                         "gen/tsconfig.json maps proof-sdk-upstream imports to these declarations"),
     # The web app's display-tree fixture, whose content the fixture step's --check compares the
     # trees it builds with, and whose existence the other test of WEB_FIXTURE_TESTS,
     # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats in
@@ -144,9 +169,11 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      f"{at('envoy-go-build', './.github/actions/architecture-check')} and "
      f"{at('envoy-go-build', './.github/actions/spec-check')}: "
      "`.github/actions/architecture-check/check.sh#build()` and `.github/actions/spec-check/check.sh#build()` run it"),
-    (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} runs it for the base it compares with"),
+    (EDITED_MIGRATIONS_BASE,
+     f"{at('envoy-go-build', MIGRATION_BASE_STEP)} runs it for the base the edited-migrations check, "
+     "the README guard and the pmdoc differential compare with"),
     (".github/scripts/fetch-depth-if-shallow.sh",
-     f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: "
+     f"{at('envoy-go-build', MIGRATION_BASE_STEP)}: "
      "edited-migrations-base.sh fetches the base through it"),
     (f"{ENVOY}/cmd/dispatch/README.md",
      f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} compares this path with the base before building either server"),
@@ -165,4 +192,5 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
   + dispatch_api_types(at("envoy-go-build", PMDOC_TYPECHECK_STEP))
   + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
-  + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build"))
+  + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build")
+  + harness_pool_reads("envoy-go-build"))

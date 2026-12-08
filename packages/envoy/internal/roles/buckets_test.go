@@ -131,9 +131,10 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
-	// Written now, so the bucket holds it; last registered long before, as a session that
-	// stopped heartbeating leaves its record.
-	stalled := session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().Add(-10 * time.Minute).UnixMilli()}
+	// Written now, so the bucket holds it; last registered long before the moment it is judged at,
+	// as a session that stopped heartbeating leaves its record.
+	holders.Now = judgedAt
+	stalled := session.SessionEntry{SelfSubscribed: true, UpdatedAt: judgedMoment.Add(-10 * time.Minute).UnixMilli()}
 	stored, err := json.Marshal(stalled)
 	if err != nil {
 		t.Fatalf("encode the stalled record: %v", err)
@@ -158,8 +159,8 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 		windows roles.Windows
 		want    session.State
 	}{
-		{"windows the registration is inside", roles.Windows{Live: time.Hour, Horizon: 2 * time.Hour}, session.Live},
-		{"a gone horizon the registration is past", roles.Windows{Live: time.Minute, Horizon: 2 * time.Minute}, session.Gone},
+		{"windows the registration is inside", roles.Windows{Live: time.Hour, Horizon: 2 * time.Hour, Now: judgedAt}, session.Live},
+		{"a gone horizon the registration is past", roles.Windows{Live: time.Minute, Horizon: 2 * time.Minute, Now: judgedAt}, session.Gone},
 	} {
 		if state := roles.NewBuckets(nil, tc.windows).EntryState(entry); state != tc.want {
 			t.Fatalf("%s: the holder reads %s, want %s", tc.name, state, tc.want)
