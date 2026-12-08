@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -168,8 +170,8 @@ type inboxRead struct {
 }
 
 // inboxViewRead is what an inbox view's read adds to the route's (inboxBoundedStatement): bound,
-// how many rows it answers whole, each row past it bringing its id, issue, document and project
-// alone (inboxListing.listed), and viewer, which holds the rows to what it may see
+// how many rows it answers whole, each row past it bringing only its keys and document
+// dependencies (inboxListing.listed), and viewer, which holds the rows to what it may see
 // (access.ItemOwnerClause over each ask's issue and document). The two come together, so no read
 // binds a viewer without a bound or a bound without a viewer's clause.
 type inboxViewRead struct {
@@ -178,17 +180,21 @@ type inboxViewRead struct {
 }
 
 // inboxListing is what readInbox answers: asks, the rows it answered whole, in the Inbox's order,
-// and, for a bounded read, listed: the id, issue, document and project of every row it listed,
-// within the bound and past it, in the same order. The route's read leaves listed nil.
+// and, for a bounded read, the lightweight row and gate dependencies of every listed row,
+// within the bound and past it. The route's read leaves those dependencies nil.
 type inboxListing struct {
-	asks   []inboxAsk
-	listed []inboxListedAsk
+	asks          []inboxAsk
+	listed        []inboxListedAsk
+	gateDocuments map[string][]string
+	gateRoles     map[string][]string
 }
 
-// inboxListedAsk is one row a bounded read listed, as an inbox view's marks test it: its ask's
-// id, its issue's key, its own document's id and its project, each empty where it names none.
+// inboxListedAsk retains the document uses separately: a rename changes displayed names, while
+// versions and reviews change approval requests, not a block document's metadata.
 type inboxListedAsk struct {
-	id, issue, document, project string
+	id, issue, document, project    string
+	block, anchor, approvalDocument string
+	approvalDocuments               []string
 }
 
 // readInbox reads caller's Inbox as read asks: the route's answer when read names no view, and an
@@ -267,7 +273,8 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	var listed inboxListedAsk
 	var keys, past []any
 	if read.view != nil {
-		keys = []any{&listed.id, &listed.issue, &listed.document, &listed.project}
+		keys = []any{&listed.id, &listed.issue, &listed.document, &listed.project,
+			&listed.block, &listed.anchor, &listed.approvalDocument, &listed.approvalDocuments}
 	}
 	for place := int64(0); rows.Next(); place++ {
 		if read.view != nil && place >= read.view.bound {
@@ -279,6 +286,7 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 				return inboxListing{}, err
 			}
 			listing.listed = append(listing.listed, listed)
+			listed.approvalDocuments = nil
 			continue
 		}
 		var ask inboxAsk
@@ -290,6 +298,7 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 		}
 		if read.view != nil {
 			listing.listed = append(listing.listed, listed)
+			listed.approvalDocuments = nil
 		}
 		if atCut && read.assigneeMode != "" && scanned.WaitingOnPerson == "" {
 			continue
@@ -327,6 +336,39 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	batch := &pgx.Batch{}
 	applyAskDetails := queueAskDetails(ctx, batch, caller, askPointers)
 	gates := queueApprovalGates(ctx, batch, issueKeys)
+	if read.view != nil {
+		var listedIssues []string
+		for _, row := range listing.listed {
+			if row.issue != "" {
+				listedIssues = append(listedIssues, row.issue)
+			}
+		}
+		slices.Sort(listedIssues)
+		listedIssues = slices.Compact(listedIssues)
+		if len(listedIssues) != 0 {
+			listing.gateDocuments = make(map[string][]string, len(listedIssues))
+			listing.gateRoles = make(map[string][]string, len(listedIssues))
+			// Keep selected ids and missing roles for every issue without reading overflow
+			// rows' details, reviews, versions or threads.
+			batch.Queue(gateArtifactsTerms+`
+				select i.key, i.steps, coalesce(d.id::text, '')
+				from gate_issues i left join gate_artifacts d on d.key = i.key
+			`, listedIssues).Query(func(rows pgx.Rows) error {
+				for rows.Next() {
+					var key, document string
+					var steps []string
+					if err := rows.Scan(&key, &steps, &document); err != nil {
+						return err
+					}
+					listing.gateRoles[key] = steps
+					if document != "" {
+						listing.gateDocuments[key] = append(listing.gateDocuments[key], document)
+					}
+				}
+				return rows.Err()
+			})
+		}
+	}
 	if batch.Len() != 0 {
 		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 			return inboxListing{}, err
@@ -334,6 +376,19 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	}
 	if err := applyAskDetails(); err != nil {
 		return inboxListing{}, err
+	}
+	if read.view != nil {
+		// The metadata and shown gates can straddle a retirement. Merge their selected ids
+		// once per issue so a displayed dependency is retained without one copy per ask.
+		for issue, gate := range gates {
+			documents := listing.gateDocuments[issue]
+			for _, line := range gate {
+				if line.ArtifactID != nil && !slices.Contains(documents, *line.ArtifactID) {
+					documents = append(documents, *line.ArtifactID)
+				}
+			}
+			listing.gateDocuments[issue] = documents
+		}
 	}
 	// The Inbox's asks and the threads under them are one read of the stored trees: each row
 	// registers its texts with this reader, and one query answers the page.
@@ -361,24 +416,28 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 
 // inboxBoundedStatement is readInbox's one statement for an inbox view, binding what it adds to
 // args, over where and row, the route's filter and each row's columns and joins (readInbox):
-// `listed` numbers every row the route's statement lists, in its order, with its id, issue,
-// document and project, held to view's viewer (access.ItemOwnerClause over the ask's issue and its
-// own document); each row within view's bound then reads every column the route's statement
-// reads, through a lateral join of row, and each row past it reads them all null, followed by its
-// key columns alone.
+// `listed` numbers every row in its order, with its keys and document dependencies, held to
+// view's viewer (access.ItemOwnerClause over the ask's issue and its own document). Each row
+// within view's bound reads every column the route reads through a lateral join of row; each
+// row past it reads those columns as null, followed by its lightweight dependencies alone.
 func inboxBoundedStatement(args *[]any, view inboxViewRead, where, row string) string {
 	*args = append(*args, access.VisibilityArgument(view.viewer), view.bound)
 	viewer, bound := "$"+strconv.Itoa(len(*args)-1), "$"+strconv.Itoa(len(*args))
 	return inboxSubjects + `, listed as (
 			select a.id, coalesce(i.key, '') as issue_key, coalesce(a.artifact_id::text, '') as document_id,
 			       coalesce(i.project_key, ar.project_key, '') as project_key,
+			       coalesce(a.block_artifact_id::text, '') as block_document_id,
+			       coalesce(aa.id::text, '') as anchor_document_id,
+			       coalesce(pa.id::text, '') as approval_document_id,
+			       array(select jsonb_array_elements_text(` + docs.ApprovalDocumentsJSONPath + `)) as approval_document_ids,
 			       row_number() over (order by ` + inboxOrder(`(`+waitingOnExpression+`)`) + `) as place
 			` + askReadFrom + `
 			` + refs.IssuePriorityJoin + `
 			where ` + where + `
 			  and ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + `
 		)
-		select whole.*, listed.id::text, listed.issue_key, listed.document_id, listed.project_key
+		select whole.*, listed.id::text, listed.issue_key, listed.document_id, listed.project_key,
+		       listed.block_document_id, listed.anchor_document_id, listed.approval_document_id, listed.approval_document_ids
 		from listed
 		left join lateral (
 			` + row + `

@@ -7787,10 +7787,15 @@ Each item below names a path with its method and identity, then its purpose.
   - An `inbox` view's body is `{asks, total}`.
     `asks` is the Inbox's rows as `GET /api/v1/inbox` answers them with `Dispatch-Trees: 1`, as the browser asks, keyed by `id`, in the route's order, at most 500: the priority each ask's issue resolves to, none last, a person's turn before an agent's, the newest of the last reply and the ask itself first, then `id` descending.
     `total` counts every row, and each row passes `access.ItemOwnerClause` over its ask's issue and document for the reader, whether or not the route applies that clause yet.
-    The view's read is the route's own statement with the bound, which takes only the id, issue, document and project of each row past it, so a write that moves a row from past the bound into the first page marks the view too, and the row it pushes out leaves.
-    An event marks a view only where it can move a row of it for its reader: an event of a listed ask, an ask opened or an issue reopened in a project the reader sees, a comment or follow of a listed ask, or a change of the issue or document that holds one.
+    The view's read retains lightweight keys and document dependencies for every listed row, including rows past 500, without reading those overflow rows' details, threads or trees.
+    It also keeps each listed issue's selected gate documents and effective gate roles, so a write that moves a row into the first page still marks the view.
+    An event marks a view only where it can move a row for its reader: an event of a listed ask, an ask opened or an issue reopened in a project the reader sees, a comment or follow of a listed ask, or a change of an issue field or document dependency that row reads.
     Issue updates whose `changed` fields are all absent from the row, its priority, reach and gate make no read; title, assignee, route, parent and effective-priority changes still mark it, including the quiet `issue.updated` a priority above the issue writes.
-    A document review or a created primary or Verification document can move the issue's `approval_gate`; an ordinary document's create makes no read.
+    Document versions and reviews mark only listed approval-request documents or selected gate documents; versions change no displayed own-document metadata.
+    Renames mark documents whose names a row reads live: its own document, anchor or lead approval-request document; secondary approval-document names remain the request's stored snapshot.
+    Removal and retirement match any retained row or gate dependency, using the event's payload target independently of its envelope owner; an unreadable target keeps the owner match for older events.
+    A create marks only a primary or Verification role the listed issue's effective steps select; Verification creation with no criteria step and ordinary document creation make no read.
+    Delayed human-edit notices and block invalid/repair notices make no read: their covering version and ask events carry any Inbox field changes.
     A move of the project's default assignee or gated steps marks its listed asks.
     Project updates carry a flat project row plus `changed`: `default_repo` and `proven_sessions` updates make no read, while `gated_steps` updates can change the gate.
     An absent, malformed or unknown change list is kept conservatively.

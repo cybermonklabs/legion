@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -440,6 +441,18 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 	requireStatus(t, "create the reviewed issue", createdReviewed, http.StatusCreated)
 	reviewed := decodeBody[model.Issue](t, createdReviewed)
 	openAskAs(t, handler, reviewed.Key, "session-reviewed", "Is the spec ready?")
+	unrelated := createIssueDocument(t, handler, reviewed.Key, "unrelated.md", "# Unrelated\n")
+	anchor := createIssueDocument(t, handler, reviewed.Key, "anchored.md", "# Anchor\n\nA quoted passage.\n")
+	openAnchoredAsk(t, handler, reviewed.Key, anchor.Slug, "A quoted passage.", "Keep this passage?")
+	approvalDocument := createIssueDocument(t, handler, reviewed.Key, "approval.md", "# Approval\n\nOriginal text.\n")
+	approval := requestApproval(t, handler, approvalDocument.ID)
+	createdBundled := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "TEST", "title": "Bundled approval", "spec": "# Bundle\n\nA spec.\n", "force": true,
+	}, inboxReader)
+	requireStatus(t, "create the bundled approval issue", createdBundled, http.StatusCreated)
+	bundled := decodeBody[model.Issue](t, createdBundled)
+	verification := createIssueDocument(t, handler, bundled.Key, "verification.md", "# Verification\n\nOriginal checks.\n")
+	bundle := requestApprovalWithVerification(t, handler, bundled.PrimaryArtifactID)
 	createInboxProject(t, handler, "PRIV", inboxOther)
 	hidden := createInboxIssue(t, handler, inboxOther, map[string]any{"project": "PRIV", "title": "Hidden work"})
 	createInboxProject(t, handler, "HID", inboxOther)
@@ -520,6 +533,8 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 			as(inboxReader, "move the issue's priority", http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"priority": 2}, http.StatusOK)},
 		{"a rename of a listed ask's document", 1,
 			as(inboxReader, "rename the document", http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Design notes, renamed"}, http.StatusOK)},
+		{"a rename of a listed ask's anchor document", 1,
+			as(inboxReader, "rename the anchor document", http.MethodPatch, "/api/v1/artifacts/"+anchor.ID, map[string]any{"name": "Anchored passage, renamed"}, http.StatusOK)},
 		{"a move of the default assignee of a listed ask's project", 1,
 			as(inboxReader, "move the default assignee", http.MethodPut, "/api/v1/projects/TEST/default-assignee", map[string]any{"assignee": inboxOther}, http.StatusOK)},
 		{"the reader's own snooze of a listed ask", 1,
@@ -538,8 +553,60 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 				"name": "Other notes", "content": "# Other notes, again\n", "precondition": uploadBase(t, handler, unasked.ID),
 			}, "alice"), http.StatusCreated)
 		}},
-		// A review names no listed ask, and moves the approval gate each row of its issue shows
-		// (approvalGate), so it marks by the issue, as the route's rows of that issue move.
+		{"a version of an unrelated document on a listed ask's issue", 0, func(t *testing.T) {
+			requireStatus(t, "version the unrelated document", dispatchRequest(t, handler, http.MethodPost,
+				"/api/v1/issues/"+reviewed.Key+"/artifacts", map[string]any{
+					"name": "unrelated.md", "content": "# Unrelated\n\nAnother passage.\n",
+					"precondition": uploadBase(t, handler, unrelated.ID),
+				}, "alice"), http.StatusCreated)
+		}},
+		{"a version of a listed issue's selected spec", 1, func(t *testing.T) {
+			requireStatus(t, "version the selected spec", issueDocumentUpload(t, handler, reviewed.Key, "spec.md",
+				"# Spec\n\nReviewed work, revised.\n"), http.StatusCreated)
+		}},
+		{"a version of a listed approval request's document", 1, func(t *testing.T) {
+			requireStatus(t, "version the approval document", issueDocumentUpload(t, handler, reviewed.Key, "approval.md",
+				"# Approval\n\nRevised text.\n"), http.StatusCreated)
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+approval.ID, nil, inboxReader)
+			requireStatus(t, "read the moved approval", response, http.StatusOK)
+			moved := decodeBody[struct {
+				Ask model.Ask `json:"ask"`
+			}](t, response).Ask
+			if moved.Approval == nil || moved.WaitingOn != "agent" || moved.Approval.Version != 2 || moved.Approval.RequestedVersion != 1 {
+				t.Fatalf("the moved approval is %+v, want version 2 waiting on its agent at requested version 1", moved)
+			}
+		}},
+		{"a version of the second document of a listed approval request", 1, func(t *testing.T) {
+			requireStatus(t, "version the bundled Verification document", dispatchRequest(t, handler, http.MethodPost,
+				"/api/v1/issues/"+bundled.Key+"/artifacts", map[string]any{
+					"name": "verification.md", "content": "# Verification\n\nRevised checks.\n",
+					"precondition": uploadBase(t, handler, verification.ID),
+				}, "alice"), http.StatusCreated)
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+bundle.ID, nil, inboxReader)
+			requireStatus(t, "read the moved bundled approval", response, http.StatusOK)
+			moved := decodeBody[struct {
+				Ask model.Ask `json:"ask"`
+			}](t, response).Ask
+			if moved.Approval == nil || moved.WaitingOn != "agent" || len(moved.Approval.Documents) != 2 ||
+				moved.Approval.Documents[1].Version != 2 || moved.Approval.Documents[1].RequestedVersion != 1 {
+				t.Fatalf("the moved bundle is %+v, want its second document at version 2 waiting on its agent", moved)
+			}
+		}},
+		{"a rename of the second document of a listed approval request", 0, func(t *testing.T) {
+			before := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, inboxReader)
+			requireStatus(t, "read the Inbox before the secondary rename", before, http.StatusOK)
+			requireStatus(t, "rename the secondary approval document", dispatchRequest(t, handler, http.MethodPatch,
+				"/api/v1/artifacts/"+verification.ID, map[string]any{"name": "Verification, renamed"}, inboxReader), http.StatusOK)
+			after := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, inboxReader)
+			requireStatus(t, "read the Inbox after the secondary rename", after, http.StatusOK)
+			if !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
+				t.Errorf("a secondary document's rename changed the Inbox: before=%s after=%s", before.Body, after.Body)
+			}
+		}},
+		{"a rename of a listed approval request's lead document", 1,
+			as(inboxReader, "rename the lead approval document", http.MethodPatch, "/api/v1/artifacts/"+approvalDocument.ID,
+				map[string]any{"name": "Approval, renamed"}, http.StatusOK)},
+		// A review names no listed ask, but moves the selected spec's approval on each issue row.
 		{"a review of the spec of a listed ask's issue", 1, func(t *testing.T) {
 			reviewDocument(t, handler, reviewed.PrimaryArtifactID, inboxReader, "approved", "")
 		}},
@@ -559,6 +626,12 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 			artifact := createIssueDocument(t, handler, reviewed.Key, "verification.md", "# Verification\n\nCheck the work.\n")
 			if !documentPlays(artifact, model.ArtifactRoleVerification) {
 				t.Fatalf("the Verification document has no gate role: %+v", artifact)
+			}
+		}},
+		{"a Verification document created on a listed child with no criteria step", 0, func(t *testing.T) {
+			artifact := createIssueDocument(t, handler, child, "verification.md", "# Verification\n\nChild checks.\n")
+			if !documentPlays(artifact, model.ArtifactRoleVerification) {
+				t.Fatalf("the child Verification document has no gate role: %+v", artifact)
 			}
 		}},
 		{"a write of the default repository of a listed ask's project", 0, func(t *testing.T) {
@@ -673,6 +746,23 @@ func TestAnInboxViewSkipsOnlyKnownUnrelatedIssueChanges(t *testing.T) {
 			t.Errorf("changed %s queued %d marks during the read, want none", row.changed, len(view.pendingMarks))
 		}
 	}
+	// closed_at reopens an issue the view does not list, in a project the reader sees, wherever it
+	// stands in a list that decodes whole, and never from a list that does not.
+	for _, row := range []struct {
+		changed string
+		takes   bool
+	}{
+		{`["closed_at"]`, true},
+		{`["future_field", "closed_at"]`, true},
+		{`["status", "closed_at"]`, true},
+		{`["closed_at", 42]`, false},
+	} {
+		view := &listView{state: &inboxViewState{issues: map[string]struct{}{"TEST-1": {}}, sees: map[string]struct{}{"TEST": {}}}}
+		mark := listMark{Type: "issue.updated", Issue: "TEST-2", Project: "TEST", Changed: json.RawMessage(row.changed)}
+		if got := inboxTakesMark(view, mark); got != row.takes {
+			t.Errorf("changed %s of an unlisted issue takes a mark = %t, want %t", row.changed, got, row.takes)
+		}
+	}
 }
 
 // Past its bound the view holds the first rows and the count of every row, and a row past the
@@ -690,7 +780,7 @@ func TestAnInboxViewPastItsBoundTakesTheMarksOfTheRowsPastIt(t *testing.T) {
 		openAskAs(t, handler, issue, fmt.Sprintf("session-%d", index), fmt.Sprintf("Question %d?", index))
 	}
 	parent := createInboxIssue(t, handler, inboxReader, map[string]any{"project": "TEST", "title": "Parent", "priority": 3})
-	late := createInboxIssue(t, handler, inboxReader, map[string]any{"project": "TEST", "title": "Late child", "parent": parent})
+	late := createInboxIssue(t, handler, inboxReader, map[string]any{"project": "TEST", "title": "Late child", "parent": parent, "spec": "# Late spec\n"})
 	lateAsk := openAskAs(t, handler, late, "session-late", "Late question?")
 	before := inboxRouteIDs(t, handler, inboxReader)
 	if len(before) != 7 || before[6] != lateAsk {
@@ -703,6 +793,26 @@ func TestAnInboxViewPastItsBoundTakesTheMarksOfTheRowsPastIt(t *testing.T) {
 		t.Fatalf("the snapshot holds %v of %d, want the route's first five %v of 7", ids, total, before[:5])
 	}
 	rig.settle(t)
+
+	rig.clock.Advance(listInboxFloor)
+	reads := rig.readsOf(t, inboxReader)
+	if marked, _ := rig.marksOf(t, "the selected spec of the issue past the bound", func() {
+		requireStatus(t, "version the late child's spec", issueDocumentUpload(t, handler, late, "spec.md",
+			"# Late spec\n\nRevised beyond the bound.\n"), http.StatusCreated)
+	}); marked != 1 {
+		t.Fatalf("the late child's spec version marked %d views, want the view retaining its seventh row's gate", marked)
+	}
+	rig.passQuiet(t)
+	rig.awaitReads(t, "the gate dependency past the bound", inboxReader, reads+1)
+	if got := rig.readsOf(t, inboxReader); got != reads+1 {
+		t.Fatalf("the gate dependency past the bound read the view %d times, want once", got-reads)
+	}
+	testwait.Until(t, "the past-bound gate read to end", func() (bool, bool) {
+		rig.served.listHub.mu.Lock()
+		defer rig.served.listHub.mu.Unlock()
+		view := rig.inboxViewOf(inboxReader)
+		return view.reading, !view.reading
+	})
 
 	rig.clock.Advance(listInboxFloor)
 	marked, _ := rig.marksOf(t, "the parent's priority move", func() {
@@ -1200,5 +1310,73 @@ func TestTheAccessHookWritesEachChangeOnceAndAppendsItsEvent(t *testing.T) {
 				t.Errorf("%s's second send left %d rows, want still 1", op.name, got)
 			}
 		}
+	}
+}
+
+// A document first retained by a running read can change before that read's answer is kept.
+// Its mark must survive the old dependency set, including before the first state exists.
+func TestDocumentMarksDuringAnInboxReadKeepNewDependencies(t *testing.T) {
+	t.Parallel()
+	rig := newInboxViewRig(t, testServerOptions{})
+	gate := rig.gateReads()
+	handler := rig.handler
+	seedPeople(t, rig.database, inboxReader, inboxMember)
+	createInboxProject(t, handler, "TEST", inboxReader)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "TEST", "title": "New gate dependencies", "spec": "# Spec\n\nOriginal text.\n", "force": true,
+	}, inboxReader)
+	requireStatus(t, "create the issue with gate dependencies", created, http.StatusCreated)
+	issue := decodeBody[model.Issue](t, created)
+	ask := openAskAs(t, handler, issue.Key, "session-a", "Ready to release?")
+	replyToAskAs(t, handler, issue.Key, ask, "session-replier", "A reply before the reads.")
+	publishGatedSteps(t, handler, "TEST", []string{model.GatedStepSpec, model.GatedStepCriteria})
+	accessChange(t, handler, inboxReader, accessHookInput{Op: accessHookVisibility, Project: "TEST", Visibility: model.ProjectPrivate})
+	rig.subscribe(t, newFakeLiveConn(), inboxPerson(inboxMember), "m")
+	rig.settle(t)
+
+	conn := newFakeLiveConn()
+	held := rig.subscribeHeld(t, gate, conn, inboxReader, "i")
+	rig.marksOf(t, "the spec version during the first read", func() {
+		requireStatus(t, "version the spec during the first read", issueDocumentUpload(t, handler, issue.Key, "spec.md",
+			"# Spec\n\nRevised text.\n"), http.StatusCreated)
+	})
+	gate.release(t, held)
+	listSnapshot(t, conn, "i")
+	if !rig.readsAgain(t, inboxReader) {
+		t.Fatal("the first read lost the spec's version mark before it kept its dependencies")
+	}
+	gate.hold("")
+	requireRouteRow(t, "after the first read's spec version", handler, inboxReader, rig.readAgain(t, inboxReader, conn, "i"), ask)
+	if got := rig.readsOf(t, inboxReader); got != 2 {
+		t.Fatalf("the first spec version read the view %d times, want the initial read and one more", got)
+	}
+
+	rig.clock.Advance(listInboxFloor)
+	before := rig.readsOf(t, inboxReader)
+	gate.hold(inboxReader)
+	var verification model.Artifact
+	if marked, _ := rig.marksOf(t, "the selected Verification document's creation", func() {
+		verification = createIssueDocument(t, handler, issue.Key, "verification.md", "# Verification\n\nOriginal checks.\n")
+	}); marked != 1 {
+		t.Fatalf("the Verification create marked %d views, want the reader's", marked)
+	}
+	rig.passQuiet(t)
+	held = gate.next(t, "the read retaining the new Verification document")
+	rig.marksOf(t, "the new dependency's version during the read", func() {
+		requireStatus(t, "version Verification during its first read", dispatchRequest(t, handler, http.MethodPost,
+			"/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				"name": "verification.md", "content": "# Verification\n\nRevised checks.\n",
+				"precondition": uploadBase(t, handler, verification.ID),
+			}, "alice"), http.StatusCreated)
+	})
+	gate.release(t, held)
+	listDelta(t, conn, "i")
+	if !rig.readsAgain(t, inboxReader) {
+		t.Fatal("the read lost the version mark of its newly retained Verification document")
+	}
+	gate.hold("")
+	requireRouteRow(t, "after the new dependency's version", handler, inboxReader, rig.readAgain(t, inboxReader, conn, "i"), ask)
+	if got := rig.readsOf(t, inboxReader); got != before+2 {
+		t.Errorf("the Verification create and in-flight version read the view %d times, want two", got-before)
 	}
 }

@@ -634,10 +634,13 @@ func TestAMarkReadAheadIsTheMarkTheOrderedFeedBuildsOfTheSameEvent(t *testing.T)
 	issue := createInboxIssue(t, handler, inboxReader, map[string]any{"project": "TEST", "title": "Marked work"})
 	other := createInboxIssue(t, handler, inboxReader, map[string]any{"project": "TEST", "title": "Other work"})
 	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
+	target := createIssueDocument(t, handler, issue, "target.md", "# Target\n")
 	const session = "session-0123456789abcdef"
 	future := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
-	// ask is the ask the first row opens, which the rows after it name when they run.
+	// ask is the ask the first row opens, which the rows after it name when they run; removed is
+	// the untouched document the removal row makes and removes.
 	var ask string
+	var removed model.Artifact
 	as := func(t *testing.T, what, method, target string, body any, want int) {
 		t.Helper()
 		requireStatus(t, what, dispatchRequest(t, handler, method, target, body, inboxReader), want)
@@ -659,7 +662,9 @@ func TestAMarkReadAheadIsTheMarkTheOrderedFeedBuildsOfTheSameEvent(t *testing.T)
 		}, func(mark listMark) bool { return mark.Type == "issue.updated" && changedHolds(mark.Changed, "title") }},
 		{"a document's event", func(t *testing.T) {
 			as(t, "rename the document", http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Design notes, renamed"}, http.StatusOK)
-		}, func(mark listMark) bool { return mark.Document == document.ID && mark.Project == "TEST" }},
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.renamed" && mark.Document == document.ID && mark.TargetDocument == document.ID && mark.Project == "TEST"
+		}},
 		{"the reader's snooze", func(t *testing.T) {
 			as(t, "snooze the ask", http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": future}, http.StatusOK)
 		}, func(mark listMark) bool {
@@ -694,6 +699,39 @@ func TestAMarkReadAheadIsTheMarkTheOrderedFeedBuildsOfTheSameEvent(t *testing.T)
 			createIssueDocument(t, handler, issue, "verification.md", "# Verification\n")
 		}, func(mark listMark) bool {
 			return mark.Type == "artifact.created" && mark.Issue == issue && mark.GateDocument
+		}},
+		{"an issue document's version", func(t *testing.T) {
+			requireStatus(t, "version the target document", issueDocumentUpload(t, handler, issue, "target.md",
+				"# Target\n\nA new version.\n"), http.StatusCreated)
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.version" && mark.Document == "" && mark.Issue == issue && mark.TargetDocument == target.ID
+		}},
+		{"an issue document's rename", func(t *testing.T) {
+			as(t, "rename the target document", http.MethodPatch, "/api/v1/artifacts/"+target.ID,
+				map[string]any{"name": "Target, renamed"}, http.StatusOK)
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.renamed" && mark.Document == "" && mark.TargetDocument == target.ID
+		}},
+		{"an issue document's approval", func(t *testing.T) {
+			reviewDocument(t, handler, target.ID, inboxReader, "approved", "")
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.approved" && mark.Document == "" && mark.TargetDocument == target.ID
+		}},
+		{"an issue document's requested changes", func(t *testing.T) {
+			reviewDocument(t, handler, target.ID, inboxReader, "changes_requested", "Revise the target.")
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.changes_requested" && mark.Document == "" && mark.TargetDocument == target.ID
+		}},
+		{"an issue document's retirement", func(t *testing.T) {
+			retireTestDocument(t, database, target.ID)
+		}, func(mark listMark) bool {
+			return mark.Type == "document.retired" && mark.Document == "" && mark.TargetDocument == target.ID
+		}},
+		{"an issue document's removal", func(t *testing.T) {
+			removed = emptyDocument(t, handler, issue, "Removed notes")
+			as(t, "remove the unreferenced document", http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, http.StatusNoContent)
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.removed" && mark.Document == "" && mark.TargetDocument == removed.ID
 		}},
 		{"a reference change that names an ask", func(t *testing.T) {
 			requireStatus(t, "cite the ask in a comment", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other+"/comments", map[string]any{
@@ -751,6 +789,62 @@ func TestAMarkReadAheadIsTheMarkTheOrderedFeedBuildsOfTheSameEvent(t *testing.T)
 			t.Errorf("%s: no mark of the write's events holds what the row is about: %s", row.name, strings.Join(described, "; "))
 		}
 	}
+	// Older writers can omit identity, and malformed JSON values cannot identify a target.
+	// Both paths keep the envelope owner independently of the payload target.
+	for _, eventType := range []string{
+		"artifact.created", "artifact.renamed", "artifact.removed", "artifact.version",
+		"artifact.approved", "artifact.changes_requested", "document.retired",
+	} {
+		nested := eventType == "artifact.created" || eventType == "artifact.renamed" || eventType == "artifact.removed"
+		for _, value := range []string{fmt.Sprintf("%q", target.ID), fmt.Sprintf("%q", strings.ToUpper(target.ID)),
+			`null`, `7`, `[]`, `{}`, `""`, `"not-a-uuid"`, "", "payload array", "payload null"} {
+			t.Run(eventType+"/"+value, func(t *testing.T) {
+				payload := `{}`
+				if value == "payload array" {
+					payload = `[]`
+				} else if value == "payload null" {
+					payload = `null`
+				} else if value != "" {
+					if nested {
+						payload = `{"artifact":{"id":` + value + `}}`
+					} else {
+						payload = `{"artifact_id":` + value + `}`
+					}
+				}
+				before := newestCommittedEvent(t, database)
+				tx, err := database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				event := documentOwner(document.ID).event(eventType,
+					model.Actor{Kind: "user", ID: inboxReader}, json.RawMessage(payload))
+				written, err := events.NewBroker().Append(t.Context(), tx, event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				ordered, ahead := marksBothWays(t, served, database, before)
+				if len(ordered) != 1 || ordered[0].ID != written.ID {
+					t.Fatalf("the ordered feed built %v, want event %d alone", ordered, written.ID)
+				}
+				mark := ordered[0]
+				read, found := ahead[mark.ID]
+				if !found || !reflect.DeepEqual(read, mark) {
+					t.Fatalf("ordered %s, ahead %s (found %t)", describeMark(mark), describeMark(read), found)
+				}
+				want := ""
+				if value == fmt.Sprintf("%q", target.ID) || value == fmt.Sprintf("%q", strings.ToUpper(target.ID)) {
+					want = target.ID
+				}
+				if mark.TargetDocument != want || mark.Document != document.ID {
+					t.Errorf("target = %q, owner = %q; want target %q and owner %q", mark.TargetDocument, mark.Document, want, document.ID)
+				}
+			})
+		}
+	}
 }
 
 func TestArtifactCreateMarksUseTheSameGateIdentityOnBothPaths(t *testing.T) {
@@ -760,20 +854,25 @@ func TestArtifactCreateMarksUseTheSameGateIdentityOnBothPaths(t *testing.T) {
 	for _, row := range []struct {
 		name, payload string
 		gate          bool
+		role          string
 	}{
-		{"ordinary", `{"artifact":{"primary":false,"slug":"notes"}}`, false},
-		{"primary", `{"artifact":{"primary":true,"slug":"spec"}}`, true},
-		{"Verification role", `{"artifact":{"primary":false,"role":"verification","slug":"renamed"}}`, true},
-		{"old Verification slug", fmt.Sprintf(`{"artifact":{"primary":false,"slug":%q}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), true},
-		{"role overrides slug", fmt.Sprintf(`{"artifact":{"primary":false,"role":"plan","slug":%q}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), false},
-		{"retired old slug", fmt.Sprintf(`{"artifact":{"primary":false,"slug":%q,"retired":true}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), false},
-		{"missing metadata", `{}`, true},
-		{"missing primary", `{"artifact":{"slug":"notes"}}`, true},
-		{"missing role and slug", `{"artifact":{"primary":false}}`, true},
-		{"malformed primary", `{"artifact":{"primary":"false","slug":"notes"}}`, true},
-		{"malformed role", `{"artifact":{"primary":false,"role":7,"slug":"notes"}}`, true},
-		{"malformed artifact", `{"artifact":[]}`, true},
-		{"malformed payload", `[]`, true},
+		{"ordinary", `{"artifact":{"primary":false,"slug":"notes"}}`, false, ""},
+		{"primary", `{"artifact":{"primary":true,"slug":"spec"}}`, true, model.GatedStepSpec},
+		{"Verification role", `{"artifact":{"primary":false,"role":"verification","slug":"renamed"}}`, true, model.GatedStepCriteria},
+		{"old Verification slug", fmt.Sprintf(`{"artifact":{"primary":false,"slug":%q}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), true, model.GatedStepCriteria},
+		{"role overrides slug", fmt.Sprintf(`{"artifact":{"primary":false,"role":"plan","slug":%q}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), false, ""},
+		{"retired old slug", fmt.Sprintf(`{"artifact":{"primary":false,"slug":%q,"retired":true}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), false, ""},
+		{"missing metadata", `{}`, true, ""},
+		{"missing primary", `{"artifact":{"slug":"notes"}}`, true, ""},
+		{"missing role and slug", `{"artifact":{"primary":false}}`, true, ""},
+		{"malformed primary", `{"artifact":{"primary":"false","slug":"notes"}}`, true, ""},
+		{"malformed role", `{"artifact":{"primary":false,"role":7,"slug":"notes"}}`, true, ""},
+		{"malformed slug", `{"artifact":{"primary":false,"slug":7}}`, true, ""},
+		{"malformed retired", `{"artifact":{"primary":false,"slug":"notes","retired":"false"}}`, true, ""},
+		{"malformed id with ordinary metadata", `{"artifact":{"id":[],"primary":false,"slug":"notes"}}`, false, ""},
+		{"null artifact", `{"artifact":null}`, true, ""},
+		{"malformed artifact", `{"artifact":[]}`, true, ""},
+		{"malformed payload", `[]`, true, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := newestCommittedEvent(t, database)
@@ -801,6 +900,9 @@ func TestArtifactCreateMarksUseTheSameGateIdentityOnBothPaths(t *testing.T) {
 			}
 			if mark.GateDocument != row.gate {
 				t.Errorf("GateDocument = %t, want %t", mark.GateDocument, row.gate)
+			}
+			if mark.GateRole != row.role {
+				t.Errorf("GateRole = %q, want %q", mark.GateRole, row.role)
 			}
 		})
 	}

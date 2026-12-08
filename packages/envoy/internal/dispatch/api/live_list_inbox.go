@@ -17,16 +17,15 @@ import (
 // (access.ItemOwnerClause over each ask's issue and document, which the route does not bind), its
 // first rows whole up to the bound (listInboxBound, s.listInboxBound) and the count of every row.
 // Its read is the route's (readInbox): one statement numbers every listed row in the Inbox's
-// order, the rows within the bound come whole, and each row past it brings its id, issue, document
-// and project alone; the details, threads and trees are read for the rows within the bound only.
+// order, the rows within the bound come whole, and each row past it brings only its keys and
+// document dependencies; the details, threads and trees are read for the rows within the bound.
 //
-// The view keeps five sets from every row it listed, within the bound and past it, and from its
-// reader (inboxViewState): the asks, the issues, the documents and the projects of its rows; the
-// routes of its rows within the bound, with the reach it sent for each; and the projects its
-// reader sees. An event marks the view only where it can move a row of it for that reader, by
-// the rule its type names (inboxMarkRules), tested against those sets, so a write that moves a row
-// past the bound into the first page marks it too. A change of the listener's answer marks it
-// where a route it sent moved its reach, which the process's roster refresher tells
+// The view keeps the asks, issues, projects and document uses of every listed row, within the
+// bound and past it, plus each issue's selected gate documents and effective gate roles.
+// An event marks the view only where it can move a row for that reader (inboxMarkRules), so a
+// write that moves a row past the bound into the first page marks it too. The view also keeps
+// the routes it sent and their reach. A change of the listener's answer marks it where a route
+// it sent moved its reach, which the process's roster refresher tells
 // (live_list_roster.go, the kind's source). A change of what the reader may see moves the view to
 // a view of the reader's new viewer (listKind.reresolve, moveViewers). A marked view reads no
 // sooner than listInboxFloor after its last read.
@@ -40,11 +39,12 @@ const listInboxFloor = 2 * time.Second
 //     event's ask_id), or, for ask.opened, it opens one in a project the reader sees;
 //   - issue: the event names an issue a listed ask is on, or, for an issue.updated whose changed
 //     holds closed_at, it reopens one in a project the reader sees;
-//   - document: the event names a document a listed ask is on, or the issue that owns it, which
-//     an event of an issue's document names in its place (events.Broker: one owner an event).
-//     A created primary or Verification document can fill an approval gate line
-//     (gateArtifactsTerms, approvalGate); an ordinary document's create cannot.
-//     A review of an issue's document moves the gate whatever ask the review names;
+//   - document: versions and reviews name a listed approval request's document or a selected
+//     gate document; renames name a document whose name a row reads live (own, anchor or lead approval);
+//     removal and retirement name any retained row or gate dependency. A create fills only a
+//     primary or Verification role the issue's effective steps select. Unreadable target ids
+//     retain the issue/document owner match for older events. Versions change no own-document
+//     metadata shown by a row; ask and anchor changes have their own events;
 //   - project: the event moves the default assignee or gated steps of a listed ask's project.
 //     A project.updated with absent or unreadable changed fields is kept for older writers;
 //   - own-snooze: the reader's own snooze or un-snooze (askSnoozeEvent);
@@ -79,7 +79,7 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"artifact.approved":                         {inboxRuleDocument, ""},
 	"artifact.changes_requested":                {inboxRuleDocument, ""},
 	"artifact.created":                          {inboxRuleDocument, ""},
-	"artifact.human_edited":                     {inboxRuleDocument, ""},
+	"artifact.human_edited":                     {inboxRuleNone, "the delayed edit notice changes no row field; the stored version and ask events already mark their changes"},
 	"artifact.removed":                          {inboxRuleDocument, ""},
 	"artifact.renamed":                          {inboxRuleDocument, ""},
 	"artifact.version":                          {inboxRuleDocument, ""},
@@ -92,8 +92,8 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"ask.handed_back":                           {inboxRuleAsk, ""},
 	"ask.opened":                                {inboxRuleAsk, ""},
 	"ask.resolved":                              {inboxRuleAsk, ""},
-	"block.invalid":                             {inboxRuleDocument, ""},
-	"block.repaired":                            {inboxRuleDocument, ""},
+	"block.invalid":                             {inboxRuleNone, "block readability does not change the ask node's answer_state; ask events carry membership and wording changes"},
+	"block.repaired":                            {inboxRuleNone, "block attribute repairs do not change the ask node's answer_state; ask events carry membership and wording changes"},
 	"child.added":                               {inboxRuleNone, "it names the parent, whose rows it leaves as they are; the child's own issue.updated carries the child's move"},
 	"child.removed":                             {inboxRuleNone, "it names the parent, whose rows it leaves as they are; the child's own issue.updated carries the child's move"},
 	"child.status":                              {inboxRuleNone, "it names the parent, whose rows it leaves as they are; the child's own event carries the child's move"},
@@ -193,12 +193,14 @@ func (s *server) readInboxView(ctx context.Context, view *listView) (listViewAns
 	}, nil
 }
 
-// inboxViewState is what an inbox view keeps of its last read for its marks (listView.state): the
-// asks, issues, documents and projects of every row it listed, within the bound and past it; the
-// reach it sent for each route of a row within the bound; and the projects its reader sees, every
-// project where allSeen is set. The reader's login is fixed by listView.reader before any read.
+// inboxViewState retains every listed row's dependencies, including rows past the bound.
+// Document uses stay separate because a version, review and rename read different fields.
+// The reader's login is fixed by listView.reader before any read.
 type inboxViewState struct {
 	asks, issues, documents, projects map[string]struct{}
+	documentNames, approvalDocuments  map[string]struct{}
+	gateDocuments                     map[string]struct{}
+	gateRoles                         map[string][]string
 	routes                            map[string]model.IssueRouteReach
 	sees                              map[string]struct{}
 	allSeen                           bool
@@ -210,6 +212,8 @@ type inboxViewState struct {
 func newInboxViewState(viewer model.Viewer, listing inboxListing) *inboxViewState {
 	state := &inboxViewState{
 		asks: map[string]struct{}{}, issues: map[string]struct{}{}, documents: map[string]struct{}{}, projects: map[string]struct{}{},
+		documentNames: map[string]struct{}{}, approvalDocuments: map[string]struct{}{},
+		gateDocuments: map[string]struct{}{}, gateRoles: listing.gateRoles,
 		routes:  map[string]model.IssueRouteReach{},
 		sees:    map[string]struct{}{},
 		allSeen: viewer.SeesEveryProject(),
@@ -223,7 +227,24 @@ func newInboxViewState(viewer model.Viewer, listing inboxListing) *inboxViewStat
 		add(state.asks, row.id)
 		add(state.issues, row.issue)
 		add(state.documents, row.document)
+		add(state.documents, row.block)
+		add(state.documents, row.anchor)
+		add(state.documents, row.approvalDocument)
+		add(state.documentNames, row.document)
+		add(state.documentNames, row.anchor)
+		add(state.documentNames, row.approvalDocument)
+		add(state.approvalDocuments, row.approvalDocument)
+		for _, document := range row.approvalDocuments {
+			add(state.documents, document)
+			add(state.approvalDocuments, document)
+		}
 		add(state.projects, row.project)
+	}
+	for _, documents := range listing.gateDocuments {
+		for _, document := range documents {
+			add(state.documents, document)
+			add(state.gateDocuments, document)
+		}
 	}
 	for _, ask := range listing.asks {
 		if route := ask.Thread.Route; route != nil {
@@ -278,11 +299,14 @@ func inboxTakesMark(view *listView, mark listMark) bool {
 			takes = inboxSetHolds(state.asks, key)
 		}
 	case inboxRuleIssue:
-		if mark.Type == "issue.updated" && !issueUpdateMovesInbox(mark.Changed) {
-			break
-		}
-		if mark.Type == "issue.updated" && changedHolds(mark.Changed, "closed_at") {
-			return inboxSeesProject(view, project)
+		if mark.Type == "issue.updated" {
+			moves, reopens := issueUpdateMovesInbox(mark.Changed)
+			if !moves {
+				break
+			}
+			if reopens {
+				return inboxSeesProject(view, project)
+			}
 		}
 		key = mark.Issue
 		if state != nil {
@@ -292,9 +316,23 @@ func inboxTakesMark(view *listView, mark listMark) bool {
 		if mark.Type == "artifact.created" && !mark.GateDocument {
 			break
 		}
-		key = cmp.Or(mark.Document, mark.Issue)
+		key = cmp.Or(mark.TargetDocument, mark.Document, mark.Issue)
 		if state != nil {
-			takes = inboxSetHolds(state.documents, mark.Document) || inboxSetHolds(state.issues, mark.Issue)
+			switch {
+			case mark.TargetDocument == "":
+				takes = inboxSetHolds(state.documents, mark.Document) || inboxSetHolds(state.issues, mark.Issue)
+			case mark.Type == "artifact.created":
+				steps, listed := state.gateRoles[mark.Issue]
+				takes = listed && (mark.GateRole == "" ||
+					(mark.GateRole == model.GatedStepSpec && (len(steps) == 0 || slices.Contains(steps, model.GatedStepSpec))) ||
+					(mark.GateRole == model.GatedStepCriteria && slices.Contains(steps, model.GatedStepCriteria)))
+			case mark.Type == "artifact.version", mark.Type == "artifact.approved", mark.Type == "artifact.changes_requested":
+				takes = inboxSetHolds(state.approvalDocuments, mark.TargetDocument) || inboxSetHolds(state.gateDocuments, mark.TargetDocument)
+			case mark.Type == "artifact.renamed":
+				takes = inboxSetHolds(state.documentNames, mark.TargetDocument)
+			case mark.Type == "artifact.removed", mark.Type == "document.retired":
+				takes = inboxSetHolds(state.documents, mark.TargetDocument)
+			}
 		}
 	case inboxRuleProject:
 		if mark.Type == "project.updated" && !projectUpdateMovesInbox(mark.Changed) {
@@ -361,21 +399,25 @@ func projectUpdateMovesInbox(changed json.RawMessage) bool {
 	return false
 }
 
-// issueUpdateMovesInbox leaves out fields absent from the row, its priority, reach and gate.
-// Missing, malformed or unknown change metadata cannot rule out a visible change.
-func issueUpdateMovesInbox(changed json.RawMessage) bool {
+// issueUpdateMovesInbox leaves out fields absent from the row, its priority, reach and gate, and
+// reports whether the list names closed_at, which can reopen an issue the view does not list.
+// Missing, malformed or unknown change metadata cannot rule out a visible change, and a list that
+// does not decode whole names no reopen.
+func issueUpdateMovesInbox(changed json.RawMessage) (moves, reopens bool) {
 	var fields []string
 	if json.Unmarshal(changed, &fields) != nil || fields == nil {
-		return true
+		return true, false
 	}
 	for _, field := range fields {
 		switch field {
 		case "status", "rank", "labels", "repo", "due_date", "components", "advances", "blocked_by", "external_links":
+		case "closed_at":
+			return true, true
 		default:
-			return true
+			moves = true
 		}
 	}
-	return false
+	return moves, false
 }
 
 // inboxRouteMoved answers, for roster, a listener answer the roster refresher read, whether an

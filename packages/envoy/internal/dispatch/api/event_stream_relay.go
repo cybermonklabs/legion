@@ -31,7 +31,7 @@ const (
 	// coalesces separate commits, and a longer one only delays the frame. It was
 	// 25 ms; under the event horizon every read already pays a reset check and an observation
 	// after the window, and at half the 2026-10-26 load the 25 ms window put a live frame 14 ms
-	// further behind its commit than it was before the horizon (INFRA-636). A notification
+	// further behind its commit than it was before the horizon. A notification
 	// arriving during a read leaves one signal, which becomes one more read after it, so a burst
 	// of commits still costs at most one read per read's own duration. A read that left a gap
 	// open takes the next notification without the window (eventGapReread.eager): that read is
@@ -171,7 +171,7 @@ type relayedEvent struct {
 // backlink count the write moved; CitedCut is whether that change cut asks past its limit
 // (references_changed_truncated_kinds names ask), so that it names fewer than it moved.
 // GateDocument says an artifact.created can fill an issue's approval gate, including an older
-// payload whose document role is decided by its slug (createdArtifactMovesInbox).
+// payload whose document role is decided by its slug (documentMarkIdentity).
 // Each payload field reads as Postgres' ->> reads it, so a mark the read ahead read and one the
 // ordered feed built from the event are the same mark.
 type listMark struct {
@@ -183,12 +183,15 @@ type listMark struct {
 	// event does.
 	OwnerSeq                 int
 	Issue, Document, Project string
-	Ask                      string
-	Changed                  json.RawMessage
-	Login, PayloadProject    string
-	Cited                    []string
-	CitedCut                 bool
-	GateDocument             bool
+	// TargetDocument is the document the payload changes, not the envelope's owner.
+	TargetDocument        string
+	Ask                   string
+	Changed               json.RawMessage
+	Login, PayloadProject string
+	Cited                 []string
+	CitedCut              bool
+	GateDocument          bool
+	GateRole              string
 }
 
 // listAccessEvents are the event types that can move what a reader may see: a change of a
@@ -909,9 +912,16 @@ func (s *server) readMarksAhead(ctx context.Context, mark, limit int64, gaps []i
 				from jsonb_array_elements(case when jsonb_typeof(e.payload->'references_changed_truncated_kinds') = 'array'
 					then e.payload->'references_changed_truncated_kinds' end) as cut (kind)
 				where cut.kind #>> '{}' = 'ask'),
-			case when e.type = 'artifact.created' then jsonb_build_object(
-				'primary', e.payload#>'{artifact,primary}', 'role', e.payload#>'{artifact,role}',
-				'slug', e.payload#>'{artifact,slug}', 'retired', e.payload#>'{artifact,retired}') end
+			case
+				when e.type = 'artifact.created' then jsonb_build_object(
+					'id', e.payload#>'{artifact,id}', 'primary', e.payload#>'{artifact,primary}',
+					'role', e.payload#>'{artifact,role}', 'slug', e.payload#>'{artifact,slug}',
+					'retired', e.payload#>'{artifact,retired}')
+				when e.type in ('artifact.renamed', 'artifact.removed') then
+					jsonb_build_object('id', e.payload#>'{artifact,id}')
+			end,
+			case when e.type in ('artifact.version', 'artifact.approved', 'artifact.changes_requested',
+				'document.retired') then e.payload->'artifact_id' end
 		from (
 			(select id from events where id > $1 order by id limit $2)
 			union all
@@ -931,18 +941,16 @@ func (s *server) readMarksAhead(ctx context.Context, mark, limit int64, gaps []i
 	for rows.Next() {
 		var row listMark
 		var changed []byte
-		var artifact []byte
+		var artifact, artifactID []byte
 		if err := rows.Scan(&row.ID, &row.Type, &row.ActorKind, &row.ActorID, &row.OwnerSeq,
 			&row.Issue, &row.Document, &row.Project, &row.Ask, &changed, &row.Login, &row.PayloadProject,
-			&row.Cited, &row.CitedCut, &artifact); err != nil {
+			&row.Cited, &row.CitedCut, &artifact, &artifactID); err != nil {
 			return nil, err
 		}
 		if changed != nil {
 			row.Changed = json.RawMessage(changed)
 		}
-		if row.Type == "artifact.created" {
-			row.GateDocument = createdArtifactMovesInbox(artifact, row.Issue)
-		}
+		row.TargetDocument, row.GateDocument, row.GateRole = documentMarkIdentity(row.Type, row.Issue, artifact, artifactID)
 		found = append(found, row)
 	}
 	return found, rows.Err()
@@ -977,6 +985,7 @@ func markOf(event model.Event) listMark {
 		References json.RawMessage `json:"references_changed"`
 		CutKinds   json.RawMessage `json:"references_changed_truncated_kinds"`
 		Artifact   json.RawMessage `json:"artifact"`
+		ArtifactID json.RawMessage `json:"artifact_id"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return mark
@@ -989,9 +998,7 @@ func markOf(event model.Event) listMark {
 	}
 	mark.Changed = payload.Changed
 	mark.Login, mark.PayloadProject = jsonText(payload.Login), jsonText(payload.Project)
-	if event.Type == "artifact.created" {
-		mark.GateDocument = createdArtifactMovesInbox(payload.Artifact, mark.Issue)
-	}
+	mark.TargetDocument, mark.GateDocument, mark.GateRole = documentMarkIdentity(event.Type, mark.Issue, payload.Artifact, payload.ArtifactID)
 	for _, element := range jsonElements(payload.References) {
 		var entry struct {
 			Kind json.RawMessage `json:"kind"`
@@ -1010,31 +1017,46 @@ func markOf(event model.Event) listMark {
 	return mark
 }
 
-// createdArtifactMovesInbox keeps only creates that can fill an issue's approval gate.
-// documentPlays applies the same role and old-slug rule as gateArtifactsTerms. Missing or
-// malformed identity fields cannot prove an ordinary document, so they keep the mark.
-func createdArtifactMovesInbox(raw json.RawMessage, issue string) bool {
-	if issue == "" {
-		return false
+// documentMarkIdentity reads only a document event's target and create-role metadata.
+// Both mark paths use it, including the role predicate's legacy slug fallback. Missing or
+// malformed create metadata cannot prove an ordinary document, so its role stays unknown.
+func documentMarkIdentity(eventType, issue string, rawArtifact, rawID json.RawMessage) (target string, gate bool, role string) {
+	switch eventType {
+	case "artifact.created", "artifact.renamed", "artifact.removed":
+		var artifact struct {
+			ID      json.RawMessage `json:"id"`
+			Primary *bool           `json:"primary"`
+			Role    string          `json:"role"`
+			Slug    string          `json:"slug"`
+			Retired bool            `json:"retired"`
+		}
+		err := json.Unmarshal(rawArtifact, &artifact)
+		rawID = artifact.ID
+		if eventType == "artifact.created" && issue != "" {
+			gate = true
+			switch {
+			case err != nil || artifact.Primary == nil:
+			case *artifact.Primary:
+				role = model.GatedStepSpec
+			case artifact.Role == "" && artifact.Slug == "":
+			default:
+				gate = documentPlays(model.Artifact{
+					IssueKey: &issue, Role: artifact.Role, Slug: artifact.Slug, Retired: artifact.Retired,
+				}, model.ArtifactRoleVerification)
+				if gate {
+					role = model.GatedStepCriteria
+				}
+			}
+		}
+	case "artifact.version", "artifact.approved", "artifact.changes_requested", model.DocumentRetiredEventType:
+	default:
+		return
 	}
-	var artifact struct {
-		Primary *bool  `json:"primary"`
-		Role    string `json:"role"`
-		Slug    string `json:"slug"`
-		Retired bool   `json:"retired"`
+	var id string
+	if len(rawID) != 0 && json.Unmarshal(rawID, &id) == nil && id != "" {
+		target, _ = parseArtifactID(id)
 	}
-	if json.Unmarshal(raw, &artifact) != nil || artifact.Primary == nil {
-		return true
-	}
-	if *artifact.Primary {
-		return true
-	}
-	if artifact.Role == "" && artifact.Slug == "" {
-		return true
-	}
-	return documentPlays(model.Artifact{
-		IssueKey: &issue, Role: artifact.Role, Slug: artifact.Slug, Retired: artifact.Retired,
-	}, model.ArtifactRoleVerification)
+	return
 }
 
 // jsonElements is the elements of raw where it is a JSON array, as jsonb_array_elements reads
