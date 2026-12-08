@@ -271,8 +271,8 @@ func TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed(t *testing.T) {
 // for every event write of Dispatch's database open when it reads: another process's, or a
 // migration's. A subscription's events_start waits with it -- it names the point the relay hands
 // over at -- but the page's socket is its own: it stays open and heartbeats while that wait lasts,
-// and its read loop keeps reading, so its page's pongs keep it, as does one made meanwhile, so no
-// page is dropped for a write it has nothing to do with. Once the write ends, each is sent its
+// and its read loop keeps reading (each socket's marker is refused at once, below), so no page is
+// dropped for a write it has nothing to do with. Once the write ends, each is sent its
 // events_start, whose replay is complete for a since of the log as it stands, and the event
 // committed during the hold.
 func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
@@ -291,8 +291,8 @@ func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	sendEventsSubscribe(t, second, "events", &since)
 	beatPings(t, rig, pings, 2, "the next heartbeat of both sockets")
 	awaitHeartbeat(t, second, "while the first subscription waits on the held horizon")
-	// A heartbeat is the socket's writer's; the marker's refusal is its read loop's, which a
-	// subscription's start held on the horizon would not send until the hold ends.
+	// A heartbeat is the socket's writer's. The marker's refusal is the read loop's, which a start
+	// that held the read loop on the horizon would leave unanswered until the hold ends.
 	sendMarker(t, first)
 	sendMarker(t, second)
 
@@ -525,11 +525,13 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 
 // countEventsRead starts a count of the rows of events read, by a sequential scan of the table or
 // through its primary key: the cost of a read of the event log, whichever plan Postgres chose for
-// it. It answers the function that reads how many were read since the count began. Its statements,
-// the count's first reads and the function's alike, run on testwait.Context(t), so one that stops
-// answering fails the test by name at the drain before the binary's deadline rather than holding it
-// to the package's timeout. Its connect runs on that context too, but the store's configuration it
-// copies already bounds a connect by a connect timeout of its own (testdb.WithConnectDeadline).
+// it. It answers the function that reads how many were read since the count began. Every
+// statement it sends after its connect, at its start and in the function it returns alike, runs on
+// testwait.Context(t), so one that stops answering fails the test by name at the drain before the
+// binary's deadline rather than holding it to the package's timeout. Its connect runs on that
+// context too, so a stalled connect ends at the drain as well; the store's configuration it copies
+// also carries a connect timeout, measured from when the store's URL was made
+// (testdb.WithConnectDeadline), and a stalled connect ends at whichever of the two comes first.
 //
 // A backend keeps its statistics until it has been idle for up to ten seconds or exits, so each
 // reading ends every other connection to this database, and waits through testwait.Until for each
