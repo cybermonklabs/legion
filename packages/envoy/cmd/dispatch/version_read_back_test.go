@@ -76,100 +76,88 @@ var unreadMembers = []unreadMember{
 // served answer carries both, where TestADeltaRowReadsAsItsWholeRow's recorder carries neither.
 var unreadHeaders = []struct{ name, reason string }{
 	{"Date", "the moment the process wrote the answer, which each answer takes from its process's own clock"},
-	{"Content-Length", "the length of the body, which the body's own comparison holds; a member left out above changes it with that member"},
+	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member"},
 }
 
-// presenceHeaders is every header whose value differs between two answers of one state by design,
-// by route, with the reason. The comparison holds such a header to being on the answer exactly
-// where the manifest's answer carries it, and reads no value of it: the body's own comparison
-// holds the answer.
-var presenceHeaders = []struct{ route, name, reason string }{
-	{"GET /api/v1/issues/{key}/references", "ETag",
-		"the validator of a reference list names the serving build's commit and its display-tree parser (api's referencesETag, which listETag ends), so that no validator one build gave answers another build's reading"},
-	{"GET /api/v1/references/questions", "ETag",
-		"the validator of a question map is its state sealed under AES-256-GCM with a random nonce on each answer (api's questionMapETagSeal), so two answers of one state carry two values"},
-}
+// readingBuilds is which builds gave the two readings a comparison holds: the base, which is the
+// previous release's reading, and the other, which the comparison holds to the base.
+type readingBuilds int
 
-// conditionalReadHeaders are the headers of a conditional read (RFC 9110 §13.1.2, RFC 9111
-// §5.2): a strong ETag that hashes the bytes an answer sends and the Cache-Control that comes with
-// it, which api's tagAnswers puts on every /api/v2 JSON answer and no /api/v1 one. A previous
-// release that has no such layer answers /api/v2 untagged, so on a route under
-// conditionalReadPrefix the comparison leaves such a header out of an answer whose manifest answer
-// carries none: its body, which the comparison holds, is what it validates. Where the manifest's
-// answer carries one, and on every other route, the comparison holds it as any other header.
-var conditionalReadHeaders = []string{"ETag", "Cache-Control"}
+const (
+	// oneBuild is two readings of one build: a member that one answer holds and the other lacks is
+	// a difference.
+	oneBuild readingBuilds = iota
+	// acrossBuilds is the previous release's reading as the base and this build's as the other: a
+	// JSON member that only this build's answer holds is an addition, which a deployed client
+	// ignores, so the comparison names it and compares nothing below it.
+	acrossBuilds
+)
 
-// conditionalReadPrefix is the start of every route whose answers tagAnswers tags.
-const conditionalReadPrefix = "GET /api/v2/"
+// jsonPointerToken writes a member's name as a reference token of a JSON pointer (RFC 6901 §3).
+var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
-// answerDifference says how got differs from want, two answers of one read of route, and is empty
-// when it does not: the status, every header but unreadHeaders and, on a route under
-// conditionalReadPrefix, a conditionalReadHeaders header that want lacks, each of route's
-// presenceHeaders by its presence alone, and the body, decoded where want is JSON and compared
-// but for route's unreadMembers, and byte for byte where it is not.
-func answerDifference(route string, want, got versionAnswer) string {
-	if want.status != got.status {
+// answerDifference says how other differs from base, two answers of one read of route, and is
+// empty when it does not, with the JSON pointer of each addition it found (readingBuilds). base is
+// the previous release's answer, or the earlier of two answers of one build. It holds the status;
+// every header but unreadHeaders, its presence and its values, but an ETag by its presence alone:
+// both answers carry one or neither does, and its value is each build's own validator; and the
+// body, byte for byte where base is not JSON, and where it is, decoded and compared but for route's
+// unreadMembers (versionJSONDifference). No header is an addition.
+func answerDifference(route string, base, other versionAnswer, builds readingBuilds) (string, []string) {
+	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
-			got.status, abbreviatedBody(got.body), want.status, abbreviatedBody(want.body))
+			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
 	}
-	wantHeader, gotHeader := want.header.Clone(), got.header.Clone()
+	baseHeader, otherHeader := base.header.Clone(), other.header.Clone()
 	for _, unread := range unreadHeaders {
-		wantHeader.Del(unread.name)
-		gotHeader.Del(unread.name)
+		baseHeader.Del(unread.name)
+		otherHeader.Del(unread.name)
 	}
-	for _, named := range presenceHeaders {
-		if named.route != route {
-			continue
-		}
-		key := http.CanonicalHeaderKey(named.name)
-		_, wanted := wantHeader[key]
-		_, carried := gotHeader[key]
-		if wanted != carried {
-			return fmt.Sprintf("it carries the header %s %t, where the manifest's answer carries it %t", named.name, carried, wanted)
-		}
-		wantHeader.Del(key)
-		gotHeader.Del(key)
+	etag := http.CanonicalHeaderKey("ETag")
+	baseTag, baseTagged := baseHeader[etag]
+	otherTag, otherTagged := otherHeader[etag]
+	switch {
+	case baseTagged && !otherTagged:
+		return fmt.Sprintf("it carries no ETag, where the manifest's answer carries %q", baseTag), nil
+	case otherTagged && !baseTagged:
+		return fmt.Sprintf("it carries the ETag %q, where the manifest's answer carries none", otherTag), nil
 	}
-	if strings.HasPrefix(route, conditionalReadPrefix) {
-		for _, name := range conditionalReadHeaders {
-			if key := http.CanonicalHeaderKey(name); wantHeader[key] == nil {
-				gotHeader.Del(key)
-			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(wantHeader)) {
-		if !slices.Equal(wantHeader.Values(name), gotHeader.Values(name)) {
-			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, gotHeader.Values(name), wantHeader.Values(name))
+	baseHeader.Del(etag)
+	otherHeader.Del(etag)
+	for _, name := range slices.Sorted(maps.Keys(baseHeader)) {
+		values, carried := otherHeader[name]
+		switch {
+		case !carried:
+			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
+		case !slices.Equal(values, baseHeader[name]):
+			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(gotHeader)) {
-		if _, held := wantHeader[name]; !held {
-			return fmt.Sprintf("it carries the header %s %q, which the manifest's answer does not", name, gotHeader.Values(name))
+	for _, name := range slices.Sorted(maps.Keys(otherHeader)) {
+		if _, held := baseHeader[name]; !held {
+			return fmt.Sprintf("it carries the header %s %q, which the manifest's answer does not", name, otherHeader[name]), nil
 		}
 	}
-	if !strings.HasPrefix(want.header.Get("Content-Type"), "application/json") {
-		if !bytes.Equal(want.body, got.body) {
+	if !strings.HasPrefix(base.header.Get("Content-Type"), "application/json") {
+		if !bytes.Equal(base.body, other.body) {
 			return fmt.Sprintf("its %d bytes %s are not the manifest's %d bytes %s",
-				len(got.body), abbreviatedBody(got.body), len(want.body), abbreviatedBody(want.body))
+				len(other.body), abbreviatedBody(other.body), len(base.body), abbreviatedBody(base.body)), nil
 		}
-		return ""
+		return "", nil
 	}
-	wantDoc, wantErr := decodeVersionJSON(want.body)
-	gotDoc, gotErr := decodeVersionJSON(got.body)
-	if wantErr != nil || gotErr != nil {
+	baseDoc, baseErr := decodeVersionJSON(base.body)
+	otherDoc, otherErr := decodeVersionJSON(other.body)
+	if baseErr != nil || otherErr != nil {
 		return fmt.Sprintf("its JSON reads %v, and the manifest's %v (it answered %s, the manifest holds %s)",
-			gotErr, wantErr, abbreviatedBody(got.body), abbreviatedBody(want.body))
+			otherErr, baseErr, abbreviatedBody(other.body), abbreviatedBody(base.body)), nil
 	}
 	for _, member := range unreadMembers {
 		if member.route == route {
-			dropVersionMember(wantDoc, member.path)
-			dropVersionMember(gotDoc, member.path)
+			dropVersionMember(baseDoc, member.path)
+			dropVersionMember(otherDoc, member.path)
 		}
 	}
-	if difference, found := versionJSONDifference("", wantDoc, gotDoc); found {
-		return difference
-	}
-	return ""
+	return versionJSONDifference(baseDoc, otherDoc, builds)
 }
 
 // decodeVersionJSON is body as JSON, its numbers kept as written.
@@ -196,55 +184,70 @@ func dropVersionMember(value any, path []string) {
 	dropVersionMember(object[path[0]], path[1:])
 }
 
-// versionJSONDifference is the first member at which got differs from want, by JSON pointer.
-func versionJSONDifference(path string, want, got any) (string, bool) {
-	switch wanted := want.(type) {
-	case map[string]any:
-		held, ok := got.(map[string]any)
-		if !ok {
-			break
+// versionJSONDifference is the first member at which other differs from base, two answers decoded
+// as JSON, by JSON pointer, with the pointer of each addition (readingBuilds): a member, in an
+// object at any depth, that only other holds, below which it compares nothing. Every member base
+// holds, at any depth through objects and arrays, is in other with an equal value: a member other
+// lacks, a changed value, a changed type and a changed array length each differ. Between two
+// answers of one build there is no addition, and a member that only other holds differs too.
+func versionJSONDifference(base, other any, builds readingBuilds) (string, []string) {
+	var difference string
+	var additions []string
+	differs := func(format string, args ...any) {
+		if difference == "" {
+			difference = fmt.Sprintf(format, args...)
 		}
-		keys := slices.Collect(maps.Keys(wanted))
-		for key := range held {
-			if _, in := wanted[key]; !in {
-				keys = append(keys, key)
-			}
-		}
-		slices.Sort(keys)
-		for _, key := range keys {
-			wantMember, wantHeld := wanted[key]
-			gotMember, gotHeld := held[key]
-			member := path + "/" + key
-			switch {
-			case !gotHeld:
-				return fmt.Sprintf("%s is not in the answer, and is %s in the manifest", member, abbreviatedValue(wantMember)), true
-			case !wantHeld:
-				return fmt.Sprintf("%s is %s, and is not in the manifest's answer", member, abbreviatedValue(gotMember)), true
-			}
-			if difference, found := versionJSONDifference(member, wantMember, gotMember); found {
-				return difference, true
-			}
-		}
-		return "", false
-	case []any:
-		held, ok := got.([]any)
-		if !ok {
-			break
-		}
-		for index := range min(len(wanted), len(held)) {
-			if difference, found := versionJSONDifference(path+"/"+strconv.Itoa(index), wanted[index], held[index]); found {
-				return difference, true
-			}
-		}
-		if len(wanted) != len(held) {
-			return fmt.Sprintf("%s holds %d elements, and %d in the manifest", cmp.Or(path, "the answer"), len(held), len(wanted)), true
-		}
-		return "", false
 	}
-	if reflect.DeepEqual(want, got) {
-		return "", false
+	var compare func(path string, base, other any)
+	compare = func(path string, base, other any) {
+		switch based := base.(type) {
+		case map[string]any:
+			held, ok := other.(map[string]any)
+			if !ok {
+				break
+			}
+			keys := slices.Collect(maps.Keys(based))
+			for key := range held {
+				if _, in := based[key]; !in {
+					keys = append(keys, key)
+				}
+			}
+			slices.Sort(keys)
+			for _, key := range keys {
+				baseMember, baseHeld := based[key]
+				otherMember, otherHeld := held[key]
+				member := path + "/" + jsonPointerToken.Replace(key)
+				switch {
+				case !otherHeld:
+					differs("%s is not in the answer, and is %s in the manifest", member, abbreviatedValue(baseMember))
+				case baseHeld:
+					compare(member, baseMember, otherMember)
+				case builds == acrossBuilds:
+					additions = append(additions, member)
+				default:
+					differs("%s is %s, and is not in the manifest's answer", member, abbreviatedValue(otherMember))
+				}
+			}
+			return
+		case []any:
+			held, ok := other.([]any)
+			if !ok {
+				break
+			}
+			for index := range min(len(based), len(held)) {
+				compare(path+"/"+strconv.Itoa(index), based[index], held[index])
+			}
+			if len(based) != len(held) {
+				differs("%s holds %d elements, and %d in the manifest", cmp.Or(path, "the answer"), len(held), len(based))
+			}
+			return
+		}
+		if !reflect.DeepEqual(base, other) {
+			differs("%s is %s, and %s in the manifest", cmp.Or(path, "the answer"), abbreviatedValue(other), abbreviatedValue(base))
+		}
 	}
-	return fmt.Sprintf("%s is %s, and %s in the manifest", cmp.Or(path, "the answer"), abbreviatedValue(got), abbreviatedValue(want)), true
+	compare("", base, other)
+	return difference, additions
 }
 
 // abbreviatedBody is body quoted, cut to a length a failure line can hold.
@@ -283,77 +286,125 @@ func readEvery(reads []versionRead, read func(versionRead) versionAnswer) versio
 }
 
 // difference says how reading's answer to read differs from the manifest's, naming what read
-// reads, its route and its request, and is empty when it does not.
-func (m versionManifest) difference(read versionRead, reading versionManifest) string {
-	want, recorded := m.answers[read.key()]
-	got, answered := reading.answers[read.key()]
+// reads, its route and its request, and is empty when it does not; with each addition reading's
+// answer holds (readingBuilds), named the same way and then by the member's JSON pointer.
+func (m versionManifest) difference(read versionRead, reading versionManifest, builds readingBuilds) (string, []string) {
+	base, recorded := m.answers[read.key()]
+	other, answered := reading.answers[read.key()]
 	var difference string
+	var additions []string
 	switch {
 	case !recorded:
 		difference = "the manifest holds no answer to it"
 	case !answered:
 		difference = "the reading holds no answer to it"
 	default:
-		difference = answerDifference(read.route, want, got)
+		difference, additions = answerDifference(read.route, base, other, builds)
+	}
+	named := read.subject + ", " + read.String()
+	for index, pointer := range additions {
+		additions[index] = named + ", member " + pointer
 	}
 	if difference == "" {
-		return ""
+		return "", additions
 	}
-	return read.subject + ", " + read.String() + ": " + difference
+	return named + ": " + difference, additions
 }
 
 // differences is one line for each read of the manifest whose answer in reading differs from the
-// manifest's (difference), in the manifest's order.
-func (m versionManifest) differences(reading versionManifest) []string {
-	var lines []string
+// manifest's (difference), in the manifest's order, and every addition of reading's answers.
+func (m versionManifest) differences(reading versionManifest, builds readingBuilds) (lines, additions []string) {
 	for _, read := range m.reads {
-		if line := m.difference(read, reading); line != "" {
+		line, added := m.difference(read, reading, builds)
+		if line != "" {
 			lines = append(lines, line)
 		}
+		additions = append(additions, added...)
 	}
-	return lines
+	return lines, additions
 }
 
-// withOneByteChanged is the manifest with the answer to read changed by one byte of its body: the
-// last ASCII letter or digit, moved to its neighbour, so a JSON body stays JSON. It is the control
-// of the comparison: the changed entry must fail it, naming read's version and route, so the
-// control reads an entry whose last letter or digit is no member unreadMembers leaves out, as a
-// version's raw bytes are. A body that holds no letter or digit fails t.
+// withAnswer is the reading with its answer to read changed by change, which is handed a copy of
+// the answer, its header and body included.
+func (m versionManifest) withAnswer(read versionRead, change func(*versionAnswer)) versionManifest {
+	answer := m.answers[read.key()]
+	answer.header = answer.header.Clone()
+	answer.body = bytes.Clone(answer.body)
+	change(&answer)
+	changed := versionManifest{reads: m.reads, answers: maps.Clone(m.answers)}
+	changed.answers[read.key()] = answer
+	return changed
+}
+
+// oneByteChanged is text with its last ASCII letter or digit moved to its neighbour, so a JSON
+// body stays JSON, and false where text holds no letter or digit.
+func oneByteChanged(text []byte) ([]byte, bool) {
+	at := bytes.LastIndexFunc(text, func(r rune) bool {
+		return r < 0x80 && ('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9')
+	})
+	if at < 0 {
+		return nil, false
+	}
+	changed := bytes.Clone(text)
+	switch changed[at] {
+	case 'a', 'A', '0':
+		changed[at]++
+	default:
+		changed[at]--
+	}
+	return changed, true
+}
+
+// withOneByteChanged is the manifest with the answer to read changed by one byte of its body
+// (oneByteChanged). It is the control of the comparison: the changed entry must fail it, naming
+// read's version and route, so the control reads an entry whose last letter or digit is no member
+// unreadMembers leaves out, as a version's raw bytes are. A body that holds no letter or digit
+// fails t.
 func (m versionManifest) withOneByteChanged(t *testing.T, read versionRead) versionManifest {
 	t.Helper()
 	answer, recorded := m.answers[read.key()]
 	if !recorded {
 		t.Fatalf("the manifest holds no answer to %s, %s, to change", read.subject, read)
 	}
-	body := bytes.Clone(answer.body)
-	at := bytes.LastIndexFunc(body, func(r rune) bool {
-		return r < 0x80 && ('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9')
-	})
-	if at < 0 {
-		t.Fatalf("the manifest's answer to %s, %s, holds no ASCII letter or digit to change: %s", read.subject, read, abbreviatedBody(body))
+	body, changed := oneByteChanged(answer.body)
+	if !changed {
+		t.Fatalf("the manifest's answer to %s, %s, holds no ASCII letter or digit to change: %s", read.subject, read, abbreviatedBody(answer.body))
 	}
-	switch body[at] {
-	case 'a', 'A', '0':
-		body[at]++
-	default:
-		body[at]--
-	}
-	changed := versionManifest{reads: m.reads, answers: maps.Clone(m.answers)}
-	answer.body = body
-	changed.answers[read.key()] = answer
-	return changed
+	return m.withAnswer(read, func(entry *versionAnswer) { entry.body = body })
 }
 
-// The comparison the two-build version tests hold each answer to. A later reading that differs
-// from the manifest only in what the comparison leaves out (the Date and Content-Length headers,
-// the search's took_ms and search_id, the value of the issue references' ETag, which names the
-// build that answered, the value of the question map's ETag, which each answer seals afresh, and
-// an ETag and Cache-Control on an /api/v2 answer whose manifest answer carries none) differs in
-// nothing. Each entry of the manifest changed by one byte (withOneByteChanged), a raw download
-// and five JSON answers, fails the comparison with one line, which names that entry's version and
-// route; so does a header or a member the later answer adds, a status it changes, an ETag and
-// Cache-Control an /api/v1 answer adds, an issue references or question map answer that drops its
-// ETag, and a download whose ETag, which the manifest's answer carries, changes.
+// changeVersionJSON changes answer's body, a JSON object, by change: decoded with its numbers kept
+// as written, changed, and encoded again. A body that is no JSON object fails t.
+func changeVersionJSON(t *testing.T, answer *versionAnswer, change func(object map[string]any)) {
+	t.Helper()
+	decoded, err := decodeVersionJSON(answer.body)
+	object, isObject := decoded.(map[string]any)
+	if err != nil || !isObject {
+		t.Fatalf("the answer %s is no JSON object to change (%v)", abbreviatedBody(answer.body), err)
+	}
+	change(object)
+	body, err := json.Marshal(object)
+	if err != nil {
+		t.Fatalf("encode the changed answer: %v", err)
+	}
+	answer.body = body
+}
+
+// The comparison the two-build version tests hold each answer to, with the manifest as the
+// previous release's answers and a later reading as this build's. A reading that differs from the
+// manifest only in the Date and Content-Length headers, the search's took_ms and search_id, the
+// value of each ETag the manifest's answers carry (the download's, the issue references', the
+// /api/v2 version's and the question map's), and two members this build adds, one at the top level
+// and one nested in an array, differs in nothing, and the comparison names each addition by its
+// read and JSON pointer. Each entry of the manifest changed by one byte (withOneByteChanged), a raw
+// download and five JSON answers, fails the comparison with one line, which names that entry's
+// version and route; so does each of these changes to this build's answer, naming its read: a
+// member the previous release sends, removed at the top level, in a nested object or in an array;
+// one byte of such a member's value; a header this build adds; an ETag an /api/v1 answer adds; an
+// ETag dropped from each answer whose manifest answer carries one; a Cache-Control the /api/v2
+// version drops; a Content-Type or a Cache-Control that differs; and a status. Between two readings
+// of one build, a member that the later answer holds and the earlier one lacks differs, and is no
+// addition.
 func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute(t *testing.T) {
 	t.Parallel()
 	const versionRoute = "GET /api/v1/artifacts/{id}/versions/{number}"
@@ -364,6 +415,11 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		{subject: "the issue's references", route: "GET /api/v1/issues/{key}/references", target: "/api/v1/issues/RBK-1/references"},
 		{subject: "chain.md version 3", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/a1/versions/3", trees: true},
 		{subject: "the spec's questions", route: "GET /api/v1/references/questions", target: "/api/v1/references/questions?id=a1&kind=artifact"},
+	}
+	// names reports whether line is a difference line of read, naming its subject, route and
+	// request.
+	names := func(line string, read versionRead) bool {
+		return strings.HasPrefix(line, read.subject+", "+read.String()+": ")
 	}
 	header := func(contentType string, length int) http.Header {
 		return http.Header{
@@ -388,7 +444,13 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			references.header.Set("ETag", `"previous-build"`)
 			return references
 		}(),
-		reads[4].key(): answer("application/json", `{"number":3,"markdown":"# Chain\n\nThe lighthouse of version 3.\n"}`),
+		reads[4].key(): func() versionAnswer {
+			// The previous release's conditional-read layer tags every /api/v2 JSON answer.
+			version := answer("application/json", `{"number":3,"markdown":"# Chain\n\nThe lighthouse of version 3.\n"}`)
+			version.header.Set("ETag", `"sha256-of-the-previous-answer"`)
+			version.header.Set("Cache-Control", "private, no-cache")
+			return version
+		}(),
 		reads[5].key(): func() versionAnswer {
 			questions := answer("application/json", `{"questions":[{"block_id":"q1","ref":"dispatch://RBK-1/ask/k1"}]}`)
 			questions.header.Set("ETag", `"qm3.sealed-under-one-nonce"`)
@@ -400,85 +462,92 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		answer := recorded[r.key()]
 		answer.header = answer.header.Clone()
 		answer.header.Set("Date", "Fri, 04 Dec 2026 05:00:09 GMT")
-		if r.route == "GET /api/v1/search" {
+		switch r {
+		case reads[0]:
+			answer.header.Set("ETag", `"chain-v3-moved"`)
+		case reads[1]:
+			answer.body = []byte(`{"number":3,"markdown":"# Chain\n\nThe lighthouse of version 3.\n","markdown_tree":{"type":"doc"},"text_form":{"version":2}}`)
+		case reads[2]:
 			answer.body = []byte(`{"took_ms":12,"search_id":"s2","results":[{"id":"a1","rank":0.5}]}`)
-			answer.header.Set("Content-Length", strconv.Itoa(len(answer.body)))
-		}
-		if r == reads[4] {
-			answer.header.Set("ETag", `"sha256-of-the-answer"`)
-			answer.header.Set("Cache-Control", "private, no-cache")
-		}
-		if r == reads[3] {
+		case reads[3]:
+			answer.body = []byte(`{"members":[{"ref_key":"RBK-1","versions":[{"number":3,"size":39,"approved":true}]}]}`)
 			answer.header.Set("ETag", `"current-build"`)
-		}
-		if r == reads[5] {
+		case reads[4]:
+			answer.header.Set("ETag", `"sha256-of-this-answer"`)
+		case reads[5]:
 			answer.header.Set("ETag", `"qm3.sealed-under-another-nonce"`)
 		}
+		answer.header.Set("Content-Length", strconv.Itoa(len(answer.body)))
 		return answer
 	})
-	if differences := manifest.differences(later); len(differences) != 0 {
-		t.Fatalf("a reading that differs only in the Date and Content-Length headers, the search's took_ms and search_id, the issue references' and the question map's ETag values, and the ETag and Cache-Control an /api/v2 answer adds differs from the manifest:\n%s",
-			strings.Join(differences, "\n"))
+	wantAdditions := []string{
+		reads[1].subject + ", " + reads[1].String() + ", member /text_form",
+		reads[3].subject + ", " + reads[3].String() + ", member /members/0/versions/0/approved",
+	}
+	if lines, additions := manifest.differences(later, acrossBuilds); len(lines) != 0 || !slices.Equal(additions, wantAdditions) {
+		t.Fatalf("a reading that differs from the manifest only in the Date and Content-Length headers, the search's took_ms and search_id, the ETag values of the download, the issue references, the /api/v2 version and the question map, and two members it adds fails the comparison with the lines\n%s\nand names the additions %q; want no line, and the additions %q",
+			strings.Join(lines, "\n"), additions, wantAdditions)
 	}
 
 	for _, read := range reads {
-		differences := manifest.withOneByteChanged(t, read).differences(later)
-		if len(differences) != 1 || !strings.HasPrefix(differences[0], read.subject+", "+read.route+" ("+read.target) {
+		lines, _ := manifest.withOneByteChanged(t, read).differences(later, acrossBuilds)
+		if len(lines) != 1 || !names(lines[0], read) {
 			t.Errorf("the manifest with its answer to %s, %s, changed by one byte fails the comparison with %q; want one line naming that version and route",
-				read.subject, read, differences)
+				read.subject, read, lines)
 		}
 	}
 
+	// referencedVersion is the one version of the one member of an issue references answer.
+	referencedVersion := func(object map[string]any) map[string]any {
+		return object["members"].([]any)[0].(map[string]any)["versions"].([]any)[0].(map[string]any)
+	}
+	changedJSON := func(change func(object map[string]any)) func(*versionAnswer) {
+		return func(answer *versionAnswer) { changeVersionJSON(t, answer, change) }
+	}
+	dropped := func(name string) func(*versionAnswer) {
+		return func(answer *versionAnswer) { answer.header.Del(name) }
+	}
 	for _, change := range []struct {
 		name   string
+		read   versionRead
 		change func(*versionAnswer)
 	}{
-		{"a header the answer adds", func(a *versionAnswer) { a.header.Set("X-Content-Type-Options", "nosniff") }},
-		{"an ETag and Cache-Control an /api/v1 answer adds", func(a *versionAnswer) {
-			a.header.Set("ETag", `"v3"`)
-			a.header.Set("Cache-Control", "private, no-cache")
-		}},
-		{"a member the answer adds", func(a *versionAnswer) {
-			a.body = []byte(`{"number":3,"markdown":"# Chain\n\nThe lighthouse of version 3.\n","markdown_tree":{"type":"doc"},"text_form":2}`)
-		}},
-		{"a status the answer changes", func(a *versionAnswer) { a.status = http.StatusInternalServerError }},
+		{"a member the previous release sends, which this build's answer lacks at the top level", reads[1],
+			changedJSON(func(object map[string]any) { delete(object, "number") })},
+		{"a member the previous release sends, which this build's answer lacks in a nested object", reads[1],
+			changedJSON(func(object map[string]any) { delete(object["markdown_tree"].(map[string]any), "type") })},
+		{"a member the previous release sends, which this build's answer lacks in an array", reads[3],
+			changedJSON(func(object map[string]any) { delete(referencedVersion(object), "size") })},
+		{"one byte of a member's value at the top level", reads[1],
+			changedJSON(func(object map[string]any) { object["number"] = json.Number("4") })},
+		{"one byte of a member's value in an array", reads[3],
+			changedJSON(func(object map[string]any) { referencedVersion(object)["size"] = json.Number("38") })},
+		{"a header this build adds, which the previous release does not send", reads[1],
+			func(answer *versionAnswer) { answer.header.Set("X-Content-Type-Options", "nosniff") }},
+		{"an ETag this build sends where the previous release's /api/v1 answer carries none", reads[1],
+			func(answer *versionAnswer) { answer.header.Set("ETag", `"v3"`) }},
+		{"the issue references' ETag, which this build drops", reads[3], dropped("ETag")},
+		{"the question map's ETag, which this build drops", reads[5], dropped("ETag")},
+		{"the download's ETag, which this build drops", reads[0], dropped("ETag")},
+		{"the /api/v2 version's ETag, which this build drops", reads[4], dropped("ETag")},
+		{"the /api/v2 version's Cache-Control, which this build drops", reads[4], dropped("Cache-Control")},
+		{"a Content-Type that differs", reads[1],
+			func(answer *versionAnswer) { answer.header.Set("Content-Type", "application/json; charset=utf-8") }},
+		{"a Cache-Control that differs", reads[4],
+			func(answer *versionAnswer) { answer.header.Set("Cache-Control", "no-store") }},
+		{"a status this build changes", reads[1],
+			func(answer *versionAnswer) { answer.status = http.StatusInternalServerError }},
 	} {
-		changed := readEvery(reads, func(r versionRead) versionAnswer {
-			answer := later.answers[r.key()]
-			answer.header = answer.header.Clone()
-			if r == reads[1] {
-				change.change(&answer)
-			}
-			return answer
-		})
-		if differences := manifest.differences(changed); len(differences) != 1 || !strings.HasPrefix(differences[0], reads[1].subject+", "+reads[1].route) {
-			t.Errorf("%s fails the comparison with %q; want one line naming %s, %s", change.name, differences, reads[1].subject, reads[1])
+		lines, _ := manifest.differences(later.withAnswer(change.read, change.change), acrossBuilds)
+		if len(lines) != 1 || !names(lines[0], change.read) {
+			t.Errorf("%s fails the comparison with %q; want one line naming %s, %s", change.name, lines, change.read.subject, change.read)
 		}
 	}
 
-	for _, held := range []versionRead{reads[3], reads[5]} {
-		dropped := readEvery(reads, func(r versionRead) versionAnswer {
-			answer := later.answers[r.key()]
-			answer.header = answer.header.Clone()
-			if r == held {
-				answer.header.Del("ETag")
-			}
-			return answer
-		})
-		if differences := manifest.differences(dropped); len(differences) != 1 || !strings.HasPrefix(differences[0], held.subject+", "+held.route) {
-			t.Errorf("an answer to %s with no ETag fails the comparison with %q; want one line naming %s, %s", held.route, differences, held.subject, held)
-		}
-	}
-
-	retagged := readEvery(reads, func(r versionRead) versionAnswer {
-		answer := later.answers[r.key()]
-		answer.header = answer.header.Clone()
-		if r == reads[0] {
-			answer.header.Set("ETag", `"chain-v3-moved"`)
-		}
-		return answer
-	})
-	if differences := manifest.differences(retagged); len(differences) != 1 || !strings.HasPrefix(differences[0], reads[0].subject+", "+reads[0].route) {
-		t.Errorf("a download whose ETag the manifest's answer carries, changed, fails the comparison with %q; want one line naming %s, %s", differences, reads[0].subject, reads[0])
+	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 2 ||
+		!names(lines[0], reads[1]) || !strings.Contains(lines[0], ": /text_form ") ||
+		!names(lines[1], reads[3]) || !strings.Contains(lines[1], ": /members/0/versions/0/approved ") || len(additions) != 0 {
+		t.Errorf("two readings of one build, the later of which holds /text_form of %s, %s, and /members/0/versions/0/approved of %s, %s, which the earlier lacks, compare with the lines %q and the additions %q; want one line naming each of those members, and no addition",
+			reads[1].subject, reads[1], reads[3].subject, reads[3], lines, additions)
 	}
 }

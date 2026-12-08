@@ -626,10 +626,11 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 }
 
 // recordManifest reads every read through p until two readings in a row answer alike, and answers
-// the last: the previous build's answers once what its writes left running has finished. A read
-// whose answer changes on every reading never settles, and the wait gives up naming it: a member
-// a server makes again on each read belongs in unreadMembers, unreadHeaders or presenceHeaders,
-// with its reason.
+// the last: the previous build's answers once what its writes left running has finished. Two
+// readings of one build compare as answerDifference holds them, where a member one answer holds and
+// the other lacks differs. A read whose answer changes on every reading never settles, and the wait
+// gives up naming it: a member or a header a server makes again on each read belongs in
+// unreadMembers or unreadHeaders, with its reason.
 func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
 	t.Helper()
 	var manifest versionManifest
@@ -639,7 +640,7 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 			manifest = reading
 			return "the first reading", false
 		}
-		changed := manifest.differences(reading)
+		changed, _ := manifest.differences(reading, oneBuild)
 		manifest = reading
 		return strings.Join(changed, "\n"), len(changed) == 0
 	})
@@ -657,15 +658,23 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // must hold answers, versions and approvals, or the comparison would hold nothing.
 //
 // Then this build starts beside the previous build, which runs its migrations, and once every pass
-// its boot started has run, every answer of this build equals the manifest, but for the members a
-// server makes again on each read (unreadMembers, unreadHeaders, presenceHeaders); so does every
-// answer of the previous build, which still serves beside it; each version keeps its id and raw
-// SHA-256 and each approval its content hash; no row holds a delta, and none the previous build
-// wrote before the record holds a schema version. A difference names the build, the version or
-// list, the route and the request. Last, this build approves each version the previous build
-// approved, and its approval's content hash is the one the previous build's holds; and the
-// control: the manifest's answer to the raw bytes of the chain's version 3, changed by one byte,
-// fails the comparison with this build's answer, naming that version and route.
+// its boot started has run, every answer of this build equals the manifest: its status; every
+// header, its presence and its values, but those a server makes again on each read (unreadHeaders)
+// and an ETag's value, since both builds send an ETag or neither does and its value is each build's
+// own validator; and its body, but the members a server makes again on each read (unreadMembers)
+// and each member the previous release does not send, an addition a deployed client ignores, which
+// the test names in its output and does not compare. So does every answer of the previous build,
+// which still serves beside it, where a member one answer holds and the other lacks differs; each
+// version keeps its id and raw SHA-256 and each approval its content hash; no row holds a delta,
+// and none the previous build wrote before the record holds a schema version. A difference names
+// the build, the version or list, the route and the request. Last, this build approves each version
+// the previous build approved, and its approval's content hash is the one the previous build's
+// holds; and the controls, each of which first finds this build's answer to its read equal to the
+// manifest's: the manifest's answer to the raw bytes of the chain's version 3, changed by one byte,
+// fails the comparison with this build's answer, and so does this build's answer to the JSON of
+// version 3 with its markdown removed, with one byte of its markdown changed, or with a header the
+// manifest's answer lacks, and its answer to the /api/v2 version 3 with no ETag, each with a line
+// naming that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
@@ -748,11 +757,16 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	currentReading := readEvery(reads, readThrough(t, current))
 	previousReading := readEvery(reads, readThrough(t, previous))
 	var problems []string
-	for _, line := range manifest.differences(currentReading) {
+	currentLines, additions := manifest.differences(currentReading, acrossBuilds)
+	for _, line := range currentLines {
 		problems = append(problems, "the "+builds.currentName()+": "+line)
 	}
-	for _, line := range manifest.differences(previousReading) {
+	previousLines, _ := manifest.differences(previousReading, oneBuild)
+	for _, line := range previousLines {
 		problems = append(problems, "the "+builds.previousName()+", beside it: "+line)
+	}
+	for _, addition := range additions {
+		t.Logf("the %s: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
 	}
 	for index, id := range versionIDs() {
 		fact := facts[index]
@@ -795,14 +809,66 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 
 	t.Run("control: a manifest entry changed by one byte fails the comparison, naming its version and route", func(t *testing.T) {
 		read := world.chain.downloadRead(readBackChainAtTheCut)
-		if line := manifest.difference(read, currentReading); line != "" {
+		if line, _ := manifest.difference(read, currentReading, acrossBuilds); line != "" {
 			t.Fatalf("the control needs an entry this build's answer equals, and %s", line)
 		}
-		line := manifest.withOneByteChanged(t, read).difference(read, currentReading)
+		line, _ := manifest.withOneByteChanged(t, read).difference(read, currentReading, acrossBuilds)
 		if !strings.HasPrefix(line, read.subject+", "+read.route+" ("+read.target) {
 			t.Errorf("the manifest's answer to %s, %s, changed by one byte fails the comparison with %q; want a line naming that version and route", read.subject, read, line)
 		}
 	})
+
+	number := strconv.Itoa(readBackChainAtTheCut)
+	versionJSON := versionRead{subject: world.chain.name + " version " + number, route: "GET /api/v1/artifacts/{id}/versions/{number}",
+		target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + number}
+	versionV2 := versionRead{subject: world.chain.name + " version " + number, route: "GET /api/v2/artifacts/{id}/versions/{number}",
+		target: "/api/v2/artifacts/" + world.chain.id + "/versions/" + number}
+	const addedHeader = "X-Read-Back-Control"
+	for _, control := range []struct {
+		name   string
+		read   versionRead
+		change func(t *testing.T, answer *versionAnswer)
+	}{
+		{"control: a member the manifest's answer holds, removed from this build's answer, fails the comparison, naming its version and route", versionJSON,
+			func(t *testing.T, answer *versionAnswer) {
+				changeVersionJSON(t, answer, func(object map[string]any) { delete(object, "markdown") })
+			}},
+		{"control: one byte of a member's value, changed in this build's answer, fails the comparison, naming its version and route", versionJSON,
+			func(t *testing.T, answer *versionAnswer) {
+				changeVersionJSON(t, answer, func(object map[string]any) {
+					markdown, _ := object["markdown"].(string)
+					changed, ok := oneByteChanged([]byte(markdown))
+					if !ok {
+						t.Fatalf("the markdown of this build's answer to %s, %s, holds no ASCII letter or digit to change: %q", versionJSON.subject, versionJSON, markdown)
+					}
+					object["markdown"] = string(changed)
+				})
+			}},
+		{"control: this build's answer with no ETag, where the manifest's answer carries one, fails the comparison, naming its version and route", versionV2,
+			func(t *testing.T, answer *versionAnswer) {
+				if manifest.answers[versionV2.key()].header.Get("ETag") == "" {
+					t.Fatalf("the control needs an answer whose manifest answer carries an ETag, and the manifest's answer to %s, %s, carries none", versionV2.subject, versionV2)
+				}
+				answer.header.Del("ETag")
+			}},
+		{"control: a header this build's answer adds, which the manifest's answer lacks, fails the comparison, naming its version and route", versionJSON,
+			func(t *testing.T, answer *versionAnswer) {
+				if held := manifest.answers[versionJSON.key()].header.Values(addedHeader); held != nil {
+					t.Fatalf("the control needs a header the manifest's answer lacks, and its answer to %s, %s, carries %s %q", versionJSON.subject, versionJSON, addedHeader, held)
+				}
+				answer.header.Set(addedHeader, "added")
+			}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			if line, _ := manifest.difference(control.read, currentReading, acrossBuilds); line != "" {
+				t.Fatalf("the control needs an entry this build's answer equals, and %s", line)
+			}
+			changed := currentReading.withAnswer(control.read, func(answer *versionAnswer) { control.change(t, answer) })
+			if line, _ := manifest.difference(control.read, changed, acrossBuilds); !strings.HasPrefix(line, control.read.subject+", "+control.read.String()+": ") {
+				t.Errorf("this build's answer to %s, %s, changed so, fails the comparison with %q; want a line naming that version and route", control.read.subject, control.read, line)
+			}
+		})
+	}
 
 	routes := map[string]bool{}
 	for _, read := range reads {
@@ -887,9 +953,11 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 // upload. Then each build writes a document of its own: an upload that creates it, an upload of its
 // next version, an edit, a named version, and a settlement through the document socket its own page
 // opens; the test records which build wrote each version. The other build reads each document and
-// each version through the routes that return version text (servedDocument.reads), and each answer
-// equals the writer's own answer to the same read, but for the members a server makes again on
-// each read; and each version it reads holds what its writer wrote. No form row holds a delta
+// each version through the routes that return version text (servedDocument.reads), and the current
+// build's answer to each read equals the previous build's, whichever build wrote, as
+// answerDifference holds this build's answer to the previous release's: the test names in its
+// output each member the previous build does not send, and compares the rest of the answer. Each
+// version the other build reads holds what its writer wrote. No form row holds a delta
 // (text_form and delta are null). Each version this build wrote records pmdoc.DocumentSince of its
 // text as its schema version in its form row; each the previous build wrote records none, unless
 // the previous build's own migrations made artifact_version_forms, as this tree built as the
@@ -1044,9 +1112,20 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 				versionRead{subject: "the issue's documents with their text", route: "GET /api/v2/issues/{key}/artifacts", target: "/api/v2/issues/" + issue + "/artifacts?include=text"},
 			)
 		}
-		asWritten := readEvery(reads, readThrough(t, group.writer.process))
-		for _, line := range asWritten.differences(readEvery(reads, readThrough(t, group.reader.process))) {
-			t.Errorf("the %s reads otherwise than the %s, which wrote it: %s", group.reader.name, group.writer.name, line)
+		// The previous build's answer is the base of each comparison, whichever build wrote, so a
+		// member only the current build sends is an addition.
+		writerReading := readEvery(reads, readThrough(t, group.writer.process))
+		readerReading := readEvery(reads, readThrough(t, group.reader.process))
+		previousReading, currentReading := writerReading, readerReading
+		if group.reader == previousSide {
+			previousReading, currentReading = readerReading, writerReading
+		}
+		lines, additions := previousReading.differences(currentReading, acrossBuilds)
+		for _, line := range lines {
+			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
+		}
+		for _, addition := range additions {
+			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not send this member, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
 		}
 	}
 	for _, version := range written {
