@@ -1,7 +1,7 @@
 package main
 
 import (
-	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -62,116 +62,89 @@ func TestEditedMigrationsHoldTheSupersedesLinesOfALandedFile(t *testing.T) {
 	base := runGit(t, repository, "rev-parse", "HEAD")
 	t.Chdir(repository)
 
-	// statementRefusal is the statement rule's refusal of a head file for difference, which asks for
-	// a new migration and ends with remedy, what it says of superseding the base's file.
-	statementRefusal := func(difference, remedy string) string {
-		return difference + "; a database that applied the base's text keeps what that text made, while a fresh database applies this head's, and no replaces line makes the two agree: leave the file as the base has it, and write the change as a new migration; " + remedy
-	}
-	// supersedeWith is the remedy of a base file that a new migration's supersedes line can name.
-	supersedeWith := func(landed pgmigrate.Identity) string {
-		return "where a database must not run the base's text, give the new migration the line " + supersedes(landed) + ": a database that has not applied the base's text then skips it, while one that applied it keeps what it made, so the new migration's text must hold on both"
-	}
-	// supersedesTheFirst is the remedy of the third file, which supersedes the first, and
-	// supersededByTheThird that of the first: Load refuses a line that names either.
-	const supersedesTheFirst = "no -- pgmigrate:supersedes line can name the base's file, since it supersedes 0001_first.up.sql: a database that applied 0001_first.up.sql and skipped the base's file would keep data that only the base's text moves"
-	const supersededByTheThird = "no -- pgmigrate:supersedes line can name the base's file, since 0003_third.up.sql supersedes it already: a runner skips a superseded migration for the one migration that moves its data"
-	const supersedesRefusal = "; a database the base migrated skipped or applied each migration as the base's supersedes lines say, and records which, while a fresh database would skip or apply each as this head's say, and no replaces line makes the two agree: leave the file as the base has it; a supersedes line goes only in a new migration"
-	const (
-		unchanged  = "4 unchanged, 0 edited accepting what the base records, 0 refused"
-		oneEdited  = "3 unchanged, 1 edited accepting what the base records, 0 refused"
-		oneRefused = "3 unchanged, 0 edited accepting what the base records, 1 refused"
-	)
-	// outcome is what the command prints of the store whose files a case edits: its check's counts
-	// and its refusals' reasons, in the base's order, or, for a head Load refuses, Load's reason
-	// alone.
-	type outcome struct {
-		counts, unloaded string
-		refused          []string
-	}
 	firstEdited := "create table first (id bigint);\n" + replaces(firstIdentity)
 	firstEditedIdentity := identity(first, firstEdited)
 	cases := []struct {
-		name  string
-		files map[string]string
-		// outcomes holds each store's outcome, by its name in stores.
-		outcomes map[string]outcome
+		name     string
+		files    map[string]string
+		outcomes map[string]editOutcome
 	}{
 		{
 			name:     "the base's own files",
-			outcomes: map[string]outcome{"dispatch": {counts: unchanged}, "broker": {counts: unchanged}},
+			outcomes: map[string]editOutcome{"dispatch": {unchanged: 4}, "broker": {unchanged: 4}},
 		},
 		{
 			name:     "a new file that supersedes a landed one",
 			files:    map[string]string{fifth: supersedes(fourthIdentity) + "\ncreate table fifth (id integer);\n"},
-			outcomes: map[string]outcome{"dispatch": {counts: unchanged}, "broker": {counts: unchanged}},
+			outcomes: map[string]editOutcome{"dispatch": {unchanged: 4}, "broker": {unchanged: 4}},
 		},
 		{
 			name:  "a changed statement with its replaces line",
 			files: map[string]string{second: "create table second (id bigint);\n" + replaces(secondIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {counts: oneRefused, refused: []string{statementRefusal(`0002_second.up.sql changes a statement of a landed migration: its line 1 has the token "bigint" where the base's line 1 has "integer"`, supersedeWith(secondIdentity))}},
-				"broker":   {counts: oneEdited},
+			outcomes: map[string]editOutcome{
+				"dispatch": {unchanged: 3, refused: []editRefusal{{file: second, facts: []string{"line 1", `"bigint"`, `"integer"`, supersedes(secondIdentity)}}}},
+				"broker":   {unchanged: 3, declared: 1},
 			},
 		},
 		{
 			name:  "a changed statement of a file that supersedes another",
 			files: map[string]string{third: supersedes(firstIdentity) + "\ncreate table third (id bigint);\n" + replaces(thirdIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {counts: oneRefused, refused: []string{statementRefusal(`0003_third.up.sql changes a statement of a landed migration: its line 2 has the token "bigint" where the base's line 2 has "integer"`, supersedesTheFirst)}},
-				"broker":   {counts: oneEdited},
+			outcomes: map[string]editOutcome{
+				"dispatch": {unchanged: 3, refused: []editRefusal{{file: third, facts: []string{"line 2", `"bigint"`, `"integer"`, first}, noAdvice: supersedes(thirdIdentity)}}},
+				"broker":   {unchanged: 3, declared: 1},
 			},
 		},
 		{
 			name:  "a changed statement of a superseded file, with the superseding line renamed to its text",
 			files: map[string]string{first: firstEdited, third: supersedes(firstEditedIdentity) + "\n" + thirdStatement + replaces(thirdIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {counts: "2 unchanged, 0 edited accepting what the base records, 2 refused", refused: []string{
-					statementRefusal(`0001_first.up.sql changes a statement of a landed migration: its line 1 has the token "bigint" where the base's line 1 has "integer"`, supersededByTheThird),
-					statementRefusal(fmt.Sprintf("0003_third.up.sql changes a directive line of a landed migration: its line 1 has the directive line %q where the base's line 1 has %q", supersedes(firstEditedIdentity), supersedes(firstIdentity)), supersedesTheFirst),
+			outcomes: map[string]editOutcome{
+				"dispatch": {unchanged: 2, refused: []editRefusal{
+					{file: first, facts: []string{"line 1", `"bigint"`, `"integer"`, third}, noAdvice: supersedes(firstIdentity)},
+					{file: third, facts: []string{"line 1", strconv.Quote(supersedes(firstEditedIdentity)), strconv.Quote(supersedes(firstIdentity)), first}, noAdvice: supersedes(thirdIdentity)},
 				}},
-				"broker": {counts: "2 unchanged, 1 edited accepting what the base records, 1 refused", refused: []string{
-					fmt.Sprintf("0003_third.up.sql changes a supersedes line of a landed migration: its line 1 has the supersedes line %q where the base's line 1 has %q", supersedes(firstEditedIdentity), supersedes(firstIdentity)) + supersedesRefusal,
+				"broker": {unchanged: 2, declared: 1, refused: []editRefusal{
+					{file: third, facts: []string{"line 1", strconv.Quote(supersedes(firstEditedIdentity)), strconv.Quote(supersedes(firstIdentity))}},
 				}},
 			},
 		},
 		{
 			name:  "a landed file's supersedes line removed",
 			files: map[string]string{third: thirdStatement + replaces(thirdIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {counts: oneRefused, refused: []string{statementRefusal(fmt.Sprintf("0003_third.up.sql changes a directive line of a landed migration: it lacks the directive line %q of the base's line 1", supersedes(firstIdentity)), supersedesTheFirst)}},
-				"broker":   {counts: oneRefused, refused: []string{fmt.Sprintf("0003_third.up.sql changes a supersedes line of a landed migration: it lacks the supersedes line %q of the base's line 1", supersedes(firstIdentity)) + supersedesRefusal}},
+			outcomes: map[string]editOutcome{
+				"dispatch": {unchanged: 3, refused: []editRefusal{{file: third, facts: []string{"line 1", strconv.Quote(supersedes(firstIdentity))}, noAdvice: supersedes(thirdIdentity)}}},
+				"broker":   {unchanged: 3, refused: []editRefusal{{file: third, facts: []string{"line 1", strconv.Quote(supersedes(firstIdentity))}}}},
 			},
 		},
 		{
 			name:  "a landed file's supersedes line changed to name another file",
 			files: map[string]string{third: supersedes(secondIdentity) + "\n" + thirdStatement + replaces(thirdIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {counts: oneRefused, refused: []string{statementRefusal(fmt.Sprintf("0003_third.up.sql changes a directive line of a landed migration: its line 1 has the directive line %q where the base's line 1 has %q", supersedes(secondIdentity), supersedes(firstIdentity)), supersedesTheFirst)}},
-				"broker":   {counts: oneRefused, refused: []string{fmt.Sprintf("0003_third.up.sql changes a supersedes line of a landed migration: its line 1 has the supersedes line %q where the base's line 1 has %q", supersedes(secondIdentity), supersedes(firstIdentity)) + supersedesRefusal}},
+			outcomes: map[string]editOutcome{
+				"dispatch": {unchanged: 3, refused: []editRefusal{{file: third, facts: []string{"line 1", strconv.Quote(supersedes(secondIdentity)), strconv.Quote(supersedes(firstIdentity))}, noAdvice: supersedes(thirdIdentity)}}},
+				"broker":   {unchanged: 3, refused: []editRefusal{{file: third, facts: []string{"line 1", strconv.Quote(supersedes(secondIdentity)), strconv.Quote(supersedes(firstIdentity))}}}},
 			},
 		},
 		{
 			name:  "a second supersedes line added to a landed file",
 			files: map[string]string{third: thirdText + supersedes(secondIdentity) + "\n" + replaces(thirdIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {unloaded: "migration 0003_third.up.sql line 3 is a second supersedes line, after line 1's: a runner skips a superseded migration for the one migration that moves its data, so a file supersedes one migration; keep one line, and supersede each other migration from a new file of its own"},
-				"broker":   {unloaded: "migration 0003_third.up.sql line 3 is a second supersedes line, after line 1's: a runner skips a superseded migration for the one migration that moves its data, so a file supersedes one migration; keep one line, and supersede each other migration from a new file of its own"},
+			outcomes: map[string]editOutcome{
+				"dispatch": {unloaded: []string{third, "line 3", "line 1"}},
+				"broker":   {unloaded: []string{third, "line 3", "line 1"}},
 			},
 		},
 		{
 			name:  "a supersedes line added to a landed file that had none",
 			files: map[string]string{fourth: supersedes(secondIdentity) + "\n" + fourthText + replaces(fourthIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {counts: oneRefused, refused: []string{statementRefusal(fmt.Sprintf("0004_fourth.up.sql changes a directive line of a landed migration: its line 1 has the directive line %q, after the base's last directive line", supersedes(secondIdentity)), supersedeWith(fourthIdentity))}},
-				"broker":   {counts: oneRefused, refused: []string{fmt.Sprintf("0004_fourth.up.sql changes a supersedes line of a landed migration: its line 1 has the supersedes line %q, after the base's last supersedes line", supersedes(secondIdentity)) + supersedesRefusal}},
+			outcomes: map[string]editOutcome{
+				"dispatch": {unchanged: 3, refused: []editRefusal{{file: fourth, facts: []string{"line 1", strconv.Quote(supersedes(secondIdentity)), supersedes(fourthIdentity)}}}},
+				"broker":   {unchanged: 3, refused: []editRefusal{{file: fourth, facts: []string{"line 1", strconv.Quote(supersedes(secondIdentity))}}}},
 			},
 		},
 		{
 			name:  "a landed file's supersedes line moved to another line",
 			files: map[string]string{third: thirdStatement + supersedes(firstIdentity) + "\n" + replaces(thirdIdentity)},
-			outcomes: map[string]outcome{
-				"dispatch": {counts: oneRefused, refused: []string{statementRefusal(fmt.Sprintf("0003_third.up.sql changes a directive line of a landed migration: its line 2 has the directive line %q where the base's line 1 has %q", supersedes(firstIdentity), supersedes(firstIdentity)), supersedesTheFirst)}},
-				"broker":   {counts: oneEdited},
+			outcomes: map[string]editOutcome{
+				"dispatch": {unchanged: 3, refused: []editRefusal{{file: third, facts: []string{"line 2", "line 1", strconv.Quote(supersedes(firstIdentity))}, noAdvice: supersedes(thirdIdentity)}}},
+				"broker":   {unchanged: 3, declared: 1},
 			},
 		},
 	}
@@ -188,28 +161,18 @@ func TestEditedMigrationsHoldTheSupersedesLinesOfALandedFile(t *testing.T) {
 					for name, text := range tc.files {
 						writeMigration(t, repository, store.name, name, text)
 					}
-					// The command checks the stores in their order and stops at a set Load refuses, so
-					// it prints every store's check before the edited one, each unchanged.
-					var stdout []string
+					outcomes := map[string]editOutcome{}
 					for _, each := range stores {
-						if each.name != store.name {
-							stdout = append(stdout, fmt.Sprintf("edited-migrations: %s: %s: compared the 4 migrations the base holds: %s", each.name, each.rule, unchanged))
-							continue
-						}
-						if want.unloaded != "" {
-							checkRun(t, base, 2, stdout, fmt.Sprintf("edited-migrations: %s: load this tree's %s: %s\n", each.name, each.dir, want.unloaded))
-							return
-						}
-						stdout = append(stdout, fmt.Sprintf("edited-migrations: %s: %s: compared the 4 migrations the base holds: %s", each.name, each.rule, want.counts))
-						for _, refused := range want.refused {
-							stdout = append(stdout, fmt.Sprintf("edited-migrations: %s: %s: REFUSED %s", each.name, each.rule, refused))
-						}
+						outcomes[each.name] = editOutcome{unchanged: 4}
 					}
-					if len(want.refused) > 0 {
-						checkRun(t, base, 1, append(stdout, "edited-migrations: NOT OK"), "")
-						return
+					outcomes[store.name] = want
+					code := 0
+					if len(want.unloaded) > 0 {
+						code = 2
+					} else if len(want.refused) > 0 {
+						code = 1
 					}
-					checkRun(t, base, 0, append(stdout, "edited-migrations: ok"), "")
+					checkRun(t, repository, base, code, outcomes)
 				})
 			}
 		})

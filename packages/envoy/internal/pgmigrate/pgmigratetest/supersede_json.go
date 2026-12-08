@@ -31,7 +31,8 @@ import (
 // differ, as a path from the value's root ($, $.member, $[index]), and what each holds there.
 
 // SupersedeJSONEqual answers nil where expected and actual are one JSON value each and the same
-// value, as the comparisons above say; actual's text is shortened in the error.
+// value, as the comparisons above say. Malformed actual JSON is shortened in the error; valid
+// mismatched strings are quoted in full.
 func SupersedeJSONEqual(expected, actual []byte) error {
 	return compareSupersedeJSON(expected, actual, false)
 }

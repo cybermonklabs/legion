@@ -41,7 +41,7 @@ const variables = [
   "DISPATCH_SUPERSEDE_COMMAND",
 ] as const;
 
-export interface SupersedeFixture {
+interface SupersedeFixture {
   readonly manifest: string;
   readonly builds: string;
   readonly history: "before-l" | "from-empty";

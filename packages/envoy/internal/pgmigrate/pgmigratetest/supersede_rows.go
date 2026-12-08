@@ -28,7 +28,7 @@ func SupersedeRowsFiles(beforeName, landedName, supersedingName string) map[stri
     key text not null
 );
 `
-	const landed = `create table supersede_rows_marker (id integer);
+	const landed = `create table ` + SupersedeRowsMarker + ` (id integer);
 create table supersede_old_keys (
     id text primary key references supersede_rows (id),
     key text not null unique
@@ -52,7 +52,7 @@ $$;
 drop table if exists supersede_old_keys;
 alter table supersede_rows alter column key drop not null;
 update supersede_rows set key = null where key is not null;
-drop table if exists supersede_rows_marker;
+drop table if exists ` + SupersedeRowsMarker + `;
 `
 	return map[string]string{
 		beforeName:      before,
@@ -119,15 +119,15 @@ const supersedeRowsValues = `values
 // SupersedeRowsSeedBefore writes the logical rows in the form before L.
 const SupersedeRowsSeedBefore = `insert into supersede_rows (id, contents, key) ` + supersedeRowsValues
 
-// SupersedeRowsSeedLanded writes those same rows in L's form, after L applied.
-const SupersedeRowsSeedLanded = `with seed (id, contents, key) as (` + supersedeRowsValues + `),
+const supersedeRowsSeedKeys = `with seed (id, contents, key) as (` + supersedeRowsValues + `),
 seeded as (insert into supersede_rows (id, contents) select id, contents from seed returning id)
-insert into supersede_old_keys (id, key) select id, key from seed join seeded using (id)`
+insert into `
+
+// SupersedeRowsSeedLanded writes those same rows in L's form, after L applied.
+const SupersedeRowsSeedLanded = supersedeRowsSeedKeys + `supersede_old_keys (id, key) select id, key from seed join seeded using (id)`
 
 // SupersedeRowsSeedNew writes those same rows in N's form, after a fresh migrate.
-const SupersedeRowsSeedNew = `with seed (id, contents, key) as (` + supersedeRowsValues + `),
-seeded as (insert into supersede_rows (id, contents) select id, contents from seed returning id)
-insert into supersede_new_keys (id, key) select id, key from seed join seeded using (id)`
+const SupersedeRowsSeedNew = supersedeRowsSeedKeys + `supersede_new_keys (id, key) select id, key from seed join seeded using (id)`
 
 // SupersedeRowsCheck returns every named row, its expected contents and key, then
 // its actual contents and key (nullable). Starting from the expected rows and

@@ -142,14 +142,14 @@ type SupersedeTree struct {
 // application starts. version nil selects the synthetic pair; any version, 0 among them, selects
 // that real N alone (SelectSupersedePair, over cases), and a refusal never falls back to the
 // synthetic pair. It refuses, naming the cause, a set pgmigrate.Load refuses, a store whose
-// migration-only program cannot be built (CheckSupersedeStoreAPI: the base's needs store.Open and
+// migration-only program cannot be built (checkSupersedeStoreAPI: the base's needs store.Open and
 // Store.MigrateThrough, the candidate's store.Open and Store.Migrate), and a set that already holds
 // a synthetic file, whose versions then are no real set's: select before staging.
 func NewSupersedeFixture(base, candidate SupersedeTree, version *int, cases fs.FS) (SupersedeFixture, error) {
-	if err := CheckSupersedeStoreAPI(base.Store, false); err != nil {
+	if err := checkSupersedeStoreAPI(base.Store, false); err != nil {
 		return SupersedeFixture{}, fmt.Errorf("the base %s: %w", base.Source.Commit, err)
 	}
-	if err := CheckSupersedeStoreAPI(candidate.Store, true); err != nil {
+	if err := checkSupersedeStoreAPI(candidate.Store, true); err != nil {
 		return SupersedeFixture{}, fmt.Errorf("the candidate %s: %w", candidate.Source.Commit, err)
 	}
 	sets := map[string][]pgmigrate.Migration{}
@@ -244,7 +244,7 @@ func ReadSupersedeFixture(text []byte) (SupersedeFixture, error) {
 	if id, err := f.identity(); err != nil || id != f.ID {
 		return SupersedeFixture{}, fmt.Errorf("the supersede fixture's manifest names the id %s, and what it holds is %s (%v): it changed after select made it", f.ID, id, err)
 	}
-	if sum := pgmigrate.Checksum([]byte(f.CaseFile.Text)); sum != f.CaseFile.Checksum {
+	if sum := sum(f.CaseFile.Text); sum != f.CaseFile.Checksum {
 		return SupersedeFixture{}, fmt.Errorf("the supersede fixture's case %s names the checksum %s, and its text is %s", f.CaseFile.Source, f.CaseFile.Checksum, sum)
 	}
 	switch f.Pair {
@@ -421,15 +421,15 @@ func (f SupersedeFixture) variantIdentities() map[string]string {
 		}
 		holds, _ := f.Holds(variant)
 		for _, name := range holds {
-			fmt.Fprintf(&parts, "holds %s sha256:%s\n", name, pgmigrate.Checksum([]byte(f.Synthetic[name])))
+			fmt.Fprintf(&parts, "holds %s sha256:%s\n", name, sum(f.Synthetic[name]))
 		}
 		switch variant {
 		case SupersedeOldDriver, SupersedeHeadDriver:
-			fmt.Fprintf(&parts, "driver sha256:%s\n", pgmigrate.Checksum([]byte(SupersedeDriverSource(source.Module, variant == SupersedeHeadDriver))))
+			fmt.Fprintf(&parts, "driver sha256:%s\n", sum(supersedeDriverSource(source.Module, variant == SupersedeHeadDriver)))
 		default:
 			fmt.Fprintf(&parts, "stamp %s\n", source.Commit)
 		}
-		identities[variant] = pgmigrate.Checksum([]byte(parts.String()))
+		identities[variant] = sum(parts.String())
 	}
 	return identities
 }
@@ -516,14 +516,14 @@ func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, 
 		if err != nil {
 			return SupersedeBuild{}, fmt.Errorf("the %s tree: %w", variant, err)
 		}
-		if err := CheckSupersedeStoreAPI(store, head); err != nil {
+		if err := checkSupersedeStoreAPI(store, head); err != nil {
 			return SupersedeBuild{}, fmt.Errorf("the %s tree: %w", variant, err)
 		}
-		pkg := SupersedeOldDriverPackage
+		pkg := supersedeOldDriverPackage
 		if head {
-			pkg = SupersedeHeadDriverPackage
+			pkg = supersedeHeadDriverPackage
 		}
-		add[filepath.Join(tree, filepath.FromSlash(pkg), "main.go")] = SupersedeDriverSource(source.Module, head)
+		add[filepath.Join(tree, filepath.FromSlash(pkg), "main.go")] = supersedeDriverSource(source.Module, head)
 		build.Target, build.Binary = "./"+pkg, "supersede-migrate"
 	default:
 		build.Flags = []string{"-ldflags", "-X main.buildCommit=" + build.Commit}
@@ -539,7 +539,7 @@ func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, 
 		}
 		build.Flags = append([]string{"-overlay", overlay}, build.Flags...)
 	}
-	build.Env, err = SupersedeTreeEnv(tree, os.Environ())
+	build.Env, err = supersedeTreeEnv(tree, os.Environ())
 	if err != nil {
 		return SupersedeBuild{}, fmt.Errorf("the %s build: %w", variant, err)
 	}

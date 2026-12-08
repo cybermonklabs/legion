@@ -3067,7 +3067,8 @@ What the operator does:
   So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`nonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
   The broker's store uses the replaces rule (`pgmigrate.ReplacesRule`).
   Its replaces lines cannot permit adding, removing or changing a supersedes line ("A migration that supersedes a landed one" below).
-  The base is the first parent of the commit the run tests, on a pull request and in the merge queue; on the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
+  On a pull request, the base is the first parent of the commit the run tests; in the merge queue, it is that commit's merge base with main, so the check includes every queued entry above main.
+  On the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
   On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
   It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
   A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
@@ -3460,7 +3461,7 @@ Its own deploy stopped the earlier release, or scaled it to zero, before the new
 A failed deploy recovers forward, not by rolling the image back.
 Only the new release's API holds the limit; nothing in the database does.
 Boot has no check that refuses a schema newer than the binary knows:
-the runner applies or skips the versions it has not recorded and reads no other (`internal/dispatch/store/store.go`, `migrate`).
+the runner reads every recorded row and judges identities only for versions this build has a file for, leaving other versions unchanged; it applies or skips its own unrecorded versions (`internal/dispatch/store/store.go`, `migrateThrough`; `pgmigrate.ReconcileRecorded`).
 So an earlier release left serving after `0113`, or started again over it by a rollback, writes as it always did, and can build a chain past the limit again.
 Such a chain, or one written by direct SQL, fails every read of its issues with `500`, a project's list included.
 The API repairs an acyclic one: `PATCH` an ancestor that still reads (its `GET` answers `200`) with `{"parent": null}`.

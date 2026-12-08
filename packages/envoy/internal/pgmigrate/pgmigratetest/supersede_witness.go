@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -370,7 +371,7 @@ func supersedeRecord(ctx context.Context, db SupersedeDB, file, landed, supersed
 	found := fmt.Sprintf("version %d records %s sha256:%s, applied_checksum %s, superseded_by %s",
 		file.Version, nullText(name), nullText(checksum), nullText(applied), nullNumber(by))
 	var problems []string
-	if !name.Valid || !checksum.Valid || name.String+" sha256:"+checksum.String != file.Recorded {
+	if !name.Valid || !checksum.Valid || (pgmigrate.Identity{Name: name.String, Checksum: checksum.String}).String() != file.Recorded {
 		problems = append(problems, "the recorded identity "+file.Recorded)
 	}
 	if file == landed {
@@ -588,9 +589,7 @@ func supersedeGet(ctx context.Context, client *http.Client, url string, header h
 	if err != nil {
 		return nil, fmt.Errorf("make the request: %w", err)
 	}
-	for name, values := range header {
-		request.Header[name] = values
-	}
+	maps.Copy(request.Header, header)
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {

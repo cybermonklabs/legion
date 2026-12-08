@@ -60,10 +60,20 @@ func writeMigration(t *testing.T, repository, store, name, text string) {
 	t.Fatalf("stores holds no store %s", store)
 }
 
-// checkRun runs the command with --base base, from the process's working directory, and requires
-// its exit code and all it prints: the lines of its standard output, in order, each ending in a
-// line break, and its standard error.
-func checkRun(t *testing.T, base string, wantCode int, wantStdout []string, wantStderr string) {
+type editRefusal struct {
+	file, noAdvice string
+	facts          []string
+}
+
+type editOutcome struct {
+	unchanged, declared int
+	refused             []editRefusal
+	unloaded            []string
+}
+
+// checkRun requires the exit verdict, each store's numeric result and each refusal's file,
+// line and SQL identifiers. It does not pin the diagnostic's explanatory prose.
+func checkRun(t *testing.T, repository, base string, wantCode int, outcomes map[string]editOutcome) {
 	t.Helper()
 	var stdout, stderr strings.Builder
 	code := run([]string{"--base", base}, &stdout, &stderr)
@@ -71,15 +81,74 @@ func checkRun(t *testing.T, base string, wantCode int, wantStdout []string, want
 	if code != wantCode {
 		t.Errorf("run exited %d; want %d", code, wantCode)
 	}
-	var want strings.Builder
-	for _, line := range wantStdout {
-		want.WriteString(line + "\n")
+	for _, store := range stores {
+		want, ok := outcomes[store.name]
+		if !ok {
+			t.Fatalf("the case holds no outcome of the store %s", store.name)
+		}
+		check, err := checkStore(repository, base, store.name, store.dir, store.former, store.rule)
+		prefix := "edited-migrations: " + store.name + ": "
+		if len(want.unloaded) > 0 {
+			if err == nil {
+				t.Error("the invalid tree loaded")
+			}
+			for _, fact := range append([]string{prefix, store.dir}, want.unloaded...) {
+				if !strings.Contains(stderr.String(), fact) {
+					t.Errorf("stderr = %q; want %q", stderr.String(), fact)
+				}
+			}
+			if strings.Contains(stdout.String(), prefix) {
+				t.Errorf("stdout = %q; the refused tree must not be compared", stdout.String())
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if check.Compared != want.unchanged+want.declared+len(want.refused) || check.Unchanged != want.unchanged || check.Declared != want.declared || len(check.Refusals) != len(want.refused) {
+			t.Errorf("%s: compared %d, unchanged %d, declared %d, refused %d; want unchanged %d, declared %d, refused %d", store.name,
+				check.Compared, check.Unchanged, check.Declared, len(check.Refusals), want.unchanged, want.declared, len(want.refused))
+		}
+		prefix += store.rule.String() + ": "
+		if !strings.Contains(stdout.String(), prefix) {
+			t.Errorf("stdout = %q; want store and rule %q", stdout.String(), prefix)
+		}
+		var refusals []string
+		for line := range strings.SplitSeq(stdout.String(), "\n") {
+			if refusal, ok := strings.CutPrefix(line, prefix+"REFUSED "); ok {
+				refusals = append(refusals, refusal)
+			}
+		}
+		if len(refusals) != len(want.refused) {
+			t.Errorf("%s printed %d refusals; want %d", store.name, len(refusals), len(want.refused))
+			continue
+		}
+		for i, refusal := range want.refused {
+			if !strings.HasPrefix(refusals[i], refusal.file+" ") {
+				t.Errorf("refusal = %q; want file %s", refusals[i], refusal.file)
+			}
+			for _, fact := range refusal.facts {
+				if !strings.Contains(refusals[i], fact) {
+					t.Errorf("refusal = %q; want %q", refusals[i], fact)
+				}
+			}
+			if refusal.noAdvice != "" && strings.Contains(refusals[i], refusal.noAdvice) {
+				t.Errorf("refusal = %q; must not advise the invalid directive %q", refusals[i], refusal.noAdvice)
+			}
+			if strings.Contains(refusals[i], "-- replaces:") {
+				t.Errorf("refusal = %q; a replaces line cannot repair a changed statement or supersedes directive", refusals[i])
+			}
+		}
 	}
-	if stdout.String() != want.String() {
-		t.Errorf("stdout = %q; want %q", stdout.String(), want.String())
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q; want no load error", stderr.String())
 	}
-	if stderr.String() != wantStderr {
-		t.Errorf("stderr = %q; want %q", stderr.String(), wantStderr)
+	verdict := "edited-migrations: ok\n"
+	if wantCode != 0 {
+		verdict = "edited-migrations: NOT OK\n"
+	}
+	if !strings.HasSuffix(stdout.String(), verdict) {
+		t.Errorf("stdout = %q; want verdict %q", stdout.String(), verdict)
 	}
 }
 
@@ -106,22 +175,18 @@ func TestTheBrokersStoreKeepsTheReplacesRule(t *testing.T) {
 	base := runGit(t, repository, "rev-parse", "HEAD")
 	t.Chdir(repository)
 
-	baseIdentity := name + " sha256:" + pgmigrate.Checksum([]byte(baseText))
+	baseIdentity := (pgmigrate.Identity{Name: name, Checksum: pgmigrate.Checksum([]byte(baseText))}).String()
 	edited := "create table first (id bigint);\n-- replaces: " + baseIdentity + "\n"
-	brokerDeclared := "edited-migrations: broker: replaces rule: compared the 1 migrations the base holds: 0 unchanged, 1 edited accepting what the base records, 0 refused"
 	writeMigration(t, repository, "dispatch", name, edited)
 	writeMigration(t, repository, "broker", name, edited)
-	checkRun(t, base, 1, []string{
-		"edited-migrations: dispatch: statement rule: compared the 1 migrations the base holds: 0 unchanged, 0 edited accepting what the base records, 1 refused",
-		`edited-migrations: dispatch: statement rule: REFUSED 0001_first.up.sql changes a statement of a landed migration: its line 1 has the token "bigint" where the base's line 1 has "integer"; a database that applied the base's text keeps what that text made, while a fresh database applies this head's, and no replaces line makes the two agree: leave the file as the base has it, and write the change as a new migration; where a database must not run the base's text, give the new migration the line -- pgmigrate:supersedes ` + baseIdentity + `: a database that has not applied the base's text then skips it, while one that applied it keeps what it made, so the new migration's text must hold on both`,
-		brokerDeclared,
-		"edited-migrations: NOT OK",
-	}, "")
+	checkRun(t, repository, base, 1, map[string]editOutcome{
+		"dispatch": {refused: []editRefusal{{file: name, facts: []string{"line 1", `"bigint"`, `"integer"`, "-- pgmigrate:supersedes " + baseIdentity}}}},
+		"broker":   {declared: 1},
+	})
 
 	writeMigration(t, repository, "dispatch", name, baseText)
-	checkRun(t, base, 0, []string{
-		"edited-migrations: dispatch: statement rule: compared the 1 migrations the base holds: 1 unchanged, 0 edited accepting what the base records, 0 refused",
-		brokerDeclared,
-		"edited-migrations: ok",
-	}, "")
+	checkRun(t, repository, base, 0, map[string]editOutcome{
+		"dispatch": {unchanged: 1},
+		"broker":   {declared: 1},
+	})
 }

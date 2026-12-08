@@ -365,7 +365,7 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 	}
 	for _, migration := range migrations {
 		// The prepare read these as recorded under the key, in the transaction that judged every
-		// row of the table against this whole set, so this runner applies them no second time and
+		// row of the table against this selected prefix, so this runner applies them no second time and
 		// would otherwise only recheck each one (applyMigrationOnce and
 		// applyNonTransactionalMigration, pgmigrate.RecheckRecorded). Each migration it did not
 		// read as recorded still goes through applyMigration, which judges the table again under

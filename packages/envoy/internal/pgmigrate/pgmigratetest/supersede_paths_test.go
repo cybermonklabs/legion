@@ -42,12 +42,12 @@ func TestSupersedeTreeEnvKeepsSpacesAndRefusesMultipleModules(t *testing.T) {
 	}
 	write("go.mod", "module example.com/envoy\n\ngo 1.23\n")
 	write("go.work", "go 1.23\n\nuse .\n")
-	if _, err := SupersedeTreeEnv(tree, os.Environ()); err != nil {
+	if _, err := supersedeTreeEnv(tree, os.Environ()); err != nil {
 		t.Fatal("a single native module directory containing spaces was refused:", err)
 	}
 	write("other/go.mod", "module example.com/other\n\ngo 1.23\n")
 	write("go.work", "go 1.23\n\nuse (\n .\n ./other\n)\n")
-	if _, err := SupersedeTreeEnv(tree, os.Environ()); err == nil || !strings.Contains(err.Error(), "not that tree alone") {
+	if _, err := supersedeTreeEnv(tree, os.Environ()); err == nil || !strings.Contains(err.Error(), "not that tree alone") {
 		t.Fatalf("multiple native modules: %v", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestSupersedeCandidateOverlayReachesTheBinaryWithoutChangingOldSource(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
-		env, err := SupersedeTreeEnv(tree, os.Environ())
+		env, err := supersedeTreeEnv(tree, os.Environ())
 		if err != nil {
 			t.Fatal(err)
 		}

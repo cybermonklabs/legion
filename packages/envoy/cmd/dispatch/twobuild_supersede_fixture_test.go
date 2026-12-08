@@ -245,14 +245,13 @@ func runSupersedeDriver(ctx context.Context, t *testing.T, name, what, binary, u
 // on it, each a pass or a failure that stops nothing, until the verdict. name is what its log
 // lines and failures call it.
 type supersedeRun struct {
-	fixture   pgmigratetest.SupersedeFixture
-	name      string
-	conn      *pgx.Conn
-	witness   *pgmigratetest.SupersedeWitness
-	transport *http.Transport
-	client    *http.Client
-	logged    int
-	finished  bool
+	fixture  pgmigratetest.SupersedeFixture
+	name     string
+	conn     *pgx.Conn
+	witness  *pgmigratetest.SupersedeWitness
+	client   *http.Client
+	logged   int
+	finished bool
 }
 
 // prepareSupersedeRun prepares the database url names, reached through conn, in f's history with
@@ -278,10 +277,9 @@ func prepareSupersedeRun(t *testing.T, f pgmigratetest.SupersedeFixture, history
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	transport := &http.Transport{}
 	r := &supersedeRun{
 		fixture: f, name: name, conn: conn, witness: witness,
-		transport: transport, client: &http.Client{Timeout: 30 * time.Second, Transport: transport},
+		client: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{}},
 	}
 	t.Logf("%s: prepared the database %s (oid %d) of the fixture %s, with no release started", name, witness.Database, witness.DatabaseOID, f.ID)
 	r.log(t)
@@ -321,7 +319,7 @@ func (r *supersedeRun) requireNoFailedCheck(t *testing.T) {
 func (r *supersedeRun) finish(t *testing.T) {
 	t.Helper()
 	r.finished = true
-	r.transport.CloseIdleConnections()
+	r.client.CloseIdleConnections()
 	r.log(t)
 	order := make([]string, len(r.witness.Observations))
 	for i, observation := range r.witness.Observations {
@@ -341,7 +339,7 @@ func (r *supersedeRun) unfinished(t *testing.T) {
 	if r.finished {
 		return
 	}
-	r.transport.CloseIdleConnections()
+	r.client.CloseIdleConnections()
 	failures := r.witness.Failures()
 	if len(failures) == 0 {
 		t.Logf("%s: the run stopped before its verdict, with no check failed before it stopped", r.name)

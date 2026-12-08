@@ -276,7 +276,7 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 		case file.supersededBy != 0:
 			if checksum != nil || supersededBy == nil || *supersededBy != file.supersededBy {
 				mismatches = append(mismatches, fmt.Sprintf("%s records version %d with applied_checksum %s and superseded_by %s; want %s skipped with a null applied_checksum and superseded_by %d",
-					which, version, valueOrNull(checksum), valueOrNull(supersededBy), file.name, file.supersededBy))
+					which, version, pointed(checksum), pointed(supersededBy), file.name, file.supersededBy))
 			}
 		case checksum == nil:
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with no applied_checksum, and the file it applied, %s, has the checksum %s",
@@ -298,15 +298,6 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 		}
 	}
 	return mismatches
-}
-
-// valueOrNull is *value as fmt prints it, or null where value is nil, as a mismatch names a column
-// it read.
-func valueOrNull[T any](value *T) string {
-	if value == nil {
-		return "null"
-	}
-	return fmt.Sprint(*value)
 }
 
 // seededDatabase makes a fresh database, migrates it through prefix, writes seed's rows on a

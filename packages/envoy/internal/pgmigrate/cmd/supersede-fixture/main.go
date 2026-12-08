@@ -788,13 +788,12 @@ func runDriver(ctx context.Context, stderr io.Writer, what, binary, url string, 
 	defer cancel()
 	command := exec.CommandContext(ctx, binary, arguments...)
 	command.Dir, command.Env = filepath.Dir(binary), []string{"DATABASE_URL=" + url}
-	var output bytes.Buffer
-	command.Stdout, command.Stderr = &output, &output
 	started := time.Now()
-	if err := command.Run(); err != nil {
-		return fmt.Errorf("%s %v: %w: %s", what, arguments, err, strings.TrimSpace(output.String()))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s %v: %w: %s", what, arguments, err, strings.TrimSpace(string(output)))
 	}
-	fmt.Fprintf(stderr, "supersede-fixture prepare: %s %v: %s (%s)\n", what, arguments, strings.TrimSpace(output.String()), time.Since(started).Round(time.Millisecond))
+	fmt.Fprintf(stderr, "supersede-fixture prepare: %s %v: %s (%s)\n", what, arguments, strings.TrimSpace(string(output)), time.Since(started).Round(time.Millisecond))
 	return nil
 }
 

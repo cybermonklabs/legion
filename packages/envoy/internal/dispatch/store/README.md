@@ -52,7 +52,9 @@ An applied unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement.
 Unless superseded, it runs outside a transaction under the migration key's session-level advisory lock through its separate version insert.
 At apply time the runner reads that statement's head, its index's name and its table with this repository's scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`), not with libpg_query, whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile in a process; `pgmigrate.Load` reads the whole statement with libpg_query in the store's tests, and a test holds the two readings equal on every marked migration of the set.
-Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
+Transactional statements and the runner's own statements wait at most five seconds for each lock (`pgmigrate.LockTimeout`); the runner's first lock waits at most two seconds (`pgmigrate.FirstLockTimeout`).
+A concurrent index build and the drop of its INVALID leftover wait at most five minutes for each lock (`pgmigrate.IndexBuildLockTimeout`).
+Both modes share lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
 The concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
 

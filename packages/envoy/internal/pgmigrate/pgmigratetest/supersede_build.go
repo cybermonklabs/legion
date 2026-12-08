@@ -35,15 +35,15 @@ const (
 	// supersedeStorePackage is the store package whose Open, Migrate and MigrateThrough the
 	// migration-only programs call.
 	supersedeStorePackage = "internal/dispatch/store"
-	// SupersedeOldDriverPackage is the package of the old side's migration-only program, and
-	// SupersedeHeadDriverPackage the head's. No tree holds either: a build's overlay adds its one
-	// file (SupersedeDriverSource), and it imports the store of the tree it is built in and
+	// supersedeOldDriverPackage is the package of the old side's migration-only program, and
+	// supersedeHeadDriverPackage the head's. No tree holds either: a build's overlay adds its one
+	// file (supersedeDriverSource), and it imports the store of the tree it is built in and
 	// nothing else of Dispatch.
-	SupersedeOldDriverPackage  = "cmd/dispatch-supersede-migrate-through"
-	SupersedeHeadDriverPackage = "cmd/dispatch-supersede-migrate"
+	supersedeOldDriverPackage  = "cmd/dispatch-supersede-migrate-through"
+	supersedeHeadDriverPackage = "cmd/dispatch-supersede-migrate"
 )
 
-// SupersedeDriverSource is the migration-only program of a tree whose go.mod declares module, as
+// supersedeDriverSource is the migration-only program of a tree whose go.mod declares module, as
 // its build's overlay adds it: no server, only that tree's own store over DATABASE_URL, so no
 // release whose code reads what L makes has to start before L exists. The old side's (head false)
 // takes one argument, the version store.Open and Store.MigrateThrough migrate through, the prefix
@@ -51,7 +51,7 @@ const (
 // migration it embeds. Each prints one line naming what it did and exits 0, or names the failure,
 // which the store words without the URL's password, on stderr and exits 1, or 2 for a wrong
 // argument.
-func SupersedeDriverSource(module string, head bool) string {
+func supersedeDriverSource(module string, head bool) string {
 	source := supersedeOldDriverSource
 	if head {
 		source = supersedeHeadDriverSource
@@ -61,7 +61,7 @@ func SupersedeDriverSource(module string, head bool) string {
 
 const supersedeOldDriverSource = `// Command dispatch-supersede-migrate-through migrates DATABASE_URL through the version its one
 // argument names, with the store of the tree it is built in, and starts nothing else
-// (pgmigratetest.SupersedeDriverSource writes it; a build's overlay adds it).
+// (pgmigratetest.supersedeDriverSource writes it; a build's overlay adds it).
 package main
 
 import (
@@ -102,7 +102,7 @@ func run() int {
 `
 
 const supersedeHeadDriverSource = `// Command dispatch-supersede-migrate migrates DATABASE_URL with every migration the store of the
-// tree it is built in embeds, and starts nothing else (pgmigratetest.SupersedeDriverSource writes
+// tree it is built in embeds, and starts nothing else (pgmigratetest.supersedeDriverSource writes
 // it; a build's overlay adds it).
 package main
 
@@ -150,11 +150,11 @@ func SupersedeModulePath(goMod []byte) (string, error) {
 	return file.Module.Mod.Path, nil
 }
 
-// CheckSupersedeStoreAPI holds a store package, its non-test Go files by name, to what its
+// checkSupersedeStoreAPI holds a store package, its non-test Go files by name, to what its
 // migration-only program calls: the function Open and, for the old side (head false), the method
 // MigrateThrough of Store, or, for the head, the method Migrate. It names each one missing, so a
 // base too old for the fixture is refused before any build, naming the function.
-func CheckSupersedeStoreAPI(files map[string][]byte, head bool) error {
+func checkSupersedeStoreAPI(files map[string][]byte, head bool) error {
 	want := []string{"store.Open", "Store.MigrateThrough"}
 	if head {
 		want = []string{"store.Open", "Store.Migrate"}
@@ -200,7 +200,7 @@ func CheckSupersedeStoreAPI(files map[string][]byte, head bool) error {
 }
 
 // SupersedeStoreFiles reads the non-test Go files of the store package of tree, a packages/envoy
-// on disk, by name, for CheckSupersedeStoreAPI and SupersedeTree.Store.
+// on disk, for checkSupersedeStoreAPI and SupersedeTree.Store.
 func SupersedeStoreFiles(tree string) (map[string][]byte, error) {
 	dir := filepath.Join(tree, filepath.FromSlash(supersedeStorePackage))
 	entries, err := os.ReadDir(dir)
@@ -353,10 +353,10 @@ func supersedeSourceCommit(tree string) (string, error) {
 	return commit, nil
 }
 
-// SupersedeTreeEnv is the environment a build of tree, a packages/envoy holding its own go.work,
+// supersedeTreeEnv is the environment a build of tree, a packages/envoy holding its own go.work,
 // runs go in: environ with GOWORK naming that go.work. It answers an error unless go then reads
 // tree as its one module, so no inherited setting builds another tree in its place.
-func SupersedeTreeEnv(tree string, environ []string) ([]string, error) {
+func supersedeTreeEnv(tree string, environ []string) ([]string, error) {
 	env := slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, "GOWORK=") })
 	env = append(env, "GOWORK="+filepath.Join(tree, "go.work"))
 	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}")
@@ -416,10 +416,8 @@ func writeSupersedeOverlay(scratch string, add map[string]string, prior string) 
 		}
 		overlay.Replace[target] = file
 	}
-	text, err := json.Marshal(overlay)
-	if err != nil {
-		return "", fmt.Errorf("encode the overlay: %w", err)
-	}
+	// The overlay holds only a map of strings, so Marshal cannot fail.
+	text, _ := json.Marshal(overlay)
 	file := filepath.Join(scratch, "overlay.json")
 	if err := os.WriteFile(file, text, 0o644); err != nil {
 		return "", fmt.Errorf("write the overlay: %w", err)

@@ -270,7 +270,7 @@ func RunSupersedeChecks(t *testing.T, table string, appliesNonTransactional bool
 
 // holdRow opens a second session on db's database and leaves a transaction open that holds t's
 // seeded row, as a request that read the row to change it and has not committed does
-// (select ... for update): its ROW SHARE lock on t is one every ALTER TABLE of t waits behind,
+// (select ... for update): its ROW SHARE lock on t blocks the transactional fixture's ADD COLUMN,
 // while a skip takes no lock on t. The transaction is rolled back and the session closed when t
 // ends.
 func holdRow(t *testing.T, db SupersedeDatabase) {

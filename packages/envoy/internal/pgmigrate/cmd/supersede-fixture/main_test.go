@@ -73,6 +73,12 @@ func TestFixtureBuildRebuildsDirtyCandidateAndComposesItsControl(t *testing.T) {
 	}
 	fixtureenv.Unset(t, inherited...)
 	home := t.TempDir()
+	// Keep Go's actual cache when HOME changes, including an explicit GOCACHE=off.
+	cache, err := exec.Command("go", "env", "GOCACHE").Output()
+	if err != nil {
+		t.Fatalf("read the Go build cache before isolating HOME: %v", err)
+	}
+	t.Setenv("GOCACHE", strings.TrimSpace(string(cache)))
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("XDG_STATE_HOME", home)

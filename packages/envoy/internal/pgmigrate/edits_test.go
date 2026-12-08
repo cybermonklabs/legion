@@ -264,9 +264,7 @@ func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
 			}
 			report := checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 0, 0,
 				name+" changes a statement of a landed migration: "+tc.difference,
-				"a database that applied the base's text keeps what that text made, while a fresh database applies this head's",
-				"leave the file as the base has it, and write the change as a new migration",
-				"where a database must not run the base's text, give the new migration the line -- pgmigrate:supersedes "+baseIdentity.String()+":")
+				"-- pgmigrate:supersedes "+baseIdentity.String())
 			requireNoReplacesLine(t, report)
 		})
 	}
