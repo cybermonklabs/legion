@@ -64,20 +64,24 @@ export function fileLimit(limitMs: number): number {
  * Runs `run` at a row's own limit, keeping the start of its existing clock so earlier work still
  * counts. Without an existing clock it starts now. Shared waits take the same limit through
  * useRowGuard, until the row-deadline preload's next mark. The process clock stays in place across
- * awaits and is put back when the callback returns or throws.
+ * awaits, and when the callback returns or throws, the clock it found is put back only if the one
+ * this call set is still running: only the call whose clock runs owns that cleanup. Bun moves on
+ * from a row it timed out without waiting for its callback, which may end inside a later row that
+ * set a clock of its own, and that row keeps its clock rather than take back an old row's.
  */
 export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>): Promise<T> {
   const found = clock;
   useRowGuard(limitMs);
-  clock = {
+  const installed = {
     started: found?.started ?? performance.now(),
     limitMs,
     of: `its row's limit of ${limitMs} ms`,
   };
+  clock = installed;
   try {
     return await run();
   } finally {
-    clock = found;
+    if (clock === installed) clock = found;
   }
 }
 

@@ -183,3 +183,81 @@ for (const [kind, spawn] of [["sync", spawnWithin], ["async", spawnWithinAsync]]
   },
   LARGER_CHILD_BOUND_MS + ROW_MARGIN_MS
 );
+
+/** The limit the child below states: a process on that clock gets 200 ms past ROW_MARGIN_MS. */
+const SHORT_FILE_LIMIT_MS = ROW_MARGIN_MS + 200;
+/** Bun's guard for the child's earlier row, whose callback waits for the later row's release. */
+const TIMED_OUT_ROW_MS = 100;
+/** The later row's process: longer than the short file limit leaves, far inside the larger row. */
+const LATER_PROCESS_MS = 1_000;
+/** The child's bound: its two rows' guards and bun's own 5 s to start. */
+const TIMED_OUT_CHILD_BOUND_MS = TIMED_OUT_ROW_MS + LARGER_ROW_LIMIT_MS + ROW_MARGIN_MS;
+const TIMED_OUT_ROW = "an earlier row that bun times out on purpose";
+const LATER_ROW = "a later row whose process runs on its own larger clock";
+
+/**
+ * Bun moves on from a row it timed out without waiting for that row's onRowClock callback, which
+ * then ends inside a later row. The child's earlier row times out while its callback waits for a
+ * release; the later row sets its larger clock, releases that callback, waits for it to end, and
+ * runs a process longer than the earlier row's file clock could leave it. Had the late end put
+ * back the clock the earlier row found, that process would be killed on it and the later row
+ * would fail too. The child gets only PATH and HOME of this process's environment, as
+ * host-tools.test.ts's gated child does, so Bun prints each row's own pass or fail line.
+ */
+test(
+  "a timed-out row's callback that ends in a later row leaves that row's larger clock in place",
+  () => {
+    const work = makeDirectory("timed-out-row");
+    writeFileSync(
+      join(work, "timed-out-clock.test.ts"),
+      `import { expect, setDefaultTimeout, test } from "bun:test";
+import { fileLimit, onRowClock, spawnWithin } from ${JSON.stringify(join(import.meta.dir, "row-clock"))};
+import { settled } from ${JSON.stringify(join(import.meta.dir, "wait"))};
+
+setDefaultTimeout(fileLimit(${SHORT_FILE_LIMIT_MS}));
+const release = Promise.withResolvers<void>();
+let abandoned: Promise<void> = Promise.resolve();
+
+test(${JSON.stringify(TIMED_OUT_ROW)}, async () => {
+  abandoned = onRowClock(${LARGER_ROW_LIMIT_MS}, () => release.promise);
+  await abandoned;
+}, ${TIMED_OUT_ROW_MS});
+
+test(${JSON.stringify(LATER_ROW)}, async () => {
+  await onRowClock(${LARGER_ROW_LIMIT_MS}, async () => {
+    release.resolve();
+    await settled("the timed-out row's callback to end", abandoned);
+    const ran = spawnWithin({ part: "the later row's process", boundMs: 60_000 }, [
+      "sleep",
+      "${LATER_PROCESS_MS / 1000}",
+    ]);
+    expect(ran.exitCode).toBe(0);
+  });
+}, ${LARGER_ROW_LIMIT_MS});
+`
+    );
+    const child = spawnWithin(
+      { part: "the child bun test with a timed-out row", boundMs: TIMED_OUT_CHILD_BOUND_MS },
+      [
+        process.execPath,
+        "test",
+        "--timeout",
+        String(SHORT_FILE_LIMIT_MS),
+        "--preload",
+        join(import.meta.dir, "row-deadline.ts"),
+        "./timed-out-clock.test.ts",
+      ],
+      { cwd: work, env: { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" } }
+    );
+    const output = `${child.stdout.toString()}${child.stderr.toString()}`;
+    const failLines = output.matchAll(/^\(fail\) (.+?)(?: \[[^\]]*\])?$/gm);
+    const failed = [...failLines].map((line) => line[1] ?? "");
+    expect(failed[0], output).toBe(TIMED_OUT_ROW);
+    expect(output).toContain(`this test timed out after ${TIMED_OUT_ROW_MS}ms`);
+    expect(output).toContain(`(pass) ${LATER_ROW}`);
+    expect(output).toMatch(/^ 1 pass$/m);
+    expect(output).toMatch(/^ 1 fail$/m);
+    expect(child.exitCode).not.toBe(0);
+  },
+  TIMED_OUT_CHILD_BOUND_MS + ROW_MARGIN_MS
+);
