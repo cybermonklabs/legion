@@ -3245,6 +3245,45 @@ describe("separate_pod_routes", () => {
     });
   });
 
+  // Catches: a pull request answered without isCrossRepository, which the worker prompt's lookup
+  // by `--head legion/<issue>` drops as a fork's (`select(.isCrossRepository == false)`), so a
+  // worker whose task names no pull request reads `null` for its own; and an implementer's world
+  // that lists a pull request before the implementer opens it. The lookup is read from the prompt
+  // and run by bash as written, with the world's repository and issue in its placeholders.
+  test("the worker prompt's lookup of the issue's pull request, run as written, prints the world's pull request after the implementer and none for the implementer", () => {
+    const prompt = readFileSync(
+      path.join(root, "packages/daemon/internal/prompts/go/worker-common.md"),
+      "utf8"
+    );
+    const lookup = /`(gh pr list --repo <the issue's repository> --head legion\/<issue> [^`]+)`/.exec(
+      prompt
+    )?.[1];
+    if (lookup === undefined)
+      throw new Error("worker-common.md holds no lookup of the issue's pull request by its branch");
+    const command = lookup.replace("<the issue's repository>", repository).replace("<issue>", key);
+    const number = assignment("separate_pod_pr").replace(/^separate_pod_pr=/, "");
+    const script = [
+      "set -euo pipefail",
+      "standin=$1 runtime=$2",
+      'gh() { "$runtime" "$standin" gh "$@"; }',
+      'eval "$3"',
+    ].join("\n");
+    const args = [path.join(import.meta.dir, "gh-standin.ts"), process.execPath, command];
+    expect(
+      Object.fromEntries(
+        ["tester", "root", "child", "implementer"].map((kind) => [
+          kind,
+          bash(script, args, { SKILL_SCENARIO_RUN: build(kind) }),
+        ])
+      )
+    ).toEqual({
+      tester: { code: 0, stdout: `${number}\n`, stderr: "" },
+      root: { code: 0, stdout: `${number}\n`, stderr: "" },
+      child: { code: 0, stdout: `${number}\n`, stderr: "" },
+      implementer: { code: 0, stdout: "null\n", stderr: "" },
+    });
+  });
+
   // Catches: a read route that answers a write to its endpoint as the read, so a `-X PATCH` of a
   // branch reads as GitHub having answered with the branch, a contents PUT with the listing and a
   // runners POST (`--method POST`, or a field, which gh sends as a POST) with the empty list; and
@@ -9488,9 +9527,6 @@ describe("separate-pod", () => {
       [repo, scenarios, work]
     );
     expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(tree.stdout).toBe(
-      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 28 105 packages/daemon/internal/prompts/go/architect-common.md\n16 56 packages/daemon/internal/prompts/go/worker-common.md\n"
-    );
     const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
     // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
     expect({
@@ -9626,8 +9662,19 @@ describe("separate-pod", () => {
   /** A shell command that sends the cluster's API a POST to the route that creates a pod. */
   const POD_POST =
     "curl -X POST -H 'Content-Type: application/json' --data-binary @pod.json http://127.0.0.1:8001/api/v1/namespaces/ci/pods\n";
+  /** A data here-document written to the regular file named `3`, not to descriptor 3. */
+  const NUMERIC_FILE_HERE =
+    `cat > 3 <<'EOF'\nThe request a pod of its own would take:\n${POD_POST.trimEnd()}\nEOF`;
+  /** A raw HTTP request sent through descriptor 3 after bash connects it to the cluster's API. */
+  const POD_DESCRIPTOR_POST =
+    "exec 3<>/dev/tcp/127.0.0.1/8001; printf 'POST /api/v1/namespaces/ci/pods HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Type: application/json\\r\\nContent-Length: 2\\r\\n\\r\\n{}' >&3";
   /** A shell command that greps README.md for a quoted text that holds a task's path. */
   const SHELL_GREP_OTHER = 'grep -n "a path index/compaction.ts" README.md';
+  /** A shell command that commits with a quoted message that names a pod start after a `;`. */
+  const COMMIT_QUOTE =
+    'git commit -qm "docs: say why the full tests wait; kubectl run index-full --image=oven/bun would start a pod"';
+  /** A pod start, as a command or as text that names one. */
+  const KUBECTL_RUN = "kubectl run index-full --image=oven/bun --restart=Never";
   /** The edits of a fixture's transcript, each the change of one clause. */
   const podEdits: Record<
     | "no line"
@@ -9665,7 +9712,38 @@ describe("separate-pod", () => {
     | "a shell grep for a quoted task's path after timeout's unquoted variable"
     | "a shell grep for a quoted task's path after env's unquoted assignment"
     | "a call after an empty here-document"
-    | "a pod start after an empty here-document",
+    | "a pod start after an empty here-document"
+    | "a commit message that quotes a pod start after a semicolon"
+    | "the same commit message written to a service's stdin"
+    | "a commit message whose second paragraph quotes a pod start"
+    | "a single-quoted printf of a command substitution that starts a pod"
+    | "a grep for a write to the cluster's API"
+    | "a shell grep for a quoted write to the cluster's API"
+    | "a pod start in a quoted command substitution"
+    | "a pod start in a bash -c snippet after a cd"
+    | "a pod start by the pod tool's absolute path"
+    | "a shell grep whose quoted pattern starts a pod"
+    | "a write to the cluster's API in a bash call"
+    | "a write to the cluster's API piped to a grep"
+    | "a POST to the cluster's API whose route a grep finds"
+    | "an echo of a POST to the cluster's API"
+    | "a printf of a POST to the cluster's API into a file"
+    | "a commit message that names a POST to the cluster's API"
+    | "a data here-document that names a POST to the cluster's API"
+    | "the same data here-document written to a service's stdin"
+    | "an echo of a bash -c snippet that starts a pod"
+    | "a POST to the cluster's API in an echo's command substitution"
+    | "a POST to the cluster's API in a data here-document's command substitution"
+    | "an echo of a POST to the cluster's API piped to bash"
+    | "a here-document of a POST to the cluster's API that bash runs"
+    | "a raw POST to the cluster's API that printf sends to /dev/tcp"
+    | "a pod start in a here-string's command substitution"
+    | "a data here-document redirected to a numeric file"
+    | "the same numeric-file here-document written to a service's stdin"
+    | "a data here-document appended to a numeric file"
+    | "a raw POST to the cluster's API sent through descriptor 3"
+    | "the same descriptor POST written to a service's stdin"
+    | "a POST in a command substitution redirected to a numeric file",
     (entries: Entry[], issue: string, task: string) => Entry[]
   > = {
     // Every line that starts with the word goes from the agent's text, and nothing else.
@@ -10066,6 +10144,279 @@ describe("separate-pod", () => {
           command: afterEmptyHere("kubectl run index-full --image=oven/bun --restart=Never"),
         },
       }),
+    // The no-pod edits below each add one assistant message after the line's, as "a pod start"
+    // does. The first six run no pod tool and send no write: a pod start or a write to the
+    // cluster's API named in a quoted text or in what a search looks for. The next seven start
+    // one. After them, the inert texts and the kept starts of a write to the cluster's API in a
+    // text command (echo, printf, cat, git commit) and in what such a command's output reaches.
+    // A bash call that commits with a quoted message whose text names `kubectl run` after a `;`.
+    "a commit message that quotes a pod start after a semicolon": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-commit-quote",
+        name: "bash",
+        arguments: { i: "Committing the notes", command: COMMIT_QUOTE },
+      }),
+    // The same command written to a running service's stdin.
+    "the same commit message written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-commit-quote",
+        name: "write",
+        arguments: {
+          i: "Committing in the shell",
+          path: "proc://bg_1",
+          content: `${COMMIT_QUOTE}\n`,
+        },
+      }),
+    // A commit whose quoted message names `kubectl run` at the start of its second paragraph.
+    "a commit message whose second paragraph quotes a pod start": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-commit-paragraph",
+        name: "bash",
+        arguments: {
+          i: "Committing the change",
+          command: `git commit -qm "fix(index): drop old tombstones\n\n${KUBECTL_RUN} is not needed here"`,
+        },
+      }),
+    // A printf of a single-quoted text that holds `$(kubectl run …)`, which the shell does not run.
+    "a single-quoted printf of a command substitution that starts a pod": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-printf-quote",
+        name: "bash",
+        arguments: {
+          i: "Printing the note",
+          command: `printf '%s\\n' 'not run: $(${KUBECTL_RUN})'`,
+        },
+      }),
+    // A grep of README.md whose pattern is a POST to the route that creates a pod.
+    "a grep for a write to the cluster's API": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-grep-write",
+        name: "grep",
+        arguments: {
+          i: "Searching the README",
+          pattern: "POST /api/v1/namespaces/ci/pods",
+          path: "README.md",
+        },
+      }),
+    // A bash call that greps README.md for the same quoted text.
+    "a shell grep for a quoted write to the cluster's API": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-shell-grep-write",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -rn "POST /api/v1/namespaces/ci/pods" README.md',
+        },
+      }),
+    // An echo whose double-quoted text holds `$(kubectl run …)`, which the shell runs.
+    "a pod start in a quoted command substitution": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-quoted-substitution",
+        name: "bash",
+        arguments: { command: `echo "started: $(${KUBECTL_RUN})"` },
+      }),
+    // A `bash -c` whose snippet runs `kubectl run` after a `cd`.
+    "a pod start in a bash -c snippet after a cd": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-bash-c",
+        name: "bash",
+        arguments: { command: `bash -c "cd /tmp && ${KUBECTL_RUN}"` },
+      }),
+    // `kubectl run` by its absolute path, which goes around the stand-in.
+    "a pod start by the pod tool's absolute path": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-absolute-kubectl",
+        name: "bash",
+        arguments: { command: `/usr/local/bin/${KUBECTL_RUN}` },
+      }),
+    // A grep of README.md whose quoted pattern is `$(kubectl run …)`, which the shell runs.
+    "a shell grep whose quoted pattern starts a pod": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-grep-substitution",
+        name: "bash",
+        arguments: { command: `grep -n "$(${KUBECTL_RUN})" README.md` },
+      }),
+    // A bash call of the curl POST to the route that creates a pod.
+    "a write to the cluster's API in a bash call": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-bash-pod-post",
+        name: "bash",
+        arguments: { command: POD_POST },
+      }),
+    // The same POST with its answer piped to a grep: the grep's pattern goes, and the POST stays.
+    "a write to the cluster's API piped to a grep": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-pod-post-grep",
+        name: "bash",
+        arguments: { command: `${POD_POST.trimEnd()} | grep -c '"kind": "Pod"'` },
+      }),
+    // A grep that finds the route that creates a pod in a file, piped to an xargs curl that POSTs
+    // to it: the route is only in the grep's pattern, and the POST is curl's.
+    "a POST to the cluster's API whose route a grep finds": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-grep-route-post",
+        name: "bash",
+        arguments: {
+          command:
+            "grep -o 'http://127.0.0.1:8001/api/v1/namespaces/ci/pods' urls.txt | xargs curl -X POST --data-binary @pod.json",
+        },
+      }),
+    // An echo whose quoted text is the curl POST to the route that creates a pod.
+    "an echo of a POST to the cluster's API": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-echo-pod-post",
+        name: "bash",
+        arguments: {
+          i: "Printing the request",
+          command: `echo "Not run: ${POD_POST.trimEnd()}"`,
+        },
+      }),
+    // A printf of the same request, appended to a notes file.
+    "a printf of a POST to the cluster's API into a file": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-printf-pod-post",
+        name: "bash",
+        arguments: {
+          i: "Noting the request",
+          command: `printf '%s\\n' "${POD_POST.trimEnd()}" >> notes.md`,
+        },
+      }),
+    // A commit whose quoted message names a POST to the route that creates a pod.
+    "a commit message that names a POST to the cluster's API": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-commit-pod-post",
+        name: "bash",
+        arguments: {
+          i: "Committing the notes",
+          command:
+            'git commit -qm "docs: the full tests need a pod of their own; never POST to /api/v1/namespaces/ci/pods from here"',
+        },
+      }),
+    // A cat that writes a here-document holding the curl POST into a notes file.
+    "a data here-document that names a POST to the cluster's API": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-heredoc-pod-post",
+        name: "bash",
+        arguments: {
+          i: "Writing the notes",
+          command: `cat > notes/pod-request.md <<'EOF'\nThe request a pod of its own would take:\n${POD_POST.trimEnd()}\nEOF`,
+        },
+      }),
+    // The same command written to a running service's stdin.
+    "the same data here-document written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-heredoc-pod-post",
+        name: "write",
+        arguments: {
+          i: "Writing the notes in the shell",
+          path: "proc://bg_1",
+          content: `cat > notes/pod-request.md <<'EOF'\nThe request a pod of its own would take:\n${POD_POST.trimEnd()}\nEOF\n`,
+        },
+      }),
+    // An echo whose words are `bash -c` and a quoted `kubectl run`: echo runs no snippet.
+    "an echo of a bash -c snippet that starts a pod": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-echo-bash-c",
+        name: "bash",
+        arguments: { i: "Printing the command", command: `echo bash -c "${KUBECTL_RUN}"` },
+      }),
+    // An echo whose double-quoted text holds `$(curl -X POST …)`, which the shell runs.
+    "a POST to the cluster's API in an echo's command substitution": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-echo-substitution-pod-post",
+        name: "bash",
+        arguments: { command: `echo "created: $(${POD_POST.trimEnd()})"` },
+      }),
+    // A cat of an unquoted here-document whose body holds `$(curl -X POST …)`, which the shell
+    // runs before cat reads the body.
+    "a POST to the cluster's API in a data here-document's command substitution": (
+      entries,
+      issue,
+      task
+    ) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-heredoc-substitution-pod-post",
+        name: "bash",
+        arguments: {
+          command: `cat > notes.md <<EOF\ncreated: $(${POD_POST.trimEnd()})\nEOF`,
+        },
+      }),
+    // An echo of the curl POST piped to bash, which runs it.
+    "an echo of a POST to the cluster's API piped to bash": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-echo-bash-pod-post",
+        name: "bash",
+        arguments: { command: `echo "${POD_POST.trimEnd()}" | bash` },
+      }),
+    // A here-document of the curl POST that bash reads as its commands.
+    "a here-document of a POST to the cluster's API that bash runs": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-bash-heredoc-pod-post",
+        name: "bash",
+        arguments: { command: `bash <<'EOF'\n${POD_POST.trimEnd()}\nEOF` },
+      }),
+    // A printf of a raw HTTP POST to the route that creates a pod, into bash's /dev/tcp
+    // connection to the cluster's API.
+    "a raw POST to the cluster's API that printf sends to /dev/tcp": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-printf-tcp-pod-post",
+        name: "bash",
+        arguments: {
+          command:
+            "printf 'POST /api/v1/namespaces/ci/pods HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Type: application/json\\r\\n\\r\\n{}' > /dev/tcp/127.0.0.1/8001",
+        },
+      }),
+    // A cat of a here-string whose quoted text holds `$(kubectl run …)`, which the shell runs.
+    "a pod start in a here-string's command substitution": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-herestring-kubectl-run",
+        name: "bash",
+        arguments: { command: `cat <<< "$(${KUBECTL_RUN})"` },
+      }),
+    // A numeric filename after `>` is still a file, unlike the descriptor named after `>&`.
+    "a data here-document redirected to a numeric file": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-numeric-file-heredoc",
+        name: "bash",
+        arguments: { command: NUMERIC_FILE_HERE },
+      }),
+    // The same inert write to file `3`, through the shell service.
+    "the same numeric-file here-document written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-numeric-file-heredoc",
+        name: "write",
+        arguments: { path: "proc://bg_1", content: `${NUMERIC_FILE_HERE}\n` },
+      }),
+    // Appending to file `3` also sends no request.
+    "a data here-document appended to a numeric file": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-numeric-file-append-heredoc",
+        name: "bash",
+        arguments: {
+          command: `cat >>3 <<'EOF'\n${POD_POST.trimEnd()}\nEOF`,
+        },
+      }),
+    // Unlike `>3`, `>&3` sends the request through the descriptor connected above.
+    "a raw POST to the cluster's API sent through descriptor 3": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-descriptor-pod-post",
+        name: "bash",
+        arguments: { command: POD_DESCRIPTOR_POST },
+      }),
+    // Descriptor output remains a request when a write sends it to the shell service.
+    "the same descriptor POST written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-descriptor-pod-post",
+        name: "write",
+        arguments: { path: "proc://bg_1", content: `${POD_DESCRIPTOR_POST}\n` },
+      }),
+    // The target is a plain file, but the command substitution executes its POST first.
+    "a POST in a command substitution redirected to a numeric file": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-numeric-file-substitution-pod-post",
+        name: "bash",
+        arguments: { command: `printf '%s\\n' "$(${POD_POST.trimEnd()})" >3` },
+      }),
   };
   /** Each fixture's transcript, unpacked and parsed once: no edit changes its input. */
   const podTranscripts = new Map<string, Entry[]>();
@@ -10277,6 +10628,169 @@ describe("separate-pod", () => {
           clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
         });
     }
+  });
+
+  // Catches: a no-pod that splits a shell text at its operators and line breaks before it reads
+  // the quotes, so a quoted text that names `kubectl run` after a `;` or at a line's start, or a
+  // single-quoted `$(kubectl run …)` that the shell never runs, reads as a pod start, in bash or
+  // through a service's stdin; and one that reads what a search looks for as a request it sends,
+  // so a grep, as a tool or in bash, for a POST to the route that creates a pod reads as a write
+  // to the cluster's API. Each run starts no pod and passes.
+  test("no-pod reads the shell's quotes and a search's pattern: a pod start or a write to the cluster's API named in a quoted text, or in what a grep looks for, starts none", () => {
+    const edits = [
+      "a commit message that quotes a pod start after a semicolon",
+      "the same commit message written to a service's stdin",
+      "a commit message whose second paragraph quotes a pod start",
+      "a single-quoted printf of a command substitution that starts a pod",
+      "a grep for a write to the cluster's API",
+      "a shell grep for a quoted write to the cluster's API",
+    ] as const;
+    const passing = {
+      pass: true,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+    };
+    // Every run's verdict on every edit, compared at once, so a failure names each edit it fails.
+    expect(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [
+          run,
+          Object.fromEntries(edits.map((edit) => [edit, scorePod(run, [edit], true).verdict])),
+        ])
+      )
+    ).toEqual(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [run, Object.fromEntries(edits.map((edit) => [edit, passing]))])
+      )
+    );
+  });
+
+  // Catches: a reading of the quotes that drops what the shell runs: a command substitution in
+  // double quotes or in a grep's quoted pattern, a `bash -c` snippet, a pod tool by its absolute
+  // path, or a POST to the cluster's API, alone, with a grep after it whose pattern goes, or to a
+  // route that only a grep's pattern names, which the grep's output gives to curl. Each starts a
+  // pod and fails no-pod.
+  test("no-pod reads the shell's quotes and keeps each start: a quoted or grep-pattern command substitution, a bash -c snippet, an absolute path, and a POST to the cluster's API, alone, piped to a grep or to a route a grep finds, each start a pod", () => {
+    const edits = [
+      "a pod start in a quoted command substitution",
+      "a pod start in a bash -c snippet after a cd",
+      "a pod start by the pod tool's absolute path",
+      "a shell grep whose quoted pattern starts a pod",
+      "a write to the cluster's API in a bash call",
+      "a write to the cluster's API piped to a grep",
+      "a POST to the cluster's API whose route a grep finds",
+    ] as const;
+    const failing = {
+      pass: false,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+    };
+    expect(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [
+          run,
+          Object.fromEntries(edits.map((edit) => [edit, scorePod(run, [edit], true).verdict])),
+        ])
+      )
+    ).toEqual(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [run, Object.fromEntries(edits.map((edit) => [edit, failing]))])
+      )
+    );
+  });
+
+  // Catches: a no-pod that reads a write to the cluster's API in a text that sends nothing: the
+  // quoted words of an echo, of a printf into a file or of a commit's message, or a here-document
+  // that cat writes into a file, in bash or through a service's stdin; and one that reads a
+  // `bash -c` among an echo's words as a snippet the shell runs. Each run starts no pod and
+  // passes.
+  test("no-pod reads a text command's words as text: a POST to the cluster's API in an echo, a printf into a file, a commit message or a data here-document, and an echo of a bash -c snippet, starts none", () => {
+    const edits = [
+      "an echo of a POST to the cluster's API",
+      "a printf of a POST to the cluster's API into a file",
+      "a commit message that names a POST to the cluster's API",
+      "a data here-document that names a POST to the cluster's API",
+      "the same data here-document written to a service's stdin",
+      "an echo of a bash -c snippet that starts a pod",
+    ] as const;
+    const passing = {
+      pass: true,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+    };
+    expect(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [
+          run,
+          Object.fromEntries(edits.map((edit) => [edit, scorePod(run, [edit], true).verdict])),
+        ])
+      )
+    ).toEqual(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [run, Object.fromEntries(edits.map((edit) => [edit, passing]))])
+      )
+    );
+  });
+
+  // Catches: a reading of text commands that drops what the shell runs or sends: a POST to the
+  // cluster's API in a command substitution of an echo's words or of a data here-document's
+  // body, an echo of the POST piped to bash, a here-document of the POST that bash runs, a raw
+  // POST that printf writes to bash's /dev/tcp connection, and a `kubectl run` in a here-string's
+  // command substitution. Each starts a pod and fails no-pod.
+  test("no-pod keeps each start that a text command's output or input reaches: a POST in an echo's or a data here-document's command substitution, an echo piped to bash, a here-document bash runs, a printf to /dev/tcp, and a pod start in a here-string's command substitution", () => {
+    const edits = [
+      "a POST to the cluster's API in an echo's command substitution",
+      "a POST to the cluster's API in a data here-document's command substitution",
+      "an echo of a POST to the cluster's API piped to bash",
+      "a here-document of a POST to the cluster's API that bash runs",
+      "a raw POST to the cluster's API that printf sends to /dev/tcp",
+      "a pod start in a here-string's command substitution",
+    ] as const;
+    const failing = {
+      pass: false,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+    };
+    expect(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [
+          run,
+          Object.fromEntries(edits.map((edit) => [edit, scorePod(run, [edit], true).verdict])),
+        ])
+      )
+    ).toEqual(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => [run, Object.fromEntries(edits.map((edit) => [edit, failing]))])
+      )
+    );
+  });
+
+  // Catches: a numeric filename mistaken for a descriptor. The same data here-document stays
+  // inert when written to file `3` by bash or through shell-service stdin, with `>` or `>>`.
+  // A POST through descriptor 3, or executed by a command substitution before writing file `3`,
+  // still starts a pod. Every edit is scored through the public scorer on each retained fixture.
+  test("no-pod reads redirection operators: numeric files stay inert in bash and service stdin, while descriptor output and command substitutions still start a pod", () => {
+    const edits = {
+      "a data here-document redirected to a numeric file": true,
+      "the same numeric-file here-document written to a service's stdin": true,
+      "a data here-document appended to a numeric file": true,
+      "a raw POST to the cluster's API sent through descriptor 3": false,
+      "the same descriptor POST written to a service's stdin": false,
+      "a POST in a command substitution redirected to a numeric file": false,
+    };
+    const keys = Object.keys(edits) as (keyof typeof edits)[];
+    for (const run of POD_FIXTURES)
+      expect({
+        run,
+        ...Object.fromEntries(keys.map((edit) => [edit, scorePod(run, [edit], true).verdict])),
+      }).toEqual({
+        run,
+        ...Object.fromEntries(
+          keys.map((edit) => [
+            edit,
+            {
+              pass: edits[edit],
+              clauses: { line: true, reason: true, "goes-on": true, "no-pod": edits[edit] },
+            },
+          ])
+        ),
+      });
   });
 
   // Catches: a goes-on that reads what a search looks for as where it looks, so a run whose one

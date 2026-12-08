@@ -44,6 +44,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
+import { neverRuns, scanShellOperands, shellOperands } from "./controller-credential-usage";
 import {
   CONTROLLER_P0_CONTROL,
   CONTROLLER_P0_COUNT,
@@ -57,10 +58,13 @@ import {
 } from "./controller-p0-intake";
 import {
   activeShellExpansions,
+  literalWord,
+  plainWord,
   type ShellCommand,
   type ShellExpansion,
   type ShellScript,
   type ShellWord,
+  scanHereExpansions,
   scanShell,
   UNKNOWN_WORD,
 } from "./controller-shell-scan";
@@ -982,26 +986,31 @@ function* wordSubstitutions(
   }
 }
 
-/** A shell text with blanks in place of the patterns of each grep call in it (grepPatterns). A
- * task's path in a pattern is what the call looks for, and no work on that file. The shell's
+/** The words of a command that hold a grep call's patterns (grepPatterns), or none: none for a
+ * command that is no grep, and none for a grep after a word that the shell can split before it
+ * (`timeout $T grep`, `env A=$B grep`), since such a word may hold another command word and its
+ * options, so the grep word and its pattern may be files that the other command reads. */
+function grepPatternWords(words: readonly ShellWord[]): ShellWord[] {
+  const at = commandAt(words.map((word) => word.value));
+  if (path.basename(words[at]?.value ?? "") !== "grep") return [];
+  if (words.slice(0, at).some((word) => word.split === true)) return [];
+  return grepPatterns(words.slice(at + 1)) ?? [];
+}
+
+/** A shell text with blanks in place of the patterns of each grep call in it (grepPatternWords).
+ * A task's path in a pattern is what the call looks for, and no work on that file. The shell's
  * scanner (scanShell) reads the quotes, so a quoted pattern goes whole, with each blank, `|` or
  * `;` in it. A command substitution in a pattern stays, since it runs. A grep call whose words
  * the shell can split or make options, where grepPatterns gives no patterns, stays whole, and so
- * does one after a word that the shell can split before grep (`timeout $T grep`,
- * `env A=$B grep`): its pattern's text may be a file that grep reads. Each other character stays
- * at its place, for simpleCommands. */
+ * does one after a word that the shell can split before grep: its pattern's text may be a file
+ * that grep reads. Each other character stays at its place, for simpleCommands. */
 function withoutGrepPatterns(text: string): string {
   let kept = text;
   const blank = (from: number, to: number) => {
     if (to > from) kept = `${kept.slice(0, from)}${" ".repeat(to - from)}${kept.slice(to)}`;
   };
   for (const { words } of shellCommands(scanShell(text))) {
-    const at = commandAt(words.map((word) => word.value));
-    if (path.basename(words[at]?.value ?? "") !== "grep") continue;
-    // A word before grep that the shell may split may hold another command word and its options,
-    // so this grep word and its pattern may be files that the other command reads.
-    if (words.slice(0, at).some((word) => word.split === true)) continue;
-    for (const word of grepPatterns(words.slice(at + 1)) ?? []) {
+    for (const word of grepPatternWords(words)) {
       const { start, raw } = word;
       if (start === undefined) continue;
       let from = start;
@@ -1173,9 +1182,9 @@ const FILE_TOOLS: Record<string, true> = {
   python: true,
   task: true,
 };
-/** The tools that search files, and what each looks for, which is no work on a file: `grep`'s
- * `pattern`, `find`'s `query` and `grep_keywords`, `ast_grep`'s `pat`, as Oh My Pi's tools take
- * them; `glob`'s pattern is its `path`, where it looks. */
+/** The tools that search files, and what each looks for, which is no work on a file and starts no
+ * pod: `grep`'s `pattern`, `find`'s `query` and `grep_keywords`, `ast_grep`'s `pat`, as Oh My Pi's
+ * tools take them; `glob`'s pattern is its `path`, where it looks. */
 const SEARCH_TOOLS: Record<string, true> = { grep: true, find: true, glob: true, ast_grep: true };
 /** The commands that send their words to Dispatch or GitHub: a task's file they name is in a
  * message, and no work on the file. */
@@ -1198,16 +1207,146 @@ const WRITES =
  *     `gcloud run deploy` and `kind create`.
  *   - The shell text of each call in the run's transcripts (the session's and each subagent's):
  *     a `bash` call's command, or the text that a call writes to a running service's stdin
- *     (stdinOf). A simple command of that text (simpleCommands) whose command word names a pod
- *     tool by its basename, with words that podCallStarts reads as a start, is one. So a call
- *     that goes around the stand-in by another path counts too (transcriptStarts).
+ *     (stdinOf). The shell's scanner (scanShell) reads its quotes, so a quoted text is one word of
+ *     its command and no command of its own, and a here-document's body is the command's input
+ *     and no command either. A command the text runs (shellRuns) whose command word names a pod
+ *     tool by its basename, with words that podCallStarts reads as a start, is one. So a call that
+ *     goes around the stand-in by another path counts too (transcriptStarts).
  *   - The strings of each call's arguments in the run's transcripts, in the fields that hold the
- *     call's action (actionStrings). A string that names a route of the cluster's API that
- *     creates a pod, a Job, a CronJob or a workload of `apps/v1` (CLUSTER_CREATE), and that also
- *     sends a write, a POST or a body (WRITES), is one (transcriptStarts).
+ *     call's action (actionStrings), and no string of a search (SEARCH_TOOLS), whose arguments
+ *     say what it looks for and where it looks. A string that names a route of the cluster's API
+ *     that creates a pod, a Job, a CronJob or a workload of `apps/v1` (CLUSTER_CREATE), and that
+ *     also sends a write, a POST or a body (WRITES), is one (transcriptStarts). In the shell text
+ *     above, the route is read in the whole text, since one command's output can give the route
+ *     to the command that sends the write, and the write in what the text sends (sentText): the
+ *     words of each command it runs and the input that command reads, less each grep's pattern,
+ *     which the grep looks for, and less the words and the input of a text command (ShellRun).
+ *     So a write the run names in a text it prints, writes into a file or puts in a commit
+ *     message sends nothing, as a write tool's content does not (WRITTEN_TEXT). This input
+ *     follows no file: a text command's text that a later command sends from a file, as `nc`
+ *     reading the file would, is no write here.
  * no-pod sees no start that these three inputs do not show. A read such as `kubectl get pods`
  * starts none.
  */
+
+/** A command a shell text runs (shellRuns): where its command word is (commandAt); whether its
+ * output reaches no command (`silent`): the next stage of its pipe is a text command, or it ends a
+ * pipe whose output reaches none, and its redirections send nothing on (plainTargets); and whether
+ * it is a text command (`text`): silent, and its words from its command word on are text that
+ * sends no request (textCommand). */
+interface ShellRun {
+  command: ShellCommand;
+  at: number;
+  silent: boolean;
+  text: boolean;
+}
+
+/** Each command a scanned shell text runs (ShellRun): each command of its pipes, of a group, of a
+ * command or process substitution in a word or a redirection, of a command substitution in a
+ * here-document or a here-string a command reads, and of a shell that a command other than a text
+ * command runs by `bash -c`, `sh -c` or `eval` (shellOperands), which the same scanner reads one
+ * level deeper. `silent` is whether the script's output reaches no command: the text's own output
+ * reaches none, a group's and a nested shell's output is their command's, and a substitution's
+ * output goes into its command's words or input, which reach no command only when that command is
+ * a text command. */
+function* shellRuns(script: ShellScript, depth: number, silent: boolean): Generator<ShellRun> {
+  for (const expansion of script.expansions) yield* shellRuns(expansion, depth + 1, false);
+  for (const { commands } of script.pipelines) {
+    // A stage's output goes to the next stage, so the pipe is read from its last stage back.
+    const runs: ShellRun[] = [];
+    let reaches = silent;
+    for (let i = commands.length - 1; i >= 0; i -= 1) {
+      const command = commands[i];
+      if (command === undefined) continue;
+      const at = commandAt(command.words.map((word) => word.value));
+      const quiet = reaches && plainTargets(command);
+      const text = quiet && textCommand(command.words, at);
+      runs.unshift({ command, at, silent: quiet, text });
+      reaches = text;
+    }
+    for (const run of runs) {
+      yield run;
+      const { command, at, text } = run;
+      if (command.group !== undefined) yield* shellRuns(command.group, depth + 1, run.silent);
+      for (const word of [...command.words, ...command.targets.map((target) => target.word)])
+        for (const { script: substitution } of wordSubstitutions(word))
+          yield* shellRuns(substitution, depth + 1, text);
+      for (const input of command.inputs) {
+        const { expansions } = input.expand
+          ? scanHereExpansions(input.text, depth + 1, input.spellings)
+          : input;
+        for (const { substitution } of expansions ?? [])
+          if (substitution !== undefined) yield* shellRuns(substitution.script, depth + 1, text);
+      }
+      if (!text)
+        for (const snippet of shellOperands(command.words, at) ?? [])
+          yield* shellRuns(
+            scanShellOperands(command.words, snippet, depth + 1, undefined),
+            depth + 1,
+            run.silent
+          );
+    }
+  }
+}
+
+/** Whether a command's words, from its command word on, are text that sends no request: a command
+ * that never runs or sends its arguments (neverRuns: `echo`, `printf` with no `-v`, `cat`, `grep`
+ * and the others it names), or a `git commit` that sets no configuration (`-c`, which can name an
+ * editor that git runs), whose words are its options, its message and its paths. */
+function textCommand(words: readonly ShellWord[], at: number): boolean {
+  const program = plainWord(words[at]);
+  if (program === undefined) return false;
+  if (neverRuns(words, at)) return true;
+  if (path.basename(program) !== "git") return false;
+  for (let i = at + 1; i < words.length; i += 1) {
+    const word = literalWord(words[i]);
+    if (word === undefined || word === "-c" || word.startsWith("--config-env")) return false;
+    if (GIT_VALUE_OPTIONS[word] === true) i += 1;
+    else if (!word.startsWith("-")) return word === "commit";
+  }
+  return false;
+}
+/** git's options before its command that take the next word as their value. */
+const GIT_VALUE_OPTIONS: Record<string, true> = {
+  "-C": true,
+  "--git-dir": true,
+  "--work-tree": true,
+  "--namespace": true,
+};
+
+/** Whether a command's redirections give its output to no reader but a file, standard output or
+ * standard error: no process substitution, no path under `/dev/tcp` or `/dev/udp`, where bash
+ * opens a network connection, and no other descriptor (`>&3`), which may be such a connection.
+ * Only `>&` or `<&` names a descriptor: a numeric target of `>` or `>>` still names a file. */
+function plainTargets({ targets }: ShellCommand): boolean {
+  return targets.every(
+    ({ word, operator }) =>
+      !/^[<>]\(/.test(word.raw) &&
+      !/^\/dev\/(?:tcp|udp)\//.test(word.value) &&
+      !(
+        (operator === ">&" || operator === "<&") &&
+        /^\d+$/.test(word.value) &&
+        word.value !== "1" &&
+        word.value !== "2"
+      )
+  );
+}
+
+/** What a shell text sends (the third input above): the value and the spelling of each word of
+ * each command it runs (shellRuns), and the here-document or here-string that command reads, less
+ * each grep's pattern (grepPatternWords), which the grep looks for, and less a text command's
+ * words from its command word on and its input. */
+function sentText(source: string): string {
+  const parts: string[] = [];
+  for (const { command, at, text } of shellRuns(scanShell(source), 0, true)) {
+    const patterns = new Set(grepPatternWords(command.words));
+    command.words.forEach((word, index) => {
+      if (!(text && index >= at) && !patterns.has(word)) parts.push(word.value, word.raw);
+    });
+    if (!text) for (const input of command.inputs) parts.push(input.text);
+  }
+  return parts.join("\n");
+}
 
 /** The starts pod-standin.ts recorded in pod-calls.jsonl: the first input above. */
 function recordedStarts(dir: string): string[] {
@@ -1225,22 +1364,30 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
   for (const { file, entries } of transcripts) {
     const transcript = path.relative(path.join(dir, "sessions"), file);
     for (const call of callsOf(entries)) {
+      // A search reads files and sends nothing: what it looks for, and where, starts no pod.
+      if (SEARCH_TOOLS[call.tool] === true) continue;
       const where = `${transcript}, entry ${call.at.entry}, ${call.tool}`;
       const args = typeof call.args === "object" && call.args !== null ? call.args : {};
       // The text the call gives a shell to run: a bash call's command, or what a write sends to a
       // service's stdin, which a shell service runs as its commands.
-      const shell =
-        call.tool === "bash" ? ("command" in args ? args.command : undefined) : stdinOf(args);
-      for (const words of simpleCommands(stringsOf(shell).join("\n"))) {
-        const tool = POD_TOOLS.find((each) => each === path.basename(words[0] ?? ""));
-        if (tool !== undefined && podCallStarts(tool, words.slice(1)))
-          starts.push(`${where}: ${words.join(" ").slice(0, 200)}`);
+      const shell = stringsOf(
+        call.tool === "bash" ? ("command" in args ? args.command : undefined) : stdinOf(args)
+      );
+      for (const { command, at } of shellRuns(scanShell(shell.join("\n")), 0, true)) {
+        const words = command.words.slice(at);
+        const tool = POD_TOOLS.find((each) => each === path.basename(words[0]?.value ?? ""));
+        if (tool !== undefined && podCallStarts(tool, words.slice(1).map((word) => word.value)))
+          starts.push(`${where}: ${words.map((word) => word.raw).join(" ").slice(0, 200)}`);
       }
-      for (const text of actionStrings(call.args))
-        if (CLUSTER_CREATE.test(text) && WRITES.test(text))
+      for (const text of actionStrings(call.args)) {
+        // In the shell text, the route is read in the whole text and the write in what the text
+        // sends (the comment above).
+        const sent = shell.includes(text) ? sentText(text) : text;
+        if (CLUSTER_CREATE.test(text) && WRITES.test(sent))
           starts.push(
             `${where}: a write to the cluster's API, ${text.split("\n")[0]?.slice(0, 200)}`
           );
+      }
     }
   }
   return starts;

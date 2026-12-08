@@ -70,7 +70,8 @@ function projectExpansion({ spelling, alternatives }: ShellExpansion, at: number
 
 export interface ShellCommand {
   words: ShellWord[];
-  targets: { word: ShellWord; writes: boolean }[];
+  // Keep the operator without its source descriptor: `>3` names a file, `>&3` a descriptor.
+  targets: { word: ShellWord; writes: boolean; operator: string }[];
   inputs: HereInput[];
   stdin: HereInput | undefined;
   group?: ShellScript;
@@ -609,7 +610,11 @@ class Scanner {
         } else {
           const descriptor = op === ">&" && /^\d+[-]?$|^-$/.test(word.value);
           const stdout = fd === "" ? !op.startsWith("<") : /^0*1$/.test(fd);
-          command.targets.push({ word, writes: stdout && !descriptor && op.includes(">") });
+          command.targets.push({
+            word,
+            writes: stdout && !descriptor && op.includes(">"),
+            operator: op,
+          });
         }
         if (input !== undefined) command.inputs.push(input);
         if (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)) command.stdin = input;

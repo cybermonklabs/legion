@@ -329,7 +329,7 @@ function* rawMentions(text: string): Iterable<ShellWord> {
   for (const [part] of text.matchAll(MENTION_WORD)) yield { value: part, raw: part };
 }
 
-function neverRuns(words: readonly ShellWord[], first: number): boolean {
+export function neverRuns(words: readonly ShellWord[], first: number): boolean {
   const name = plainWord(words[first]);
   if (name === undefined) return false;
   if (name === "printf") {
@@ -728,7 +728,10 @@ interface ShellOperands {
   end: number;
 }
 
-function shellOperands(words: readonly ShellWord[], first: number): ShellOperands[] | undefined {
+export function shellOperands(
+  words: readonly ShellWord[],
+  first: number
+): ShellOperands[] | undefined {
   if (literalWord(words[first]) === "eval") {
     const start = literalWord(words[first + 1]) === "--" ? first + 2 : first + 1;
     return start < words.length ? [{ start, end: words.length }] : undefined;
@@ -765,7 +768,7 @@ function shellOperands(words: readonly ShellWord[], first: number): ShellOperand
   return snippets;
 }
 
-function scanShellOperands(
+export function scanShellOperands(
   words: readonly ShellWord[],
   { start, end }: ShellOperands,
   depth: number,
