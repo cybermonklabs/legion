@@ -819,7 +819,8 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // member's log when it starts, and on a failure logs what each member logged after that mark,
 // where nats-server's "JetStream cluster new stream leader" line names that cause. The rig's two
 // bus clients wait for each request the test needs answered, their stream ensure at each connect
-// among them, until the test's give-up (answeredClient), so no loaded machine ends the rig's setup.
+// among them, for the time left to the test's give-up, at most 30 minutes (answeredClient), so no
+// loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t, answeredClient(t)...)

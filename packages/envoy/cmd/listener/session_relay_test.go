@@ -106,7 +106,7 @@ func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edge
 }
 
 // relayRigClient is a relay rig's listener client of the server at url, closed with t, with
-// options on it: its JetStream requests wait to the shared give-up (answeredRequests) unless
+// options on it: its JetStream requests take answeredRequests' capped wait unless
 // options set a wait of their own.
 func relayRigClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
@@ -2136,7 +2136,7 @@ func TestSessionConsumerOwnershipMovesWithTheSessionToOneRelayer(t *testing.T) {
 }
 
 // observeConsumers opens the test's own view of the session consumers on uri, whose JetStream
-// requests wait to the shared give-up (answeredRequests).
+// requests take answeredRequests' capped wait.
 func observeConsumers(t *testing.T, uri string) *bus.SessionConsumers {
 	t.Helper()
 	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, answeredRequests(t))

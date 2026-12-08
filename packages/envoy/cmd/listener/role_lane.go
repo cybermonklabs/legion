@@ -240,6 +240,11 @@ func (h roleHeld) pastBound(now time.Time) bool {
 	return !h.since.IsZero() && !now.Before(h.since.Add(roleHoldBound))
 }
 
+// pastBoundStrictly differs from pastBound only at the bound itself, which it allows.
+func (h roleHeld) pastBoundStrictly(now time.Time) bool {
+	return !h.since.IsZero() && now.After(h.since.Add(roleHoldBound))
+}
+
 // pastDuplicateWindow reports whether a forward once more of the message, starting at now and
 // taking window, could end past the stream's duplicate window (contracts.DeliveryDuplicateWindow)
 // counted from when the lane took the message (since): the stream may then store it a second time
@@ -1204,7 +1209,7 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 		stands, err = pinnedHolderStands(share, f.cfg, held.pinned)
 	}
 	// The holder read can block across the bound. Equality still allows the final pinned attempt.
-	if err == nil && !held.since.IsZero() && f.cfg.now().After(held.since.Add(roleHoldBound)) {
+	if err == nil && held.pastBoundStrictly(f.cfg.now()) {
 		err = errPastHoldBound
 	}
 	if err == nil {
@@ -1253,7 +1258,7 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 // is refused and the message stays held at its bound. A forward's answer is recorded on the
 // message held again (roleHeld.forwardAnswered; roleHeld.mayBeStored for a copy the stream stored).
 func (f *roleForwarder) settleBeforeTheDrop(ctx context.Context, item contracts.Envelope, held roleHeld) bool {
-	if !held.since.IsZero() && f.cfg.now().After(held.since.Add(roleHoldBound)) {
+	if held.pastBoundStrictly(f.cfg.now()) {
 		held.atBound = true
 		f.hold(item, held.pinned, held, errPastHoldBound)
 		return false

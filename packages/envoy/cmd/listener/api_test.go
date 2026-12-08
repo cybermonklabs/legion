@@ -1469,10 +1469,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		if held := harness.logs.String(); !strings.Contains(held, `"msg":"`+roleHeldLine+`"`) {
 			t.Fatalf("the lane did not log the held message:\n%s", held)
 		}
-		// pastStalledRead has received delivered, which closes once the lane's handler has
-		// returned, and the probe is on harness.client, the connection the lane publishes its
-		// exceptions on: a marker published there now reaches the probe after any exception the
-		// handler published (noException).
+		// delivered has closed, so noException's marker follows any exception the handler published.
 		noException(t, probe)
 		if holder := holderOf(t, claimant, "unread"); holder != "ses_holder" {
 			t.Fatalf("the claim after the delivery is held by %q, want ses_holder", holder)

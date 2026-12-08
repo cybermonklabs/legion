@@ -17,6 +17,8 @@ GATE = gate("pi_shared", "pi-shared", reads=reads(
     (".github/workflows/release.yaml", "`packages/pi-shared/test/skills-partition.test.ts#workflow` parses it for the rows that hold its skill lists to the partitions"),
     (f"{DAEMON}/internal/workspace/stale-git-lock-note.txt",
      "`packages/pi-shared/src/git-lock.test.ts#daemonNote` reads it and holds git-lock.ts's copy to it"),
+    (f"{DAEMON}/internal/notify/testdata/publish/409-stream-refused.json",
+     "`packages/pi-shared/src/legion-claim-core.test.ts#claimAnsweredStreamRefused` reads it as the listener's 409 to a claim whose write the stream refused"),
 ) + envoy_client_dep("packages/pi-shared/tsconfig.json paths @legion/envoy-client/errors; src imports "
                      "@legion/envoy-client/* (exports.bun -> src)")
   + dispatch_api_types(at("pi-shared", "Typecheck pi-shared"))

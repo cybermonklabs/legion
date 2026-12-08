@@ -3422,8 +3422,9 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 // record, which can block across it, so the forward once more at the bound itself is made and none
 // after it. A message whose outcome is still unknown past its bound stays held, counted among the
 // lane's held messages, with no keep and no delivery_failed exception, until the stop rule ends it
-// as stop_unknown. A forward that would start at or past the bound on its holder's worker is not
-// made at all (TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward).
+// as stop_unknown. A wait that ends at or past the bound makes no forward
+// (TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward), and a forward queued on its holder's
+// worker past the bound is not made at all (TestAForwardQueuedPastItsBoundIsKeptNotMade).
 func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsForwardedOnceMoreUntilItsOutcomeIsKnown(t *testing.T) {
 	t.Parallel()
 	// Inside the bound the forward once more is made again until one is stored, and that one's
@@ -3644,8 +3645,9 @@ func (r *boundRig) published() []boundForward {
 	return slices.Clone(r.forwards)
 }
 
-// pastBound is the first forward the lane published after the message's bound, if any.
-func (r *boundRig) pastBound() (boundForward, bool) {
+// firstPublishedAfterBound is the first forward the lane published after the message's bound, if
+// any.
+func (r *boundRig) firstPublishedAfterBound() (boundForward, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, forward := range r.forwards {
@@ -3672,7 +3674,7 @@ func (r *boundRig) awaitNextHold(t *testing.T, what string, delay time.Duration)
 	at := r.waits.Now().Add(delay)
 	testwait.Until(t, what, func() ([]time.Time, bool) {
 		armed := r.waits.Armed()
-		_, late := r.pastBound()
+		_, late := r.firstPublishedAfterBound()
 		return armed, late || slices.ContainsFunc(armed, at.Equal)
 	})
 	r.requireNoForwardPastTheBound(t)
@@ -3685,7 +3687,7 @@ func (r *boundRig) awaitNextHold(t *testing.T, what string, delay time.Duration)
 // bound, naming when that publish started and the bound.
 func (r *boundRig) requireNoForwardPastTheBound(t *testing.T) {
 	t.Helper()
-	if late, ok := r.pastBound(); ok {
+	if late, ok := r.firstPublishedAfterBound(); ok {
 		t.Fatalf("the lane published a pinned forward of the message at %s, %s past its hold bound %s (roleHoldBound %s after the lane took it at %s); its forwards: %v",
 			late.at.Format(time.RFC3339Nano), late.at.Sub(r.bound()), r.bound().Format(time.RFC3339Nano), roleHoldBound,
 			r.took.Format(time.RFC3339Nano), r.published())

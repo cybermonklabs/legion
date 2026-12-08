@@ -217,8 +217,10 @@ export async function releaseStalledPublish(live: LiveRun, initial: Observation)
 /** Rows b and c: the case's answer is a 4xx that refuses the notice however often it is sent, so
  * neither the 404 of a role no live session holds, nor a 408, nor the 429 `sender_rate_limited`;
  * and row b's is the 409 of the stream that refuses it, whose code is `streamRefusedCode`
- * (`STREAM_REFUSED_CODE` of pi-shared's `legion-claim-core.ts`, which a row of its tests holds to
- * the listener's own). */
+ * (`STREAM_REFUSED_CODE` of pi-shared's `legion-claim-core.ts`; a row of `legion-claim-core.test.ts`
+ * reads the captured listener answer
+ * `packages/daemon/internal/notify/testdata/publish/409-stream-refused.json`, whose code
+ * `packages/daemon/internal/notify/notify_test.go` holds to `listenerwire.CodeStreamRefused`). */
 export function expectFinalRefusal({ row, scenario }: LiveRun, streamRefusedCode: string): void {
   expect(scenario.expectedStatus).toBeGreaterThanOrEqual(400);
   expect(scenario.expectedStatus).toBeLessThan(500);

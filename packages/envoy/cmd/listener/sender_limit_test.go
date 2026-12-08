@@ -281,7 +281,7 @@ func newSenderLimitRig(t *testing.T, options ...bus.ConnectOption) *senderLimitR
 // answering under live connections (testnats.Server.Freeze), or whose answers it can hold while
 // the server goes on storing what it is sent (testnats.Server.FreezeReplies). options are added to
 // the listener connection's own (bus.WithReplicas(1), and a JetStream request wait of the time
-// left to the shared give-up, answeredRequests, which options may set again).
+// left to the shared give-up, at most 30 minutes, answeredRequests, which options may set again).
 func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*senderLimitRig, *testnats.Server) {
 	t.Helper()
 	server, url := testnats.Start(t)
@@ -480,10 +480,10 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 
 // frozenForwardWait is the wait for the stream's acknowledgement a row gives a role forward it
 // makes into a server that answers nothing (interceptForwardWaits), in place of the route's own
-// (forwardWindow: the client's request wait, the time left to the shared give-up, where the rig's
-// client sets one, else up to roleForwardTimeout). It ends the forward's own wait, nats.go's, which
-// no module clock reaches, and no acknowledgement can come whatever its length, so the forward ends
-// unacknowledged wherever the wait ends.
+// (forwardWindow: the client's request wait, the time left to the shared give-up, at most 30
+// minutes, where the rig's client sets one, else up to roleForwardTimeout). It ends the forward's
+// own wait, nats.go's, which no module clock reaches, and no acknowledgement can come whatever its
+// length, so the forward ends unacknowledged wherever the wait ends.
 const frozenForwardWait = 50 * time.Millisecond
 
 // loseFirstForwardAck has the stream store the first role forward the rig's routes make and its

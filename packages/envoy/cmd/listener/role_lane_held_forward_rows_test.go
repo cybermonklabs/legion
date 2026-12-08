@@ -423,7 +423,7 @@ func TestAMessageWhoseLastForwardIsUnknownIsForwardedOnceMoreBeforeItGoesToAnoth
 	}
 }
 
-// A held message past its hold bound is forwarded once more before it is kept: the stream
+// A held message at its hold bound is forwarded once more before it is kept: the stream
 // stored its forward to its holder A, whose relay delivers it, the acknowledgement was lost, and
 // the lane's clock reached the hold bound (roleHoldBound) before the next attempt, still inside
 // the stream's duplicate window. The keep under held_past_bound first makes that forward once
@@ -435,15 +435,12 @@ func TestAHeldMessagePastItsBoundIsForwardedOnceMoreBeforeItIsKept(t *testing.T)
 	rig := newCrashRig(t)
 	// Hold the listener's age clock still: advancing it by roleHoldBound must reach equality,
 	// not that bound plus the wall time spent publishing and reading the holder's record.
-	rig.clock.mu.Lock()
-	rig.clock.at = time.Now().Truncate(time.Millisecond)
-	rig.clock.mu.Unlock()
+	rig.clock.holdAt(time.Now().Truncate(time.Millisecond))
 	const a, role, message = "ses_o3_a", "o3", "a held message at its hold bound"
 	holder := rig.relayed(a, answerDone)
 	rig.claim(rig.mux, a, role)
 	loseFirstAcknowledgementOf(rig, message, func() { rig.clock.advance(roleHoldBound) })
 
-	took := rig.clock.Now()
 	item := rig.onLane(role, message)
 	// Also observe a refusal at the hold bound, so an inclusive guard fails the forward-count
 	// assertion below rather than waiting for the unresolved message to end at the stop.
@@ -457,8 +454,6 @@ func TestAHeldMessagePastItsBoundIsForwardedOnceMoreBeforeItIsKept(t *testing.T)
 		t.Fatalf("the message ended forwarded %d times, want 1: its final pinned forward must be allowed at the exact hold bound %s:\n%s",
 			got, roleHoldBound, rig.harness.logs.String())
 	}
-	t.Logf("the final pinned forward ended at listener age %s (hold bound %s), clock %s",
-		rig.clock.Now().Sub(took), roleHoldBound, rig.clock.Now().Format(time.RFC3339Nano))
 	rig.cfg().roleForwards.settled(t)
 
 	heardOnce(t, holder, "the role's holder "+a, message, item.EventID)

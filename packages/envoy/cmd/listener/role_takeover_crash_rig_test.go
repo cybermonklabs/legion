@@ -51,7 +51,7 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // so a session the row registered stays live however long the row runs, whatever the row does to
 // the listener's clock; every other listener a row starts over the rig's stream (anotherListener,
 // depsOn) runs its session registry on that same clock. The listener's bus client waits for each
-// request it needs answered until the test's give-up, with its own bounds held (heldClient).
+// request it needs answered for answeredRequests' capped wait, with its own bounds held (heldClient).
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is

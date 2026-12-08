@@ -38,8 +38,8 @@ type recipientRig struct {
 }
 
 // newRecipientRig is the recipient rig over newKnownSessionRig's listener, whose bus client waits
-// for each request a row needs answered until the test's give-up, with its own bounds held
-// (heldClient).
+// for each request a row needs answered for answeredRequests' capped wait, with its own bounds
+// held (heldClient).
 func newRecipientRig(t *testing.T) *recipientRig {
 	t.Helper()
 	url := testnats.URL(t)

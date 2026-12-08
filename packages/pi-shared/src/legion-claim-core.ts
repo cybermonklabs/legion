@@ -415,7 +415,10 @@ export async function claimRoleAgainOnBusy(
  * The code the listener's 409 carries when the message bus stream refuses a write for the message
  * itself (`listenerwire.CodeStreamRefused` in `packages/envoy/listenerwire/listenerwire.go`,
  * answered with no `Retry-After`): for a claim, a sealed role or interest bucket, or a record past
- * its maximum. A row of this module's tests reads that Go constant and fails when the two differ.
+ * its maximum. A row of `legion-claim-core.test.ts` reads the captured listener answer
+ * `packages/daemon/internal/notify/testdata/publish/409-stream-refused.json`, whose code
+ * `packages/daemon/internal/notify/notify_test.go` holds to `listenerwire.CodeStreamRefused`, and
+ * fails when this constant differs from that code.
  */
 export const STREAM_REFUSED_CODE = "stream_refused";
 

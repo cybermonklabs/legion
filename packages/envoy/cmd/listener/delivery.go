@@ -973,7 +973,9 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // holder is resolved again, which reaches the role's live holder or keeps the message for the next,
 // as its only copy. A read of that record that did not answer, a forward once more whose outcome
 // is unknown again, or a claim that still names the pinned holder, which reads its own subject
-// once its record is back, holds the message again, pin and all.
+// once its record is back, holds the message again, pin and all. A read that finds no record but
+// ends strictly past the hold bound makes no forward once more: settleBeforeTheDrop holds the
+// message at its bound, pin and all.
 //
 // Once the listener is stopping (roleForwarder.stopHolding), a message the lane just took is kept
 // on its role's kept lane at once, with no resolution and no slot to wait for

@@ -239,7 +239,10 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 			})
 			cfg = wireTestRoleForwarder(t, cfg)
 			item, msg := laneMessage(t, role, "held-past-its-bound")
-			probe := exceptionProbe(t, harness.client)
+			var probe *natsgo.Subscription
+			if row.claimEnds {
+				probe = exceptionProbe(t, harness.client)
+			}
 
 			coreNATSDeliveryHandler(cfg)(msg)
 			fake.AwaitArmedAt(t, "the first hold's wait", fake.Now().Add(roleHoldFirst))
@@ -277,8 +280,8 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 					if stored := storedOnSubjects(t, harness.client, bus.KeptRoleSubject(role), role); stored != 1 {
 						t.Fatalf("the role's kept lane holds %d copies, want the one kept at the bound", stored)
 					}
-					if kept, ok := readKeptRoleMessage(t, harness.client, role); !ok || kept.EventID != item.EventID {
-						t.Fatalf("the role's kept copy is %+v (present %v), want event %s", kept, ok, item.EventID)
+					if onLane, ok := readKeptRoleMessage(t, harness.client, role); !ok || onLane.EventID != item.EventID {
+						t.Fatalf("the role's kept copy is %+v (present %v), want event %s", onLane, ok, item.EventID)
 					}
 					noException(t, probe)
 				}
