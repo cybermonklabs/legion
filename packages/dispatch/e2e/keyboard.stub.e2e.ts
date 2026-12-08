@@ -281,10 +281,13 @@ boardTest(
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
     for (const [label, keys] of [
       ["Send", ["Ctrl+Enter"]],
-      ["Send or save in the live view's box and the issue page's bottom box", ["Enter"]],
-      ["New line, or the next list item, in every other box", ["Enter"]],
+      ["Send or save in the live view's box and the new issue page's bottom box", ["Enter"]],
       [
-        "New line, or the next list item, in the live view's box and the issue page's bottom box. A plain new line in every other box",
+        "New line, or the next list item, in every other box, including each box of the default issue page",
+        ["Enter"],
+      ],
+      [
+        "New line, or the next list item, in the live view's box and the new issue page's bottom box. A plain new line in every other box",
         ["Shift+Enter"],
       ],
       ["Indent a list item", ["Tab"]],

@@ -61,12 +61,14 @@ type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "labe
 /**
  * The keys that writing boxes and editors take for themselves, which `?` lists after the scopes,
  * under "Writing": the keys that send and add a line, then the list keys. Enter sends or saves in
- * two boxes, the live view's and the one at the bottom of the issue page, whose newline key is
- * Shift+Enter, so each such row names its boxes. They are no keymap bindings, since a binding
- * would take `Enter` or `Tab` from the box, so the registry never describes them and they always
- * apply. `Control` is written out because the exit is the Control key on a Mac too, where `$mod`
- * shows as Command. Each direction of the exit has a row of its own: both on one row are wider
- * than a phone's screen.
+ * two boxes, the live view's and the one at the bottom of the new issue page (`IssueComposer`),
+ * whose newline key is Shift+Enter. Every other box adds a line on Enter, and that includes each
+ * box of the default issue page, its Conversation tab's box too. Each row of Enter or Shift+Enter
+ * therefore names the boxes it holds for. They are no keymap bindings, since a binding would take
+ * `Enter` or `Tab` from the box, so the registry never describes them and they always apply.
+ * `Control` is written out because the exit is the Control key on a Mac too, where `$mod` shows
+ * as Command. Each direction of the exit has a row of its own: both on one row are wider than a
+ * phone's screen.
  */
 const WRITING_KEYS: readonly ShortcutRow[] = [
   { enabled: true, id: "send", keys: ["$mod+Enter"], label: "Send" },
@@ -74,20 +76,21 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     enabled: true,
     id: "send-on-enter",
     keys: ["Enter"],
-    label: "Send or save in the live view's box and the issue page's bottom box",
+    label: "Send or save in the live view's box and the new issue page's bottom box",
   },
   {
     enabled: true,
     id: "new-line",
     keys: ["Enter"],
-    label: "New line, or the next list item, in every other box",
+    label:
+      "New line, or the next list item, in every other box, including each box of the default issue page",
   },
   {
     enabled: true,
     id: "new-line-where-enter-sends",
     keys: ["Shift+Enter"],
     label:
-      "New line, or the next list item, in the live view's box and the issue page's bottom box. A plain new line in every other box",
+      "New line, or the next list item, in the live view's box and the new issue page's bottom box. A plain new line in every other box",
   },
   { enabled: true, id: "indent", keys: ["Tab"], label: "Indent a list item" },
   { enabled: true, id: "outdent", keys: ["Shift+Tab"], label: "Outdent a list item" },
@@ -109,11 +112,11 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
 const WRITING_LABEL = "Writing";
 
 /**
- * Every registered shortcut, grouped by scope, then the list keys of writing boxes and editors
- * (`WRITING_KEYS`), all live-filtered. `snapshot` is the registry as it stood when `?` was
- * pressed — with focus still on the row the user was on, so per-row bindings report the right
- * availability — and `null` while closed. Inactive rows are greyed. A route change closes it,
- * like the search palette.
+ * Every registered shortcut, grouped by scope, then the keys that writing boxes and editors take
+ * for themselves (`WRITING_KEYS`): the send and newline keys, then the list keys. All are
+ * live-filtered. `snapshot` is the registry as it stood when `?` was pressed — with focus still on
+ * the row the user was on, so per-row bindings report the right availability — and `null` while
+ * closed. Inactive rows are greyed. A route change closes it, like the search palette.
  */
 export function ShortcutHelp({
   onClose,

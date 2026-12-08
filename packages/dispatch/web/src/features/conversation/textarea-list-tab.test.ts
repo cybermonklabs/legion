@@ -261,9 +261,7 @@ for (const [before, caret, after] of [
   ["- One\n- Two", 5, "- One\n- \n- Two"],
 ] as const) {
   test(`the newline key continues the list: ${JSON.stringify(before)} at ${caret}`, () => {
-    const edit = listNewlineEdit(before, caret);
-    if (edit === undefined) throw new Error("No list newline");
-    expect(before.slice(0, edit.start) + edit.text + before.slice(edit.end)).toBe(after);
+    expect(applyNewline(before, caret)).toBe(after);
   });
 }
 

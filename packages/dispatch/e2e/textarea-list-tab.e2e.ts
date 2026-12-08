@@ -7,6 +7,7 @@ import { pressMenuItem } from "./ask-card";
 import { barAction, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
+import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
@@ -23,23 +24,23 @@ const boxes = [
   "message",
   "agent live composer",
 ] as const;
-type Box = (typeof boxes)[number];
-/** The eight boxes and the new issue page's line at the foot of its outline (`withIssuePage`),
- *  which sends on Enter as the live composer does. */
-type Surface = Box | "issue page composer";
+/** The eight boxes of `boxes`, and the new issue page's line at the foot of its outline
+ *  (`withIssuePage`), which sends on Enter as the live composer does. */
+type Box = (typeof boxes)[number] | "issue page composer";
 const lists = [
   { kind: "bullet", parent: "- ", child: "- ", target: "- ", width: 2 },
   { kind: "numbered", parent: "10. ", child: "1. ", target: "11. ", width: 4 },
   { kind: "task", parent: "- [ ] ", child: "- [x] ", target: "- [ ] ", width: 2 },
 ] as const;
 
-/** Enter sends in the live composer and on the issue page's line, so their newline key is
- *  Shift+Enter. Every other box sends on Ctrl/Cmd+Enter and adds a line on Enter. */
-function sendsOnEnter(box: Surface): boolean {
+/** Enter sends in the live composer and on the new issue page's line, so their newline key is
+ *  Shift+Enter. Every other box, the default issue page's comment box among them, sends on
+ *  Ctrl/Cmd+Enter and adds a line on Enter. */
+function sendsOnEnter(box: Box): boolean {
   return box === "agent live composer" || box === "issue page composer";
 }
 
-async function openBox(page: Page, world: BoxWorld, box: Surface) {
+async function openBox(page: Page, world: BoxWorld, box: Box) {
   let field: Locator;
   let scope: Locator;
   if (box === "agent live composer") {
@@ -71,8 +72,8 @@ async function openBox(page: Page, world: BoxWorld, box: Surface) {
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${world.host}/conversation`);
     await expectIssuePageDrawn(page);
-    scope = page.getByTestId("issue-composer");
-    field = scope.locator("[data-issue-composer] textarea");
+    scope = composer(page);
+    field = composerField(page);
   } else if (box === "reply") {
     await openSpec(page, world.host, ANCHOR);
     const card = page.locator(`[data-margin-item="${world.anchored}"]`);
@@ -121,38 +122,26 @@ function strings(value: unknown): string[] {
 
 /** Sends `field`'s draft with its box's send key, and reads `markdown` in what Dispatch stored or
  *  delivered for it. */
-async function expectSent(
-  page: Page,
-  world: BoxWorld,
-  box: Surface,
-  field: Locator,
-  markdown: string
-) {
-  const endpoint =
-    box === "ask answer"
-      ? `/asks/${world.ask}/answer`
-      : box === "decline note"
-        ? `/asks/${world.ask}/decline`
-        : box === "broadcast"
-          ? "/broadcasts"
-          : box === "message" || box === "agent live composer"
-            ? "/messages"
-            : "/comments";
+async function expectSent(page: Page, world: BoxWorld, box: Box, field: Locator, markdown: string) {
+  let endpoint: string;
+  let readSent: () => Promise<unknown[]>;
+  if (box === "ask answer" || box === "decline note") {
+    endpoint = `/asks/${world.ask}/${box === "ask answer" ? "answer" : "decline"}`;
+    readSent = async () => strings(await getAsk(world.ask));
+  } else if (box === "broadcast" || box === "message" || box === "agent live composer") {
+    endpoint = box === "broadcast" ? "/broadcasts" : "/messages";
+    readSent = async () => (await getSentMessages()).map((sent) => sent.message);
+  } else {
+    endpoint = "/comments";
+    readSent = async () => strings(await listComments(world.host));
+  }
   const response = page.waitForResponse(
     (answer) =>
       answer.request().method() === "POST" && new URL(answer.url()).pathname.endsWith(endpoint)
   );
   await field.press(sendsOnEnter(box) ? "Enter" : "ControlOrMeta+Enter");
   expect((await response).ok()).toBe(true);
-  if (box === "ask answer" || box === "decline note") {
-    await expect.poll(async () => strings(await getAsk(world.ask))).toContain(markdown);
-  } else if (box === "broadcast" || box === "message" || box === "agent live composer") {
-    await expect
-      .poll(async () => (await getSentMessages()).map((sent) => sent.message))
-      .toContain(markdown);
-  } else {
-    await expect.poll(async () => strings(await listComments(world.host))).toContain(markdown);
-  }
+  await expect.poll(readSent).toContain(markdown);
 }
 
 for (const box of boxes) {
@@ -287,24 +276,31 @@ for (const box of boxes) {
 
 /** Each kind of list as the newline key continues it: the first item typed, the item the key makes
  *  after it, the second item once Tab nested it under the first, and the items the key makes after
- *  the second and the third. */
+ *  the second (`afterTwo`) and the third (`afterThree`). */
 const continuations = [
-  { kind: "bullet", first: "- ", next: "- ", child: "  - ", second: "  - ", third: "  - " },
+  {
+    kind: "bullet",
+    first: "- ",
+    next: "- ",
+    child: "  - ",
+    afterTwo: "  - ",
+    afterThree: "  - ",
+  },
   {
     kind: "numbered",
     first: "1. ",
     next: "2. ",
     child: "   1. ",
-    second: "   2. ",
-    third: "   3. ",
+    afterTwo: "   2. ",
+    afterThree: "   3. ",
   },
   {
     kind: "task",
     first: "- [ ] ",
     next: "- [ ] ",
     child: "  - [ ] ",
-    second: "  - [ ] ",
-    third: "  - [ ] ",
+    afterTwo: "  - [ ] ",
+    afterThree: "  - [ ] ",
   },
 ] as const;
 
@@ -319,12 +315,12 @@ for (const box of [...boxes, "issue page composer"] as const) {
       if (box === "ask answer") {
         await scope.getByRole("radio", { exact: true, name: "Ship" }).check();
       }
-      // Enter is Send in the live composer and on the issue page's line: Shift+Enter is their
+      // Enter is Send in the live composer and on the new issue page's line: Shift+Enter is their
       // newline key.
       const newline = sendsOnEnter(box) ? "Shift+Enter" : "Enter";
       const one = `${list.first}One`;
       const two = `${one}\n${list.child}Two`;
-      const three = `${two}\n${list.second}Three`;
+      const three = `${two}\n${list.afterTwo}Three`;
       /** The newline key at the end of `before` makes `after`. One undo takes back the key alone,
        *  with the words typed before it kept, and the key then makes `after` again. */
       const continueList = async (before: string, after: string) => {
@@ -352,17 +348,17 @@ for (const box of [...boxes, "issue page composer"] as const) {
       await field.press("Tab");
       await expect(field).toHaveValue(two);
       await expectCaret(field, two.length);
-      await continueList(two, `${two}\n${list.second}`);
+      await continueList(two, `${two}\n${list.afterTwo}`);
       await field.pressSequentially("Three");
       await expect(field).toHaveValue(three);
-      await continueList(three, `${three}\n${list.third}`);
+      await continueList(three, `${three}\n${list.afterThree}`);
       // On the empty item the newline key ends the list: its marker goes, and no line is added.
       await field.press(newline);
       await expect(field).toHaveValue(`${three}\n`);
       await expectCaret(field, three.length + 1);
       // That is an undo step of its own, before the step of the key that made the item.
       await field.press("ControlOrMeta+z");
-      await expect(field).toHaveValue(`${three}\n${list.third}`);
+      await expect(field).toHaveValue(`${three}\n${list.afterThree}`);
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(three);
       await expectCaret(field, three.length);

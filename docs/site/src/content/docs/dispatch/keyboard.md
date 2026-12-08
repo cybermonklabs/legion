@@ -217,19 +217,24 @@ While a dialog is open, only its own keys work.
 ## Writing
 
 These keys belong to the message boxes rather than to a page. `?` lists, under **Writing**, the
-keys that send and start a new line, and the list keys of the last two rows. Two boxes send on
-`Enter`: the live view's message box, as at the agent's terminal, and the box at the bottom of the
-issue page, where `Enter` also saves a comment being edited. In those two boxes, `Shift+Enter`
-starts a new line. It also does what the two `Enter` rows for a list item say. `Ctrl+Enter` sends
-there, as in every box. In every other box, `Shift+Enter` starts a plain new line, in a list item
-too.
+keys that send and start a new line, and the list keys of the last two rows.
+
+Two boxes send on `Enter`: the live view's message box, as at the agent's terminal, and the box at
+the bottom of the new issue page, where `Enter` also saves a comment being edited.
+**New issue page**, under **Preview** in Settings, turns that page on. In those two boxes,
+`Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
+`Ctrl+Enter` sends there, as in every box.
+
+Every other box starts a new line on `Enter`. That includes each box of the default issue page,
+such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
+plain new line, in a list item too.
 
 | Keys | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send |
-| `Enter` in every other box | New line |
-| `Enter` in the live view's message box or the box at the bottom of the issue page | Send, or save an edited comment |
-| `Shift+Enter` in the live view's message box or the box at the bottom of the issue page | New line |
+| `Enter` in every other box, including each box of the default issue page | New line |
+| `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
+| `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
 | After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
 | `Enter` at the end of a list item | Start the next item of the list, with the same indent and marker. A number counts on, up to 999999999, and a task item gets an empty box. |
 | `Enter` on an empty list item | End the list: the item's marker goes, and no line is added. |
