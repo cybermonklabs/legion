@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -476,7 +477,8 @@ func textAskOf(blockID string, ask model.Ask, copied string) model.TextAsk {
 		selected := append([]string{}, answer.Selected...)
 		entry.AnsweredBy = answer.User
 		if !answer.At.IsZero() {
-			entry.AnsweredAt = asks.AnsweredAtValue(answer.At)
+			// PLANTED FAULT R17: the asks member writes the answer's time at whole seconds (RFC3339), not with every fraction the ask's node holds in answered_at.
+			entry.AnsweredAt = answer.At.UTC().Format(time.RFC3339)
 		}
 		entry.Selected, entry.Answer = &selected, answer.Text
 	}
