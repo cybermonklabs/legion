@@ -4,6 +4,7 @@ go_library(
     name = "dispatch",
     srcs = [
         "client.go",
+        "force_start.go",
         "keyed.go",
         "keyed_generated.go",
         "types.go",
@@ -31,6 +32,7 @@ go_test(
         "credential_tail_test.go",
         "hash_gate_test.go",
         "keyed_test.go",
+        "marked_status_write_test.go",
         "priority_test.go",
         "resolved_test.go",
         "unreachable_test.go",
