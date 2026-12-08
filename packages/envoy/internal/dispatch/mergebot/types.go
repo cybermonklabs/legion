@@ -117,8 +117,8 @@ const (
 )
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
-// window can leave unread (its Unread names), and the pull request's delivery rank, whose issue
-// could not be read.
+// window can leave unread (its Unread names), its delivery rank, or its issue's acceptance and
+// before_merge results.
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -128,6 +128,7 @@ const (
 	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
 	LeftOutFactRank          = "rank"
+	LeftOutFactIssueResults  = "issue_results"
 )
 
 // Outcome is how one pull-request head ended, recorded once when it ends: when it merged or left

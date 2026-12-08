@@ -78,8 +78,8 @@ type Readiness struct {
 //     admission carries, is the same judgement as its check run and is fresher than it. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (delivery.windowSuccessfulChecks).
-//   - Its issue's acceptance and before_merge results pass, and the caller read them
-//     (LeftOutIssueResultsNotPassed).
+//   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults) and
+//     pass (LeftOutIssueResultsNotPassed).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, approval mergewindow.ApprovalCheck) Readiness {
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
@@ -129,7 +129,10 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 			return notPassed(name)
 		}
 	}
-	if !results.Read || len(results.Failing) > 0 {
+	if !results.Read {
+		return notRead(LeftOutFactIssueResults)
+	}
+	if len(results.Failing) > 0 {
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}
