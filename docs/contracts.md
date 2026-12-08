@@ -321,17 +321,17 @@ Held by review, beside that test.
 ## The export-map rule
 
 A module outside `packages/contracts` imports a generated module through an export of `packages/contracts/package.json`, never by a path into the package, and imports its types alone, or from a reader module also its guards and its values.
-Held by review.
+Held by the export-map instruction in `packages/daemon/internal/prompts/roles/core/reviewer.md`.
 
 ## The conditional-read rule
 
 A read a client repeats carries an `ETag`, and an `If-None-Match` that still matches is answered `304 Not Modified`.
-Held by review.
+Held by the conditional-read instruction in `packages/daemon/internal/prompts/roles/core/reviewer.md`.
 
 ## One shape per operation
 
 Each operation of a first-party HTTP API answers one shape per status, the shape its document declares.
-Held by review.
+Held by the one-shape-per-operation instruction in `packages/daemon/internal/prompts/roles/core/reviewer.md`.
 
 ## Integer bounds and null lists
 
@@ -348,7 +348,7 @@ Held by review, which re-runs those commands at the head and reads a disposition
 Change a contract so that the readers already deployed can still read it: no rollout updates both sides at once.
 A change that a deployed reader cannot read is agreed with that reader's owner first, and lands in the release after the one that stops reading the old shape.
 Removing a route or a shape is such a change: it lands only in the release after every caller in each shipped program has stopped using it, so no caller still serving calls what is gone.
-Held by review.
+Held by the reader-owner agreement instruction in `packages/daemon/internal/prompts/roles/core/reviewer.md`.
 
 ## The refusal shape
 

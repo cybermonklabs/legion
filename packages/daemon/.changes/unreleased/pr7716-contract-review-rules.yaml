@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  For contract changes, the reviewer checks four canonical sections of `docs/contracts.md` and reports violations as findings.
+  These cover export-map imports, conditional reads, one shape per operation and agreement with each reader's owner.
+time: 2026-12-08T16:49:58Z
+custom:
+  Issue: pr7716

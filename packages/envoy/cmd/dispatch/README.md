@@ -2267,9 +2267,9 @@ Each step of a rotation (Identity, above) passes the check beside processes stil
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
 the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
-**Every release keeps the build before it working** (Two builds at once, below):
+**Contract changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner)** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
-A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
+This document names exceptions to rolling deployment here or in the section that owns each exception.
 Each crossing before this rule is named where it happened rather than counted here:
 the migrations the Database migrations section below marks as deployed with no server of the earlier release running, which a deployment still on a release before them crosses with Dispatch stopped;
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
@@ -2277,9 +2277,9 @@ and the release that moves live updates to `/ws/live` and keys every write (INFR
 An exception still to come rather than past is named where it belongs too: an upgrade of ygo that changes its update encoding (Two builds at once, Stored documents, below), which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
 Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).
 
-**A build keeps the earlier build's requests answerable while both serve** (Two builds at once, below, states this surface by surface).
-A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead.
-A route is added freely and removed as `docs/contracts.md` says, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
+**Request-body and route changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner)** (Two builds at once, below, describes these surfaces).
+A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for.
+A page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
 **The release that moves live updates to `/ws/live` and keys every write (INFRA-258) deploys with no server of the earlier release running**, because of its API rather than its schema.
@@ -2688,10 +2688,10 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 ### Two builds at once
 
 A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a page or a `dispatch` command of either build can reach a process of either build.
-So for each surface the two builds share, this is what build N+1 may change while build N serves:
+The sections below describe how each shared surface behaves during a roll:
 
 - **Request bodies.**
-  A new member is additive and ignorable.
+  Request-body changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route, never as a new member:
@@ -2701,31 +2701,31 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A test hook (`/_test/…`, mounted only under `DISPATCH_TEST_HOOKS`) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
-  A route is added freely.
+  Route changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
   Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, and it answers a known path asked with a method it does not serve the same way (Routes, below).
   The page (`web/src/api/client.ts`) and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
-  A route is removed as `docs/contracts.md` says, so no page or command still serving calls a route that is gone.
 
-- **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
-  The release that reads a new value or token shape ships before the release that sends or mints it.
+- **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query).
+  Changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
 - **Socket frames.**
-  A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
+  The delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
   A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
   the page then closes the socket and reconnects with the backoff of a lost socket (`web/src/api/delivery-live.ts`), until it reaches a process that serves the frame.
   A subscribe frame's `resume` is the exception to the ignoring:
   it is the point the view restarts from, so a member the view's resume does not take is refused by name (`decodeLiveResume`) rather than dropped, which would restart the view somewhere else.
 
 - **Response members.**
-  A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
-  A member is removed only once no page or command still serving reads it.
+  Response-member changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  A page or command of build N+1 works when build N answers without the new member.
 
 - **Stored documents.**
-  Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
+  Stored-document changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  The schema manifest is `internal/dispatch/pmdoc/schema/blocks.json`.
   Every node, mark, typed block, attribute and enum value carries `since`, the schema version from which a build reads it, and `creatable_since`, the version from which a build creates it;
   both are 1 where the manifest names neither.
   A new element is readable one release before it is creatable, unless the page admission below gates it: `legion-envoy-v29.1.0` first declares `requirement`, `plan_task` and `check`, at manifest version 3, and this build gives them `since` 3 and `creatable_since` 3 (Generations and holds, below).
@@ -2743,7 +2743,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
   settlement writes no version of it and leaves an approval to carry over to a build that reads it; and the excerpt reconciliation leaves its mentions owed.
-  A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
+  Renderer changes (the markdown a tree renders as) and reference-grammar changes (what a body's references parse as) follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner):
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
 
 - **Stored documents: the document socket, and ygo's encoding.**
@@ -2756,7 +2756,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the close frame goes out once the message the server has in flight on that socket is out, which it waits at most a second for, so a peer too slow to take it in that second gets no close frame at all and reads the end as `1006`;
   the provider reconnects on either, the new socket is admitted again, and the reconnect's sync restores what was in flight, so the second is a bound on the close code a page reads and on nothing else.
   The same close ends a document socket whose upgrade's IAP assertion has expired (Identity, above), with the same reconnect.
-  A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.
+  A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner) has nothing to act on.
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
@@ -2767,12 +2767,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build that finds a higher generation deployed leaves the stream as it is and recreates a durable with the deployed config, so build N never reverts what build N+1 set.
   Dispatch keeps the stream's deployed replica count, and keeps its deployed consumer cap where that is higher than its own (`streamMaxConsumers`): the cap, like the replica count and the byte limit, is only ever raised, so it takes no generation and the two builds never lower each other's.
   Every ensure keeps a deployed subject it does not know, unless it overlaps a subject of its own, and each client publishes a topic on the transport the deployed stream's subjects call for (`bus.Client.UsesCoreTransport`), so build N publishes a topic under a subject only build N+1 adds to the stream too, with its message id; a topic build N stores itself is never sent over core NATS, and while the deployed stream does not capture it the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so the queue of a message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
-  No subject is retired while a running build publishes to it: retiring one is an operator step (`internal/bus/stream.go`, `streamReconciliation`).
+  Subject retirement follows [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  Retiring a subject is an operator step (`internal/bus/stream.go`, `streamReconciliation`).
   Each delivery durable has one intake holder at a time, the process that holds its `duty.Hold` (above).
 
 - **Messages.**
-  Envelope and payload members are additive:
-  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`) and of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`).
+  Message changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  The messages include the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), `server.started` (`internal/dispatch/startup`) and the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`).
   Every consumer ignores a member it does not know.
   The listener decodes an envelope into the members it declares and hands the payload on unread (`cmd/listener/delivery.go`, `listenerDeliveryHandler`).
   The session plugins parse the envelope and the Dispatch event with schemas that drop or carry through every other member (`packages/envoy-client/src/delivery.ts`, `renderInbound`;
@@ -2785,9 +2786,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The session plugins refuse no type either: they show an event of a type they do not know with its type and payload as they came (`dispatchPayload`).
   So a member whose loss changes what a message means ships as a new type or kind, never as a new member:
   a consumer that does not know the member would act on the message without it.
-  A member or a kind is removed only after no running build reads it.
-  A new envelope `source`, `urgency` or `expects_reply` value is reader-first:
-  the listener drops an envelope that holds a value it does not know and delivers it to no session (`internal/contracts/generated.go`, `Envelope.Validate`).
+  The listener drops an envelope whose `source`, `urgency` or `expects_reply` value it does not know and delivers it to no session (`internal/contracts/generated.go`, `Envelope.Validate`).
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;
