@@ -223,12 +223,13 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
  * Past `SEND_DEADLINE_MS` the column says Dispatch has not confirmed the approval yet with Stop
  * trying; once stopped, or after a reload that interrupted a kept approval, it offers Retry under
  * the write's own key (and Discard for a kept one). Dispatch's refusal of that Retry of a kept
- * approval is the column's one alert where the column is still drawn for the request when it
- * comes (`keptRefusal`). Inside an Inbox the Inbox holds it with the request, under the
- * Approve's own subject (`approval:<ask id>`, scope `request-approval`), apart from the answer
- * card's (`AskRetryRefusals`): the request's row says it while the column shows another row, as
- * its one alert where the column was gone when it came, and the column drawn again says it in
- * its kept note, as plain text, with Retry and Discard.
+ * approval is the column's one alert when it is chosen to receive it (`KeptRetryHold`), even if
+ * drawn again for the request while Retry was out (`keptRefusal`). Inside an Inbox the Inbox holds
+ * it with the request, under Approve's own subject (`approval:<ask id>`, scope `request-approval`),
+ * apart from the answer card's (`AskRetryRefusals`). The request's row says it while the column
+ * shows another row. It is the row's one alert only where the hold chooses no surface for the
+ * subject (`HeldRetryRefusal.alert`). Later row and column displays are plain text, and the
+ * column's kept note offers Retry and Discard.
  */
 export function ApprovalRequestReview({
   artifact,

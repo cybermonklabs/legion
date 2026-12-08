@@ -13066,50 +13066,27 @@ for (const surface of INBOX_RETRY_SURFACES) {
           // A's head or card is drawn again while the Retry is still out.
           await within(screen.getByTestId("inbox-pane")).findByText(surface.out);
           expect(sent.mock.calls).toHaveLength(2);
-          await refuse();
-          // (g): at the refusal the one alert for it is inside A's head or card drawn again, and
-          // not inside A's row.
-          const [alert] = await waitFor(() => {
-            const alerts = alertsSaying(surface.words);
-            expect(alerts).toHaveLength(1);
-            return alerts;
-          });
-          expect(screen.getByTestId("inbox-pane")).toContainElement(alert ?? null);
-          expect(shortRow(surface.a)).not.toContainElement(alert ?? null);
-          // (c)
-          expectPendingChangesQuiet();
-          // (h): while B is selected, A's row says Dispatch's words, and no alert says them.
-          await selectRow(user, RETRY_OTHER.id);
-          expect(await within(shortRow(surface.a)).findByText(surface.words)).toBeInTheDocument();
-          expect(alertsSaying(surface.words)).toHaveLength(0);
-          // (c)
-          expectPendingChangesQuiet();
-          // (i): A selected again: its head or card says the words as text, with Retry.
-          await selectRow(user, surface.a);
-          await expectShownAgainAsText(surface.words);
-          // (c)
-          expectPendingChangesQuiet();
-          return;
         }
 
         await refuse();
-        // (d): at the refusal the one alert for it is inside the head or card where Retry was
-        // pressed.
+        // (d), (g): at the refusal the one alert is inside A's head or card, where Retry was pressed
+        // (order 2) or drawn again (order 3), and not inside A's row.
         const [alert] = await waitFor(() => {
           const alerts = alertsSaying(surface.words);
           expect(alerts).toHaveLength(1);
           return alerts;
         });
         expect(screen.getByTestId("inbox-pane")).toContainElement(alert ?? null);
+        expect(shortRow(surface.a)).not.toContainElement(alert ?? null);
         // (c)
         expectPendingChangesQuiet();
-        // (e): while B is selected, A's row says Dispatch's words, and no alert says them.
+        // (e), (h): while B is selected, A's row says Dispatch's words, and no alert says them.
         await selectRow(user, RETRY_OTHER.id);
         expect(await within(shortRow(surface.a)).findByText(surface.words)).toBeInTheDocument();
         expect(alertsSaying(surface.words)).toHaveLength(0);
         // (c)
         expectPendingChangesQuiet();
-        // (f): A selected again: its head or card says the words as text, with Retry.
+        // (f), (i): A selected again: its head or card says the words as text, with Retry.
         await selectRow(user, surface.a);
         await expectShownAgainAsText(surface.words);
         // (c)

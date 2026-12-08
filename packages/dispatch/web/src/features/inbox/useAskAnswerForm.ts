@@ -429,7 +429,8 @@ export function useAskAnswerForm({
   // made once a host has drawn the form for the next one names the question it answers.
   const question = useQuestionLabel(ask);
   // A refusal of an answer, whichever press it answers: the card's own (`onError`), or a kept
-  // answer the card made again (`onKeptError`), which Dispatch refuses for the same reasons and
+  // Retry's refusal this card is chosen to receive (`onKeptError`, `KeptRetryHold`).
+  // Dispatch refuses either for the same reasons, and
   // the card answers the same way. `targetAsk` is the ask the answer was to, `at` the press a
   // refusal of the form gives its focus back to, `isCurrent` whether the form is drawn for that
   // ask now, and `fromKept` whether no press of this form made it, so the card keeps the refusal
@@ -494,8 +495,8 @@ export function useAskAnswerForm({
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.answer_done,
-    // A kept answer the card made again is refused as a press of the card is, for the ask and
-    // the versions the card draws now.
+    // This card, when chosen under `KeptRetryHold`, receives a kept Retry's refusal for the ask and
+    // versions it draws now, and handles it as a refusal of its own press.
     onKeptError: (error) =>
       handleAnswerRefusal(
         error,

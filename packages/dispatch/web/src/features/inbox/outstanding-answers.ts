@@ -72,9 +72,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly refreshesUnanswered?: (variables: TVariables) => boolean;
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
-  /** Called when a kept write this hook retried via `kept.retry()` is refused by Dispatch
-   *  (`KeyedWriteOptions.onKeptError`): `true` where the surface keeps that refusal in a store of
-   *  its own that outlives it, which the Inbox then holds nothing of. */
+  /** Called for a kept Retry's refusal (`KeyedWriteOptions.onKeptError`). Under `KeptRetryHold`,
+   *  the hold chooses the surface, which may be a remounted instance. Return `true` where the
+   *  surface keeps the refusal in a store that outlives it, so the Inbox holds nothing more. */
   // biome-ignore lint/suspicious/noConfusingVoidType: a surface that keeps no refusal in a store of its own hands a callback that answers nothing, which stays valid and reads as no `true`
   readonly onKeptError?: (error: Error, write: Write) => boolean | void;
   /** Called when a kept write of `drawnFor` that this hook instance did not press lands, with the

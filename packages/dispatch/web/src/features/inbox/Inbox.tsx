@@ -676,8 +676,9 @@ function AskShortRow({
           selection after pressing it in the head. The row draws the control then, so its
           `Snoozing…` or `Assigning…`, its refusal and its Retry stay on the row they are
           about. The row draws the Snooze too while the Inbox holds Dispatch's refusal of the
-          head's own Retry of a kept snooze of this ask, which it says as plain text, or as its
-          one alert where the head that pressed was gone when the refusal came. */}
+          head's own Retry of a kept snooze of this ask. The row is the one alert only when the
+          hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+          A remounted head may announce instead. Later row and head displays are plain text. */}
       {selected || !(snooze.pending || snooze.failed || snoozeRefused !== undefined) ? null : (
         <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
           <SnoozeControl
@@ -699,9 +700,10 @@ function AskShortRow({
           question back, which says it is out or why it failed. That Retry is the card's, once
           the column shows the question again. So does a refusal the Inbox holds of the card's
           own Retry of a kept hand-on, answer, question back, or the head's of a kept Approve:
-          the row says it as it says a refused press of the same kind, as plain text, or as its
-          one alert where the card or head that pressed was gone when the refusal came
-          (`HeldRetryRefusal.alert`). */}
+          the row says it as it says a refused press of the same kind. It is the one alert only when
+          the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+          A remounted card or head may announce instead. Later row, card and head displays are plain
+          text. */}
       {selected || !(handOn.pending || handOn.failed || handOnRefused !== undefined) ? null : (
         <div className="pl-6">
           <AskHandOn ask={ask} assignee={ask.issue?.assignee ?? null} />
@@ -763,8 +765,9 @@ function ThreadShortRow({
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
   // thread again. It says too Dispatch's refusal of the composer's own Retry of a kept reply,
-  // which the Inbox holds with the ask (`AskRetryRefusals`): as plain text, or as its one alert
-  // where the composer that pressed was gone when the refusal came.
+  // which the Inbox holds with the ask (`AskRetryRefusals`). The row is the one alert only when
+  // the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+  // A remounted composer may announce instead. Later row and composer displays are plain text.
   const replies = useInboxWrites(AskReplyWritesContext);
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
