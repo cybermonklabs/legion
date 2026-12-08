@@ -53,7 +53,7 @@ A missing or hidden named neighbour is left out of the owner-lock set and gets t
 An unequal-rank move writes the moved issue alone and takes only its project's rank lock.
 An equal-path move rewrites only the suffix of that equal-rank run, including issues of hidden projects, while keeping every other issue's place.
 It takes all run owners in the same canonical owner-lock call as the moved issue and its named neighbours, then tries rank locks only for the moved and rewritten projects.
-`LockPlacement` tries each distinct numeric advisory key once in ascending key order through the `issue-rank` registry row's nonblocking multi-project statement, not in project-name order.
+`LockPlacement` tries each distinct numeric advisory key once in ascending key order through the `issue-rank` registry row's nonblocking multi-project statement, not in project-name order, and stops at the first key it does not get.
 On contention, the entire attempt rolls back, releasing its owners, dependency locks, acquired rank locks and queued work.
 Only then does `WaitRankLock` wait for the first contended key in a separate transaction holding no owner or dependency locks.
 The request context ends that wait; the waiting transaction releases its lock before the next attempt begins.

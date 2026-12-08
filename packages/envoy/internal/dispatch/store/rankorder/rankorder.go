@@ -518,10 +518,14 @@ func (e *ContendedError) Error() string {
 }
 
 // LockPlacement takes the last advisory locks of a move. Ordinary moves keep Lock's blocking
-// take. Equal-rank rewrites try each distinct numeric key in ascending order and return Held
-// only when every key is granted. They never wait for rank locks while holding issue owners.
-// On contention, roll back owners, dependency locks, granted rank locks and queued writes before
-// waiting separately. The early older-process probe is a rollout refusal, not this safety rule.
+// take. Equal-rank rewrites try the distinct numeric keys in ascending order, stop at the first
+// one not granted, and return Held only when every key is granted. They never wait for rank locks
+// while holding issue owners. On contention, roll back owners, dependency locks, granted rank
+// locks and queued writes before waiting separately for the contended key. An attempt so holds
+// only keys below the one it waits for: of two moves whose keys meet, the one that gets the
+// lowest shared key gets each key after it, and the other waits for that key until the first
+// ends, so each move finishes. The early older-process probe is a rollout refusal, not this
+// safety rule.
 func LockPlacement(ctx context.Context, tx pgx.Tx, placement Placement) (Held, error) {
 	board := Board(placement.project)
 	if !placement.Equal() {

@@ -143,12 +143,23 @@ const (
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
 	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
-	// issueRanksSQL tries each distinct bigint key once. The ordered, grouped subquery feeds
-	// the volatile try call, so neither project-name order nor hash collisions change key order.
-	// min(p) names a representative project for waiting with the existing single-project take.
-	issueRanksSQL = `select p, k, pg_try_advisory_xact_lock(k) as granted
-		from (select min(p) as p, hashtext('issue-rank:' || p)::bigint as k
-			from unnest($1::text[]) as p group by k order by k offset 0) as keys`
+	// issueRanksSQL tries the distinct bigint keys in ascending order and stops at the first one it
+	// does not get. keys holds each key once, with min(p) as the representative project for
+	// waiting with the single-project take, and numbers the keys by value. The non-recursive term
+	// tries key 1, and the recursive term tries key n+1 only where key n was granted, so the
+	// volatile try call never runs past a refused key. It answers a row for each key it tried, in
+	// key order: a refused key is the last row.
+	issueRanksSQL = `with recursive keys as (
+		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
+			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
+		from unnest($1::text[]) as p group by k
+	), tries as (
+		select keys.*, pg_try_advisory_xact_lock(k) as granted from keys where n = 1
+		union all
+		select keys.*, pg_try_advisory_xact_lock(keys.k)
+		from tries join keys on keys.n = tries.n + 1 where tries.granted
+	)
+	select p, k, granted from tries order by k`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`

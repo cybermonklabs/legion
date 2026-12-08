@@ -1359,18 +1359,6 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 		t.Fatalf("find a real hash collision: %v", err)
 	}
 	p, q := pair[0], pair[1]
-	tried := []string{p, q, p + "A", p}
-	storetest.RequireRankTryKeyOrder(t, t.Context(), r.db.Pool, tried)
-	// The control: the same statement trying its keys in project-name order fails the plan
-	// check, whether or not its nonblocking tries could deadlock.
-	byKey := storetest.RankTrySQL()
-	byName := strings.Replace(byKey, "order by k", "order by p", 1)
-	if byName == byKey {
-		t.Fatalf("the equal-path try statement has no `order by k` to put in project-name order: %s", byKey)
-	}
-	explaintest.RequireControlFails(t, "the equal-path try statement ordered by project name", "the control",
-		"tries in numeric key order from tries in project-name order", nil,
-		func(tb testing.TB) { storetest.CheckRankTryKeyOrder(tb, t.Context(), r.db.Pool, byName, tried) })
 	middle := p + "A"
 	if !projectKeyPattern.MatchString(p) || !projectKeyPattern.MatchString(q) || !projectKeyPattern.MatchString(middle) || !(p < middle && middle < q) {
 		t.Fatalf("collision names cannot form P < R < T: %v, %s", pair, middle)
@@ -1378,11 +1366,25 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 	a, b := r.issue("ANCHOR", "M", 1), r.issue(middle, "M", 2)
 	c, d := r.issue("ANCHOR", "U", 3), r.issue(q, "U", 4)
 	x, y := r.issue(p, "z", 5), r.issue(middle, "y", 6)
+	guards := storetest.Reopened(t, r.db, func(config *pgxpool.Config) { config.ConnConfig.Tracer = nil })
+	requireRankTryStopsAtTheLowestKey(t, r, guards, p, x, a, b)
+	tried := []string{p, q, middle, p}
+	storetest.RequireRankTryKeyOrder(t, t.Context(), r.db.Pool, tried)
+	// The control: the same statement numbering its keys by their projects' names, so that it
+	// tries them in project-name order, fails the plan check, whether or not its nonblocking tries
+	// could deadlock.
+	byKey := storetest.RankTrySQL()
+	byName := strings.Replace(byKey, "over (order by ", "over (order by min(p), ", 1)
+	if byName == byKey {
+		t.Fatalf("the equal-path try statement has no window `over (order by` to put in project-name order: %s", byKey)
+	}
+	explaintest.RequireControlFails(t, "the equal-path try statement ordered by project name", "the control",
+		"tries in numeric key order from tries in project-name order", nil,
+		func(tb testing.TB) { storetest.CheckRankTryKeyOrder(tb, t.Context(), r.db.Pool, byName, tried) })
 	ctx, cancel := crossRankContext(t)
 	defer cancel()
 	// Hold both numeric keys. Each move must abandon its owners and enter a separate wait
 	// on the lower key. EXPLAIN above, not this nonblocking schedule, proves try-call order.
-	guards := storetest.Reopened(t, r.db, func(config *pgxpool.Config) { config.ConnConfig.Tracer = nil })
 	one, err := guards.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1420,6 +1422,76 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 	requireCrossRankAnswer(t, trace, cy, ay)
 	r.between(x, a, b, true)
 	r.between(y, c, d, true)
+}
+
+// requireRankTryStopsAtTheLowestKey holds, on a connection of its own, the lowest of the rank
+// keys that the move of moved between after and before on project's board takes, and requires the
+// move's try of its rank locks (LockPlacement) to answer that key contended and to hold no key
+// above it: a try that went on past the refused key would hold a key that a move waiting for the
+// refused one then needs.
+func requireRankTryStopsAtTheLowestKey(t *testing.T, r *crossRankRig, guards *store.Store, project, moved, after, before string) {
+	t.Helper()
+	ctx := t.Context()
+	placement, err := rankorder.PlaceOnBoard(ctx, r.db.Pool, project, moved, rankorder.Place{After: &after, Before: &before})
+	if err != nil || !placement.Equal() {
+		t.Fatalf("equal placement of %s = %+v, %v", moved, placement, err)
+	}
+	type rankKey struct {
+		Project string
+		Key     int64
+	}
+	rows, err := r.db.Pool.Query(ctx, `select min(p), hashtext('issue-rank:' || p)::bigint as k
+		from unnest($1::text[]) as p group by k order by k`, placement.Projects())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[rankKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) < 2 {
+		t.Fatalf("the move of %s takes the rank keys %+v; want a key above the lowest", moved, keys)
+	}
+	holder, err := guards.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := rankorder.Lock(ctx, holder, rankorder.Board(keys[0].Project)); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := guards.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	_, err = rankorder.LockPlacement(ctx, tx, placement)
+	var contended *rankorder.ContendedError
+	if !errors.As(err, &contended) || contended.Key != keys[0].Key {
+		t.Fatalf("the move's try with %s's key %d held answered %v; want that key contended", keys[0].Project, keys[0].Key, err)
+	}
+	rows, err = guards.Pool.Query(ctx, `select (classid::bigint << 32) | objid::bigint from pg_locks
+		where pid = $1 and database = (select oid from pg_database where datname = current_database())
+			and locktype = 'advisory' and objsubid = 1`, tx.Conn().PgConn().PID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys[1:] {
+		if slices.Contains(locked, key.Key) {
+			t.Errorf("the try refused %s's key %d and went on to lock %s's key %d above it (it locks %v)",
+				keys[0].Project, keys[0].Key, key.Project, key.Key, locked)
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testCrossRankHiddenRun(t *testing.T) {
