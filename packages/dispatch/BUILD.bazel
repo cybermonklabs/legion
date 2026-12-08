@@ -124,6 +124,7 @@ bun_test(
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy/cmd/dispatch-seed:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",

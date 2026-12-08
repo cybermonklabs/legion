@@ -145,11 +145,9 @@
  * the failure rather than losing it to a kill from outside. The largest row limit below the
  * two-stack row's is 1 110 000 ms, on the edge check's host-name row, which runs the check twice;
  * a hung run of it fails at its own 540 s bound, and the row's limit fires only when the row itself
- * stalls outside its children. Each row that runs the edge check once states 570 000 ms, and the
- * two rows that start seven `short` children one after another state 450 000 ms (the first rows of
- * `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
- * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
- * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
+ * stalls outside its children. Each row that runs the edge check once states 570 000 ms.
+ * Seven sequential `short` children give a row limit of 450 000 ms, and eight give 510 000 ms.
+ * A hung `short` child fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
  * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
  * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
  */

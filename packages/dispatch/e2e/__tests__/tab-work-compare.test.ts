@@ -387,7 +387,7 @@ test(
       web: "/some/web",
     });
 
-    const repo = committed(directories, { "file.txt": "hello\n" });
+    const repo = await committed(directories, { "file.txt": "hello\n" });
     const head = await runBounded({
       argv: ["git", "rev-parse", "HEAD"],
       bound: "short",
@@ -409,29 +409,33 @@ test(
       web: "/custom/dist",
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
-test("readGitRun reports unknown in a directory of no repository, whatever repository GIT_DIR names", () => {
-  const repo = committed(directories, { "file.txt": "hello\n" });
-  const outsideRepo = directories();
-  const restore = captureEnvironment(["GIT_DIR"]);
-  try {
-    process.env.GIT_DIR = join(repo, ".git");
-    expect(readGitRun(repo, "head build")).toEqual({
-      commit: expect.stringMatching(/^[0-9a-f]{40,64}$/),
-      dirty: false,
-      web: "head build",
-    });
-    expect(readGitRun(outsideRepo, "head build")).toEqual({
-      commit: "unknown",
-      dirty: "unknown",
-      web: "head build",
-    });
-  } finally {
-    restore();
-  }
-});
+test(
+  "readGitRun reports unknown in a directory of no repository, whatever repository GIT_DIR names",
+  async () => {
+    const repo = await committed(directories, { "file.txt": "hello\n" });
+    const outsideRepo = directories();
+    const restore = captureEnvironment(["GIT_DIR"]);
+    try {
+      process.env.GIT_DIR = join(repo, ".git");
+      expect(readGitRun(repo, "head build")).toEqual({
+        commit: expect.stringMatching(/^[0-9a-f]{40,64}$/),
+        dirty: false,
+        web: "head build",
+      });
+      expect(readGitRun(outsideRepo, "head build")).toEqual({
+        commit: "unknown",
+        dirty: "unknown",
+        web: "head build",
+      });
+    } finally {
+      restore();
+    }
+  },
+  rowLimit("short", "short", "short")
+);
 
 test("parseCompareArgs reads positional and optional --against and refuses bad invocations", () => {
   expect(parseCompareArgs(["a/verdict.json"])).toEqual({

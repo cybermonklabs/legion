@@ -179,7 +179,7 @@ async function command(
 test(
   "CS7: a --group with no name after it or an empty one, and an unknown flag, exit 2 naming the argument and the groups; a --group name with no group file exits 1",
   async () => {
-    const repo = committed(scratch, { "README.md": "A repository with no census groups.\n" });
+    const repo = await committed(scratch, { "README.md": "A repository with no census groups.\n" });
     const unknown = await command(repo, ["--group", "nope"]);
     const groups = /^UNKNOWN: no census group named nope; the groups are: (.+)$/.exec(
       unknown.lines.join("\n")
@@ -201,5 +201,5 @@ test(
     );
     expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
   },
-  rowLimit("short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short", "short", "short")
 );

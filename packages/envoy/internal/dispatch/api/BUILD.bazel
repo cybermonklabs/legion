@@ -1732,6 +1732,7 @@ go_test(
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
+        "//packages/contracts:fixtures/event-payloads.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi.json",  # keep

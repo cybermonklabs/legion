@@ -1,5 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
+import { turn as nextTurn } from "@legion/test-fixtures/fake-clock";
 
 import * as api from "../api";
 import { withinDeadline } from "../tab-work/bounds";
@@ -185,14 +186,6 @@ test("the measure prints both lists of left-out fields, each field with its reas
   );
 });
 
-/** One event-loop turn lets the read handle every promise and stream chunk already delivered.
- *  Bun's fake clock leaves `setImmediate` real, as in `silence-read.test.ts`. */
-function nextTurn(): Promise<void> {
-  const turn = Promise.withResolvers<void>();
-  setImmediate(turn.resolve);
-  return turn.promise;
-}
-
 test("the tab's read has an absolute deadline through headers and a body that keeps arriving, with no second HTTP request", async () => {
   jest.useFakeTimers();
   const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
@@ -325,6 +318,61 @@ test("a read's deadline includes its shared authentication wait without cancelli
     jest.advanceTimersByTime(20);
     expect(await noHeaders).toEqual({ settled: false });
     expect(signals.map((signal) => signal.aborted)).toEqual([false, true]);
+  } finally {
+    fetch.mockRestore();
+    api.forgetSessions();
+    jest.useRealTimers();
+  }
+});
+
+test("a write's request timeout includes the shared authentication wait without cancelling another request's session mint", async () => {
+  jest.useFakeTimers();
+  const authentication = Promise.withResolvers<Response>();
+  const calls: string[] = [];
+  const signals: AbortSignal[] = [];
+  function respond(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    calls.push(url.pathname);
+    if (url.pathname === "/auth/_dev/signin") {
+      expect(init?.signal).toBeUndefined();
+      return authentication.promise;
+    }
+    const signal = init?.signal;
+    if (signal === undefined || signal === null) throw new Error("the target read has no signal");
+    signals.push(signal);
+    return Promise.resolve(Response.json({ ask: { issue_key: "SHAPE-1" } }));
+  }
+  respond.preconnect = () => {};
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(respond);
+  try {
+    const first = api.withRequestTimeout(20, () =>
+      api.createComment(
+        "SHAPE-1",
+        { body: "an expired write" },
+        { login: "request-timeout-auth-reader" }
+      )
+    );
+    // Observe the rejection before the deadline fires.
+    void first.catch(() => undefined);
+    const second = api.withRequestTimeout(40, () =>
+      api.readAsTheTab("/api/v1/asks/kept", "request-timeout-auth-reader", {})
+    );
+    await nextTurn();
+    jest.advanceTimersByTime(20);
+    await expect(first).rejects.toThrow(
+      "POST /api/v1/issues/SHAPE-1/comments: no answer in 0.02 s"
+    );
+    expect(calls).toEqual(["/auth/_dev/signin"]);
+    authentication.resolve(
+      new Response(null, {
+        headers: { "Set-Cookie": "dsession=2.reader.1.expiry.mac" },
+        status: 302,
+      })
+    );
+    expect(await second).toEqual({ body: { ask: { issue_key: "SHAPE-1" } }, status: 200 });
+    expect(calls).toEqual(["/auth/_dev/signin", "/api/v1/asks/kept"]);
+    expect(calls).not.toContain("/api/v1/issues/SHAPE-1/comments");
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
   } finally {
     fetch.mockRestore();
     api.forgetSessions();

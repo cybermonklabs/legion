@@ -274,24 +274,24 @@ async function request<T>(
   answer?: (response: Response) => Promise<T>
 ): Promise<T> {
   const boundMs = requestTimeoutMs.getStore();
-  if (options.signal !== undefined || boundMs === undefined) return run(options);
+  if (options.signal !== undefined || boundMs === undefined) return run(options.signal);
 
   const controller = new AbortController();
   const deadline = Promise.withResolvers<never>();
   // Bound the entire request, including shared authentication and complete response body reads.
   const timer = setTimeout(() => {
-    controller.abort();
+    // Reject first so fetch's abort rejection cannot replace the named deadline error.
     deadline.reject(new Error(`${method} ${path}: no answer in ${boundMs / 1000} s`));
+    controller.abort();
   }, boundMs);
-  const inner = run({ ...options, signal: controller.signal });
-  inner.catch(() => undefined);
+  const inner = run(controller.signal);
   try {
     return await Promise.race([inner, deadline.promise]);
   } finally {
     clearTimeout(timer);
   }
 
-  async function run(options: ApiOptions): Promise<T> {
+  async function run(signal: AbortSignal | undefined): Promise<T> {
     const as = options.as ?? "user";
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     const payload =
@@ -311,15 +311,15 @@ async function request<T>(
     }
     if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
     if (options.headers !== undefined) Object.assign(headers, options.headers);
-    // A read may have reached its deadline while waiting on the shared session mint. Do not start
-    // its target request after that wait, and never abort the mint another read may still need.
-    options.signal?.throwIfAborted();
+    // A request may have reached its deadline while waiting on the shared session mint.
+    // Do not start its target request after that wait, or abort a mint another request may need.
+    signal?.throwIfAborted();
 
     const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
       body: payload === undefined ? undefined : JSON.stringify(payload),
       headers,
       method,
-      signal: options.signal,
+      signal,
     });
 
     if (answer !== undefined) return answer(response);

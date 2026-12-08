@@ -100,3 +100,14 @@ go_test(
         "@org_golang_x_sync//errgroup",
     ],
 )
+
+# The seed count fixtures e2e/__tests__/shapes.test.ts compares with shapes:counts.
+# keep
+filegroup(
+    name = "reads_dispatch_harness",
+    srcs = [
+        "testdata/counts-ci.json",
+        "testdata/counts-empty.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)

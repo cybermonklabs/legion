@@ -1,6 +1,7 @@
-import { describe, expect, jest, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
+import { turn as nextTurn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 
-import { getInbox, withRequestTimeout } from "../api";
+import { createComment, getInbox, withRequestTimeout } from "../api";
 import {
   BROAD_RULES,
   broadRuleLines,
@@ -1826,9 +1827,7 @@ describe("a call's bound, and the probe of each page once it passes", () => {
     const progressing = async (signal: AbortSignal) => {
       signals.push(signal);
       while (!signal.aborted) {
-        const turn = Promise.withResolvers<void>();
-        setImmediate(turn.resolve);
-        await turn.promise;
+        await nextTurn();
       }
       throw signal.reason;
     };
@@ -1855,32 +1854,152 @@ describe("withRequestTimeout", () => {
     "a stalled %s rejects at the absolute per-call deadline",
     async (part) => {
       const pending = Promise.withResolvers<Response>();
-      const aborted = Promise.withResolvers<AbortSignal>();
+      const requested = Promise.withResolvers<void>();
+      let serverSignal: AbortSignal | undefined;
+      const headers = Promise.withResolvers<{ original: Response; copy: Response }>();
+      const signals: AbortSignal[] = [];
+      const encoder = new TextEncoder();
+      let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+      let observer: ReadableStreamDefaultReader<Uint8Array> | undefined;
       const server = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
         fetch(req) {
-          req.signal.addEventListener("abort", () => aborted.resolve(req.signal), { once: true });
+          serverSignal = req.signal;
+          requested.resolve();
           if (part === "headers") return pending.promise;
-          const body = new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new TextEncoder().encode("["));
-            },
-          });
-          return new Response(body, { status: part === "error body" ? 503 : 200 });
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                body = controller;
+                controller.enqueue(encoder.encode("["));
+              },
+            }),
+            { status: part === "error body" ? 503 : 200 }
+          );
         },
       });
+      const realFetch = globalThis.fetch;
+      function observe(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+        const signal = init?.signal;
+        if (signal === undefined || signal === null) throw new Error("the request has no signal");
+        signals.push(signal);
+        return realFetch(input, init).then((response) => {
+          headers.resolve({ copy: response.clone(), original: response });
+          return response;
+        });
+      }
+      observe.preconnect = () => {};
+      const fetch = spyOn(globalThis, "fetch").mockImplementation(observe);
+      jest.useFakeTimers();
       try {
-        await expect(
-          withRequestTimeout(50, () => getInbox({ as: "agent", baseUrl: server.url.origin }))
-        ).rejects.toThrow("GET /api/v1/inbox: no answer in 0.05 s");
-        if (part === "headers") expect((await aborted.promise).aborted).toBe(true);
+        const reading = withRequestTimeout(50, () =>
+          getInbox({ as: "agent", baseUrl: server.url.origin })
+        );
+        void reading.catch(() => undefined);
+        // The server's request signal is captured before the deadline can fire.
+        await requested.promise;
+        if (part !== "headers") {
+          const { copy, original } = await headers.promise;
+          if (copy.body === null) throw new Error("the response has no body to observe");
+          observer = copy.body.getReader();
+          await nextTurn();
+          expect(original.bodyUsed).toBe(true);
+          expect(await observer.read()).toEqual({ done: false, value: encoder.encode("[") });
+          for (let chunk = 0; chunk < 2; chunk++) {
+            jest.advanceTimersByTime(20);
+            if (body === undefined) throw new Error("the server never started its response body");
+            body.enqueue(encoder.encode(" "));
+            // The clone observes real network progress while the original body is being read.
+            expect(await observer.read()).toEqual({ done: false, value: encoder.encode(" ") });
+            await nextTurn();
+          }
+          expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+          // Chunks at 20 and 40 ms did not move the original 50 ms deadline.
+          jest.advanceTimersByTime(10);
+        } else {
+          jest.advanceTimersByTime(50);
+        }
+        expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+        await expect(reading).rejects.toThrow("GET /api/v1/inbox: no answer in 0.05 s");
+        if (part === "headers") {
+          await turnsUntil(() => serverSignal?.aborted === true, "the server to observe the abort");
+          expect(serverSignal?.aborted).toBe(true);
+        }
+        expect(jest.getTimerCount()).toBe(0);
       } finally {
+        fetch.mockRestore();
+        jest.useRealTimers();
         pending.resolve(Response.json([]));
         await server.stop(true);
+        await observer?.cancel().catch(() => undefined);
       }
     }
   );
+
+  test("a POST preserves its payload and options and rejects at its deadline", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const requested = Promise.withResolvers<unknown>();
+    let serverSignal: AbortSignal | undefined;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        serverSignal = req.signal;
+        requested.resolve({
+          authorization: req.headers.get("Authorization"),
+          body: await req.json(),
+          contentType: req.headers.get("Content-Type"),
+          idempotencyKey: req.headers.get("Idempotency-Key"),
+          method: req.method,
+          path: new URL(req.url).pathname,
+          proof: req.headers.get("X-Request-Proof"),
+        });
+        return pending.promise;
+      },
+    });
+    jest.useFakeTimers();
+    try {
+      const reading = withRequestTimeout(50, () =>
+        createComment(
+          "SHAPE-1",
+          { body: "a bounded write" },
+          {
+            actor: { id: "deadline-writer", kind: "session" },
+            as: "agent",
+            baseUrl: server.url.origin,
+            headers: { "X-Request-Proof": "kept" },
+            idempotencyKey: "deadline-comment",
+            token: "deadline-post-token",
+          }
+        )
+      );
+      void reading.catch(() => undefined);
+      expect(await requested.promise).toEqual({
+        authorization: "Bearer deadline-post-token",
+        body: { actor: { id: "deadline-writer", kind: "session" }, body: "a bounded write" },
+        contentType: "application/json",
+        idempotencyKey: "deadline-comment",
+        method: "POST",
+        path: "/api/v1/issues/SHAPE-1/comments",
+        proof: "kept",
+      });
+      jest.advanceTimersByTime(50);
+      await expect(reading).rejects.toThrow(
+        "POST /api/v1/issues/SHAPE-1/comments: no answer in 0.05 s"
+      );
+      await turnsUntil(
+        () => serverSignal?.aborted === true,
+        "the server to observe the POST abort"
+      );
+      expect(serverSignal?.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      pending.resolve(Response.json({}));
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
 
   test("a fast response returns normally and clears its deadline timer", async () => {
     const server = Bun.serve({
@@ -1920,8 +2039,8 @@ describe("withRequestTimeout", () => {
       );
       reading.catch(() => undefined);
       await requested.promise;
-      jest.advanceTimersByTime(50);
       expect(jest.getTimerCount()).toBe(0);
+      jest.advanceTimersByTime(50);
       controller.abort(reason);
       await expect(reading).rejects.toBe(reason);
     } finally {

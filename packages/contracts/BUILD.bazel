@@ -103,9 +103,11 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
+        "fixtures/event-payloads.json",
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
         "schemas/dispatch-openapi.json",
+        "schemas/dispatch-openapi-v2.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -340,6 +342,7 @@ exports_files(
 exports_files(
     [
         "fixtures/ask-reply-recipients.json",
+        "fixtures/event-payloads.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
         "schemas/dispatch-openapi-v2.json",

@@ -81,6 +81,7 @@ exports_files(
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "dispatch_event_payloads_generated.go",
         "dispatch_frame_generated.go",
         "dispatch_tools_generated.go",
         "generated.go",

@@ -1,11 +1,14 @@
-/** The small repository a census row builds and commits: `check-programs.test.ts`,
- *  `census-names.test.ts` and `census-structure.test.ts` each write the few files a row's claim
- *  needs and run their census over it. `bun test` collects only files with a `test` or `spec`
- *  token in their names, so this module runs nowhere of its own. */
+/** The small repository a census or comparison row builds and commits:
+ *  `check-programs.test.ts`, `census-names.test.ts`, `census-structure.test.ts` and
+ *  `tab-work-compare.test.ts` each write the few files a row's claim needs.
+ *  `bun test` collects only files with a `test` or `spec` token in their names, so this module
+ *  runs nowhere of its own. */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+
+import { runBounded } from "./bounded-subprocess";
 
 export type Tree = Readonly<Record<string, string>>;
 
@@ -14,8 +17,11 @@ export const json = (value: unknown): string => `${JSON.stringify(value, null, 2
 /** A repository of its own holding `tree`, committed, so `git ls-files` lists every file. Git
  *  stands in it, with none of this process's `GIT_*` variables and none of the host's
  *  configuration (`versionControlEnvironment`), and commits under an identity of the command's.
- *  `scratch` is the test file's own maker of temporary directories. */
-export function committed(scratch: () => string, tree: Tree): string {
+ *  `scratch` is the test file's own maker of temporary directories.
+ *  Git init, add and commit run sequentially, each at the `short` bound.
+ *  The caller's `rowLimit` includes three sequential `"short"` children for each call, plus its
+ *  other waits. */
+export async function committed(scratch: () => string, tree: Tree): Promise<string> {
   const dir = scratch();
   const repo = join(dir, "repo");
   for (const [path, text] of Object.entries(tree)) {
@@ -36,8 +42,14 @@ export function committed(scratch: () => string, tree: Tree): string {
       "tree",
     ],
   ]) {
-    const ran = Bun.spawnSync(["git", ...args], { cwd: repo, env, stderr: "pipe" });
-    if (!ran.success) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
+    const ran = await runBounded({
+      argv: ["git", ...args],
+      bound: "short",
+      cwd: repo,
+      env,
+      from: import.meta.url,
+    });
+    if (ran.code !== 0) throw new Error(`git ${args.join(" ")}: ${ran.stderr}`);
   }
   return repo;
 }

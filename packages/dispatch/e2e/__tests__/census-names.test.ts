@@ -74,12 +74,12 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
 test(
   "CN1: a clean tree reads more than 0 files and counts 0 of each kind",
   async () => {
-    expect(await census(committed(scratch, clean))).toEqual({
+    expect(await census(await committed(scratch, clean))).toEqual({
       code: 0,
       lines: ["group names", "files read: 4", ...counts()],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -99,7 +99,7 @@ test(
         "",
       ].join("\n"),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -113,7 +113,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -127,12 +127,12 @@ test(
       "packages/dispatch/web/src/features/sign-in.ts":
         'export { signIn } from "../../../e2e/users";\n',
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: ["group names", "files read: 7", ...counts()],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // `dpop` is imported twice, once for a type and once for a value, so a count of the files or of
@@ -154,7 +154,7 @@ test(
     const hit = (line: number, form: string, module: string): string =>
       `hit ${path}: relative import into packages/cipher-client/src, line ${line}: ` +
       `${form} "../../cipher-client/src/${module}"`;
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -166,7 +166,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -178,7 +178,7 @@ test(
       "packages/dispatch/package.json": json({ name: oldName }),
       "packages/envoy/docker/Dockerfile": `FROM scratch\n# the packages are named ${oldName}\n`,
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -190,14 +190,14 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
   "CN6: a package.json under packages/dispatch other than the three allowed is a hit",
   async () => {
     const tree = { ...clean, "packages/dispatch/web/package.json": json({ name: "web" }) };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -208,7 +208,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The test-named file, and the module of `__tests__` that imports its neighbour, are not read.
@@ -223,7 +223,7 @@ test(
       "packages/dispatch/web/src/features/strip.ts": strip,
       "packages/dispatch/web/src/features/strip.test.ts": strip,
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -234,7 +234,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 /** An MDX page with its frontmatter, then `body`. */
@@ -250,7 +250,7 @@ test(
       ...clean,
       [path]: page(`import { sessionIds } from "${fromPage}";\n\nThe page's text.\n`),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -260,7 +260,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -272,12 +272,12 @@ test(
         `The harness is imported so:\n\n\`\`\`ts\nimport { sessionIds } from "${fromPage}";\n\`\`\`\n`
       ),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: ["group names", "files read: 5", ...counts()],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // Each script runs `bun -e` from its package's directory, one above its own, as a script that
@@ -293,7 +293,7 @@ test(
       [path]: run("../dispatch/e2e/session-ids"),
       "packages/claude-envoy/scripts/package.sh": run("@legion/dispatch-e2e/session-ids"),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -303,7 +303,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The relative script writes its specifier between escaped quotes, as a string inside a string
@@ -319,7 +319,7 @@ test(
       [path]: `const script = "import { sessionIds } from \\"../dispatch/e2e/session-ids\\";";\n${spawn}`,
       "packages/claude-envoy/tests/package-launcher.ts": `const script = \`import { sessionIds } from "@legion/dispatch-e2e/session-ids";\`;\n${spawn}`,
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -329,5 +329,5 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
