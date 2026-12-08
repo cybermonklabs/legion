@@ -5387,6 +5387,23 @@ Those tables are:
   spaces and comments around the dot and quotes are read past, an unquoted name is folded to lower case, a quoted one is kept as written, and the schema is kept unless it is `public`.
   So `public . "graph_tuples"` and `PUBLIC.GRAPH_TUPLES` read `graph_tuples`, `"Name"` reads `"Name"`, a table other than `name`, and `other . t` reads `other.t`, which the census sizes as that table;
 
+- every table a statement locks that `pgmigrate.TouchedTables` does not name, read from the same parse tree:
+  the target of a `merge`, with the write kinds of its actions, which a `merge` whose actions write nothing locks `ROW EXCLUSIVE` all the same;
+  the target of a `copy … from`, read as an insert of the columns it fills;
+  the partition an `alter table … attach partition` attaches or `detach partition` detaches, which Postgres locks `ACCESS EXCLUSIVE`;
+  each parent a `create table … inherits` or `alter table … inherit` names, which Postgres locks `SHARE UPDATE EXCLUSIVE`;
+  the parent a `create table … partition of` names, which Postgres locks `ACCESS EXCLUSIVE`;
+  and the existing default partition an attach, detach or partition creation locks `ACCESS EXCLUSIVE`.
+  An attach scans the attached partition and checks the default partition against the new bound.
+  The census resolves the default partition through its ordered relation model and propagates a failed lookup.
+  Registering link changes in that model stays lazy; reading all the statement's lock targets can require the catalog.
+  A `no inherit` only reads its parent under `ACCESS SHARE`, so that parent stays out.
+  The report prints such a table `touches <table> through the statement (<route>)`, or `through code (<route>)` in a body the census follows, and above the limit it is refused with no exemption.
+  A copy's data is no part of the statement: Postgres reads each value with the input function of its column's type, which the census follows as it follows a literal's (below).
+  A copy in the `binary` format, whose values each type's receive function reads, and a copy from a `program` are refused.
+  A route that only locks a table gives way to a later route that writes it, so an attached partition that a later insert reaches keeps the insert's route.
+  The runner's first locks still cover only the tables the statements name;
+
 - the table behind each index it drops or alters;
 
 - every table a called function or procedure, or a fired trigger, writes, locks or alters, read from:
@@ -5461,7 +5478,7 @@ Those tables are:
 A table a statement only reads (`insert … select from`, `create view … as`) is not listed: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder.
 Each store's tests apply every migration in its declared execution mode and require that reading to be the tables a transactional migration locks above ACCESS SHARE (`pgmigratetest.CheckTouchedTablesAgainstLocks`); a concurrent build releases its table locks before the command-end event, so its actual index target is checked in the catalog there instead.
 A concurrent drop still holds `SHARE UPDATE EXCLUSIVE` on its table in the last of its transactions, so the audit reads the drop's own granted locks at its `sql_drop` event.
-A migration written in a form the census's reader does not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit, and the reader must learn the form.
+A migration written in a form the census's reader does not know (`reindex`, `cluster`, `create policy … on`) fails the audit, and the reader must learn the form.
 They apply the real set to an empty database, where a foreign key locks nothing, since it locks only the rows it checks or cascades into;
 the audit's own tests seed rows to hold the foreign-key reading to the locks it predicts.
 A table only a `DO` block, code, a foreign key's action or a write of its ancestor reaches, or a base table of a view whose write a trigger or a rule takes over, is not held to the other half, a table read that the migration never locks:

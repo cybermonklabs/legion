@@ -76,11 +76,13 @@ func namePart(part string) string {
 // literals or a function body it defines as a string; a BEGIN ATOMIC body, which Postgres parses
 // with the statement that defines it, is read. It reads no database, so the SQL an EXECUTE runs is
 // read only where it is made of constants alone, and a statement whose tables the census cannot
-// read is left out: CensusTables and Census name each such statement. What it reads is part of
-// the census's reading, CensusTables, which every store's tests hold to what each of its
-// migrations really locks (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written
-// in a form the reader does not know (reindex, cluster, create policy … on, merge into) fails
-// there, and the reader must learn the form.
+// read is left out: CensusTables and Census name each such statement. CensusTables supplements this
+// reading with routes for merge and copy … from targets and the additional lock targets of partition
+// and inheritance statements. The runner's first lock reads only this direct reading
+// (firstLockNames), so those supplemental targets add no first lock.
+// CensusTables is what every store's tests hold to what each of its migrations really locks
+// (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written in a form the census does
+// not know (reindex, cluster, create policy … on) fails there, and the reader must learn the form.
 func TouchedTables(sql string) []string {
 	var names []string
 	for _, table := range readText(sql).tables {
@@ -106,12 +108,15 @@ type TouchedTable struct {
 	// names it and no foreign key's action writes it; empty for a table one names.
 	Through string
 	// Route is the first route, in statement order, that reaches the table through code, through
-	// a view the migration writes, through a foreign key's action or through an ancestor whose
-	// write reaches it; empty for direct names alone. A table a route reaches is sized without any
-	// exemption, even where a statement also names it.
+	// a view the migration writes, through a foreign key's action, through an ancestor whose write
+	// reaches it, or through the statement, for a table it locks that TouchedTables does not name;
+	// empty for direct names alone. A route that only locks the table, as an attach partition locks
+	// its partition, a create table … inherits its parents and a merge whose actions write nothing
+	// its target, gives way to the first later route that does more. A table a route reaches is
+	// sized without any exemption, even where a statement also names it.
 	Route string
-	// Via says how Route reaches the table: "code", "a view", "a key" or "an ancestor"; empty
-	// where Route is.
+	// Via says how Route reaches the table: "code", "a view", "a key", "an ancestor" or "the
+	// statement"; empty where Route is.
 	Via string
 	// Conditional says only a DO block, code, a foreign key's action or a write of an ancestor
 	// reaches the table, directly or through an index, or a view whose writes an instead of
@@ -138,6 +143,17 @@ func (e *UnreadError) Error() string {
 //
 //   - every table TouchedTables names, with the SQL an EXECUTE runs read under q's
 //     current_schema() (reader.generatedSQL);
+//   - every table a statement locks that TouchedTables does not name: the target of a merge, with
+//     the write kinds of its actions, which a merge whose actions write nothing locks ROW
+//     EXCLUSIVE all the same, and of a copy … from, an insert of the columns it fills, whose data
+//     Postgres reads with each column type's input function (codeFollower.copyFrom, copiedValues);
+//     the partition an attach partition or detach partition locks ACCESS EXCLUSIVE; each parent a
+//     create table … inherits or alter table … inherit locks SHARE UPDATE EXCLUSIVE; the parent a
+//     create table … partition of locks ACCESS EXCLUSIVE; and the default partition a partition
+//     attach, detach or creation locks ACCESS EXCLUSIVE, resolved through the ordered relation
+//     model (codeFollower.defaultTarget). A no inherit's parent takes only ACCESS SHARE and stays
+//     out. At the top level and in a DO block's body, each has a route naming the statement (Via
+//     "the statement"), and in a body the census follows, as code (codeFollower.target);
 //   - the table of each index the migration drops or alters (an index the database does not have
 //     yet is skipped: the pending migration that creates it names its table);
 //   - every table reached by a function, procedure or fired trigger, with a Route naming the
@@ -220,7 +236,7 @@ func censusTables(ctx context.Context, q Querier, read censusReading, keys []for
 	unconditional := map[string]bool{}
 	routes := map[string]touch{}
 	route := func(name string, t touch) {
-		if routes[name].route == "" {
+		if current := routes[name]; current.route == "" || current.lock && !t.lock {
 			routes[name] = t
 		}
 	}
@@ -406,22 +422,26 @@ func reachedByForeignKeys(writes map[string]rowWrite, keys []foreignKey) map[str
 // statement does to its rows, whether the statement names it as the table a foreign key
 // references (referencedByItsPrimaryKey reads that), and whether a DO block's body names it
 // (TouchedTable.Conditional). A touch a route reaches has the route and how it reaches the table
-// (TouchedTable.Route, Via).
+// (TouchedTable.Route, Via); lock says that route only locks the table, as an attach partition
+// locks its partition and a create table … inherits its parents (codeFollower.target), so the first
+// later route that does more is the table's Route (censusTables).
 type touch struct {
 	name        string
 	route, via  string
 	writes      rowWrite
 	references  bool
 	conditional bool
+	lock        bool
 }
 
 // censusReading is the census's reading of a migration (reader): the tables its statements name,
 // the indexes they drop or alter, whose tables the catalog names (indexTable), the tables and
 // indexes a route reaches (code, a view the migration writes, a foreign key's action, an ancestor
-// whose write reaches its descendants), the foreign keys they add, each from a create table's or
-// an alter table's own table to the table it references, and, for each statement whose tables or
-// code the census cannot read, its refusal, in the migration's order; locked holds the refusals of
-// routes whose code another session's lock on a table kept the census from reading.
+// whose write reaches its descendants, a statement's own write or lock of a table it does not
+// name), the foreign keys they add, each from a create table's or an alter table's own table to the
+// table it references, and, for each statement whose tables or code the census cannot read, its
+// refusal, in the migration's order; locked holds the refusals of routes whose code another
+// session's lock on a table kept the census from reading.
 type censusReading struct {
 	tables, indexes           []touch
 	routeTables, routeIndexes []touch

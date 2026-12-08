@@ -11,15 +11,20 @@ import (
 
 // descendantRow is one census of the descendant-write tests: a routeRow, whose reaches are tables
 // code reaches, with descendants, the tables the census must print touched through an ancestor,
-// each with fragments of its route. fires says whether Postgres, running the migrations on the
-// second fixture in a transaction rolled back (runsMarked), writes big's marker row, the row
-// writesBig inserts: the trigger the route to big names fires, or, for a control, no trigger does.
-// copy is the data the last migration, a copy … from stdin, reads where Postgres runs it.
+// each with fragments of its route, targets, the tables it must print touched through the
+// statement, as a merge's or a copy's target, or as a partition an attach locks, and notDescendants,
+// tables it must not print touched through an ancestor. fires says whether Postgres, running the
+// migrations on the second fixture in a transaction rolled back (runsMarked), writes big's marker
+// row, the row writesBig inserts: the trigger the route to big names fires, or, for a control, no
+// trigger does. copy is the data the last migration, a copy … from stdin, reads where Postgres
+// runs it.
 type descendantRow struct {
 	routeRow
-	descendants []reached
-	fires       bool
-	copy        string
+	descendants    []reached
+	targets        []reached
+	notDescendants []string
+	fires          bool
+	copy           string
 }
 
 // runDescendants runs each row as a subtest (checkDescendants), one after another, so no two
@@ -34,9 +39,9 @@ func runDescendants(t *testing.T, ctx context.Context, conn, check *pgx.Conn, ro
 }
 
 // checkDescendants runs one census of row's migrations under the one-byte limit and holds it to
-// row's checks, as checkRoutes does, with each descendant printed through an ancestor and, above
-// the limit, refused for its size as reached that way. Where row.runs, it first runs the
-// migrations on check (runsMarked).
+// row's checks, as checkRoutes does, with each descendant printed through an ancestor and each
+// target through the statement and, above the limit, refused for its size as reached that way.
+// Where row.runs, it first runs the migrations on check (runsMarked).
 func checkDescendants(t *testing.T, ctx context.Context, conn, check *pgx.Conn, row descendantRow) {
 	t.Helper()
 	if row.runs {
@@ -67,6 +72,14 @@ func checkDescendants(t *testing.T, ctx context.Context, conn, check *pgx.Conn, 
 	}
 	for _, r := range row.descendants {
 		reach(r, "an ancestor")
+	}
+	for _, r := range row.targets {
+		reach(r, "the statement")
+	}
+	for _, table := range row.notDescendants {
+		if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "touches "+table+" through an ancestor") }) {
+			t.Errorf("the census of %q reads %s through an ancestor, whose write does not reach it:\n%s", row.migrations, table, report)
+		}
 	}
 	for _, table := range row.notRead {
 		if slices.ContainsFunc(lines, func(line string) bool {
@@ -262,12 +275,14 @@ func TestCensusReadsTheCodeADescendantWriteRuns(t *testing.T) {
 			reaches: big("(statement 1 updates dw_inh, which updates its child table dw_inh_c, whose trigger dw_inh_c_upd runs dw_big("), runs: true}, fires: true},
 		{routeRow: routeRow{name: "control: a merge's update of the parent only", migrations: []string{
 			"merge into only dw_inh t using (values (1)) s(id) on t.id = s.id when matched then update set note = 1;"},
-			notRead: []string{"big", "dw_inh_c"}, refusesNothing: true, runs: true}},
+			notRead: []string{"big", "dw_inh_c"}, refusesNothing: true, runs: true},
+			targets: []reached{{table: "dw_inh", route: []string{"(statement 1 updates dw_inh)"}}}},
 		{routeRow: routeRow{name: "a copy into a partitioned table runs its partition's insert trigger", migrations: []string{"copy dw_copy (id, note) from stdin;"},
 			reaches: big("(statement 1 inserts into dw_copy, which inserts into its partition dw_copy_a, whose trigger dw_copy_a_big runs dw_big("), runs: true},
 			descendants: []reached{descendant("dw_copy_a", "(statement 1 inserts into dw_copy, which inserts into its partition dw_copy_a)")}, fires: true, copy: "1\t0\n"},
 		{routeRow: routeRow{name: "control: a copy into an ordinary parent", migrations: []string{"copy dw_inh (id, note) from stdin;"},
-			notRead: []string{"big", "dw_inh_c"}, refusesNothing: true, runs: true}, copy: "2\t0\n"},
+			notRead: []string{"big", "dw_inh_c"}, refusesNothing: true, runs: true}, copy: "2\t0\n",
+			targets: []reached{{table: "dw_inh", route: []string{"(statement 1 inserts into dw_inh)"}}}},
 		{routeRow: routeRow{name: "an insert through a view of a partitioned table", migrations: []string{"insert into dw_ins_v (id) values (2);"},
 			reaches: big("(statement 1 inserts into dw_ins_v, a view whose query reads dw_ins, which inserts into its partition dw_ins_a, whose trigger dw_ins_a_big runs dw_big("), runs: true}, fires: true},
 		{routeRow: routeRow{name: "an update through a view of an ordinary parent", migrations: []string{"update dw_inh_v set note = 1 where id = 1;"},
@@ -440,9 +455,10 @@ create table dw_cy_b (id int, note int);
 // name is no partition. A row trigger of a partitioned table, the catalog's or one a migration makes
 // before or after the partition, fires on a partition it creates or attaches, which Postgres clones
 // it onto, where a statement writes that partition or an update moves a row into it; it fires no more
-// on a table detached again. Links Postgres refuses as a cycle are read without looping, and a
-// migration of links alone reads no catalog. Each migration Postgres accepts runs on a copy of the
-// fixture in a transaction rolled back, where big's marker row says whether the trigger fires.
+// on a table detached again. Links Postgres refuses as a cycle are read without looping.
+// Registering link changes in the model reads no catalog; the census still resolves every additional
+// lock target. Each migration Postgres accepts runs on a copy of the fixture in a transaction rolled
+// back, where big's marker row says whether the trigger fires.
 func TestCensusReadsPendingInheritanceLinksInStatementOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -470,7 +486,8 @@ func TestCensusReadsPendingInheritanceLinksInStatementOrder(t *testing.T) {
 		{routeRow: routeRow{name: "a parent renamed after the attach", migrations: []string{attach + "\nalter table dw_la rename to dw_la_renamed;\ninsert into dw_la_renamed (id) values (150);"},
 			reaches: big("(statement 3 inserts into dw_la_renamed, which inserts into its partition dw_la_c, whose trigger dw_la_c_big runs dw_big("), runs: true}, fires: true},
 		{routeRow: routeRow{name: "control: a table attached and detached again", migrations: []string{attach + "\nalter table dw_la detach partition dw_la_c;\ninsert into dw_la (id) values (1);"},
-			notRead: []string{"big", "dw_la_c"}, refusesNothing: true, runs: true}},
+			notRead: []string{"big"}, refusesNothing: true, runs: true},
+			targets: []reached{{table: "dw_la_c", route: []string{"(statement 1 attaches to dw_la the partition dw_la_c)"}}}, notDescendants: []string{"dw_la_c"}},
 		{routeRow: routeRow{name: "a table the migration makes a child", migrations: []string{"alter table dw_lk inherit dw_lh;\nupdate dw_lh set note = 1 where id = 1;"},
 			reaches: big("(statement 2 updates dw_lh, which updates its child table dw_lk, whose trigger dw_lk_big runs dw_big("), runs: true},
 			descendants: []reached{{table: "dw_lk", route: []string{"(statement 2 updates dw_lh, which updates its child table dw_lk)"}}}, fires: true},
@@ -484,7 +501,8 @@ func TestCensusReadsPendingInheritanceLinksInStatementOrder(t *testing.T) {
 			"alter table dw_lk inherit dw_lh;\nalter table dw_lk no inherit dw_lh;\nupdate dw_lh set note = 1 where id = 1;"},
 			notRead: []string{"big"}, runs: true}},
 		{routeRow: routeRow{name: "control: a partition the migration detaches", migrations: []string{"alter table dw_ld detach partition dw_ld_b;\ninsert into dw_ld (id) values (1);"},
-			notRead: []string{"big", "dw_ld_b"}, refusesNothing: true, runs: true}},
+			notRead: []string{"big"}, refusesNothing: true, runs: true},
+			targets: []reached{{table: "dw_ld_b", route: []string{"(statement 1 detaches from dw_ld the partition dw_ld_b)"}}}, notDescendants: []string{"dw_ld_b"}},
 		{routeRow: routeRow{name: "a partition detached and attached again", migrations: []string{
 			"alter table dw_ld detach partition dw_ld_b;\nalter table dw_ld attach partition dw_ld_b for values from (100) to (200);\ninsert into dw_ld (id) values (150);"},
 			reaches: big("(statement 3 inserts into dw_ld, which inserts into its partition dw_ld_b, whose trigger dw_ld_b_big runs dw_big("), runs: true}, fires: true},
@@ -517,14 +535,34 @@ func TestCensusReadsPendingInheritanceLinksInStatementOrder(t *testing.T) {
 			"alter table dw_cy_a inherit dw_cy_b;\nalter table dw_cy_b inherit dw_cy_a;\nupdate dw_cy_a set note = 1;"}},
 			descendants: []reached{{table: "dw_cy_b", route: []string{"(statement 3 updates dw_cy_a, which updates its child table dw_cy_b)"}}}},
 	})
-	// The census reads no catalog for a statement that only changes links of relations no later
-	// statement writes: refusingCatalogQuerier answers every read with an error, or no row.
-	t.Run("a migration of links alone reads no catalog", func(t *testing.T) {
+	// Registering model links alone reads no catalog. A complete census can still need the
+	// catalog to discover a default partition the operation locks.
+	t.Run("registering model links reads no catalog", func(t *testing.T) {
 		const sql = "alter table dw_x attach partition dw_y for values from (0) to (10);\nalter table dw_y no inherit dw_z;\n" +
 			"alter table dw_y inherit dw_z;\nalter table dw_x detach partition dw_y;"
-		got, err := CensusTables(ctx, refusingCatalogQuerier{}, sql)
-		if want := []TouchedTable{{Name: "dw_x"}, {Name: "dw_y"}}; err != nil || !slices.Equal(got, want) {
-			t.Errorf("CensusTables(%q) = %+v, %v; want %+v", sql, got, err, want)
+		code := newCodeReader(ctx, refusingCatalogQuerier{}, nil)
+		statements, err := statementsOfText(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			alter := statement.tree.GetAlterTableStmt()
+			for _, command := range alter.GetCmds() {
+				parent, child, linked, ok := linkOf(alter.GetRelation(), command.GetAlterTableCmd())
+				if !ok {
+					t.Fatal("the fixture contains a subcommand that changes no link")
+				}
+				change := code.unlink
+				if linked {
+					change = code.link
+				}
+				if err := code.onLink(parent, child, nil, change); err != nil {
+					t.Fatalf("register model link: %v", err)
+				}
+			}
+		}
+		if len(code.relations) != 0 || len(code.relationNames) != 0 {
+			t.Errorf("registering links loaded relations: %+v, %+v", code.relations, code.relationNames)
 		}
 	})
 }

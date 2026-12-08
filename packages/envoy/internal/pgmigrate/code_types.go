@@ -1044,6 +1044,47 @@ func (f *codeFollower) columnLiterals(r *codeRelation, literals []columnLiteral,
 	return typed
 }
 
+// copiedValues follows what reading the data of a copy … from into r runs, data no parse tree holds:
+// for each column it fills, those of listed or, with none, every column but a generated one, the
+// input function of the column's type and what that reads and calls (typeInput), the step route
+// names the copy, once for each column. A type the census finds no definition of is
+// unresolvedType's, and a column it does not find is one Postgres refuses, which reads no value.
+// The checks of a column's domain are storedCode's, as for columnLiterals.
+func (f *codeFollower) copiedValues(r *codeRelation, listed []string, route string, s codeScope) {
+	if f.err != nil || r.dropped || r.kind == "" || f.fail(f.c.expressions(r)) {
+		return
+	}
+	readColumn := func(column *codeColumn) {
+		if column == nil || f.err != nil {
+			return
+		}
+		part := column.typePart()
+		t, err := f.c.inputPart(part)
+		if f.fail(err) {
+			return
+		}
+		step := route + ", which reads a value for the column " + namePart(column.name) + " of type "
+		switch {
+		case t != nil:
+			f.typeInput(t, step+t.display, false, s, map[any]bool{})
+		case part.typeName != nil:
+			display := strings.Join(names(part.typeName.GetNames()), ".")
+			f.unresolvedType(display, step+display)
+		}
+	}
+	if listed != nil {
+		for _, name := range listed {
+			readColumn(r.column(name))
+		}
+		return
+	}
+	for _, column := range r.columns {
+		if column.generated == nil {
+			readColumn(column)
+		}
+	}
+}
+
 // childrenTyped visits m's children (children) with each of typed, a literal whose column's type
 // the census read (columnLiterals), not read as an untyped one.
 func (f *codeFollower) childrenTyped(m protoreflect.Message, typed []*pg_query.A_Const, s codeScope) {

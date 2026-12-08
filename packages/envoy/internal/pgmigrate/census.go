@@ -125,7 +125,8 @@ type CensusOptions struct {
 type TableCensus struct {
 	Name string
 	// Route is the first route that reaches this table through code, a view, a foreign key's
-	// action or a write of an ancestor (TouchedTable.Route), and Via says which (TouchedTable.Via).
+	// action, a write of an ancestor or the statement's own lock or write of a table its reading
+	// does not name (TouchedTable.Route), and Via says which (TouchedTable.Via).
 	Route string
 	Via   string
 	// Through is the table a foreign key reaches this one from (TouchedTable.Through); empty for a
@@ -246,7 +247,8 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     (tableSizeExemption), or it is a marked single concurrent index build, or every statement
 //     of it that touches the table is a bounded write of that table (boundedWrites); a table a
 //     route reaches (code, a view the migration writes, a foreign key's action, a write of its
-//     ancestor) above TableLimit, with no exemption; or a table the census cannot read within l's
+//     ancestor, the statement's own lock or write of a table its reading does not name) above
+//     TableLimit, with no exemption; or a table the census cannot read within l's
 //     Timeout or the statement timeout;
 //   - a lock holder that can block the migration: a transaction at least LongTransaction old,
 //     one whose age Postgres hides or does not record, or an autovacuum Postgres may not cancel.

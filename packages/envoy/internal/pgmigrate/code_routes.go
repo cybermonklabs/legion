@@ -126,11 +126,13 @@ func (f *codeFollower) path(s codeScope) []string {
 // write, read or call (a function, a trigger, a view, a rule, a policy, a domain, a table's
 // columns and constraints) are model updates, not calls; their type modifier input functions and
 // the input functions of their literals run now as Postgres stores them (definitionLiterals).
-// A write runs what writeCode gathers for it, and a read of a view its query (fromList). Index
-// definitions run their expressions now. A literal runs the input function of the type Postgres
-// reads it as, and what that function reads and calls (typeInput): an explicit coercion's type
-// (coercion), the type of the column a write gives it (columnLiterals) and, for an untyped literal
-// elsewhere, every type's and every domain's checks (literal). Nulls need only non-strict input
+// A write runs what writeCode gathers for it, and a read of a view its query (fromList); a write
+// whose target the statement's own reading does not name, a merge's or a copy … from's, records it
+// (target). Index definitions run their expressions now. A literal runs the input function of the
+// type Postgres reads it as, and what that function reads and calls (typeInput): an explicit
+// coercion's type (coercion), the type of the column a write gives it (columnLiterals) and, for an
+// untyped literal elsewhere, every type's and every domain's checks (literal); a copy … from's data
+// runs the input function of each column it fills (copiedValues). Nulls need only non-strict input
 // functions. A type named with modifiers runs its type modifier input function (typmod), and a
 // write to a column whose type modifier is set runs the length coercion cast of its type
 // (columnLength). Other implicit operators and coercions absent from the raw tree are not followed.
@@ -292,17 +294,19 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 			}
 		}
 		// Only keeps a merge's update and delete to the table it names, but its insert is routed
-		// into the partitions all the same.
+		// into the partitions all the same. Every merge locks its target, one whose actions write
+		// nothing among them.
 		w.routes, w.inherits = w.events&insertsRows, inherited(n.GetRelation(), w.events&^insertsRows)
+		words := writeWords(w.events)
+		if w.events == 0 {
+			words = "locks"
+		}
+		f.target(n.GetRelation(), w.events, words, s)
 		f.write(n.GetRelation(), w, nil, s)
 		f.fromList([]*pg_query.Node{n.GetSourceRelation()}, s)
 	case *pg_query.CopyStmt:
 		if n.GetIsFrom() {
-			w := codeWrite{events: insertsRows, routes: insertsRows, insert: insertColumns{known: true, every: len(n.GetAttlist()) == 0}}
-			for _, column := range n.GetAttlist() {
-				w.insert.listed = append(w.insert.listed, column.GetString_().GetSval())
-			}
-			f.write(n.GetRelation(), w, nil, s)
+			f.copyFrom(n, s)
 		}
 	case *pg_query.RefreshMatViewStmt:
 		if !n.GetSkipData() {
@@ -323,6 +327,14 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.setSchema(n, s)
 		return
 	case *pg_query.CreateStmt:
+		for _, parent := range n.GetInhRelations() {
+			words := "creates " + f.named(n.GetRelation(), s) + " as a child table of"
+			if n.GetPartbound() != nil {
+				words = "creates " + f.named(n.GetRelation(), s) + " as a partition of"
+				f.defaultTarget(parent.GetRangeVar(), s)
+			}
+			f.target(parent.GetRangeVar(), 0, words, s)
+		}
 		f.createTable(n, s)
 		// The new table holds no row: its column defaults and constraints are only stored.
 		if n.GetPartbound() != nil {
@@ -873,22 +885,121 @@ func (f *codeFollower) generated(v any, s codeScope) {
 // what reading literals, the untyped literals it gives r's columns, runs (columnLiterals), which
 // Postgres reads as it plans the write; it answers the literals whose column's type it read.
 func (f *codeFollower) write(r *pg_query.RangeVar, w codeWrite, literals []columnLiteral, s codeScope) []*pg_query.A_Const {
-	if r == nil || w.events == 0 || f.err != nil {
+	relation, route := f.written(r, w.events, s)
+	if relation == nil {
 		return nil
+	}
+	typed := f.columnLiterals(relation, literals, route, s)
+	f.writeCode(relation, w, route, s)
+	return typed
+}
+
+// written is the relation r names, which a statement in s writes events of, and the route of that
+// write, which names the relation as the statement gives it, or, in a body, as the census names the
+// relation it resolves to; nil where there is no write to read.
+func (f *codeFollower) written(r *pg_query.RangeVar, events rowWrite, s codeScope) (*codeRelation, string) {
+	if r == nil || events == 0 || f.err != nil {
+		return nil, ""
 	}
 	path := f.path(s)
 	relation, err := f.c.relation(r.GetSchemaname(), r.GetRelname(), path)
 	if f.fail(err) {
-		return nil
+		return nil, ""
 	}
 	name := rangeName(r)
 	if s.body {
 		name = f.c.relationName(relation)
 	}
-	route := s.step(writeWords(w.events) + " " + name)
-	typed := f.columnLiterals(relation, literals, route, s)
+	return relation, s.step(writeWords(events) + " " + name)
+}
+
+// named is the census's name of the relation rv names in s, as written names a relation it writes,
+// but read with no catalog outside a body, where it is rangeName's. Default partitions, which no
+// RangeVar names, are resolved by defaultTarget.
+func (f *codeFollower) named(rv *pg_query.RangeVar, s codeScope) string {
+	if !s.body {
+		return rangeName(rv)
+	}
+	name, err := f.c.resolveName(rv.GetSchemaname(), rv.GetRelname(), f.path(s))
+	f.fail(err)
+	return name
+}
+
+// target records the relation rv names, which the statement in s writes writes of, or, where writes
+// is 0, only locks, and which the statement's direct reading (reader.readMessage) does not name:
+// merge and copy … from targets and the additional relations a partition or inheritance statement
+// locks. It is a census-only route, words naming the step (Via "the statement", or "code" in a
+// body), so Census sizes it with no exemption and judges its holders without adding a runner first
+// lock (firstLockNames). A lock-only route gives way to a later write route (touch.lock).
+func (f *codeFollower) target(rv *pg_query.RangeVar, writes rowWrite, words string, s codeScope) {
+	f.targetNamed(f.named(rv, s), writes, words, s)
+}
+
+// targetNamed records a target whose census name is already known, as target does for a RangeVar.
+func (f *codeFollower) targetNamed(name string, writes rowWrite, words string, s codeScope) {
+	if f.err != nil {
+		return
+	}
+	via := "the statement"
+	if s.body {
+		via = "code"
+	}
+	f.read.routeTables = append(f.read.routeTables, touch{name: name, writes: writes, route: s.step(words + " " + name), via: via, conditional: s.conditional || s.body, lock: writes == 0})
+}
+
+// defaultTarget records the default partition the partition operation on rv locks ACCESS EXCLUSIVE.
+// Its identity comes from the same ordered relation model as descendant writes, before this
+// operation changes the links. Finding it can require reading the parent's catalog children, even
+// where no later statement writes them; a failed read is fatal, not an empty target set.
+func (f *codeFollower) defaultTarget(rv *pg_query.RangeVar, s codeScope) {
+	if f.err != nil {
+		return
+	}
+	r, err := f.c.relation(rv.GetSchemaname(), rv.GetRelname(), f.path(s))
+	if f.fail(err) || f.fail(f.c.loadChildren(r)) {
+		return
+	}
+	if partition := r.defaultPartition; partition != nil && !partition.dropped && partition.oid != 0 {
+		f.targetNamed(f.c.relationName(partition), 0, "locks the default partition of "+f.named(rv, s)+" named", s)
+	}
+}
+
+// copyFrom reads a copy … from as the insert it makes (codeWrite), of the columns it lists or of
+// every column, with every default to run where its default option writes a column's default for
+// each field that matches the option's string, and records its target (target). Its data is no
+// part of the statement: Postgres reads each value in the text or the csv format with the input
+// function of its column's type, which the census follows (copiedValues). It refuses the binary
+// format, whose values Postgres reads with each type's receive function, which the census does not
+// read, and a copy from a program, which runs code it cannot read.
+func (f *codeFollower) copyFrom(n *pg_query.CopyStmt, s codeScope) {
+	var listed []string
+	for _, column := range n.GetAttlist() {
+		listed = append(listed, column.GetString_().GetSval())
+	}
+	w := codeWrite{events: insertsRows, routes: insertsRows, insert: insertColumns{known: true, every: listed == nil, listed: listed}}
+	binary := false
+	for _, option := range n.GetOptions() {
+		switch d := option.GetDefElem(); d.GetDefname() {
+		case "format":
+			binary = strings.EqualFold(d.GetArg().GetString_().GetSval(), "binary")
+		case "default":
+			w.insert = insertColumns{}
+		}
+	}
+	f.target(n.GetRelation(), insertsRows, "inserts into", s)
+	relation, route := f.written(n.GetRelation(), insertsRows, s)
+	if relation == nil {
+		return
+	}
+	switch {
+	case n.GetIsProgram():
+		f.refuse(route, "its data comes from a program, which runs code the census cannot read")
+	case binary:
+		f.refuse(route, "its data is in the binary format, which Postgres reads with each column type's receive function, which the census does not read")
+	default:
+		f.copiedValues(relation, listed, route, s)
+	}
 	f.writeCode(relation, w, route, s)
-	return typed
 }
 
 func triggerEvent(events int32, writes rowWrite) bool {
@@ -1010,9 +1121,29 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 			f.fail(f.c.onRelation(schema, name, s.path, func(r *codeRelation, path []string) error { return f.c.alterColumns(r, a, path) }))
 		}
 		if parent, child, linked, ok := linkOf(n.GetRelation(), a); ok {
+			if n.GetObjtype() == pg_query.ObjectType_OBJECT_TABLE {
+				switch a.GetSubtype() {
+				case pg_query.AlterTableType_AT_AttachPartition:
+					f.target(child, 0, "attaches to "+f.named(parent, s)+" the partition", s)
+					f.defaultTarget(parent, s)
+				case pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
+					f.target(child, 0, "detaches from "+f.named(parent, s)+" the partition", s)
+					f.defaultTarget(parent, s)
+				case pg_query.AlterTableType_AT_AddInherit:
+					f.target(parent, 0, "adds the child table "+f.named(child, s)+" to", s)
+				}
+			}
 			change := f.c.unlink
 			if linked {
-				change = f.c.link
+				change = func(parent, child *codeRelation) error {
+					if err := f.c.link(parent, child); err != nil {
+						return err
+					}
+					if a.GetDef().GetPartitionCmd().GetBound().GetIsDefault() {
+						parent.defaultPartition = child
+					}
+					return nil
+				}
 			}
 			f.fail(f.c.onLink(parent, child, s.path, change))
 		}
@@ -1104,6 +1235,9 @@ func (f *codeFollower) createTable(n *pg_query.CreateStmt, s codeScope) {
 		}
 		if f.fail(err) {
 			return
+		}
+		if n.GetPartbound().GetIsDefault() {
+			p.defaultPartition = r
 		}
 	}
 	if f.fail(f.c.tableElements(r, n.GetTableElts(), path)) {

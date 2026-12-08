@@ -153,13 +153,15 @@ type codeRelation struct {
 	// children are the relations that inherit from r, its inheritance children or, where r is
 	// partitioned, its partitions: the catalog's (pg_inherits), once childrenRead, which it can hold
 	// only where hasChildren (pg_class.relhassubclass), with each pending link over them
-	// (codeReader.link, unlink). parent is the partitioned table r is a partition of, once
-	// parentRead: the catalog's, which it holds where isPartition (pg_class.relispartition), or
-	// the one a pending link gives it (codeReader.partitionParent).
+	// (codeReader.link, unlink). defaultPartition is a partitioned table's default partition,
+	// from pg_partitioned_table.partdefid or a pending link's bound. parent is the partitioned
+	// table r is a partition of, once parentRead: the catalog's, which it holds where isPartition
+	// (pg_class.relispartition), or the one a pending link gives it (codeReader.partitionParent).
 	childrenRead, parentRead bool
 	hasChildren, isPartition bool
 	children                 []*codeRelation
 	parent                   *codeRelation
+	defaultPartition         *codeRelation
 }
 
 // exists says a statement can name r: the catalog holds it or a pending statement creates it,
@@ -1004,17 +1006,21 @@ func (c *codeReader) loadChildren(r *codeRelation) error {
 	if r.childrenRead || r.oid == 0 || !r.hasChildren || r.dropped {
 		return nil
 	}
-	rows, err := c.q.Query(c.ctx, `select c.oid, c.relname::text from pg_inherits i join pg_class c on c.oid = i.inhrelid where i.inhparent = $1 order by c.relname, c.oid`, r.oid)
+	rows, err := c.q.Query(c.ctx, `select c.oid, c.relname::text, coalesce(p.partdefid = c.oid, false)
+		from pg_inherits i join pg_class c on c.oid = i.inhrelid
+		left join pg_partitioned_table p on p.partrelid = i.inhparent
+		where i.inhparent = $1 order by c.relname, c.oid`, r.oid)
 	if err != nil {
 		return fmt.Errorf("read the children of %s: %w", r.name, err)
 	}
 	type catalogChild struct {
-		oid  uint32
-		name string
+		oid       uint32
+		name      string
+		isDefault bool
 	}
 	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (catalogChild, error) {
 		var child catalogChild
-		return child, row.Scan(&child.oid, &child.name)
+		return child, row.Scan(&child.oid, &child.name, &child.isDefault)
 	})
 	if err != nil {
 		return fmt.Errorf("read the children of %s: %w", r.name, err)
@@ -1038,6 +1044,9 @@ func (c *codeReader) loadChildren(r *codeRelation) error {
 		r.children = append(r.children, child)
 		if r.kind == "p" && !child.parentRead {
 			child.parent, child.parentRead = r, true
+		}
+		if k.isDefault {
+			r.defaultPartition = child
 		}
 	}
 	return nil

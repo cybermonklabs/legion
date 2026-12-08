@@ -762,6 +762,9 @@ func (c *codeReader) unlink(parent, child *codeRelation) error {
 		return err
 	}
 	parent.children = slices.DeleteFunc(parent.children, func(r *codeRelation) bool { return r == child })
+	if parent.defaultPartition == child {
+		parent.defaultPartition = nil
+	}
 	if p, err := c.partitionParent(child); err != nil || p != parent {
 		return err
 	}
@@ -775,6 +778,9 @@ func (c *codeReader) unlink(parent, child *codeRelation) error {
 func (c *codeReader) forget(r *codeRelation) {
 	for _, other := range c.relations {
 		other.children = slices.DeleteFunc(other.children, func(child *codeRelation) bool { return child == r })
+		if other.defaultPartition == r {
+			other.defaultPartition = nil
+		}
 		if other.parent == r {
 			other.parent = nil
 		}
