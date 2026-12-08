@@ -44,6 +44,7 @@ import {
   codexRows,
   copyLeg,
   type LegRun,
+  legDirectories,
   rowsOf,
   script,
   textToolPath,
@@ -51,10 +52,15 @@ import {
 } from "./outside-agent-fixture";
 import { closedPort } from "./outside-path-reach-fixtures";
 
-// On tmpfs, as the other two files of these legs keep theirs: a row here holds at most 4 runs of
-// about 40 entries each.
+// Prefer tmpfs where it has room. Then this file's directories and its legs' own work do not wait
+// on a shared disk. The sampled peak of a whole-file run is 15,179,776 allocated bytes. Up to
+// eight concurrent runs may share the host. Each run holds this scratch once. The need is eight
+// times that peak, rounded up to a power-of-two number of MiB: 128 MiB. Where /dev/shm has less
+// than 128 MiB free, memoryRoot returns tmpdir(). A pod whose /dev/shm is 64 MiB is one such case.
+// Then every directory that this file makes goes under tmpdir(). Its legs' HOME and TMPDIR also go
+// there.
 const scratch = temporaryDirectories("outside-agent-codex", {
-  root: memoryRoot({ need: 8 * 2 ** 20 }),
+  root: memoryRoot({ need: 128 * 2 ** 20 }),
 });
 
 const person = "outside-e2e@example.com";
@@ -651,8 +657,7 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
     cwd: scratch("cwd"),
     env: {
       PATH: bin,
-      HOME: scratch("home"),
-      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      ...legDirectories(scratch),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_DISPATCH_URL: `http://127.0.0.1:${await closedPort()}`,
       OUTSIDE_BROKER_URL: `http://127.0.0.1:${await closedPort()}`,
@@ -1277,8 +1282,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
     async () => {
       const env = {
         PATH: process.env.PATH ?? "",
-        HOME: scratch("home"),
-        ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+        ...legDirectories(scratch),
       };
       const run = async (leg: string) => {
         const ran = await runBounded({

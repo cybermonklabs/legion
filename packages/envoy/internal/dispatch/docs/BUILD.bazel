@@ -433,6 +433,11 @@ go_test(
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
+    # Its tests run the host Go in the checkout, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -474,6 +479,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",

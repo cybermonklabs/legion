@@ -74,6 +74,10 @@
 # passes. One case holds that the job's if: skips it on that merge group's second attempt, and one
 # reads ci.yaml for the job's needs: changes alone, and no job but ci-ok needing it.
 #
+# The browser and pgvector-textsearch image jobs are native whole-job checks instead: with no
+# graph unit or selected output, both run on a merge group even when no target was reached or
+# the selector failed, and ci-ok refuses a skip, failure or cancellation of either job.
+#
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -1013,6 +1017,78 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names the output and the context" "$(contains "$err" 'output x: context github.actor is outside the modelled contexts')"
 
+echo "case: interpolation keeps whole-expression types and joins embedded expressions as text"
+interpolated=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$repo/.github/actions/bazel-test/action.yml" <<'PY'
+import json
+from pathlib import Path
+import sys
+import yaml
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, Refused, evaluated_env, interpolate
+
+evaluator = Evaluator({
+    "runner": {"temp": "/runner/temp"},
+    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"},
+})
+action = yaml.safe_load(Path(sys.argv[2]).read_text())
+step = next(step for step in action["runs"]["steps"]
+            if step.get("name") == "Keep each Go test target's test2json events")
+values = {
+    "env": evaluated_env(step, evaluator),
+    "adjacent": interpolate("${{ false }}${{ 0 }}${{ null }}", evaluator),
+    "mixed": interpolate("before-${{ 'a}}''b' }}-${{ true }}-after", evaluator),
+    "literal": interpolate("literal }} text", evaluator),
+}
+for name, expression in {
+    "boolean": "${{ false }}",
+    "number": "${{ 2.5 }}",
+    "null": "${{ null }}",
+    "array": "${{ fromJSON('[1,2]') }}",
+    "object": """${{ fromJSON('{"legs":[1,2]}') }}""",
+    "quoted": "${{ 'left}}''${{right' }}",
+    "format": "${{ format('{{{0}}}', 'item') }}",
+}.items():
+    values[name] = interpolate(expression, evaluator)
+try:
+    interpolate("prefix-${{ 'not closed }}", evaluator)
+    values["malformed_refused"] = False
+except Refused:
+    values["malformed_refused"] = True
+for name, result in values.items():
+    print(name + "=" + json.dumps(result, separators=(",", ":"), sort_keys=True))
+PY
+)
+check "the real Go-event step receives its complete OUT, UNIT and LEG" \
+  "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","UNIT":"legs"}')"
+check "adjacent expressions use GitHub's boolean, number and null text" "$(is "$(value "$interpolated" adjacent)" '"false0"')"
+check "mixed text preserves quoted closing delimiters and doubled quotes" "$(is "$(value "$interpolated" mixed)" "\"before-a}}'b-true-after\"")"
+check "literal closing braces stay literal" "$(is "$(value "$interpolated" literal)" '"literal }} text"')"
+check "a whole boolean stays a boolean" "$(is "$(value "$interpolated" boolean)" false)"
+check "a whole number stays a number" "$(is "$(value "$interpolated" number)" 2.5)"
+check "a whole null stays null" "$(is "$(value "$interpolated" null)" null)"
+check "a whole array stays an array" "$(is "$(value "$interpolated" array)" '[1,2]')"
+check "a whole object stays an object" "$(is "$(value "$interpolated" object)" '{"legs":[1,2]}')"
+check "quoted delimiters and expression openers stay inside one expression" "$(is "$(value "$interpolated" quoted)" "\"left}}'\${{right\"")"
+check "format still reads quoted doubled braces" "$(is "$(value "$interpolated" format)" '"{item}"')"
+check "a malformed embedded expression is refused, not left as literal text" "$(is "$(value "$interpolated" malformed_refused)" true)"
+
+echo "case: matrix properties and composite cache switches use the shared evaluator's native values"
+switches=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, input_enabled, interpolate
+print("matrix=" + interpolate("${{ matrix.job }}-${{ matrix.leg }}", Evaluator({"matrix": {"job": "lint", "leg": 2}})))
+print("switches=" + json.dumps([input_enabled(value) for value in
+                               (False, "false", "FALSE", True, "true", "", None, " false ")],
+                              separators=(",", ":")))
+print("default=" + str(input_enabled()).lower())
+PY
+)
+check "matrix properties share interpolation and scalar conversion" "$(is "$(value "$switches" matrix)" lint-2)"
+check "only false, in either scalar spelling, disables a composite cache switch" \
+  "$(is "$(value "$switches" switches)" '[false,false,false,true,true,true,true,true]')"
+check "an omitted switch is enabled" "$(is "$(value "$switches" default)" true)"
+
 echo "case: format() writes its values in, reads a doubled brace as one, and refuses a brace it cannot read"
 mkdir -p "$work/format/.github/workflows" "$work/format-brace/.github/workflows"
 cat > "$work/format/.github/workflows/ci.yaml" <<'YAML'
@@ -1437,22 +1513,21 @@ for line in sys.argv[1].split("\n"):
 print(json.dumps(out))
 ' "$1"
 }
-# verdict_needs <outputs JSON> <worker-image result>: the NEEDS the ci-ok job hands ci-ok.sh with
+# verdict_needs <outputs JSON> <image result> [job]: the NEEDS the ci-ok job hands ci-ok.sh with
 # toJSON(needs), over the jobs its needs: names (ci_ok_needs, read below): changes succeeded with
-# those outputs, worker-image ended with the result given, and every other job succeeded. ci-ok
-# accepts a success whether changes selected the job or not, and the daily run and a dispatch of
-# main select every job, so a skip for the others would fail those runs on them; with their
-# success the verdict turns on worker-image alone.
+# those outputs, the named job (worker-image by default) ended with the result given, and every
+# other job succeeded, so the verdict turns on that image job alone.
 verdict_needs() {
-  jq -cn --argjson needs "$ci_ok_needs" --argjson outputs "$1" --arg image "$2" '
+  jq -cn --argjson needs "$ci_ok_needs" --argjson outputs "$1" --arg image "$2" --arg job "${3:-worker-image}" '
     {changes: {result: "success", outputs: $outputs}}
     + ([$needs[] | select(. != "changes")
-        | {key: ., value: {result: (if . == "worker-image" then $image else "success" end), outputs: {}}}]
+        | {key: ., value: {result: (if . == $job then $image else "success" end), outputs: {}}}]
        | from_entries)'
 }
 # The classes ci-ok-classes.sh reads off ci.yaml, as its --outputs lines, each handed to ci-ok.sh
 # under the name ci.yaml's verdict step gives the step output that carries it, one NAME=value
 # element each: a class that step hands on under no name reaches no verdict here either.
+ci_classes=$("$script_dir/ci-ok-classes.sh" "$ci" --outputs)
 mapfile -t verdict_env < <(python3 -c '
 import re, sys, yaml
 classes = dict(line.split("=", 1) for line in sys.argv[2].splitlines() if "=" in line)
@@ -1465,7 +1540,7 @@ for name, value in (verdict[0].get("env") or {}).items():
     if read:
         value = classes.get(read.group(1), "")
         print(f"{name}={value}")
-' "$ci" "$("$script_dir/ci-ok-classes.sh" "$ci" --outputs)")
+' "$ci" "$ci_classes")
 # ci-ok's needs:, read off ci.yaml once, as a JSON array.
 ci_ok_needs=$(python3 -c '
 import json, sys, yaml
@@ -1489,12 +1564,12 @@ case "$*" in
 esac
 GH
 chmod +x "$work/verdict-bin/gh"
-# image_verdict <EVENT> <outputs JSON> <worker-image result>: ci-ok.sh run as ci.yaml's verdict
+# image_verdict <EVENT> <outputs JSON> <image result> [job]: ci-ok.sh run as ci.yaml's verdict
 # step runs it with that EVENT (verdict_event's for the run), over verdict_needs; sets verdict_out
-# and verdict_status.
+# and verdict_status. The job defaults to worker-image.
 image_verdict() {
   local needs_json
-  needs_json=$(verdict_needs "$2" "$3")
+  needs_json=$(verdict_needs "$2" "$3" "${4:-worker-image}")
   : > "$work/verdict-summary"
   set +e
   verdict_out=$(env "${verdict_env[@]}" PATH="$work/verdict-bin:$PATH" NEEDS="$needs_json" \
@@ -1594,5 +1669,30 @@ echo "case: the worker-image job does not run on a merge group's second attempt"
 check "a second attempt of a merge group whose change reaches the image's target skips it" \
   "$(is "$(value "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
     --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
+
+echo "case: native CI image jobs run whole with no graph model and ci-ok requires their success"
+native_image_jobs=(browser-image pgvector-textsearch-image)
+for failed in false true; do
+  args=(--event merge_group --verdicts false --verdict "selector_failed=$failed")
+  got=$(outputs "${args[@]}")
+  native_jobs=$(outputs "${args[@]}" --ci-jobs)
+  check "selector_failed=$failed: no graph unit is selected" "$(is "$(value "$got" bazel_units)" "{}")"
+  check "  neither image has a selected output" \
+    "$(is "$(value "$got" browser_image)/$(value "$got" pgvector_textsearch_image)" "/")"
+  for job in "${native_image_jobs[@]}"; do
+    check "  $job still runs" "$(is "$(value "$native_jobs" "$job")" true)"
+  done
+done
+got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
+for job in "${native_image_jobs[@]}"; do
+  check "$job has always-run accounting" \
+    "$(is "$(jq --arg job "$job" 'index($job) != null' <<<"$(value "$ci_classes" always_run)")" true)"
+  image_verdict merge_group "$got_json" success "$job"
+  check "$job: ci-ok passes with no graph unit and a successful native job" "$(is "$verdict_status" 0)"
+  for result in skipped failure cancelled; do
+    image_verdict merge_group "$got_json" "$result" "$job"
+    check "$job: ci-ok fails with the native job $result" "$(is "$verdict_status" 1)"
+  done
+done
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

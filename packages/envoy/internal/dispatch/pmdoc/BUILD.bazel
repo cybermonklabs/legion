@@ -205,6 +205,7 @@ go_test(
         "render_test.go",
         "render_written_test.go",
         "renderer_version_test.go",
+        "scattered_replace_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
         "strikethrough_test.go",
