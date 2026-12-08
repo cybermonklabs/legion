@@ -1,0 +1,11 @@
+kind: Changed
+body: |
+  The grant log reads each audit row's own frozen facts, or the one backfill row with the same
+  generation, time and ID, and no longer joins the live request, enrollment or credential rows.
+  A later change to those rows no longer changes an earlier event. A row with no frozen facts
+  fails the whole page with no events, so run `audit-facts backfill` before the reader reads
+  older rows. Each event adds `source_generation`, and `facts_frozen_at` when its facts come
+  from the backfill.
+time: 2026-12-08T15:50:13Z
+custom:
+  Issue: pr8071

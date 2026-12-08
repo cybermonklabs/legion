@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -112,6 +113,11 @@ func TestATokenInCallerTextReachesNoRecord(t *testing.T) {
 			kind, enrollmentID, created.RequestID, grantID, "session:"+enrollmentID, detail); err != nil {
 			t.Fatalf("insert a %s row as an older broker wrote it: %v", kind, err)
 		}
+	}
+	// The strict reader uses only frozen facts, so the expansion's real producer freezes
+	// these older rows before the route reads them.
+	if pass, err := store.BackfillAuditFacts(context.Background(), ts.Store); err != nil || !pass.Complete() || pass.Inserted != int64(len(legacy)) {
+		t.Fatalf("freeze the older rows: %+v, %v", pass, err)
 	}
 
 	status, body = ts.grantLog(t, reviewToken, period.params())

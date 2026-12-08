@@ -324,8 +324,8 @@ func TestGrantLog(t *testing.T) {
 		if !slices.Equal(ev.Secrets, want) {
 			t.Errorf("the approved request's secrets = %+v, want %+v", ev.Secrets, want)
 		}
-		if ev.State != "granted" || ev.Approver != testApprover || ev.DecidedBy != testApprover {
-			t.Errorf("the approved request = state %q approver %q decided_by %q, want granted, approved and decided by %s",
+		if ev.State != "pending" || ev.Approver != testApprover || ev.DecidedBy != "" {
+			t.Errorf("request.created = state %q approver %q decided_by %q, want the pending request's frozen approver %s and no decision",
 				ev.State, ev.Approver, ev.DecidedBy, testApprover)
 		}
 		if ev.Reason != flow.reason || ev.LifetimeSeconds != 3600 {
@@ -337,6 +337,10 @@ func TestGrantLog(t *testing.T) {
 			t.Errorf("the approved request = service %q claimed_service %q, want neither: a person's own machine acts for no service", ev.Service, ev.ClaimedService)
 		}
 		granted := eventFor(t, page.Events, "request.granted", flow.approved.RequestID)
+		if granted.State != "granted" || granted.Approver != testApprover || granted.DecidedBy != testApprover {
+			t.Errorf("the approved request = state %q approver %q decided_by %q, want granted, approved and decided by %s",
+				granted.State, granted.Approver, granted.DecidedBy, testApprover)
+		}
 		if granted.Actor != "human:"+testApprover || granted.GrantID == "" {
 			t.Errorf("the approval event = actor %q grant %q, want the approving person and the grant it opened", granted.Actor, granted.GrantID)
 		}
@@ -544,8 +548,9 @@ func withParam(params url.Values, name, value string) url.Values {
 func seedBulkAudit(t *testing.T, ts *testServer, n int) grantLogPeriod {
 	t.Helper()
 	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
+	// audit.Facts: a row naming neither enrollment nor request freezes the empty object.
 	if _, err := ts.Store.Pool.Exec(context.Background(),
-		`insert into audit (at, kind, actor) select $1, 'grant.used', 'broker' from generate_series(1, $2)`, at, n); err != nil {
+		`insert into audit (at, kind, actor, facts) select $1, 'grant.used', 'broker', '{}'::jsonb from generate_series(1, $2)`, at, n); err != nil {
 		t.Fatalf("seed %d audit rows: %v", n, err)
 	}
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
@@ -643,7 +648,8 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 	period := grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
 	seed := func(when time.Time, n int, kind string) {
 		t.Helper()
-		if _, err := plain.Exec(ctx, `insert into audit (at, kind, actor) select $1, $3, 'broker' from generate_series(1, $2)`, when, n, kind); err != nil {
+		// audit.Facts: a row naming neither enrollment nor request freezes the empty object.
+		if _, err := plain.Exec(ctx, `insert into audit (at, kind, actor, facts) select $1, $3, 'broker', '{}'::jsonb from generate_series(1, $2)`, when, n, kind); err != nil {
 			t.Fatalf("seed %d %s rows: %v", n, kind, err)
 		}
 	}

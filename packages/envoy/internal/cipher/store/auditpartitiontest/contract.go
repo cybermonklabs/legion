@@ -53,7 +53,7 @@ func runNamedPartitionProtection(t *testing.T) {
 		thisMonth, now, bound.Add(-time.Microsecond),
 	}
 	for i, at := range historyTimes {
-		insertAuditAt(t, ctx, st.Pool, at, fmt.Sprintf("fixture:inventory-history-%d", i))
+		insertLegacyAuditAt(t, ctx, st.Pool, at, fmt.Sprintf("fixture:inventory-history-%d", i))
 	}
 	// Current-month rows are a subrange of audit_history, not another relation.
 	before := Capture(t, ctx, st.Pool)
@@ -150,7 +150,7 @@ func runNamedPartitionProtection(t *testing.T) {
 		{laterMonth, monthName(laterMonth)},
 		{laterEnd, "audit_default"},
 	} {
-		id := insertAuditAt(t, ctx, st.Pool, sample.at, fmt.Sprintf("fixture:inventory-month-%d", i))
+		id := insertLegacyAuditAt(t, ctx, st.Pool, sample.at, fmt.Sprintf("fixture:inventory-month-%d", i))
 		var relation string
 		if err := st.Pool.QueryRow(ctx, `select tableoid::regclass::text from audit where id = $1`, id).Scan(&relation); err != nil {
 			t.Fatal(err)

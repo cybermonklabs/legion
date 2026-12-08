@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
@@ -30,13 +32,10 @@ type grantLogSeed struct {
 	request, grant, credential  string
 }
 
-// seedGrantLog writes the rows a quarterly access review reads, directly rather than through the
-// request machine: the point of these tests is what ReadGrantLog joins, so the fixture spells out
-// every column it reads. The audit rows are written oldest first, which is also id order, and two
-// of them fall outside the period.
-func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
+// seedGrantLogSources writes the live source rows from which the real audit writers freeze
+// facts. Keeping them separate lets the reader tests exercise inline and legacy facts.
+func seedGrantLogSources(t *testing.T, st *store.Store) grantLogSeed {
 	t.Helper()
-	ctx := context.Background()
 	seed := grantLogSeed{
 		enrollment:      uuid.NewString(),
 		otherEnrollment: uuid.NewString(),
@@ -44,12 +43,7 @@ func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
 		grant:           uuid.NewString(),
 		credential:      uuid.NewString(),
 	}
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := st.Pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("seed %q: %v", sql, err)
-		}
-	}
+	exec := func(sql string, args ...any) { grantLogExec(t, st, sql, args...) }
 	exec(`insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
 		values ($1,'ada@example.com','example-service','devbox',$2,'{}'::jsonb, now() + interval '30 days')`,
 		seed.credential, uuid.NewString())
@@ -66,6 +60,23 @@ func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
 		($1,'ZEBRA_KEY','approval','aws:zebra'), ($1,'ALPHA_KEY','automatic','aws:alpha')`, seed.request)
 	exec(`insert into grants (id, request_id, enrollment_id, approver, expires_at)
 		values ($1,$2,$3,'ada@example.com', now() + interval '1 hour')`, seed.grant, seed.request, seed.enrollment)
+	return seed
+}
+
+func grantLogExec(t *testing.T, st *store.Store, sql string, args ...any) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+// seedGrantLog dates legacy audit rows explicitly, then freezes their facts with the expansion's
+// real producer. The audit rows are written oldest first, which is also id order, and two fall
+// outside the period. No fixture reconstructs the live join's facts as JSON.
+func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
+	t.Helper()
+	seed := seedGrantLogSources(t, st)
+	exec := func(sql string, args ...any) { grantLogExec(t, st, sql, args...) }
 
 	audit := func(at time.Time, kind string, enrollment, request, grant any, actor, detail string) {
 		t.Helper()
@@ -84,7 +95,15 @@ func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
 		`{"from":"`+seed.enrollment+`","to":"`+seed.otherEnrollment+`"}`)
 	audit(grantLogSince.Add(4*time.Minute), "launcher_credential.token_login", nil, nil, nil, "launcher:"+seed.credential, `{"host":"devbox"}`)
 	audit(grantLogAfter, "grant.revoked", seed.enrollment, seed.request, seed.grant, "broker", `{}`)
+	backfillGrantLog(t, st)
 	return seed
+}
+
+func backfillGrantLog(t *testing.T, st *store.Store) {
+	t.Helper()
+	if pass, err := store.BackfillAuditFacts(context.Background(), st); err != nil || !pass.Complete() {
+		t.Fatalf("freeze the legacy fixture's facts: %+v, %v", pass, err)
+	}
 }
 
 // grantLogPage is the limit the reads below pass when they are not pinning paging itself: a page
@@ -312,5 +331,227 @@ func TestGrantLogAnswersThePeriodWhateverPageTheCallerNames(t *testing.T) {
 					limit, i, ev.ID, ev.Kind, whole[i].ID, whole[i].Kind)
 			}
 		}
+	}
+}
+
+// appendInlineGrantLog uses the real writer, with only audit.at's default moved into the
+// fixture's closed period as closeGrantLogPeriod in the API tests does.
+func appendInlineGrantLog(t *testing.T, st *store.Store, event audit.Event) int64 {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, grantLogSince.Add(5*time.Minute).Format(time.RFC3339))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendAudit(ctx, tx, event); err != nil {
+		t.Fatalf("append inline facts: %v", err)
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, `select max(id) from audit`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func changeGrantLogSources(t *testing.T, st *store.Store, seed grantLogSeed) {
+	t.Helper()
+	grantLogExec(t, st, `update requests set state='denied', reason='changed reason',
+		allowed_approver='other@example.com', decided_by='other@example.com',
+		decision_detail='changed detail', lifetime_seconds=42 where id=$1`, seed.request)
+	grantLogExec(t, st, `update enrollments set operator='other@example.com', session_id='changed-session',
+		runtime_id='changed-runtime' where id=$1`, seed.enrollment)
+	grantLogExec(t, st, `update request_secrets set name='CHANGED_' || name, decision='deny' where request_id=$1`, seed.request)
+	grantLogExec(t, st, `update launcher_credentials set service='changed-service' where id=$1`, seed.credential)
+}
+
+func grantLogBytes(t *testing.T, events []store.GrantLogEvent) []byte {
+	t.Helper()
+	raw, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func grantLogEventFacts(t *testing.T, event store.GrantLogEvent) audit.Facts {
+	t.Helper()
+	var facts audit.Facts
+	raw, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &facts); err != nil {
+		t.Fatal(err)
+	}
+	return facts
+}
+
+func requireMissingGrantLogFacts(t *testing.T, st *store.Store, after, id int64, generation string) {
+	t.Helper()
+	events, err := store.ReadGrantLog(context.Background(), st, store.GrantLogQuery{
+		Since: grantLogSince, Until: grantLogUntil, After: after, Limit: grantLogPage,
+	})
+	if !errors.Is(err, store.ErrAuditFactsMissing) || events != nil {
+		t.Fatalf("missing facts: got %d events, %v; want nil events and ErrAuditFactsMissing", len(events), err)
+	}
+	if want := fmt.Sprintf("%s: %s/%d", store.ErrAuditFactsMissing, generation, id); err.Error() != want {
+		t.Fatalf("missing-facts error = %q, want only the sentinel and row identity %q", err, want)
+	}
+}
+
+// The pre-change live join ignores both forms of stored facts and never refuses a missing row.
+// In particular it would fill the JSON-null row from live sources, omit the legacy freeze time,
+// change the answers after changeGrantLogSources, and return events for the final missing row.
+func TestMissingFactsNeverUseALiveJoin(t *testing.T) {
+	st := storetest.Open(t)
+	seed := seedGrantLog(t, st)
+	legacy := readGrantLog(t, st, store.GrantLogQuery{})[0]
+	inlineID := appendInlineGrantLog(t, st, audit.TokenLogin{
+		Actor: "launcher:" + seed.credential, CredentialID: seed.credential,
+		Expires: grantLogUntil, TokenExpires: grantLogUntil,
+	})
+	// JSON null is intentionally not a shape a real writer produces. It is present facts,
+	// unlike SQL NULL, even though decoding it into audit.Facts leaves its fields empty.
+	var nullID int64
+	if err := st.Pool.QueryRow(context.Background(), `insert into audit
+		(at, kind, actor, enrollment_id, request_id, detail, facts)
+		values ($1,'request.granted','broker',$2,$3,'{}'::jsonb,'null'::jsonb) returning id`,
+		grantLogSince.Add(6*time.Minute), seed.enrollment, seed.request).Scan(&nullID); err != nil {
+		t.Fatal(err)
+	}
+	// The side table is append-only, so conflicting winners are inserted as the test's owner.
+	// Their populated facts come from the real backfill producer, not a copied live join.
+	grantLogExec(t, st, `insert into audit_facts_backfill (source_generation, audit_id, at, facts, frozen_at)
+		select a.source_generation, a.id, a.at, b.facts, b.frozen_at
+		from audit a cross join audit_facts_backfill b
+		where a.id = any($1::bigint[]) and b.audit_id=$2`, []int64{inlineID, nullID}, legacy.ID)
+
+	before := readGrantLog(t, st, store.GrantLogQuery{})
+	seen := map[int64]bool{}
+	for _, ev := range before {
+		seen[ev.ID] = true
+		if ev.SourceGeneration != legacy.SourceGeneration || ev.SourceGeneration == "" {
+			t.Fatalf("row %d generation = %q, want the row's generation %q", ev.ID, ev.SourceGeneration, legacy.SourceGeneration)
+		}
+		if ev.ID == inlineID || ev.ID == nullID {
+			if facts := grantLogEventFacts(t, ev); !reflect.DeepEqual(facts, audit.Facts{}) || !ev.FactsFrozenAt.IsZero() {
+				t.Fatalf("inline row %d = facts %+v, frozen at %s; want empty inline facts with no backfill time", ev.ID, facts, ev.FactsFrozenAt)
+			}
+		}
+	}
+	if !seen[inlineID] || !seen[nullID] {
+		t.Fatalf("the page omitted inline rows %d or %d", inlineID, nullID)
+	}
+	var frozenAt time.Time
+	var frozen []byte
+	if err := st.Pool.QueryRow(context.Background(), `select facts, frozen_at from audit_facts_backfill
+		where source_generation=$1 and audit_id=$2 and at=$3`, legacy.SourceGeneration, legacy.ID, legacy.At).
+		Scan(&frozen, &frozenAt); err != nil {
+		t.Fatal(err)
+	}
+	var want audit.Facts
+	if err := json.Unmarshal(frozen, &want); err != nil {
+		t.Fatal(err)
+	}
+	if got := grantLogEventFacts(t, legacy); !reflect.DeepEqual(got, want) || !legacy.FactsFrozenAt.Equal(frozenAt) ||
+		want.Person != "ada@example.com" || want.State != "granted" {
+		t.Fatalf("legacy row = %+v at %s; want producer's facts %+v at %s", got, legacy.FactsFrozenAt, want, frozenAt)
+	}
+	changeGrantLogSources(t, st, seed)
+	if after := readGrantLog(t, st, store.GrantLogQuery{}); !reflect.DeepEqual(before, after) {
+		t.Fatal("changing requests, enrollments, request_secrets and launcher_credentials changed frozen answers")
+	}
+
+	var missingID int64
+	var generation string
+	if err := st.Pool.QueryRow(context.Background(), `insert into audit
+		(at, kind, actor, enrollment_id, request_id, detail)
+		values ($1,'request.granted','private actor',$2,$3,'{"private":"detail"}'::jsonb)
+		returning id, source_generation::text`, grantLogSince.Add(7*time.Minute), seed.enrollment, seed.request).
+		Scan(&missingID, &generation); err != nil {
+		t.Fatal(err)
+	}
+	// The missing row is first on one page and follows valid rows on the other: neither read
+	// may return even the valid prefix.
+	requireMissingGrantLogFacts(t, st, missingID-1, missingID, generation)
+	requireMissingGrantLogFacts(t, st, 0, missingID, generation)
+}
+
+// The old reader ignores the side table's identity altogether: it would never report either
+// foreign winner missing, and it would omit the valid winner's facts_frozen_at.
+func TestTheFrozenReaderJoinsBackfillByGenerationAndID(t *testing.T) {
+	for _, mismatch := range []string{"none", "generation", "at"} {
+		t.Run(mismatch, func(t *testing.T) {
+			st := storetest.Open(t)
+			seed := seedGrantLog(t, st)
+			source := readGrantLog(t, st, store.GrantLogQuery{})[0]
+			if mismatch == "none" {
+				if source.Person != "ada@example.com" || source.SourceGeneration == "" || source.FactsFrozenAt.IsZero() {
+					t.Fatalf("matching (generation, at, id) did not supply frozen facts: %+v", source)
+				}
+				return
+			}
+			var id int64
+			var generation string
+			at := grantLogSince.Add(8 * time.Minute)
+			if err := st.Pool.QueryRow(context.Background(), `insert into audit
+				(at, kind, actor, enrollment_id, request_id, detail)
+				values ($1,'request.granted','broker',$2,$3,'{}'::jsonb)
+				returning id, source_generation::text`, at, seed.enrollment, seed.request).Scan(&id, &generation); err != nil {
+				t.Fatal(err)
+			}
+			foreignGeneration, foreignAt := generation, at
+			if mismatch == "generation" {
+				foreignGeneration = uuid.NewString()
+				grantLogExec(t, st, `insert into audit_generations (id, predecessor, state, sealed_at)
+					values ($1,$2,'sealed',now())`, foreignGeneration, generation)
+			} else {
+				foreignAt = at.Add(time.Microsecond)
+			}
+			// UPDATE and DELETE are refused by the append-only trigger. Insert a foreign row
+			// as the test's owner, taking its facts from a real producer's existing winner.
+			grantLogExec(t, st, `insert into audit_facts_backfill (source_generation, audit_id, at, facts, frozen_at)
+				select $1,$2,$3,b.facts,b.frozen_at from audit_facts_backfill b
+				where b.source_generation=$4 and b.audit_id=$5`,
+				foreignGeneration, id, foreignAt, source.SourceGeneration, source.ID)
+			requireMissingGrantLogFacts(t, st, 0, id, generation)
+		})
+	}
+}
+
+// The old SQL would re-read each changed live value below on the second read. Both inline and
+// backfill facts must instead produce identical JSON bytes, including their freeze provenance.
+func TestAPeriodReadTwiceGivesTheSameBytes(t *testing.T) {
+	st := storetest.Open(t)
+	seed := seedGrantLog(t, st)
+	inlineID := appendInlineGrantLog(t, st, audit.RequestCreated{
+		EnrollmentID: seed.enrollment, RequestID: seed.request, Actor: "session:" + seed.enrollment,
+		Detail: audit.RequestCreatedDetail{Person: "ada@example.com", Service: "example-service",
+			Secrets: []string{"ALPHA_KEY", "ZEBRA_KEY"}, State: "granted"},
+	})
+	first := readGrantLog(t, st, store.GrantLogQuery{})
+	var inline, backfill bool
+	for _, ev := range first {
+		if ev.ID == inlineID {
+			inline = ev.FactsFrozenAt.IsZero() && ev.Person == "ada@example.com" && ev.Service == "example-service"
+		} else if !ev.FactsFrozenAt.IsZero() && ev.RequestID == seed.request {
+			backfill = true
+		}
+	}
+	if !inline || !backfill {
+		t.Fatal("the period does not exercise both populated inline and populated backfill facts")
+	}
+	before := grantLogBytes(t, first)
+	changeGrantLogSources(t, st, seed)
+	after := grantLogBytes(t, readGrantLog(t, st, store.GrantLogQuery{}))
+	if string(before) != string(after) {
+		t.Fatal("the same period marshaled to different bytes after live source changes")
 	}
 }

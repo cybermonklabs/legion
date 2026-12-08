@@ -290,13 +290,25 @@ func execAll(t *testing.T, ctx context.Context, q auditQuerier, statements ...st
 // An explicitID seeds a repeated numeric ID only on the isolated partitioned form.
 func insertAuditAt(t *testing.T, ctx context.Context, q auditQuerier, at time.Time, actor string, explicitID ...int64) int64 {
 	t.Helper()
+	// audit.Facts: a row naming neither enrollment nor request freezes the empty object.
+	return insertAuditAtWithFacts(t, ctx, q, at, actor, "{}", explicitID...)
+}
+
+// insertLegacyAuditAt keeps SQL NULL facts for fixtures that exercise the backfill producer.
+func insertLegacyAuditAt(t *testing.T, ctx context.Context, q auditQuerier, at time.Time, actor string) int64 {
+	t.Helper()
+	return insertAuditAtWithFacts(t, ctx, q, at, actor, nil)
+}
+
+func insertAuditAtWithFacts(t *testing.T, ctx context.Context, q auditQuerier, at time.Time, actor string, facts any, explicitID ...int64) int64 {
+	t.Helper()
 	idValue := "default"
 	if len(explicitID) > 0 {
 		idValue = strconv.FormatInt(explicitID[0], 10)
 	}
 	var id int64
-	if err := q.QueryRow(ctx, `insert into audit (id, at, kind, actor, detail) values (`+idValue+`, $1, $2, $3, '{"host":"devbox"}') returning id`,
-		at, string(audit.KindCredentialTokenLogin), actor).Scan(&id); err != nil {
+	if err := q.QueryRow(ctx, `insert into audit (id, at, kind, actor, detail, facts) values (`+idValue+`, $1, $2, $3, '{"host":"devbox"}', $4::jsonb) returning id`,
+		at, string(audit.KindCredentialTokenLogin), actor, facts).Scan(&id); err != nil {
 		t.Fatalf("insert an audit row at %s: %v", at, err)
 	}
 	return id

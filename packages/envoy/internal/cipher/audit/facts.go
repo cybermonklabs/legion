@@ -1,16 +1,18 @@
 package audit
 
 // Facts is what an audit row's facts column holds (facts v1): the session, person, services,
-// secrets and decision the grant log joins for the row's enrollment and request, frozen in the
-// row's own transaction when the row is appended, so a later change to those rows changes none of
-// it. Its keys, their JSON types and what each leaves out when empty are store.GrantLogEvent's
-// own for the same fields (TestFactsKeepTheGrantLogEventNames), since the grant log answers these
-// fields and the export archives these bytes. A row that names neither an enrollment nor a
-// request freezes the empty object; a row an older broker wrote holds no facts at all (SQL NULL).
+// secrets and decision frozen from the row's enrollment and request in its own transaction when
+// the row is appended, so a later change to those rows changes none of it. The grant log reads
+// these frozen facts, or the one-time legacy facts the expansion's backfill producer froze
+// afterwards, never a live join. Its keys, their JSON types and what each leaves out when empty
+// are store.GrantLogEvent's own for the same fields (TestFactsKeepTheGrantLogEventNames), since
+// the grant log answers these fields and the export archives these bytes. A row that names
+// neither an enrollment nor a request freezes the empty object; a row an older broker wrote
+// holds no facts at all (SQL NULL).
 //
 // A row that names an enrollment and no request (enrollment.*, grant.moved) holds Session,
-// Person and ClaimedService alone, which is all the join reads for it. Reason and Detail are a
-// session's and a model's text, held redacted (FreezeFacts).
+// Person and ClaimedService alone. Reason and Detail are a session's and a model's text, held
+// redacted (FreezeFacts).
 type Facts struct {
 	Session         FactsSession  `json:"session,omitzero"`
 	Person          string        `json:"person,omitzero" source:"operator"`
