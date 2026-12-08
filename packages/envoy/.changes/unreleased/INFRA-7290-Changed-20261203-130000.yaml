@@ -13,7 +13,6 @@ body: |-
   than one form names it on its access line in a new `read_shape` field after the line's fixed
   fields (members sorted, a filter as `set` and never its value). Every `/api/v1` answer keeps
   its bytes.
-  The issue-read harness reuses the existing daemon-session prefix without adding a Cipher dependency.
 time: 2026-12-03T13:00:00Z
 custom:
     Issue: INFRA-7290
