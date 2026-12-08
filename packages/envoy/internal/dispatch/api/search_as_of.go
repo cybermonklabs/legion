@@ -534,19 +534,9 @@ const searchAsOfAskDocumentProject = `(
 // documents whose newest version came later, of which that cut has none. Both arms carry the
 // present arm's columns, filters and rank.
 //
-// Neither arm tests the artifacts shadow's kind, which reads what the records at the cut give of
-// each candidate's kind (asof's kindEvidence): each tests the row's kind, as every reader of
-// document_search does (migration 20261101182447), in public.artifacts, which Bind leaves as it
-// stands. Every row either arm answers has a version at the cut that stores markdown. The first
-// arm's row of document_search is written only for a version that stores markdown (the `when` of
-// trigger 20261101182454, and store.FillDocumentSearch's `v.markdown is not null`), and
-// `v.created_at <= cut` holds that version to the cut. The second arm's lateral v is the newest
-// version with markdown in the artifact_versions shadow (`n.markdown is not null`), and a
-// document with none answers no row of that cross join. For such a row the records at the cut
-// give its row's kind, a document: only a document's writers store markdown, and no write makes a
-// document a file (the one write that changes a kind, storeArtifact's role-named Markdown upload,
-// makes a file or an image a document). So on every row either arm answers, the row's kind is the
-// shadow's.
+// Neither arm tests the artifacts shadow's kind (asof's kindEvidence): each tests the present
+// row's kind. Every candidate has a version at the cut that stores Markdown, so its present kind
+// is also its kind at the cut.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -719,13 +709,9 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // The page reads anchors, ask documents and ask blocks from the shadows (searchAsOfShown);
 // the ask's project filter reads its shadow only when its issue does not decide the project.
 // A document uses the artifacts shadow, including its name at the cut, and its present newest
-// version only if that version was made at or before the cut. The document arm tests no kind: a
-// window of a document windows the markdown of one of its versions (refs.WriteDocumentWindows),
-// only a document's writers store markdown, and no write makes a document a file, so the
-// window's row is a document; and that version was made at or before the cut, as the newest was,
-// so the records at the cut give the row's kind (asof's kindEvidence). A test of the shadow's kind
-// would read that evidence for each window the arm checks, to the same answer. Delete marks are
-// always present values, as in store.TextVersions.SQL.
+// version only if that version was made at or before the cut. Each candidate has Markdown at the
+// cut, so the document arm needs no kind test (asof's kindEvidence). Delete marks are always
+// present values, as in store.TextVersions.SQL.
 //
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
 // ranksFirst chooses), the snippets come from the texts at the cut (searchAsOfTexts) and the page

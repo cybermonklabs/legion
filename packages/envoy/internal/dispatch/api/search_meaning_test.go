@@ -1407,13 +1407,19 @@ func resultProject(result model.SearchResult) string {
 	return result.Owner.Project
 }
 
+// searchResultsInOrder is each of results as "<kind>/<id>", in the answer's order.
+func searchResultsInOrder(results []model.SearchResult) []string {
+	hits := make([]string, len(results))
+	for index, result := range results {
+		hits[index] = result.Kind + "/" + result.ID
+	}
+	return hits
+}
+
 // searchResultKeys is a page as a set of "<kind>/<id>" in one order, for comparing two pages by
 // what they hold rather than by the order fusion ranked them in.
 func searchResultKeys(results []model.SearchResult) []string {
-	keys := make([]string, 0, len(results))
-	for _, result := range results {
-		keys = append(keys, result.Kind+"/"+result.ID)
-	}
+	keys := searchResultsInOrder(results)
 	slices.Sort(keys)
 	return keys
 }
