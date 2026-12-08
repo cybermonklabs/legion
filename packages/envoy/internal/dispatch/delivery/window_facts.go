@@ -554,7 +554,8 @@ func decodeWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary,
 // destroyed. The destroyed row stays for as long as Dispatch's webhook redelivery can bring the
 // group's checks_requested back (WindowReconcile.readQueue deletes it after that), so a queue read
 // older than the event finds the group there and does not record it open again, and checks asked
-// again of a destroyed group do not reopen it.
+// again of a destroyed group do not reopen it. GitHub's metadata replaces a queue fallback only;
+// another delivery never replaces already recorded GitHub metadata.
 func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	head := e.p["head_sha"]
 	if head == "" {
@@ -564,13 +565,18 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	switch e.p["action"] {
 	case "checks_requested":
 		statement = `
-			insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4)
-			on conflict (repo, head_sha) do nothing`
+			insert into merge_window_merge_groups as kept (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4)
+			on conflict (repo, head_sha) do update
+			set head_ref = excluded.head_ref, base_sha = excluded.base_sha
+			where kept.head_ref = '' and excluded.head_ref <> ''`
 	case "destroyed":
 		statement = `
-			insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha, destroyed_at) values ($1, $2, $3, $4, now())
+			insert into merge_window_merge_groups as kept (repo, head_sha, head_ref, base_sha, destroyed_at) values ($1, $2, $3, $4, now())
 			on conflict (repo, head_sha) do update
-			set destroyed_at = coalesce(merge_window_merge_groups.destroyed_at, excluded.destroyed_at)`
+			set head_ref = case when kept.head_ref = '' and excluded.head_ref <> '' then excluded.head_ref else kept.head_ref end,
+				base_sha = case when kept.head_ref = '' and excluded.head_ref <> '' then excluded.base_sha else kept.base_sha end,
+				destroyed_at = coalesce(kept.destroyed_at, excluded.destroyed_at)
+			where kept.destroyed_at is null or (kept.head_ref = '' and excluded.head_ref <> '')`
 	default:
 		return false, nil
 	}

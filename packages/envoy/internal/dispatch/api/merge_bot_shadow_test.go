@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -731,6 +732,8 @@ func TestTheShadowReportRequiresTheTestedBase(t *testing.T) {
 		{name: "control same tested base", proposedBase: "base-a", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "lands"},
 		{name: "same heads but different base", proposedBase: "base-b", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "not_tested",
 			wantDifference: &mergeBotShadowDifferenceV2{Kind: "head", GitHub: "base base-a", Bot: "base base-b", Reason: "head_changed"}},
+		{name: "known run base unknown proposal", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "not_tested",
+			wantDifference: &mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "base base-a", Bot: "base unknown", Reason: "fact_not_read"}},
 		{name: "actual base absent", proposedBase: "base-a", wantBot: "not_tested",
 			wantDifference: &mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
 		{name: "queue fallback is not the tested base", proposedBase: "base-a", actualBase: "base-a", record: true, wantBot: "not_tested",
@@ -782,6 +785,51 @@ func TestTheShadowReportRequiresTheTestedBase(t *testing.T) {
 			}
 			if run.Conclusion == nil || *run.Conclusion != "success" {
 				t.Errorf("actual run conclusion changed: %+v", run.Conclusion)
+			}
+		})
+	}
+}
+
+func TestTheShadowReportRecoversTheTestedBaseAfterAQueueFallback(t *testing.T) {
+	t.Parallel()
+	for _, fallback := range []bool{false, true} {
+		name := "control webhook first"
+		if fallback {
+			name = "queue fallback then authoritative webhook"
+		}
+		t.Run(name, func(t *testing.T) {
+			records := &shadowRecords{
+				groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(2, 10), BaseSHA: "base-a",
+					Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}}},
+				reads:    []mergebot.QueueRead{shadowQueueRead(shadowAt(2, 0), "g1", 1)},
+				outcomes: []mergebot.Outcome{shadowOutcome(1, mergebot.OutcomeLanded, shadowAt(2, 30), 101, "")},
+			}
+			handler, database := shadowServer(t, records, []shadowRun{
+				{id: 101, sha: "g1", created: shadowAt(2, 0), started: shadowAt(2, 20), conclusion: "success"},
+			}, nil)
+			if fallback {
+				seedExec(t, database, "a queue-reader fallback",
+					`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, 'g1', '', 'current-main')`, shadowRepo)
+				if run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101); run.BotVerdict != "not_tested" {
+					t.Fatalf("the fallback itself proved the proposal: %+v", run)
+				}
+			}
+			payload := fmt.Sprintf(`{"kind":"merge_group","action":"checks_requested","repo":%q,"head_sha":"g1","head_ref":"queue/group","base_sha":"base-a"}`, shadowRepo)
+			changed, err := delivery.RecordWindowEnvelope(t.Context(), database.Pool, []string{shadowRepo}, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var base, headRef string
+			if err := database.Pool.QueryRow(t.Context(), `select base_sha, head_ref from merge_window_merge_groups
+				where repo = $1 and head_sha = 'g1'`, shadowRepo).Scan(&base, &headRef); err != nil {
+				t.Fatal(err)
+			}
+			run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
+			if !changed || base != "base-a" || headRef != "queue/group" || run.BotVerdict != "lands" {
+				t.Fatalf("authoritative evidence did not recover: changed=%t base=%q ref=%q verdict=%q", changed, base, headRef, run.BotVerdict)
+			}
+			if changed, err := delivery.RecordWindowEnvelope(t.Context(), database.Pool, []string{shadowRepo}, payload); err != nil || changed {
+				t.Errorf("redelivered authoritative event = changed %t, %v; want no change", changed, err)
 			}
 		})
 	}

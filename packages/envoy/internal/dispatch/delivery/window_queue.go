@@ -39,11 +39,11 @@ type windowQueue struct {
 // and, in the same transaction, its entries by merge group (recordQueueRead), the merge bot's one
 // record of which pull requests each merge group held.
 //
-// Each entry's head is a merge group, recorded with the default branch's head as its base_sha:
-// the read does not ask for the entry's own base commit, and nothing reads the column. A group no
-// entry heads an hour after it was recorded is marked destroyed as GitHub's destroyed event marks
-// one, and a destroyed group stays destroyed; either is deleted windowReplayHorizon after it was
-// marked.
+// Each entry's head is a merge group, recorded with the default branch's head as a fallback
+// base_sha and an empty head_ref. This read never replaces GitHub's event metadata; TestedBases
+// accepts only GitHub's records, not this fallback. A group no entry heads an hour after it was
+// recorded is marked destroyed as GitHub's destroyed event marks one, and a destroyed group stays
+// destroyed; either is deleted windowReplayHorizon after it was marked.
 //
 // An entry GitHub answers with no pull request names no pull request to take out of the queue:
 // every other row Dispatch holds as queued then has its queue place unread, and every queue move
