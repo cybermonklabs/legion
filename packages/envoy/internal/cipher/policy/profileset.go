@@ -31,8 +31,8 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //   - a stored secret a profile of another source names is refused too
 //     (ReasonProfileNameTaken), by its own id, unless it is superseded by that profile's source
 //     (supersededBy): then the profile is served by the name and the stored secret is not;
-//   - a source profiles of other names use (Set.ProfilesOf) is served by its own name only where
-//     a profile holds that name, and otherwise only through them;
+//   - a source profiles of other names use is served only through them, unless an agent-tier
+//     source's only distinct profiles explicitly request judge tier (keepsAutomaticSource);
 //   - each served dotted github-app secret whose first label is github (accessWordKind) and that
 //     does not carry proxy-narrowed=true gets five access-word profiles (withWords, AccessWords)
 //     with its github-owners accounts, the word's permissions and value token; its own name is
@@ -120,7 +120,7 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 		}
 	}
 	for source := range derived.of {
-		if derived.Lookup(source) == nil {
+		if derived.Lookup(source) == nil && !derived.keepsAutomaticSource(set.Secrets[source]) {
 			delete(served, source)
 			delete(versions, source)
 		}
@@ -169,6 +169,20 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 	next := setOf(derived, served, refused, set.Pending, versions)
 	next.profiles, next.profileRefused, next.redundantProxy = derived, byName, redundant
 	return next
+}
+
+// keepsAutomaticSource preserves existing automatic uses when the file only adds explicitly
+// requested judge profiles. It never bypasses token-type or existing profile-only narrowing.
+func (p Profiles) keepsAutomaticSource(source Secret) bool {
+	if source.Tier != TierAgent || source.ProxyNarrowed || ServesGitHubTokens(source.Type()) {
+		return false
+	}
+	for _, name := range p.Of(source.Name) {
+		if p.Lookup(name).Tier != TierJudge {
+			return false
+		}
+	}
+	return true
 }
 
 // hasAccessWords reports whether secret gets the five generated GitHub access words: a served
@@ -404,14 +418,16 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	if detail := blockMismatch(profile, source); detail != "" {
 		return refuse(ReasonProfileBlockMismatch, detail)
 	}
-	// The source's dispatch-project and project-channels tags are the profile's whatever its
-	// name, and no profile field can change them: a profile never widens what its source
-	// allows, so every reader of a served Secret's project — Evaluate, the release, the airlock,
-	// the judge and the person rule — holds a profile to its source's project, and the profile's
-	// line in Version moves when the source is tagged. So are its judge and guidance tags, which
-	// say who decides a request for the source's credential, under whichever name it is asked for;
-	// behind the proxy its judge seconds are in its fingerprint too, where its proxy block once
-	// held them (proxied, servedDigest).
+	secret := source.asProfile(profile)
+	if reason, detail := p.proxied(i, source, &secret); reason != "" {
+		return refuse(reason, detail)
+	}
+	return secret, Refusal{}
+}
+
+// asProfile applies only the overrides a profile may declare. Ownership, guidance, admin,
+// project, default lifetime and provider identity always remain the source's.
+func (source Secret) asProfile(profile *Profile) Secret {
 	secret := Secret{
 		Name:            profile.Name,
 		Source:          source.Source,
@@ -425,7 +441,7 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 		Project:         source.Project,
 		ProjectChannels: source.ProjectChannels,
 		Admin:           source.Admin,
-		Judge:           source.Judge,
+		ProxyNarrowed:   source.ProxyNarrowed,
 		Guidance:        source.Guidance,
 		SessionDefault:  source.SessionDefault,
 		Profile:         profile,
@@ -441,28 +457,7 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	if profile.Google != nil {
 		secret.Scopes = strings.Join(profile.Google.Scopes, " ")
 	}
-	// The binding of a google-service-account source to an account is the source's, and its
-	// requesters rule already held for the source's list, of which a profile's is a subset
-	// (looser), so the tag set carries no BoundAccount.
-	if reason := TagRules(TagSet{
-		Type:       secret.Type(),
-		Owner:      secret.Owner,
-		Tier:       secret.Tier,
-		Requesters: secret.Requesters,
-		Scopes:     secret.Scopes,
-		Admin:      secret.Admin,
-		MaxGrant:   secret.MaxGrant,
-		Guidance:   secret.Guidance,
-	}); reason != "" {
-		return refuse(reason, "the tag rules refuse the profile's tags, its own over its source's")
-	}
-	if detail := looser(profile, source); detail != "" {
-		return refuse(ReasonProfileLooser, detail)
-	}
-	if reason, detail := p.proxied(i, source, &secret); reason != "" {
-		return refuse(reason, detail)
-	}
-	return secret, Refusal{}
+	return secret
 }
 
 // proxied holds the profile at index i, served from source as secret, to Cipher's proxy
@@ -471,21 +466,23 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 // its source's scopes tag where the profile mints at it, having no google block of its own.
 func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail string) {
 	profile := &p.list[i]
-	if faults := p.ProxyFaults(profile, &source); len(faults) > 0 {
+	if faults := p.proxyFaults(profile, &source, secret); len(faults) > 0 {
 		return faults[0].Reason, faults[0].Detail
 	}
 	var scopes string
 	if profile.Google == nil {
 		scopes = source.Scopes
 	}
-	kind := p.fileRules.Kind(ProfileKind(profile, source.Proxy))
-	if kind == nil {
-		secret.ProfileDigest = p.servedDigest(i, servedAs{scopes: scopes})
-		return "", ""
+	served := servedAs{scopes: scopes}
+	if source.Tier == TierJudge || secret.Tier == TierJudge {
+		served.tier, served.maxGrant = secret.Tier, secret.MaxGrant
 	}
-	way, _ := WayOf(*kind, source.Type())
-	secret.Proxy, secret.Way, secret.ProxyNarrowed = kind.Name, way, source.ProxyNarrowed
-	secret.ProfileDigest = p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes})
+	if kind := p.fileRules.Kind(ProfileKind(profile, source.Proxy)); kind != nil {
+		way, _ := WayOf(*kind, source.Type())
+		secret.Proxy, secret.Way, secret.ProxyNarrowed = kind.Name, way, source.ProxyNarrowed
+		served.kind, served.kindAllow, served.narrowed = kind.Name, p.kindAllowForm(kind.Name), source.ProxyNarrowed
+	}
+	secret.ProfileDigest = p.servedDigest(i, served)
 	return "", ""
 }
 
@@ -547,6 +544,15 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //
 // It reads nothing but p and its arguments, and answers nil for a profile the load serves.
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
+	effective := Secret{}
+	if source != nil {
+		effective = source.asProfile(profile)
+	}
+	return p.proxyFaults(profile, source, &effective)
+}
+
+// proxyFaults shares the already-computed effective policy on the load path.
+func (p Profiles) proxyFaults(profile *Profile, source, effective *Secret) []ProfileFault {
 	var faults []ProfileFault
 	fault := func(reason, detail string) { faults = append(faults, ProfileFault{reason, detail}) }
 	var tag, sourceType string
@@ -555,6 +561,14 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		sourceType = source.Type()
 		if why := blockTypeMismatch(profile, sourceType); why != "" {
 			fault(ReasonProfileBlockMismatch, why)
+		}
+		if effective.Tier != "" {
+			if reason := TagRules(effective.tagSet()); reason != "" {
+				fault(reason, "the tag rules refuse the profile's effective policy")
+			}
+		}
+		if why := looser(profile, *source); why != "" {
+			fault(ReasonProfileLooser, why)
 		}
 	}
 	if tag != "" && profile.ProxyKind != "" && tag != profile.ProxyKind {
@@ -762,13 +776,11 @@ func blockMismatch(profile *Profile, source Secret) string {
 	return ""
 }
 
-// looser says how profile is looser than source, and is "" when it is not: agent tier on a
-// human-tier source; a requester the source's requesters tag does not name, where a source with no
-// tag serves every session and pod, so any list on the profile narrows it; or a maxGrant above the
-// source's max-grant, where a source with none bounds nothing a profile's could exceed.
+// looser checks the three-tier narrowing relation, requester subsets and the source cap.
 func looser(profile *Profile, source Secret) string {
-	if profile.Tier == TierAgent && source.Tier == TierHuman {
-		return "tier agent on a human-tier source"
+	if profile.Tier != "" && (source.Tier == TierHuman && profile.Tier != TierHuman ||
+		source.Tier == TierJudge && profile.Tier == TierAgent) {
+		return fmt.Sprintf("tier %s on a %s-tier source", profile.Tier, source.Tier)
 	}
 	if profile.Requesters != nil && source.Requesters != "" {
 		listed := strings.Fields(source.Requesters)

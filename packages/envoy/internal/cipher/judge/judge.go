@@ -1,6 +1,6 @@
 // Package judge is the secrets broker's model judge: the background run that decides a pending
-// request for keys whose tags let it decide — every key that needs a decision carries a judge tag
-// (policy.TagJudge), and none an administrator's tag (requests.Machine.judgeDecides). A key the
+// request for judge-tier keys under their effective max-grant caps, never administrator keys
+// (requests.Machine.judgeDecides). A key the
 // session gets at once may stand beside them; it needs no decision, so the judge decides nothing
 // of it and its grant releases it with the rest. The broker holds such a request for the judge
 // (requests.judge_until): it is on no person's list and no person may decide it while the run
@@ -86,9 +86,8 @@ const runBudget = 35 * time.Second
 // behind it.
 const dispatchBound = requests.JudgeDispatchBound
 
-// maxJudgedLifetime is the longest grant lifetime the judge decides, whatever a key's judge tag
-// says: the bound of the class itself, which the policy load holds every judge tag to.
-const maxJudgedLifetime = policy.MaxJudgeSeconds * time.Second
+// maxJudgedLifetime is the class bound the policy loader holds every judge-tier cap to.
+const maxJudgedLifetime = policy.MaxJudgeGrant
 
 // notFound is the state an issue or an ask is shown to the model in when Dispatch holds none
 // under the key or id the reason gave.

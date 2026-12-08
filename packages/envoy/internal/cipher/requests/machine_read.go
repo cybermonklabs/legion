@@ -683,12 +683,11 @@ func (m *Machine) readSource(g requestedSecret, served policy.Secret) (secretTyp
 // (policy.Profiles.servedDigest), so where such a tag can be what moved the refusal names it beside
 // the entry: either may be what moved, and the fingerprint does not say which. The proxy tag can
 // be, where it is the source's tag and not the profile's own proxy string that puts the profile
-// behind its kind, since the kind it is behind is in the fingerprint; so can the judge tag of a
-// profile behind the proxy, whose judge seconds are in it, where the source carries one now or the
-// model judge decided the grant (decidedBy), so it carried one then; and so can the scopes tag of a
-// google-service-account source whose profile has no google block of its own, whose scopes it
-// mints at and holds in its fingerprint. A stored secret served by its own name behind the proxy
-// has its own proxy tag in its fingerprint, and no judge seconds; a google-service-account one has
+// behind its kind, since the kind is in the fingerprint; so can the tier and max-grant of a
+// judge profile, where the live policy still serves it as judge tier or the judge decided the
+// grant. The scopes tag of a google-service-account source is in the fingerprint when its profile
+// has no google block of its own. A stored secret served by its own name behind the proxy has
+// its own proxy tag in its fingerprint; a google-service-account one has
 // its own scopes tag in it, behind the proxy or not. The proxy-narrowed tag, which a fingerprint
 // behind the proxy holds too, is never named: a change of it refuses the name
 // (policy.ReasonProxyNarrowedProfiles, policy.ReasonProfileAllowNotNarrowed) rather than serve it
@@ -717,8 +716,9 @@ func profileChanged(set *policy.Set, name, decidedBy string) error {
 	if served.Proxy != "" && served.Profile.ProxyKind == "" {
 		tags = append(tags, policy.TagProxy)
 	}
-	if _, judged := record.JudgeLogin(decidedBy); served.Proxy != "" && (served.Judge != 0 || judged) {
-		tags = append(tags, policy.TagJudge)
+	_, judgeKey := set.JudgeSeconds(name)
+	if _, judged := record.JudgeLogin(decidedBy); served.Proxy != "" && (judgeKey || judged) {
+		tags = append(tags, policy.TagTier, policy.TagMaxGrant)
 	}
 	if scoped && served.Profile.Google == nil {
 		tags = append(tags, policy.TagScopes)
@@ -1188,8 +1188,8 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 // tag taken off the secret, or lowered below what this grant holds, refuses it. A release meets
 // that refusal first in the chain check, which ends the grant for good there (record.MayJudge,
 // endJudgedGrant); this arm holds a caller that re-checks a grant without the chain to the same
-// rule. The tag is in the policy version (policy.Secret.Judge), so the release reaches this arm
-// whenever it moved.
+// rule. The effective tier and max-grant are in the policy version, so the release reaches
+// this arm whenever either moves.
 //
 // The admin tag is read first, because it outranks whatever the judge tag says: the admin tag's
 // promise is that a person approves every release of the credential (policy.TagAdmin), and a

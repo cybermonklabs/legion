@@ -27,15 +27,8 @@ type settingsResponse struct {
 	// name prefix ending in "/", with gcp-secret-manager projects/<project number>/secrets/<secret-id
 	// prefix>-. The secret a session asks for as DEEL_API_KEY is <prefix>deel-api-key.
 	SecretsPrefix string `json:"secrets_prefix"`
-	// JudgeKeys is each key the broker serves whose judge tag gives the model judge seconds of it
-	// (policy.TagJudge), by name, with those seconds and the guidance the judge decides it on — the
-	// key's own guidance tag, never a value — and absent where no key carries one. It is what
-	// `agent-secrets secret show` reads to say who decides a request for a key and what the judge
-	// will look for, so an agent can meet the guidance on its first request. It is the live
-	// policy's answer; a broker that runs no judge sends such a request to its person. An
-	// administrator's key or an Anthropic federation key is named here when its judge tag gives
-	// it seconds, and its person decides it all the same (policy.Secret.PersonApprovesEveryRelease);
-	// `secret show` reads its tags.
+	// JudgeKeys indexes served judge-tier keys by their effective cap in whole seconds and
+	// guidance. A broker with no judge still routes their requests to a person.
 	JudgeKeys map[string]judgeKey `json:"judge_keys,omitempty"`
 	// Always true: this broker reads a secret's type from the type tag (policy.TagType), and the
 	// old kind tag only where type is absent. A broker from before the type tag sends no such

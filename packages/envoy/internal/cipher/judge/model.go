@@ -45,10 +45,10 @@ type Verdict struct {
 
 // KeyData is one key the request asks for, as the model is shown it: its name, the longest grant
 // of it the judge may make, and its guidance — the key owner's own instruction saying when to
-// grant it. Both are the key's own tags (policy.TagJudge, policy.TagGuidance).
+// grant it. Both are the key's effective policy (policy.Set.JudgeSeconds and Secret.Guidance).
 type KeyData struct {
 	Name string `json:"name"`
-	// JudgeSeconds is the key's judge tag: the longest grant of it the judge may make.
+	// JudgeSeconds is the effective max-grant in whole seconds.
 	JudgeSeconds uint32 `json:"judge_seconds"`
 	// Guidance is the key's guidance tag, "" for a key that carries none.
 	Guidance string `json:"guidance"`

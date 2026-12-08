@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -38,20 +37,19 @@ func Secret(name, owner, tier, value string) memory.Secret {
 	}
 }
 
-// Judged is s with a judge tag of seconds (policy.TagJudge), which makes it a key the model judge
-// decides for that long, and a guidance tag of guidance (policy.TagGuidance) unless guidance is "".
+// Judged gives s judge-tier metadata with an explicit cap. Empty guidance uses the fixture's
+// ordinary instruction; tests of absent guidance remove the tag explicitly.
 func Judged(s memory.Secret, seconds int, guidance string) memory.Secret {
-	s.Tags[policy.TagJudge] = strconv.Itoa(seconds)
-	if guidance != "" {
-		s.Tags[policy.TagGuidance] = guidance
+	s.Tags[policy.TagTier] = policy.TierJudge
+	s.Tags[policy.TagMaxGrant] = (time.Duration(seconds) * time.Second).String()
+	if guidance == "" {
+		guidance = "grant the work described in the reason"
 	}
+	s.Tags[policy.TagGuidance] = guidance
 	return s
 }
 
-// JudgeTags puts a judge tag of seconds on the secret store holds as name, and a guidance tag of
-// guidance unless it is "", as its owner's `agent-secrets secret retag --judge --guidance` does,
-// and has cur read the namespace again, so the policy a test's broker holds gives the judge that
-// key from here on.
+// JudgeTags writes effective judge-tier metadata and refreshes the live policy.
 func JudgeTags(t testing.TB, store *memory.Store, cur *policy.Current, name string, seconds int, guidance string) {
 	t.Helper()
 	secret, ok := store.Get(ID(name))

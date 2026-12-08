@@ -142,12 +142,11 @@ const (
 	ReasonNamespaceUndeclared = "namespace-undeclared"
 	// ReasonTierTagMissing: the secret has no tier tag.
 	ReasonTierTagMissing = "tier-tag-missing"
-	// ReasonTierTagMalformed: the tier tag is not agent or human.
+	// ReasonTierTagMalformed: the tier tag is not agent, judge or human.
 	ReasonTierTagMalformed = "tier-tag-malformed"
-	// ReasonServiceOwnerHumanTier: a service owns a human-tier secret, which nobody could approve.
+	// ReasonServiceOwnerHumanTier: a service owns an approval-tier secret, which nobody can approve.
 	ReasonServiceOwnerHumanTier = "service-owner-human-tier"
-	// ReasonNotOnAgentSecretsKey: the secret is encrypted with a key other than the agent-secrets
-	// key, the AWS-managed key included.
+	// ReasonNotOnAgentSecretsKey: the secret is encrypted with another key, the AWS-managed key included.
 	ReasonNotOnAgentSecretsKey = "not-on-agent-secrets-key"
 	// ReasonNoCurrentValue: no version of the secret carries the AWSCURRENT staging label, the one
 	// GetSecretValue reads: it was created without a value, or its only versions are pending or
@@ -200,19 +199,18 @@ const (
 	// ReasonAdminTier: an admin secret is agent tier (TagRules). An administrator's credential is
 	// released only by a person's approval, which agent tier never asks for.
 	ReasonAdminTier = "admin-tier"
-	// ReasonAdminRequesters: an admin secret carries no requesters tag (TagRules). Who may ask for
-	// an administrator's credential is named, never left to owner and tier alone.
+	// ReasonAdminRequesters: an admin secret carries no requesters tag (TagRules).
 	ReasonAdminRequesters = "admin-requesters"
-	// ReasonTypeHumanTier: a secret of a type the broker serves at human tier alone,
-	// anthropic-federation, is agent tier (TagRules). Its token can be an organization
-	// administrator's, which a person approves each release of.
+	// ReasonTypeHumanTier: an anthropic-federation source or profile is not human tier.
 	ReasonTypeHumanTier = "type-human-tier"
-	// ReasonJudgeOutOfRange: the judge tag is not a whole number of seconds from 1 to
-	// MaxJudgeSeconds (ParseJudge): above the 900 seconds the model judge may grant, 0, signed,
-	// with a unit, or no number at all. A tag the broker cannot read as such a bound names no
-	// judge it could hold a grant to, so the key goes to nobody rather than to a judge with no
-	// bound or to a person its owner did not choose.
-	ReasonJudgeOutOfRange = "judge-out-of-range"
+	// ReasonAzureLoginJudgeTier: the unchanged Azure adapter releases only to a human-tier
+	// grant, so judge-tier Azure sources and profiles could be approved but never released.
+	ReasonAzureLoginJudgeTier = "azure-login-judge-tier"
+	// ReasonGuidanceRequired: a judge-tier source or profile has no nonblank guidance.
+	ReasonGuidanceRequired = "guidance-required"
+	// ReasonJudgeMaxGrantRequired: a judge-tier source or profile has no explicit or inherited
+	// max-grant from 1s through MaxJudgeGrant.
+	ReasonJudgeMaxGrantRequired = "judge-max-grant-required"
 	// ReasonGuidanceTooLong: the guidance tag is longer than MaxGuidanceRunes (TagRules). The
 	// judge shows a key's guidance whole to its model, and a cut instruction is not its owner's.
 	ReasonGuidanceTooLong = "guidance-too-long"
@@ -653,23 +651,10 @@ func nameKindFault(s Secret) (reason, detail string) {
 	return ReasonNameKindMismatch, fmt.Sprintf("the first label is %s, and the %s tag names %s", label, TagProxy, s.Proxy)
 }
 
-// SecretOfTags is the stored secret a session asks for as name, whose store source is storeSource
-// and whose store tags are tags, as far as Cipher's proxy and the name rules read it, read as the
-// policy load reads it under p (Loader.storedSecret, Loader.secret), through the load's own
-// readers, in the load's order: its name against the access words' shape (wordNameFault); its
-// owner tag, where it has one, as the load classifies it (ownershipOf), held to its name's
-// namespace under p's (namespaceFault); its max-grant, default-grant and type tags, the type with
-// the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
-// proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
-// and hold its name to that kind (nameKindFault). It answers the reason and detail the load
-// refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
-// answers no reason for may still be refused for its tier or the rest, and one with no owner tag,
-// which the load refuses for it and this does not report, takes no namespace rule; and it writes
-// no line where the load writes LegacyTypeTagMessage. The check lists no registered service, so an
-// owner of no other form is read as a service, which is no person. storeSource is not "": a typed
-// secret's Source holds it after its type, and Secret.Type reads none from a Source with no store
-// source. `envoy-broker profiles check` reads a store's names and tags through it, so a source it
-// holds a profile to (ProxyFaults, NamespaceFault) is the Secret the load would hold it to.
+// SecretOfTags reads the store metadata the offline profiles check holds, through the loader's
+// own readers and TagRules. It reads no values, account bindings or registered service list;
+// requesters are checked by shape and a non-person, non-group owner is read as a service.
+// An omitted owner or tier stays unknown for older metadata-only input, not invented.
 func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
 	if fault := wordNameFault(name); fault.Reason != "" {
 		return Secret{}, fault.Reason, fault.Detail
@@ -681,8 +666,39 @@ func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string)
 			return Secret{}, reason, detail
 		}
 	}
+	if s.Tier = tags[TagTier]; s.Tier != "" && s.Tier != TierAgent && s.Tier != TierJudge && s.Tier != TierHuman {
+		return Secret{}, ReasonTierTagMalformed, ""
+	}
+	if s.Owner != "" && s.ownership == ownerService && s.Tier != "" && s.Tier != TierAgent {
+		return Secret{}, ReasonServiceOwnerHumanTier, ""
+	}
 	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
+	}
+	var err error
+	if raw, tagged := tags[TagRequesters]; tagged {
+		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
+			if s.Requesters, err = ParseRequesterShapes(rest); err != nil {
+				return Secret{}, ReasonRequestersMalformed, ""
+			}
+		}
+	}
+	if raw, tagged := tags[TagAdmin]; tagged {
+		if raw != AdminTrue {
+			return Secret{}, ReasonAdminMalformed, ""
+		}
+		s.Admin = true
+	}
+	if raw, tagged := tags[TagScopes]; tagged {
+		if s.Scopes, err = ParseScopes(raw); err != nil {
+			return Secret{}, ReasonScopesMalformed, ""
+		}
+	}
+	s.Guidance = tags[TagGuidance]
+	if s.Tier != "" {
+		if reason := TagRules(s.tagSet()); reason != "" {
+			return Secret{}, reason, ""
+		}
 	}
 	if reason, detail := proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
@@ -795,10 +811,10 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if s.Tier, ok = ls.Tags[TagTier]; !ok {
 		return Secret{}, ReasonTierTagMissing, "", nil
 	}
-	if s.Tier != TierAgent && s.Tier != TierHuman {
+	if s.Tier != TierAgent && s.Tier != TierJudge && s.Tier != TierHuman {
 		return Secret{}, ReasonTierTagMalformed, "", nil
 	}
-	if s.ownership == ownerService && s.Tier == TierHuman {
+	if s.ownership == ownerService && s.Tier != TierAgent {
 		return Secret{}, ReasonServiceOwnerHumanTier, "", nil
 	}
 	onKey, err := ls.OnKey(ctx)
@@ -822,8 +838,8 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
 	// back off the Source grantAndType froze it into. The admin and scopes tags are
 	// read here too, since the rules weigh them against the type, the tier and the requesters
-	// alike, and so is the guidance tag, whose length they weigh, beside the judge tag it goes
-	// with. A type whose own rules demand a list is refused for a missing one, so TagRules runs
+	// alike, and so is the guidance tag, whose length and judge-tier presence they weigh.
+	// A type whose own rules demand a list is refused for a missing one, so TagRules runs
 	// whether the tags are there or not.
 	// The project tags' rollback guard and the kinds' are no requesters (RequestersRollbackGuard,
 	// KindsRollbackGuard): SplitGuards takes each out before the list is read, and a tag that held
@@ -844,11 +860,6 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if raw, tagged := ls.Tags[TagScopes]; tagged {
 		if s.Scopes, err = ParseScopes(raw); err != nil {
 			return Secret{}, ReasonScopesMalformed, "", nil
-		}
-	}
-	if raw, tagged := ls.Tags[TagJudge]; tagged {
-		if s.Judge, err = ParseJudge(raw); err != nil {
-			return Secret{}, ReasonJudgeOutOfRange, "", nil
 		}
 	}
 	s.Guidance = ls.Tags[TagGuidance]

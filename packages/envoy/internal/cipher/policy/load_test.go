@@ -681,6 +681,17 @@ func TestRequestersLoad(t *testing.T) {
 // services beside that owner only at human tier and only where the deployment binds it to an
 // account that is not one person's own dev-<name> one. The scopes tag is read on that type alone.
 func TestAdminCap(t *testing.T) {
+	t.Run("judge", func(t *testing.T) {
+		s := judgeSource("judge")
+		s.Tags[policy.TagAdmin], s.Tags[policy.TagRequesters] = "true", owner
+		set, err := policytest.Loader(memory.New(s)).Load(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := set.Refused[policytest.ID("JUDGED_KEY")]; got.Reason != policy.ReasonAdminTier {
+			t.Fatalf("judge admin refusal = %+v; want %s", got, policy.ReasonAdminTier)
+		}
+	})
 	const (
 		person       = "person@example.com"
 		other        = "other@example.com"
