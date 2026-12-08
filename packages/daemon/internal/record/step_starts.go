@@ -373,7 +373,10 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	if !start.StartedAt.IsZero() {
 		at = new(start.StartedAt.UTC())
 	}
-	run, err := scanRun(tx.QueryRow(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
+	// Clear the place's obligation in the same statement that opens its next run.
+	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
+		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
+		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, role)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
@@ -621,6 +624,75 @@ func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scanRun(row) })
+}
+
+// MarkSignedOff records the obligation of task's acceptance place, in the sign-off's transaction.
+// An obligation needs no run: an earlier release may have counted no start of that acceptance.
+// Its own row keeps it without creating a run or changing any historical run.
+func (s *Postgres) MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) error {
+	if task.zero() {
+		return fmt.Errorf("mark a sign-off: %w", errNoTask)
+	}
+	if _, err := tx.Exec(ctx, `insert into step_sign_offs (issue, task, kind, place, generation, unproved)
+		values ($1, $2, $3, $4, $5, null)
+		on conflict (issue, task, kind, place) do update set generation = excluded.generation, unproved = null`,
+		task.issue, task.id, place.Kind, place.Position, int64(task.generation)); err != nil {
+		return fmt.Errorf("mark the sign-off of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
+	}
+	return nil
+}
+
+// SignOffTaken is what the move into merging found on the acceptance's place (TakeSignOff).
+type SignOffTaken struct {
+	// Owed is a sign-off of the move's generation: the merger's start it owes carries the mark.
+	Owed bool
+	// Unproved is the reason the records prove neither that an earlier release's sign-off of that
+	// generation was still owed nor that a move into merging used it (store migration
+	// 20261206053940_sign_off_wake), and "" for none. Such a start carries no mark.
+	Unproved string
+}
+
+// TakeSignOff clears what place holds of a sign-off and answers what it held of generation. The
+// read locks the row and the clear runs in the same statement, so two moves cannot both take it,
+// and the caller's rollback leaves it. A sign-off of another generation is cleared and answers
+// the zero SignOffTaken.
+func (s *Postgres) TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error) {
+	if task.zero() {
+		return SignOffTaken{}, fmt.Errorf("take a sign-off: %w", errNoTask)
+	}
+	var (
+		was      int64
+		unproved *string
+	)
+	err := tx.QueryRow(ctx, `delete from step_sign_offs
+		where issue = $1 and task = $2 and kind = $3 and place = $4 returning generation, unproved`,
+		task.issue, task.id, place.Kind, place.Position).Scan(&was, &unproved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SignOffTaken{}, nil
+	}
+	if err != nil {
+		return SignOffTaken{}, fmt.Errorf("take the sign-off of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
+	}
+	switch {
+	case was != int64(task.generation):
+		return SignOffTaken{}, nil
+	case unproved != nil:
+		return SignOffTaken{Unproved: *unproved}, nil
+	}
+	return SignOffTaken{Owed: true}, nil
+}
+
+// UnprovedSignOffs is how many issues of project stand at their generation on a sign-off the
+// backfill could prove neither owed nor used (SignOffTaken.Unproved), and are not done: a finished
+// issue's run owes no merger start.
+func (s *Postgres) UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	var count int64
+	if err := tx.QueryRow(ctx, `select count(*) from step_sign_offs s join issues i on i.key = s.issue
+		where i.project = $1 and i.phase <> 'done' and s.unproved is not null
+			and s.generation = i.generation`, project).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count the unproved sign-offs of %s: %w", project, err)
+	}
+	return count, nil
 }
 
 // OwnerTold is whom the owner-step of a step's run reached (MarkOwnerStepTold): the session the

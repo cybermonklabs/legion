@@ -441,10 +441,12 @@ func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, 
 // seedStartRun opens the run of place of task, a task of issue whose steps are steps, as its start
 // opens it (Store.StartRun) at started, under the claim of the role that works the place
 // (PlaceRole) in the project whose claim token is tokens, with no entry, and with the record the
-// start keeps: the workflow's id of that run (seedStepID) and its identity. A run of the place
-// still open, which can only be an earlier generation's (seedRuns ends the generation's own first),
-// is ended first, as a start settles the run of its own place (workflow's settleStart): the store
-// holds one open run of a place (recordtest's startRun).
+// start keeps: the workflow's id of that run (seedStepID) and its identity, whose role is the step's
+// as the workflow's stepOfWalk names it: the plan step's role at a step place, so the owner's
+// acceptance records acceptance under the architect's claim, the implementer at the retro and the
+// merger at the merge. A run of the place still open, which can only be an earlier generation's
+// (seedRuns ends the generation's own first), is ended first, as a start settles the run of its own
+// place (workflow's settleStart): the store holds one open run of a place (recordtest's startRun).
 func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens string, task TaskID, steps []PlanStep,
 	place TaskPlace, started time.Time, latest *Run,
 ) (Run, error) {
@@ -469,8 +471,12 @@ func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, to
 	}
 	return records.StartRun(ctx, tx, task, place, RunStart{Claim: token, StartedAt: started,
 		Record: func(ref StepRef) StepRecord {
-			return StepRecord{ID: seedStepID(task.Issue(), task.Generation(), at, ref.Starts()), Task: task.String(), Step: place.Position, Kind: place.Kind,
+			kept := StepRecord{ID: seedStepID(task.Issue(), task.Generation(), at, ref.Starts()), Task: task.String(), Step: place.Position, Kind: place.Kind,
 				Role: string(role), Type: string(step.Type), Agent: string(token), Generation: task.Generation(), StartedAt: &started}
+			if place.Kind == PlaceStep {
+				kept.Role = step.Role
+			}
+			return kept
 		}})
 }
 

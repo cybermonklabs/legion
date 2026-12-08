@@ -198,7 +198,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 				record.TaskPlace{Kind: record.PlaceStep, Position: 5}, record.RunStart{Claim: agent, StartedAt: started,
 					Record: func(ref record.StepRef) record.StepRecord {
 						return record.StepRecord{ID: workflow.StepID(key, 1, place, ref.Starts()), Task: task, Step: 5, Kind: record.PlaceStep,
-							Role: string(claim.RoleArchitect), Agent: string(agent), Generation: 1, StartedAt: &started}
+							Role: "acceptance", Agent: string(agent), Generation: 1, StartedAt: &started}
 					}})
 			if err != nil {
 				return err

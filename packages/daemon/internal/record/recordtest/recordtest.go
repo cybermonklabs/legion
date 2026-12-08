@@ -546,10 +546,12 @@ func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 // startRun opens the run of place of task, a task of issue whose steps are steps, as its start
 // opens it (record.Store.StartRun) at started, under the claim of the role that works the place
 // (record.PlaceRole) in the project whose claim token is project, with no entry, and with the record
-// the start keeps: the workflow's id of that run (stepID) and its identity. A run of the place
-// still open, which can only be an earlier generation's (placeRuns ends the generation's own
-// first), is ended first, as a start settles the run of its own place (workflow's settleStart):
-// the store holds one open run of a place.
+// the start keeps: the workflow's id of that run (stepID) and its identity, whose role is the step's
+// as the workflow's stepOfWalk names it: the plan step's role at a step place, so the owner's
+// acceptance records acceptance under the architect's claim, the implementer at the retro and the
+// merger at the merge. A run of the place still open, which can only be an earlier generation's
+// (placeRuns ends the generation's own first), is ended first, as a start settles the run of its
+// own place (workflow's settleStart): the store holds one open run of a place.
 func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, project string, task record.TaskID, steps []record.PlanStep,
 	place record.TaskPlace, started time.Time, latest *record.Run,
 ) (record.Run, error) {
@@ -571,6 +573,9 @@ func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record
 	}
 	kept := record.StepRecord{Task: task.String(), Step: place.Position, Kind: place.Kind,
 		Role: string(role), Type: string(step.Type), Agent: string(token)}
+	if place.Kind == record.PlaceStep {
+		kept.Role = step.Role
+	}
 	return startEntryRun(ctx, tx, records, task, place, token, kept, record.RunEntry{}, started)
 }
 
