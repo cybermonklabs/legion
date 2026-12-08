@@ -598,9 +598,6 @@ type scratchDispatch struct {
 	github string
 }
 
-// newScratchDispatch is a scratch Dispatch of binary on database, not started yet: it runs in
-// root's packages/envoy, serves root's web dist, and has scratchAgentToken as its agent token and
-// home as its HOME.
 func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
 	return &scratchDispatch{
 		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),

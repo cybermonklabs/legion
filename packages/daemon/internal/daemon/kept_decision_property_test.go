@@ -970,12 +970,11 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
 	// The seeds run one after another, in the slot of the package's -parallel this test holds
-	// (daemonTestParallelism). As parallel subtests they gave that slot back while the group waited
-	// for them and then queued for the package's slots behind every other parallel test, so the
-	// test's time counted that wait as well as their work: in one merge-group run of daemon-go's
-	// race leg (run 47775524126), 459.5 s against 117.9 s of seed work. Each seed's run has a
-	// database, runtime and state directory of its own (newKeptRun), and the group keeps the seeds'
-	// names (seeds/seed-<n>).
+	// (daemonTestParallelism). As parallel subtests they would give that slot back while the group
+	// waits for them, then queue for the package's slots behind every other parallel test, so the
+	// test's time would count that wait as well as their work. Each seed's run has a database,
+	// runtime and state directory of its own (newKeptRun), and the group keeps the seeds' names
+	// (seeds/seed-<n>).
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {

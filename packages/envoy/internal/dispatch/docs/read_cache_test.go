@@ -294,12 +294,9 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 // deadline, less a margin to fail in, rather than coldReadTimeout's minute, until t ends. The fold
 // of oversizedHistory replays eleven rows of 100,000 items each and merges them before ygo's item
 // cap refuses the result (documentThrough, mergedThrough): CPU work whose length depends on the
-// machine. TestAnUndecodableHistoryLoadsAsDocumentUnloadable takes about 5 s alone without the race
-// detector, and the fold once ran past the minute on a runner whose cores other work was taking
-// (envoy-go-race-docs at 12 busy loops), where the read then answered a timeout instead of the
-// refusal it is asked for. A test that reads such a history waits on that fold's end, which is its
-// subject, and not on how fast the machine is. It writes a package variable, so its caller does not
-// run in parallel.
+// machine. A test that reads such a history waits on that fold's end, which is its subject, and
+// not on how fast the machine is. It writes a package variable, so its caller does not run in
+// parallel.
 func letTheColdFoldFinish(t *testing.T) {
 	t.Helper()
 	old := coldReadTimeout

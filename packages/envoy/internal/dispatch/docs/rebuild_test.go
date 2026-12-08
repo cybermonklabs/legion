@@ -23,7 +23,6 @@ import (
 // array; eleven updates of them exceed ygo's cap of 1<<20 items in one update.
 const rebuildUpdateItems = 100_000
 
-// oversizedArray names the array that oversizedHistory prepends its items to.
 const oversizedArray = "oversized"
 
 // oversizedHistory is eleven updates one client made in turn, each prepending rebuildUpdateItems
@@ -36,11 +35,7 @@ const oversizedArray = "oversized"
 // load of it walks a million items first.
 //
 // That cap counts structs of any kind, so each item holds one integer: the lightest struct a
-// client writes, where a paragraph is a whole shared type. The history was once built of empty
-// paragraphs, and envoy-go-race-docs job 146440816475 (merge-queue run 47762246791) then peaked
-// at 8,445,728 kB, past its limit of 8,388,608 kB, while
-// TestAnUndecodableHistoryLoadsAsDocumentUnloadable ran alone. Without the race detector, that
-// test peaked at 1,221 MB of HeapInuse with paragraphs and at 543 MB with the integer items.
+// client writes, where a paragraph is a whole shared type.
 //
 // Each item is prepended because ygo places an insert at index 0 without looking its position up:
 // YArray.Insert takes no left neighbour for it, as abstractType.leftNeighbourAt answers none for
