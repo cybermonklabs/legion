@@ -255,6 +255,13 @@ func scopeName(s Scope) string {
 	return map[Scope]string{Transaction: "transaction", Session: "session"}[s]
 }
 
+// TestEveryRowTakesItsKeyAtTheBase holds each row's key to the one the build before the registry
+// took, so a build with the registry and a build without it share every lock. Each row, in each
+// mode and scope it is taken in - each statement of its take, each mode of a row that a
+// migration's SQL reaches (ReachedBy), the change log's SQL take beside its Go take, and each SQL
+// mode's function (SQLModes) - takes the one advisory key that testdata/keys_at_base.txt records
+// for it, read from pg_locks at the commit the file names for it (KeyCapturedAt, empty for the
+// registry's original base). A key the file records that no take reaches fails too.
 func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, true)
@@ -439,6 +446,9 @@ func duplicateKeys(rows []*Row, hash func(string) (int64, error)) ([]string, err
 	return problems, nil
 }
 
+// TestNoTwoRowsGiveOneKey refuses two rows with one key form, each hashed name (HashLiteral)
+// replaced by its hashtext as Postgres computes it, so a hashed name that equals another row's
+// literal key is refused too (duplicateKeys).
 func TestNoTwoRowsGiveOneKey(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)

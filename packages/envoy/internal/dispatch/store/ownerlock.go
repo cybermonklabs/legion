@@ -509,8 +509,9 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // in the same batch that the lock guards. Where the transaction took the lock in its read phase it
 // returns at once; otherwise it lifts only the session's default statement_timeout for its wait and
 // keeps any bound the transaction set of its own, as the registry sends every take that waits
-// (advisorystore's lockwait.go). It carries no fleet read and takes no gate. Its failure is wrapped
-// as LockOwner wraps it.
+// (advisorystore's lockwait.go). It is the registry's take (advisorystore.OwnerWrite), tracked on
+// the batch, and carries no fleet read and takes no gate. Its failure is wrapped as LockOwner
+// wraps it.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.queueAdvisory(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), advisorystore.OwnerWrite(owner.LockKey()))
 }

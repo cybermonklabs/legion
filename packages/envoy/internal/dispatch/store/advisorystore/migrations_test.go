@@ -369,6 +369,11 @@ func readMigrations(t *testing.T) []migration {
 	return migrations // filepath.Glob orders the versioned names
 }
 
+// TestEveryMigrationLockNamesARow refuses an advisory lock in a migration's SQL that SQLFunctions
+// does not name (liveLockProblems): each live function that takes one is listed there with its
+// rows, in a mode each row lists and with a scope and key arguments that match it; a lock outside
+// a function, in a top-level statement or a DO block, is refused; and a name SQLFunctions lists
+// whose function takes no live lock is refused as stale.
 func TestEveryMigrationLockNamesARow(t *testing.T) {
 	t.Parallel()
 	for _, problem := range liveLockProblems(readMigrations(t), SQLFunctions) {

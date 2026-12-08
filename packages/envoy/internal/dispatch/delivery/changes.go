@@ -68,8 +68,9 @@ const ChangeRetention = 24 * time.Hour
 // settings row.
 const ChangesChannel = "delivery_changes"
 
-// queueLockChanges queues the change log's lock (advisorystore.LockDeliveryChangeLog) into batch,
-// so the statements queued after it run under it in the batch's one round trip. The lock is, for
+// queueLockChanges queues the change log's lock (advisorystore.LockDeliveryChangeLog) into batch
+// and tracks it on locks, the registry's Batch that sends batch (Batch.Send), so the statements
+// queued after it run under it in the batch's one round trip. The lock is, for
 // the rest of its transaction, the transaction advisory lock (6900, 0) every insert into
 // delivery_changes takes before it draws a seq, and holds to its commit (migration 0100). A seq is
 // therefore drawn only once every row below it has committed or rolled back, so a reader's cursor

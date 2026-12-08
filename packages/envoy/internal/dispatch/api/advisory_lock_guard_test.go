@@ -23,6 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
+// TestNoAdvisoryLockOutsideTheRegistry refuses, in a Go file of the Dispatch server
+// (internal/dispatch and cmd/dispatch, test files aside) outside the registry
+// (internal/dispatch/store/advisorystore), a string literal that names a Postgres advisory lock
+// function (pg_advisory_*, pg_try_advisory_*) or calls a lock-taking SQL function that
+// advisorystore.SQLFunctions names (advisoryLockSpelling), so every advisory lock goes through
+// its registry row's take.
 func TestNoAdvisoryLockOutsideTheRegistry(t *testing.T) {
 	t.Parallel()
 	for _, source := range moduleSources(t) {

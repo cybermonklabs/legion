@@ -11,12 +11,19 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// The two timers of each lock that the server's Go code takes, in this process, each labelled by
+// the lock's row name alone (lock, observe): waitMetric is the time of the lock statement, and
+// holdMetric runs from the grant to the end of its transaction, to the rollback of the savepoint
+// it was taken under, to the unlock of a session lock, or to the close of its connection. stateKey
+// is where a traced connection keeps the holds it has not ended (tracked).
 const (
 	waitMetric = "envoy_dispatch_advisory_lock_wait_seconds"
 	holdMetric = "envoy_dispatch_advisory_lock_hold_seconds"
 	stateKey   = "dispatch.advisory.holds"
 )
 
+// buckets are both timers' bounds, in seconds, from 1 ms to an hour, with 20 ms and 50 ms among
+// them.
 var buckets = []float64{0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60, 300, 1800, 3600}
 
 type histograms struct{ wait, hold *metrics.Histogram }
@@ -446,7 +453,8 @@ func TracePool(config *pgxpool.Config) {
 
 // Tracer marks a pgx connection as tracked and ends its transaction holds at transaction and
 // savepoint boundaries. Install it on every Dispatch connection configuration; a pool's through
-// TracePool.
+// TracePool. store.PoolConfig installs it through TracePool and store.ConnConfig installs it
+// itself, so the connections either configures time their takes.
 func Tracer() interface {
 	pgx.QueryTracer
 	pgx.BatchTracer

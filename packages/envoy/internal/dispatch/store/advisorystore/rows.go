@@ -84,10 +84,21 @@ type SQLMode struct {
 	KeyCapturedAt string // empty for a key captured at the registry's original base
 }
 
-// Row describes a distinct key family. Use the typed take constructors rather than forming
-// parameters from Key. Rows with ReachedBy are SQL-only; they have no Go take or timer.
-// A row with a Go take lists in SQLModes each mode of Modes that only SQL takes: each mode of
-// Modes is a statement's or an SQL mode's, never both.
+// Row describes a distinct key family: one advisory lock that Dispatch takes, and every key of
+// it. Name is the lock's class in the lock order (Order) and its timers' label; Key is its key
+// form; Modes are the modes it is taken in (exclusive, shared or tried); Scopes are the scopes it
+// is held for (transaction or session); and Extent says which writers can meet at a key. Guards
+// says what it guards, and Why, for a lock of the whole deployment, why one lock serves it. A row
+// whose key hashes a value of each entity says in ChanceMeeting that two such keys can meet by
+// chance (TestEveryRowStatesWhatItGuards holds each of these). KeyCapturedAt names the commit at
+// which its keys were captured (testdata/keys_at_base.txt).
+//
+// Use the typed take constructors rather than forming parameters from Key. Statements holds the
+// text of each take, unexported, so outside the registry a lock is taken only through a take
+// (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
+// owner-lock-gate, is a row with no Statements that names in ReachedBy the statement which
+// reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
+// Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both.
 type Row struct {
 	Name          string
 	Key           Key
@@ -211,6 +222,11 @@ const (
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 )
 
+// ownerRow is the row of one owner kind's lock. The owner lock is one row for each owner kind
+// (owner-lock/issue, owner-lock/artifact, owner-lock/project), so each kind is a class of its own
+// and its timers carry its own label, while the three share the owner lock's statements
+// (OwnerLocks, ownerOf). Waiting callers pass one kind's keys per statement
+// (store.ownerLockKeyGroups); only tries take the keys of several kinds in one statement.
 func ownerRow(kind, guards string) Row {
 	return Row{
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
@@ -419,6 +435,9 @@ var (
 		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
 	}
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
+	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
+	// the registry times the Go take alone.
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
@@ -454,6 +473,10 @@ var (
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
+	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
+	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
+	// shared, so the row names that mode and its function apart (SQLModes), and the registry times
+	// only the Go take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of the three boot fills (store.FillPriorityMembers, store.FillIssueResolved, store.FillPriorityMembersFields) takes it exclusive before it reads a source row. The deferred triggers on issues of migration 20261206010101 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair and issues_priority_members_delete, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",

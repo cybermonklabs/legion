@@ -37,6 +37,14 @@ type Querier interface {
 // SQL text, so the tracer can distinguish two uses of the same text without inspecting it.
 // A transaction-scoped take may use a transaction, savepoint, connection or pool. For a session
 // scope, pass a dedicated or checked-out connection and keep it until unlocking or closing.
+//
+// Each Go call takes its lock through its row's take: alone (Exec, Scan, Query, Try), in a Batch
+// beside other takes and the read they guard, or tracked on a write phase's batch
+// (store.WriteBatch). A take carries its row's statement text and keys, which are those the build
+// before the registry took (TestEveryRowTakesItsKeyAtTheBase), so a build with the registry and a
+// build without it share every lock. The registry keeps each statement's text unexported, so
+// outside it a lock is taken only through a take; code that needs the text, such as an embed, a
+// tracked batch or a test's wait in pg_stat_activity, reads it from the take (SQL).
 type Take struct {
 	row       *Row
 	statement Statement

@@ -77,7 +77,10 @@ func runTables(args []string) error {
 	return nil
 }
 
-// Keep the retired field in this reader only, not in the summary writer.
+// readStep reads a step's summary.json. One that an older loadgen wrote holds commit_order_lock,
+// the retired commit-order lock probe's field: it is still read, with a warning that names the key
+// and its replacement, advisory_locks, and records would_refuse=true. The retired field stays in
+// this reader alone, not in the summary writer.
 func readStep(dir string) (stepData, error) {
 	st := stepData{name: filepath.Base(filepath.Clean(dir))}
 	path := filepath.Join(dir, "summary.json")

@@ -17,7 +17,7 @@ import (
 // what; Graph turns those records into the graph of "taken after" between classes; the server's
 // concurrent write tests, run with the recorder on (CI's dispatch-lock-order job), must leave a
 // graph whose only cycles are KnownCycles, each of which must still occur; and every edge but a
-// known cycle's exempt ones follows Order, which .dispatch/architecture/dispatch-store.md states.
+// known cycle's exempt ones follows Order, which this package's README.md states.
 
 // Edge is a take of To while From is held.
 type Edge struct{ From, To string }
@@ -471,7 +471,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // kind's lock first in its own transaction (graphstore.AddLensKind); and the priority members' lock
 // comes after every lock a transaction takes, since the deferred triggers of priority_members and
 // issue_resolved take it at the commit and each boot fill's batch takes no other.
-// dispatch-store.md states it between its order markers (TestTheStoreNoteStatesThePublishedOrder).
+// This package's README.md states it between its order markers
+// (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	LensKind.Name,
 	ProjectIssueDependencies.Name,
