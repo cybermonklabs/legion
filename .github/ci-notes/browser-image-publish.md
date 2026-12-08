@@ -24,10 +24,10 @@ GitHub verifies an attestation of this workflow on `refs/heads/main` for its dig
 the row and every matching pin under `.github`, including the shell-script consumer, onto it.
 
 `main` holds a recipe ahead of its pin until the independent pin update merges.
-Rule 10 compares the current recipe with the declared immutable base's recipe under that base's own hash rule.
+Rule 10 compares the current recipe with the recipe of the merge base of the run's base with `main`, under that commit's own hash rule.
+The change that reaches `main` is the whole stack: a pull request stacked on another's branch has that branch's head as its base, which already holds the stack's recipe edit, and that edit reaches `main` with the stack.
 The run chooses `CI_BASE_SHA` once in `changes`, preserving main underneath the whole merge group.
-The package check reads that SHA as the [ci-images note](ci-job-ci-images.md#what-the-changes-job-copies-and-why-the-order-is-the-point) says.
-Its Git reads use that immutable commit, not an undeclared branch ref.
+The package check reads that SHA as the [ci-images note](ci-job-ci-images.md#why-only-main-publishes-the-browser-image) says.
 It extracts the base's context, workflow, hash module and helper when present.
 Older rules run without a helper. A base rule that requires a missing helper fails.
 A current recipe label passes.

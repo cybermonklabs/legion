@@ -84,6 +84,10 @@ go_test(
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
     embed = [":runner"],
+    # The go-tests stage runs go list, go env and go test, and the replacement tests run go test in
+    # fixture modules: the go of the Go SDK the target holds, first on its PATH
+    # (bazel/tools/defs.bzl).
+    tools = ["go"],
     deps = [
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
@@ -97,9 +101,9 @@ go_test(
 
 # TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
 # (the checkout's copy of this package, where the package's TestMain runs the tests), copies a
-# model's tree and runs `go run ./models/cmd/models select` there with the host go, so it runs
-# outside the sandbox with the runner's module cache, and its data is the whole tree the manifest
-# names paths of.
+# model's tree and runs `go run ./models/cmd/models select` there with the Go SDK the target holds,
+# so it runs outside the sandbox with the runner's module cache, and its data is the whole tree the
+# manifest names paths of. It names its own data, so it names runner_test's tools too.
 # keep
 go_test_part(
     name = "runner_nested_command_test",
@@ -113,4 +117,5 @@ go_test_part(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )

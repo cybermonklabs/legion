@@ -63,10 +63,14 @@ type admissionConfiguration struct {
 
 // entry is one job of a matrix: a shard, a browser job or lint.
 type entry struct {
-	Entry        string  `json:"entry"`
-	Architecture string  `json:"architecture"`
-	RunsOn       string  `json:"runs_on"`
-	Groups       []group `json:"groups"`
+	Entry        string `json:"entry"`
+	Architecture string `json:"architecture"`
+	RunsOn       string `json:"runs_on"`
+	// Restores is each restore its groups' configurations declare, once and sorted, in a shard
+	// entry, and absent where none declares one: the shard job's setup step runs before the plan
+	// is downloaded, so it reads them off the entry's matrix entry.
+	Restores []string `json:"restores,omitempty"`
+	Groups   []group  `json:"groups"`
 	// ColdSeconds is the cold seconds of its labels summed: the Bazel time plan predicts for the
 	// entry in a run that reads no cache. The plan file does not hold it.
 	ColdSeconds float64 `json:"-"`
@@ -79,6 +83,7 @@ type group struct {
 	StartupFlags  []string `json:"startup_flags"`
 	Flags         []string `json:"flags"`
 	RunUnder      string   `json:"run_under,omitempty"`
+	GitReads      []string `json:"git_reads,omitempty"`
 	LabelsFile    string   `json:"labels_file"`
 	Count         int      `json:"count"`
 	// Labels is the content of LabelsFile, which writePlan writes and readPlan reads.
@@ -89,6 +94,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	flags := flag.NewFlagSet("bazel-shards plan", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configs := flags.String("configurations", "", "the configuration file (.github/ci/configurations.json)")
+	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	cold := flags.String("cold-seconds", "", "the cold seconds of each configuration's labels (.github/ci/cold-seconds.tsv), by which the shard labels are placed")
 	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
 	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
@@ -96,7 +102,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
 	registryMode := flags.String("registry-mode", "", "head, or merged-range for a merge group and a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
-	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, a trusted large-PR approval includes them, neither requests the worker image, full runs request every target, and a formal-models-deep workflow_dispatch requests none")
+	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, a trusted large-PR approval includes them, neither requests a full_runs_only pattern set, full runs request every target, and a formal-models-deep workflow_dispatch requests none")
 	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review, and read for a workflow_dispatch's formal-models-deep")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
@@ -104,8 +110,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *configs == "" || *cold == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
-		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --cold-seconds, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
+	if flags.NArg() != 0 || *configs == "" || *workflow == "" || *cold == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
+		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --workflow, --cold-seconds, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
 		return 2
 	}
 	if *base == "" {
@@ -116,7 +122,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		fmt.Fprintf(stderr, "bazel-shards plan: takes --registry-mode head or --registry-mode merged-range, not %q\n%s", *registryMode, usage)
 		return 2
 	}
-	file, err := configurations.Read(fromWorkingDirectory(*configs))
+	file, err := configurations.Read(fromWorkingDirectory(*configs), fromWorkingDirectory(*workflow))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
 		return 2
@@ -235,15 +241,15 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		for n, set := range c.PatternSets {
 			job, _, _ := strings.Cut(set.From, "/")
 			lane := file.HeldBackSuites[job]
-			workerImage := opts.policy.pullRequest && set.From == workerImageSet
+			fullRunsOnly := opts.policy.pullRequest && set.FullRunsOnly
 			heldBack := opts.policy.holdBack && lane != "" && !opts.policy.lanes[lane]
-			if workerImage || heldBack {
+			if fullRunsOnly || heldBack {
 				if !filtered {
 					selected.PatternSets = slices.Clone(c.PatternSets[:n])
 					filtered = true
 				}
-				if workerImage {
-					fmt.Fprintf(log, "bazel-shards: %s (%s) left out: no pull request's plan requests the worker image, whatever its labels or approval\n", set.From, c.Name)
+				if fullRunsOnly {
+					fmt.Fprintf(log, "bazel-shards: %s (%s) left out: it is full_runs_only, and no pull request's plan requests it, whatever its labels or approval\n", set.From, c.Name)
 				} else {
 					fmt.Fprintf(log, "bazel-shards: %s (%s) held back; lane:%s enables it on a pull request\n", set.From, c.Name, lane)
 				}
@@ -302,6 +308,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			StartupFlags:  slices.Clone(nonNil(c.StartupFlags)),
 			Flags:         slices.Clone(flagsOf[name]),
 			RunUnder:      c.RunUnder,
+			GitReads:      slices.Clone(c.GitReads),
 			Count:         len(labels),
 			Labels:        labels,
 		}
@@ -345,7 +352,10 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 				labels := byConfiguration[name]
 				slices.Sort(labels)
 				e.Groups = append(e.Groups, groupOf(name, labels))
+				e.Restores = append(e.Restores, byName[name].Restores...)
 			}
+			slices.Sort(e.Restores)
+			e.Restores = slices.Compact(e.Restores)
 			p.Shard = append(p.Shard, e)
 		}
 	}
@@ -659,6 +669,9 @@ func readPlan(path string) (*shardPlan, error) {
 	return &p, nil
 }
 
+// admissionOf records the Dispatch compatibility suite: of each configuration, the tests of its
+// pattern sets that declare dispatch_admission, whether or not the run requests them, and the
+// repository inputs those tests read. It is nil where no pattern set declares it.
 func admissionOf(file *configurations.File, root string, query func(string) ([]target, error), inputs func([]string) ([]string, error)) (*dispatchAdmission, error) {
 	var proof *dispatchAdmission
 	var roots []string
@@ -666,8 +679,7 @@ func admissionOf(file *configurations.File, root string, query func(string) ([]t
 		suite := c
 		suite.PatternSets = nil
 		for _, set := range c.PatternSets {
-			job, _, _ := strings.Cut(set.From, "/")
-			if job == "dispatch-two-builds" {
+			if set.DispatchAdmission {
 				suite.PatternSets = append(suite.PatternSets, set)
 			}
 		}

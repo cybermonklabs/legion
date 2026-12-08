@@ -65,6 +65,7 @@ go_library(
         "conn_age.go",
         "delivery_audit.go",
         "embedder.go",
+        "frame_origins.go",
         "lens_kind_add.go",
         "main.go",
         "merge_window_tail.go",
@@ -230,6 +231,7 @@ go_test(
         "embedder_test.go",
         "envoy_config_warning_test.go",
         "forwarded_consumers_test.go",
+        "frame_origins_test.go",
         "github_api_base_test.go",
         "github_reads_test.go",
         "graph_cost_test.go",
@@ -348,6 +350,10 @@ go_test(
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
+        # document_gone_test.go's apiFunctions parses every non-test Go file of
+        # internal/dispatch/api, whatever its build constraint, which :commands_go_srcs leaves out
+        # where Gazelle reads it as false.
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
@@ -361,17 +367,19 @@ go_test(
     ] + _TWOBUILD_DATA,  # keep
     embed = [":dispatch_lib"],
     env = _TWOBUILD_ENV,  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     # The twobuild CLI rows run the current build's CLI from the tree (`bun
     # packages/envoy-client/bin/dispatch.ts`) with the pinned Bun and @bun_deps' install in the
-    # checkout (bazel/tools/defs.bzl).
+    # checkout, and the tests build their commands with that Go SDK (bazel/tools/defs.bzl).
     tools = [
         "bun",
         "bun_checkout",
+        "go",
     ],  # keep
     deps = [
         "//packages/envoy/githubrate",
@@ -559,9 +567,9 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The command served_addresses_e2e_test.go builds with the host go (cmd/dev-oidc-issuer, through
-# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
-# a run of dispatch_test compiles nothing of it.
+# The command served_addresses_e2e_test.go builds with the target's go (cmd/dev-oidc-issuer,
+# through cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel
+# built, so a run of dispatch_test compiles nothing of it.
 # keep
 go_srcs(
     name = "commands_go_srcs",

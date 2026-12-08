@@ -15,6 +15,9 @@ A value's own arithmetic stays beside the value.
 It copies every row of `.github/ci-images.yaml` that ghcr.io/cybermonklabs/legion/ci does not hold, and every tool asset of `.github/ci-tools.yaml` (#what-the-changes-job-copies-and-why-the-order-is-the-point).
 A fork's run skips the copy, since GitHub gives it no `packages: write`.
 Then it runs `bazel run //tools/bazelci/cmd/bazel-shards -- plan` over `.github/ci/configurations.json`, with 6 x86-64 and 5 arm64 shard entries (#the-plan-places-each-shard-label-by-its-cold-seconds says why five), and writes `$RUNNER_TEMP/shard-plan.json` and its label files.
+Its `.github/actions/setup-bazel` step passes `restore-go-caches: 'false'`: neither the planner nor the cache helpers read host-Go caches, since Bazel builds them with rules_go and the plan runs Bazel's queries.
+The job restores neither go-modules nor main's go-notices entry, including the module fallback.
+It still restores the repository caches and Bun's install cache, which the plan's queries can read when they fetch `@bun_deps`, and puts the Go SDK on PATH as every job that builds does (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
 `changes` copies images and runs Bazel's queries, so the architecture reaches nothing it computes, and it runs on arm64 (.github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture).
 
 The configuration file holds one configuration for each distinct set of flags: its runner architecture, its job (shard, browser or lint), its command (`test`, or `build` for targets that only compile), its startup flags and flags, and the target patterns of the units it was made from.
@@ -29,7 +32,7 @@ The changes job also classifies the move-registry check as `merged-range` for a 
 Only the registry check's dedicated configuration forwards REGISTRY_MODE and REGISTRY_HEAD_SHA, so this classification changes no other target's key.
 A dispatch's `two-builds-previous` reaches the plan as the flag of the same name (#a-dispatch-that-names-a-previous-build).
 
-`changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries (`entry`, `architecture`, `runs_on`) as its outputs `shard`, `browser` and `lint`.
+`changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries, each the plan's entry less its groups (`entry`, `architecture`, `runs_on`, and `restores` where a group's configuration declares one), as its outputs `shard`, `browser` and `lint`.
 
 The plan prints the time each query took and their sum.
 The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query, with the registry's varying inputs confined to its own query.
@@ -64,28 +67,18 @@ Each configuration group of a job is one Bazel command, and its `Elapsed time` i
 - A label with no time in either run has no row.
 
 That gave 819 rows: 377 shares of a group's Elapsed time by test seconds, 17 equal shares of the three `x86-64-build` groups, 392 #6877 times of labels the run did not time, and 33 passing #6877 times of rows that failed in the run.
-Six of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), and the four airlock targets that the `arm64-formal-models` configuration replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), so their rows are gone.
-The five targets of `arm64-formal-models` take the times of the steps they replace in main's run 47727114855 (#7284's formal-models jobs): `airlock_ci_test` 157.0 s, `fixture_ci_test` 17.0, `fixture_sim_test` 3.0 and `validate_test` 1.0, the step times' resolution; `formal-models_steps` takes 0.4, the median of the other 48 steps targets' rows.
-So the file holds 818 rows, and the arm64 labels cost 66.9 s more than in the prediction below, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
+Six of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), and the four airlock targets that the formal models' targets replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), so their rows are gone.
+The five formal-models targets take the times of the steps they replace in main's run 47727114855 (#7284's formal-models jobs): `airlock_ci_test` 157.0 s, the one target of `arm64-formal-models-airlock`, and of `arm64-formal-models` `fixture_ci_test` 17.0, `fixture_sim_test` 3.0 and `validate_test` 1.0, the step times' resolution; `formal-models_steps`, of `arm64-formal-models` too, takes 0.4, the median of the other 48 steps targets' rows.
+At that point the file held 818 rows, and the arm64 labels cost 66.9 s more than in the prediction that `.github/ci-notes/ci.md` held at `1da30543`, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
 The 16 labels with no time in either run cost their configuration's median: eight of the `arm64` group that failed analysis in `shard (arm64-1)`, which #6877's head did not define (`//.github/actions/setup-bazel:remote_cache_test`, `//.github/ci/jobs:proof_sdk_offline_test`, `//.github/ci/jobs:tool_fallback_arm_test`, `//.github/scripts:check_workflow_secrets_test`, gone since with the checker, `//.github/scripts:dispatch_browser_report_test`, `//.github/scripts:dispatch_browser_target_test`, `//bazel/bun:tool_row_test`, `//bazel/dispatch:source_digest_mismatch_test`), `//packages/envoy/infra:provider_schema_test` of arm64-race-1800, also new since #6877, and seven of arm64-envoy that no #6877 summary read lists (`proxyrulestest_test`, `backends_listing_test` and `secretstoretest_test` under `packages/envoy/internal/cipher`; `seed-issue-shape_test`, `githubapptest_test`, `independent_test` and `specgraphtest_test` under `packages/envoy/internal/dispatch`).
 Thirteen groups, 1,735.5 s of Elapsed time, gave it to no label: the browser groups of `alone`, `multiprocess` and `visual`, `x86-64-browser-full`, `x86-64-two-builds-browser`, `x86-64-heldport-image`, `x86-64-smoke` and `x86-64-smoke-image`, and arm64-4's `arm64-envoy-stacks` and arm64-1's `arm64-base`, each of whose rows failed and passed in #6877; and the three that failed analysis, arm64-1's `arm64` and `arm64-timeout-900` and arm64-4's `arm64-forced-order`.
 A label added later costs its configuration's median until a cold run's logs give it a row, by the same method.
+The file holds 818 rows.
 
-What it predicts for a run with no cache, with the plan's own placement over this commit's configurations and the run's labels (the 835, less `//.github/scripts:check_workflow_secrets` and its test, which are gone, and with `//scripts:typecheck_guide_layout`, which the `arm64` configuration now names: 834 labels, 16 with no row), each entry taking 2.5 minutes before its first group (1.49 to 2.53 in run 47736009707) and then its Bazel seconds:
-
-| Entries | Bazel seconds of each | Predicted minutes of each |
-| --- | ---: | ---: |
-| 6 x86-64 | 2,450.6 to 2,450.7 | 43.3 |
-| 4 arm64 | 3,490.4 | 60.7 |
-| 5 arm64, as ci.yaml plans | 2,792.3 to 2,792.4 | 49.0 |
-
-Four arm64 entries do not fit: the arm64 labels' cold seconds sum to 13,961.6, and four entries of 57.5 minutes of Bazel hold 13,800.
-So ci.yaml plans five, the architect's decision (dispatch://INFRA-7803/comment/46fe27c6-5662-4320-8c9d-6db773883851); a seventh x86-64 entry would make a merge-group run 24 jobs, R9's whole limit.
+ci.yaml plans six x86-64 and five arm64 shard entries.
 With five, a pull-request run gives at most 22 jobs a runner (`changes`, 11 shards, 4 browser, `lint`, `browser-report`, `priority-conflicts`, `changelog-fragments`, `pr-title` and `ci-ok`), and a merge-group run at most 23 (no `changelog-fragments`; `private-names` and `cancel-started`), as each job's `if:` gives.
-The cache upload after Bazel is not in the prediction, and `timeout-minutes` counts it: in run 47736009707 it took 0.57 to 21.28 minutes for 0.45 to 9.43 GB, under the old placement.
-With the upload its entry had in that run added, `x86-64-1` (21.28) and `x86-64-5` (19.21) would pass 60 minutes, at 64.6 and 62.6; the 34.6 GB the six x86-64 entries uploaded, spread evenly, is about 13 minutes each.
-At five arm64 entries, `arm64-1` with its 2.64 ends at 51.7 and `arm64-4` with its 7.31 at 56.4; the logs of arm64-2 and arm64-3 are gone and no arm64-5 ran, so their uploads are not known.
-`c-bucket-down`'s second run reads each entry's whole job time, upload included, against this prediction.
+Cold-seconds weights exclude the cache upload after Bazel, but the job's `timeout-minutes` includes it.
+Complete-job proof must include setup, every target and teardown; a placement estimate is not a passing timing result.
 
 ## The router: every check a pull request or the merge queue runs
 

@@ -100,17 +100,21 @@ go_test(
         "projects_states_test.go",
         "sizing_test.go",
         "store_drives_test.go",
+        "waiting_copies_before_migration_test.go",
+        "waiting_copies_test.go",
     ],
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":graphcensus"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
@@ -153,7 +157,7 @@ go_test(
     ],
 )
 
-# The command store_drives_test.go builds with the host go (cmd/dispatch-seed, through
+# The command store_drives_test.go builds with the target's go (cmd/dispatch-seed, through
 # cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
 # a run of graphcensus_test compiles nothing of it.
 # keep

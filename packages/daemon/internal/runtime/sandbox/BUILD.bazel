@@ -212,6 +212,7 @@ go_test(
         "volume_report_test.go",
         "watch_test.go",
         "workspace_dir_test.go",
+        "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -222,11 +223,23 @@ go_test(
         "//packages/daemon:legion_go_srcs",  # keep
     ],
     embed = [":sandbox"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools), that Go SDK, and the pinned Node.js the
+    # start wrapper's plugin checks run on, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "node",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

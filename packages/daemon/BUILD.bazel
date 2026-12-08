@@ -1,23 +1,9 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
 
 # Job worker-image: the build of its step "Build and push" (.github/workflows/worker-image.yaml),
 # its image target. Its data are the Dockerfile, the .dockerignore that shapes the
@@ -107,11 +93,11 @@ step_test(
 )
 
 # The typecheck pattern set's vet of the Go daemon for linux (e2e) and darwin:
-# `go vet -tags e2e ./...`, the host go's vet with its
-# analyzers, in the checkout: no compile-only build stands in for it, and no nogo, which would run
-# in every Go compile of every job. The host go reads this module, the envoy module it imports
-# through go.work, the workspace files and the module cache, so its data are both modules' trees
-# and the workspace files.
+# `go vet -tags e2e ./...`, the vet of the Go SDK the target holds, first on its PATH
+# (bazel/tools/defs.bzl), with its analyzers, in the checkout: no compile-only build stands in for
+# it, and no nogo, which would run in every Go compile of every job. That go reads this module, the
+# envoy module it imports through go.work, the workspace files and the module cache, so its data
+# are both modules' trees and the workspace files.
 # keep
 step_test(
     name = "go_vet_e2e",
@@ -133,6 +119,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job typecheck (unit typecheck/typecheck): the module's darwin vet, its e2e-tagged live proofs
@@ -514,9 +501,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), for the
-# harnesses that run the Go the test job installs from it (.github/scripts, scripts), and for the
-# step targets of //.github/ci/jobs, whose setup-go reads it.
+# The module's go.mod, read by the Go SDK each target holds, for //:go_work (bazel/go/srcs.bzl),
+# for the harnesses that read its Go version (.github/scripts, scripts), and for the step-file
+# targets of //.github/ci/jobs.
 # keep
 exports_files(
     ["go.mod"],
@@ -528,8 +515,8 @@ exports_files(
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and a cache key
-# of the step targets of //.github/ci/jobs.
+# The module's go.sum, read by the Go SDK each target holds, for //:go_work (bazel/go/srcs.bzl),
+# and a cache key of the step-file targets of //.github/ci/jobs.
 # keep
 exports_files(
     ["go.sum"],
@@ -541,8 +528,8 @@ exports_files(
 
 # The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
 # //.github/scripts:check_legion_release_paths, and the tests of internal/runtime/sandbox,
-# internal/runtime/tmux and internal/stream build with the host go (bazel/go:srcs.bzl): none of
-# them runs a binary Bazel built, so their runs compile none of it.
+# internal/runtime/tmux and internal/stream build with the go of the Go SDK each target holds
+# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
 # keep
 go_srcs(
     name = "legion_go_srcs",

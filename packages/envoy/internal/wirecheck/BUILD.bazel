@@ -11,11 +11,13 @@ go_library(
 go_test(
     name = "wirecheck_test",
     srcs = ["wirecheck_test.go"],
-    # Its tests run the host go (go build and go list with its build cache), with the runner's
-    # module and build caches, which the sandbox mounts read-only.
+    # Its tests run go build and go list, the go of the Go SDK the target holds, first on its PATH
+    # (bazel/tools/defs.bzl), with the runner's module and build caches, which the sandbox mounts
+    # read-only.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [":wirecheck"],
 )

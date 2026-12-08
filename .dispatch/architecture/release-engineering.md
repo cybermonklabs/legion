@@ -16,7 +16,7 @@ After a recipe change merges, `browser-image-publish.yaml` calls the build-only 
 Its separate push job copies the OCI archive with `skopeo copy --preserve-digests`, checks both served manifests, then permits attestation.
 An independent trusted checkout verifies that main-publisher attestation before `mirror-ci-images.sh pin-built` updates the row and every `.github` consumer.
 The package check compares the recipe label, not provenance.
-It keys its declared immutable base through `CI_BASE_SHA` and permits a recipe edit to retain only that base's valid digest.
+It keys its base through `CI_BASE_SHA`, judges the recipe at that commit's merge base with `main`, so a stack's recipe edit counts for each pull request of the stack, and permits a recipe edit to retain only that base's valid digest.
 With no recipe delta, including the daily audit, a stale pin fails.
 
 `docs-pages.yaml`'s push carries no `paths:` list, so the site builds on each push to main; for a pull request and a merge group, `ci.yaml` runs the docs targets in its x86-64 shards, as it runs every required target (`//docs/site:typecheck`, `//docs/site:bun_test` and `//.github/ci/jobs:docs_steps` in the configuration `x86-64`, `//docs/site:build` in `x86-64-docs-site`).

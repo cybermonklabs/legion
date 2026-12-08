@@ -23,8 +23,8 @@
 #            job's targets hold few of those files, so this half must read every change.
 #   package  the two refusals that read the package, over the network.
 #            //.github/scripts:check_ci_images_package runs them after ci.yaml's changes job copies images.
-#            Its configuration keys CI_BASE_SHA. This script fetches that immutable base in keyed mode
-#            and passes it to rule 10 as RECIPE_BASE.
+#            Its configuration keys CI_BASE_SHA. This script finds that base's merge base with main,
+#            fetched by the keyed mode's --main-merge-base, and passes it to rule 10 as RECIPE_BASE.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -128,23 +128,34 @@
 #      only a read of the registry can see it.
 #      THE ONE CHANGE IT ADMITS BEHIND THE RECIPE is the change that edits the recipe: only main
 #      publishes the image, so that change cannot pin the image built from it.
-#      The arm64-base configuration forwards the plan's CI_BASE_SHA into this target's key.
-#      This script fetches that exact commit and passes it to rule 10 as RECIPE_BASE.
+#      The change that reaches main is the whole stack under a pull request, not the pull request
+#      alone. A pull request stacked on another's branch has that branch's head as its base, and
+#      that head already holds the stack's recipe edit, which reaches main with the stack.
+#      So rule 10's base is the merge base of the run's base with main, the newest commit of main
+#      that base holds. The arm64-base configuration forwards the plan's CI_BASE_SHA into this
+#      target's key. This script runs .github/scripts/edited-migrations-base.sh --main-merge-base,
+#      which fetches that commit and main as deep as their merge base needs, and passes that merge
+#      base to rule 10 as RECIPE_BASE. Where CI_BASE_SHA is a commit of main, as for a pull
+#      request into main, a merge group, a scheduled run or a dispatch with migration-base, that
+#      merge base is CI_BASE_SHA itself. Main's queue squashes each pull request into a new
+#      commit, so each commit main gains is one no earlier base holds, and the key's CI_BASE_SHA
+#      names one merge base however far main moves.
 #      It hashes the row's recipe there with that commit's own recipe_sha256 from
 #      that commit's .github/scripts/ci_images.py, so changing the rule changes the recipe
 #      too. If the hash changes, an older recipe label passes only on the digest already pinned
 #      at that base. A read without a label or without a readable base pin cannot use this
 #      exception. A base without the Dockerfile, build workflow or hash module has no recipe.
 #      Adding those files counts as a recipe edit. With no RECIPE_BASE, as on a person's run or where the
-#      job could not fetch a base, no change edits the recipe: a current pin passes, and a pin
-#      behind the recipe is refused. So from the
+#      job could not find or fetch that merge base, no change edits the recipe: a current pin
+#      passes, and a pin behind the recipe is refused. So from the
 #      merge that edits the recipe until the independent pin update merges, main holds a recipe
 #      ahead of its pin. Every requested package check with no recipe delta refuses that stale
 #      pin, including ordinary pull requests, naming the remedy:
 #      `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>`, once
 #      .github/workflows/browser-image-publish.yaml has published the recipe. The daily audit
 #      requests every required target and bypasses the cache. It compares main's tip with its
-#      first parent, so it refuses an older pin when that parent already held the new recipe.
+#      first parent, a commit of main and so its own merge base, so it refuses an older pin when
+#      that parent already held the new recipe.
 #      A dispatch of main compares with its migration-base, if supplied.
 #      What this rule does NOT prove is where the pinned bytes came from: it reads only the
 #      image's label, which the build that made the image writes, so it passes any image at the
@@ -273,12 +284,13 @@ case "$#:${1:-}" in
 esac
 export CI_IMAGES_MODE="$1"
 
-# CI chooses its base once in changes. Run only the helper's keyed mode here, from this
-# actual checkout, so git show/archive below can read that immutable base's objects.
+# CI chooses its base once in changes, and rule 10 judges the recipe against the commit of main
+# under it. Run only the helper's keyed mode here, with --main-merge-base, from this actual
+# checkout, so git show/archive below can read that merge base's objects.
 # A refused fetch admits no stale pin, but still permits a current label, as direct mode does.
 if [ "$1" = package ] && [ "${CI_BASE_SHA+set}" = set ]; then
-  if ! RECIPE_BASE=$(.github/scripts/edited-migrations-base.sh); then
-    echo "::warning::.github/scripts/edited-migrations-base.sh named no base for this run, so rule 10 admits no browser image pin behind the recipe" >&2
+  if ! RECIPE_BASE=$(.github/scripts/edited-migrations-base.sh --main-merge-base); then
+    echo "::warning::.github/scripts/edited-migrations-base.sh --main-merge-base named no commit of main under CI_BASE_SHA for this run, so rule 10 admits no browser image pin behind the recipe" >&2
     RECIPE_BASE=
   fi
   export RECIPE_BASE
@@ -368,12 +380,14 @@ MIRROR_JOB = "ci.yaml's changes job"
 # ci_images.py owns each row's kind and its shared reader.
 PUBLISH_WORKFLOW = ".github/workflows/browser-image-publish.yaml"
 PIN_COMMAND = f"{MIRROR_SCRIPT} pin-built"
-# The base of this change, chosen once in changes and fetched in keyed mode above.
-# Rule 10 reads that immutable commit, never an ambient HEAD or a mutable base ref.
+# The base of this change for rule 10: the merge base with main of CI_BASE_SHA, the base chosen
+# once in changes, which the keyed mode's --main-merge-base found and fetched above.
+# Rule 10 reads that commit, never an ambient HEAD or a branch ref.
 # Rule 10 hashes the built row's recipe there under that commit's own hash rule, and admits a
-# pinned image behind the tree's recipe only where the two hashes differ, that is, only on the
-# change that edits the recipe. Empty where no base is given, as on a person's run or where the
-# job could not fetch one: then no change edits the recipe.
+# pinned image behind the tree's recipe only where the two hashes differ, that is, only where the
+# change, with every change of its stack between it and main, edits the recipe. Empty where no
+# base is given, as on a person's run or where the job could not find one: then no change edits
+# the recipe.
 RECIPE_BASE = os.environ.get("RECIPE_BASE", "")
 # The one Dockerfile BUILD_WORKFLOW builds, and the label that build writes the hash of its
 # whole recipe into: the Dockerfile path, its context, workflow and shared helper.
@@ -934,7 +948,8 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
     RULE_MODULE are extracted together. The base's own recipe_sha256 runs in that scratch
     directory with its own module on PYTHONPATH, so changing the hash rule counts as a recipe
     edit too. Older rules need no helper. A rule that requires an absent helper fails closed.
-    The base is main underneath the whole merge group, or the plan's other declared base.
+    The base is the merge base of the plan's declared base with main: main underneath the whole
+    merge group, or underneath the stack a pull request sits on.
     The files are extracted with tarfile's `data` filter, and git is the only
     other program asked.
 

@@ -28,7 +28,8 @@
 #
 # Its first line places the pinned Bun first on PATH and @bun_deps' install in the checkout
 # (//bazel/tools:with_tools, with the variables the target's env names), as a test's run-under
-# command does, and runs this script again with them in place.
+# command does, and runs this script again with them in place. Playwright runs through that Bun
+# (`bun x`): the target holds @bun's bun alone, and no bunx.
 set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-$0.runfiles}
@@ -131,7 +132,7 @@ status=0
 (cd "$root/packages/dispatch" &&
   PLAYWRIGHT_HTML_OUTPUT_DIR="$out/report-html" PLAYWRIGHT_HTML_OPEN=never \
     PLAYWRIGHT_JSON_OUTPUT_FILE="$out/report.json" \
-    bunx playwright merge-reports --reporter=html,json,list "$out/blob-report") || status=$?
+    bun x playwright merge-reports --reporter=html,json,list "$out/blob-report") || status=$?
 if [ ! -f "$out/report.json" ]; then
   echo "::error::merge-reports wrote no JSON report (it exited $status), so the targets' blob" \
     "reports could not be joined" >&2

@@ -20,14 +20,17 @@ The skip reports' two downloads and their count run within the same 10 minutes, 
 
 ## The database skip reports
 
-After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan.
+After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan, named `broker` and `dispatch-api` now.
 Their steps run where the job was not cancelled, so a failed browser row hides neither report, and neither report hides the browser report.
 The job downloads `bazel-results-shard-arm64-*` and the shard plan, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- report-skips` over them; the package doc of that command says the rest.
 
 Each report makes go test -json events of its logs with `go tool test2json` and hands them to `database-skips.sh --report`, the one counter; no test runs again.
 So an unexpected skip, an `EXPECTED_SKIPS` line whose test no log holds, and a counted package with test files whose tests all skipped fail the job, as they failed the old reports.
-envoy-go's report reads the logs of `arm64-envoy` in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
-envoy-go-race-api's report reads the logs of `arm64-race-3000` in `internal/dispatch/api`, and hands the counter that package whole.
+Each report reads the logs of the configuration whose `database_skips` names it in `.github/ci/configurations.json`, so `report-skips` names no configuration or unit: `arm64-envoy` declares `"database_skips": "broker"`, and `arm64-race-3000` declares `"database_skips": "dispatch-api"`.
+`tools/bazelci/configurations/configurations.go#Read` refuses a report it does not know, a report on a browser or lint configuration, whose results no shard job collects, and one report on two configurations; a report that no configuration names fails.
+The broker report reads its configuration's logs in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
+The dispatch-api report reads its configuration's logs in `internal/dispatch/api`, and hands the counter that package whole.
+Each line a report prints names the report and its configuration, as `broker (arm64-envoy)`; no step or check reads those lines, and the counter's `database_skips=` line is the counter's own.
 Each report reads every shard entry that holds a group of its configuration: the plan splits a configuration's labels over the entries, and a package's `EXPECTED_SKIPS` lines must find their tests across all of them.
 The two reports stay apart, as the old ones were.
 

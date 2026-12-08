@@ -12,17 +12,23 @@ A value's own arithmetic stays beside the value.
 [Source context for “The Go legion's version arguments and the command that prints its envoy packages” copied from release.md](release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages)
 [Source context for “What the changes job copies, and why the order is the point” copied from ci.md](ci-job-ci-images.md#what-the-changes-job-copies-and-why-the-order-is-the-point)
 [Source context for “The commit a change is measured against” copied from ci.md](ci.md#the-commit-a-change-is-measured-against)
-[Source context for “Main's go-notices entry, in lint and in place of a go-modules entry” copied from ci-caches.md](ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry)
+[Source context for “Main's go-notices entry, where a configuration restores it and in place of a go-modules entry” copied from ci-caches.md](ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry)
 [Source context for “The plan places each shard label by its cold seconds” copied from ci.md](ci-job-changes.md#the-plan-places-each-shard-label-by-its-cold-seconds)
 
 ## The shard, browser and lint jobs run the plan's entries
 
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 
-Lint's limit is 45 minutes, including the quality report, which ends three minutes before that limit (dispatch://INFRA-7803/comment/52246ab8-b47b-4aa1-9283-4e2859d374c5).
-Its longest target, `//.github/scripts:go_release_notices`, is eternal, and the lint configuration's `--test_timeout=60,300,900,2200` gives it 2,200 s, about twice its 1,095.4 s in run 47846105895: that run restored `main`'s go-notices entry, whose build cache holds no `-trimpath` compile, so it built every release command cold, and its lint job took 28 minutes 18 seconds.
-A run from a fork restores no Actions cache, and a run that cannot read the bucket runs each target within the job's own limit (R20), so the lint job's limit holds a cold run at every time, as the shard jobs' 60 minutes hold theirs.
-A run that reads a `-trimpath` go-notices entry ends well inside both limits.
+Lint temporarily retains its published 45-minute job limit, including the quality report, which ends three minutes before that limit.
+`//.github/scripts:go_release_notices` remains one `eternal` target of the arm64 lint configuration, whose existing `--test_timeout=60,300,900,2200` gives it 2,200 s.
+The script takes only an output directory and runs all 28 build/notices operations, in release order, with their release commands, flags, GOOS, GOARCH and CGO_ENABLED.
+It retains Legion's link assertions, every license check and the notices contents.
+The target declares Go and the host checker, `//tools:go_licenses`, through bazel/tools, rather than rebuilding the checker inside the test.
+Lint restores main's arm64 go-notices entry on every run with `go-notices: always`; the fill and the target both run the one-argument script.
+These are the existing published work path and limits, not increased limits or acceptance of an over-480-second target as the final timing fix.
+The failed unpublished four-part shell split is not active: its first isolated run passed all 28 operations but failed its complete-path timing bounds.
+A native conversion is prepared separately, including placement of the Darwin client builds; its complete cold performance is unproven.
+A fork restores no Actions cache, so cold proof must cover the real lint job and each other job in the cleaned prefix, each counted once.
 
 ## What the lint job runs
 
@@ -57,18 +63,33 @@ needs its own line.
 
 ## The quality report in the lint job
 
-The last steps of the lint job, after its targets, build tools/quality/cmd/quality and run
-`quality report`: for each of eight standard linters (golangci-lint, tsc, dependency-cruiser,
-Knip, ShellCheck, sqruff, ryl and markdownlint), the findings the change adds, removes and keeps,
-read on the merge commit's first parent (the base) and on the merge commit (the head), with the
-head's tool versions and the base's configuration files. A tool runs only when the change touches
-a file of a class it reads (tools/quality/internal/census/classes.go), so with no such file the
-report installs nothing. The job summary holds the table and the findings, the artifact
-`quality-report` holds report.json for 30 days, and a step posts the check run `quality-report` on
-the pull request's head.
-These steps are the lint job's only steps that install a tool, and the only checks of the lint job
-that are no target of the lint configuration: whether the report becomes one is still to be
-decided.
+The last steps of the lint job, after its targets, put the Bun Bazel fetched on PATH, build
+tools/quality/cmd/quality and run `quality report`: for each of eight standard linters
+(golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl and markdownlint), the
+findings the change adds, removes and keeps, read on the merge commit's first parent (the base)
+and on the merge commit (the head), with the head's tool versions and the base's configuration
+files. A tool runs only when the change touches a file of a class it reads
+(tools/quality/internal/census/classes.go), so with no such file the report installs nothing. The
+job summary holds the table and the findings, the artifact `quality-report` holds report.json for
+30 days, and a step posts the check run `quality-report` on the pull request's head.
+
+These steps are R8's second exception (dispatch://INFRA-7803/spec, R8): on a pull request alone,
+after the job's targets, they install the report's tools and the workspace's packages at run time,
+as the report does on `main`. The report runs a bare `bun`, so the first step,
+`.github/scripts/quality-bun-path.sh`, puts Bazel's own pinned Bun (`@bun//:bun`, held to the
+digest of its `.github/ci-tools.yaml` row) on PATH with three Bazel commands and no
+`--config=ci`: `bazel fetch --repo=@bun`, `bazel info output_base` and
+`bazel cquery --output=files @bun//:bun`, which build, test and run no target. It reads the file
+under the output base, where the fetch puts it, since the execution root's `external/` holds only
+the repositories of the last command that ran actions. Then the report
+itself installs the workspace's packages in the head checkout and in the base worktree
+(`tools/quality/internal/tools/jsenv.go#PrepareJS`), its npm tools
+(`tools/quality/internal/tools/jsenv.go#NpmTools`), and
+golangci-lint, and runs ShellCheck's and sqruff's images. None of these steps builds a target or
+writes a cache entry, and no merge-group, `main` or daily run runs them, so nothing they install
+reaches a target's key. Their time is part of the lint job, which `ci-ok` needs, so R11's
+pull-request feedback time counts it. `c-quality-exception` of dispatch://INFRA-7803 checks each of
+these limits. The report and its tools are INFRA-6473's.
 
 The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
@@ -81,7 +102,7 @@ setup this job has already done; and it would hold the daemon's read of the head
 while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every
 running check run).
 
-The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
+The Bun, build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
 the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
 `timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
 cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
@@ -119,20 +140,12 @@ job's record, and says so in their rows. The repository variable `QUALITY_REPORT
 Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
 commit; deleting the variable turns them on again.
 
-## Main's go-notices entry, in lint and in place of a go-modules entry
+## Main's go-notices entry, where a configuration restores it and in place of a go-modules entry
 
-ci.yaml's lint job passes `go-notices: always`, and restores the entry on every run, whatever the go-modules lookup found, with no end condition, as the architect decided (dispatch://INFRA-7803/comment/56c4d4ad-45e0-428c-83cd-9e75bacb1681).
+ci.yaml's lint job passes `go-notices: always` and restores the entry on every run, whatever the go-modules lookup found, with no end condition.
 `go_release_notices` compiles every release command from that build cache.
-In run 47819957340 it restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its `long` limit of 900 s, where main's own notices step, with that cache at its own paths, takes 90 to 113 s.
-The script now builds with `-trimpath`, so the compiles of an entry saved since match the target's, wherever the target reads its modules and its source from.
-
-## The plan places each shard label by its cold seconds
-
-Entries: `lint` (45-minute limit)
-Bazel seconds of each: 1,253.8
-Predicted minutes of each: 23.4
-
-The `lint` row counts `//.github/scripts:go_release_notices` at 521.0 s, its share of a group in which it timed out at 900 s; with `-trimpath` and no build cache it can hit, it took 1,095.4 s in run 47846105895, whose lint job took 28 minutes 18 seconds (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+In run 47819957340 it restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its then-`long` limit of 900 s, where main's own notices step, with that cache at its own paths, took 90 to 113 s.
+The script builds with `-trimpath`, so compiles from an entry saved since match the target's, wherever it reads its modules and source.
 
 ## lint/base-reading-steps
 
@@ -179,9 +192,10 @@ ShellCheck process holds the memory of every file it read, so a process over man
 past what the runner holds and is killed with no finding printed. A process per file holds only
 that file, but the largest shell files still need more than a share of the runner: each of the
 two largest takes gigabytes alone, one of them more than 4 GiB. So a file of 400 KiB or more runs
-alone, one after another, and every other file runs in groups of 32, as many groups at once as the
-available memory holds in 4 GiB parts, at least one and no more than the CPUs. No cap holds a
-process to its share: the Docker run that capped each one is gone with the image. A file with a
+alone, one after another. The rest run from a per-file queue, starting the next file as soon as a
+slot is free, with as many files at once as the available memory holds in 4 GiB parts, at least
+one and no more than the CPUs. No cap holds a process to its share: the Docker run that capped
+each one is gone with the image. A file with a
 finding prints it in gcc form, and its status 1 needs no other line; any other status prints an
 error naming the file and the status. With no changed `shell` file, xargs runs nothing and the
 check passes.
@@ -263,8 +277,9 @@ A move puts each package under a path that its own module claims, or that no mod
 The one exception is a rename inside the claim of another module that already held the package's directory at the base, which carries the package's own claim.
 Where a map left bytes other than `write`'s, the next pull request that changes an output runs `write` and commits each file it changed, the baseline among them, and a pull request that changes neither output runs `check` and passes.
 
-The target's `data` is the one list of what it reads: each input of its commands that can change a refusal or a check's result, with a comment on each entry whose name does not say why the target reads it.
-`check` reads every non-test Go file of the `packages/envoy` module, whatever its build constraint, so the target holds the module's Go files through globs (`//packages/envoy:go_tree`, which `bazel/tree-aggregates.sh` writes), not through the sources of its Go libraries, which leave out each file whose constraint Gazelle reads as false.
+The target's `data` is the one list of what it reads: each input of its commands that can change a refusal or a check's result.
+`check` reads every non-test Go file of the `packages/envoy` module, whatever its build constraint, so the target holds the `go_files` of the module's packages (`//packages/envoy:go_tree`, which `bazel/tree-aggregates.sh` writes), not the sources of its Go libraries: `bazel/go/defs.bzl` says why the two differ.
+The Go rules and handwritten packages share that filegroup convention through `bazel/go/defs.bzl#all_files`.
 `bazel/tree-aggregates.sh` holds each aggregate to the packages under its directory, so a package added there fails the tree-aggregates-complete case of `.github/scripts/ci-bazel-jobs.test.sh` until the script writes it in, and then reaches the target: a package added anywhere in the module changes what `check` decides, since the test-support rule denies each package of test support there.
 The target holds `//tools/moves/registry:moves`, each move's map and the registry's `registry_test.go`, because the mode script reads them to choose `check` or `check --exact`, so a cached result's check is the one its head chooses; a map changes no refusal, and a move's Go files are in the target.
 A change to any file the target holds gives it a new key, a change to a test file under Dispatch's server too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
@@ -436,6 +451,12 @@ The check was a step of the lint job, which ran it on every change.
 Its target now is its harness's, `//.github/scripts:check_azure_cli_lock_test` (`.github/scripts/check-azure-cli-lock.test.sh`), in the `lint` configuration: the harness's first case runs the check over the two files as they stand, and its other cases hold each refusal.
 The plan requests it in every run that requests the lint configuration's targets, and its inputs are the check, the harness and the two files, so the remote cache serves its result to a change that touches none of them, and a change to either file runs it again.
 The harness runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
+
+### The plan places each shard label by its cold seconds
+
+The file retains the published `lint` row of `//.github/scripts:go_release_notices`: 521.0 s, its share of a group in run 47736009707 in which it timed out at 900.7 s.
+That is a historical placement weight, not a passing measurement of the complete notices path.
+The unpublished four-part estimates are not scheduling inputs; the single notices target remains in lint while a native conversion is prepared separately.
 
 ### The census of file classes and the ShellCheck error gate
 

@@ -35,8 +35,9 @@ var slowSuites = map[string]string{
 
 // TestPlanRunPolicy compares the (configuration, label) pairs the real plan command writes for
 // each event, not a policy boolean. A mixed configuration retains its fast labels; browser/build
-// groups disappear when held back; overlaps occur once; the worker image's set is in no pull
-// request's plan, whatever its labels, lanes or approval, and in every full run's; a fast set on
+// groups disappear when held back; overlaps occur once; a full_runs_only set is in no pull
+// request's plan, whatever its labels, lanes or approval, and in every full run's, while a set
+// named worker-image/worker-image that does not declare the field is in every plan; a fast set on
 // either side of a set the plan leaves out stays; no plan changes the configurations it reads;
 // and the flags of every retained group and the Dispatch admission evidence stay unchanged.
 func TestPlanRunPolicy(t *testing.T) {
@@ -50,12 +51,14 @@ func TestPlanRunPolicy(t *testing.T) {
 		}}
 	}
 	// requestedBy is each pair the plan can write, with the set that requests it: "" for a fast
-	// set, the lane of a held-back suite's set, or "worker image" for the worker image's set.
-	const byImage = "worker image"
+	// set, the lane of a held-back suite's set, or "full runs only" for a full_runs_only set.
+	const byField = "full runs only"
 	requestedBy := map[[2]string]string{}
 	for job, lane := range slowSuites {
 		c := configurations.Configuration{Name: "suite-" + job, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=600"},
 			PatternSets: []configurations.PatternSet{{From: job + "/unit", HeldBack: lane, Patterns: []string{"//" + job + ":slow"}}}}
+		// The Dispatch admission evidence is the sets that declare it.
+		c.PatternSets[0].DispatchAdmission = lane == "dispatch_two_builds"
 		if lane == "dispatch_browser" {
 			c.Job, c.BrowserJob, c.Architecture = "browser", "alone", "x86-64"
 		}
@@ -77,18 +80,22 @@ func TestPlanRunPolicy(t *testing.T) {
 	answers[fast.Expression()] = []target{{Label: "//fast:unit"}}
 	requestedBy[[2]string{"mixed", "//fast:unit"}] = ""
 	requestedBy[[2]string{"mixed", "//envoy-go:other"}] = "envoy_go"
-	// The worker image's configuration as .github/ci/configurations.json holds it: a pull
-	// request's plan leaves out its one set, and so the whole configuration.
-	image := configurations.Configuration{Name: "x86-64-worker-image", Architecture: "x86-64", Job: "shard", Command: "test",
+	// A configuration whose one set, of a job of any name, declares full_runs_only: a pull
+	// request's plan leaves out that set, and so the whole configuration.
+	image := configurations.Configuration{Name: "x86-64-full-runs", Architecture: "x86-64", Job: "shard", Command: "test",
 		Flags:       []string{"--test_timeout=60,300,900,1200", "--test_env=HOME", "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000"},
-		PatternSets: []configurations.PatternSet{{From: "worker-image/worker-image", Patterns: []string{"//packages/daemon:worker_image", "//.github/ci/jobs:worker-image_steps"}}}}
-	// Fast sets before, between and after the worker image's set and a held-back suite's set.
+		PatternSets: []configurations.PatternSet{{From: "image-build/image", FullRunsOnly: true, Patterns: []string{"//image:build", "//image:steps"}}}}
+	// The worker image's configuration and set names on a set that declares no full_runs_only:
+	// every plan requests it, since the field decides, not a name.
+	named := configurations.Configuration{Name: "x86-64-worker-image", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=1200"},
+		PatternSets: []configurations.PatternSet{{From: "worker-image/worker-image", Patterns: []string{"//packages/daemon:worker_image"}}}}
+	// Fast sets before, between and after a full_runs_only set and a held-back suite's set.
 	// Each event's query is of the sets it requests, in their order, so a set that is lost or
 	// leaked makes a query the fake holds no answer for.
 	around := configurations.Configuration{Name: "around", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
 		PatternSets: []configurations.PatternSet{
 			{From: "fast/before", Patterns: []string{"//around:before"}},
-			{From: "worker-image/worker-image", Patterns: []string{"//around:image"}},
+			{From: "image-build/around", FullRunsOnly: true, Patterns: []string{"//around:image"}},
 			{From: "fast/between", Patterns: []string{"//around:between"}},
 			{From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//around:envoy_go"}},
 			{From: "fast/after", Patterns: []string{"//around:after"}},
@@ -108,25 +115,27 @@ func TestPlanRunPolicy(t *testing.T) {
 		answers[c.Expression()] = got
 	}
 	answer(image, 0)
+	answer(named, 0)
 	answer(around, 0, 1, 2, 3, 4) // a full run
 	answer(around, 0, 2, 3, 4)    // an approval, and a pull request with lane:envoy_go
 	answer(around, 0, 2, 4)       // any other pull request
-	requestedBy[[2]string{image.Name, "//packages/daemon:worker_image"}] = byImage
-	requestedBy[[2]string{image.Name, "//.github/ci/jobs:worker-image_steps"}] = byImage
+	requestedBy[[2]string{image.Name, "//image:build"}] = byField
+	requestedBy[[2]string{image.Name, "//image:steps"}] = byField
+	requestedBy[[2]string{named.Name, "//packages/daemon:worker_image"}] = ""
 	requestedBy[[2]string{"around", "//around:before"}] = ""
-	requestedBy[[2]string{"around", "//around:image"}] = byImage
+	requestedBy[[2]string{"around", "//around:image"}] = byField
 	requestedBy[[2]string{"around", "//around:between"}] = ""
 	requestedBy[[2]string{"around", "//around:envoy_go"}] = "envoy_go"
 	requestedBy[[2]string{"around", "//around:after"}] = ""
-	file.Configurations = append(file.Configurations, mixed, image, around)
+	file.Configurations = append(file.Configurations, mixed, image, named, around)
 	// wanted says whether a plan requests the pair: a full run requests every pair, an approval
 	// every held-back suite's, a pull request the suite of its lane, and none of them but a full
-	// run the worker image's.
+	// run a full_runs_only set's.
 	wanted := func(pair [2]string, full, approval bool, lane string) bool {
 		switch by := requestedBy[pair]; {
 		case full || by == "":
 			return true
-		case by == byImage:
+		case by == byField:
 			return false
 		default:
 			return approval || by == lane
@@ -185,7 +194,7 @@ func TestPlanRunPolicy(t *testing.T) {
 			}
 			writeJSON(t, event, payload)
 			out := filepath.Join(t.TempDir(), "plan.json")
-			args := []string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}
+			args := []string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}
 			if tc.event != "" {
 				args = append(args, "--event-name", tc.event, "--event-path", event)
 			}
@@ -210,9 +219,9 @@ func TestPlanRunPolicy(t *testing.T) {
 			if tc.none && !strings.Contains(stderr.String(), "mixed not planned: a formal-models-deep dispatch runs the formal models alone") {
 				t.Errorf("the plan does not say why it left the configurations out:\n%s", &stderr)
 			}
-			leftOut := strings.Contains(stderr.String(), "worker-image/worker-image (x86-64-worker-image) left out")
+			leftOut := strings.Contains(stderr.String(), "image-build/image (x86-64-full-runs) left out: it is full_runs_only")
 			if pullRequest := !tc.full && !tc.none; leftOut != pullRequest {
-				t.Errorf("the plan says it left out the worker image: %t; want %t:\n%s", leftOut, pullRequest, &stderr)
+				t.Errorf("the plan says it left out the full_runs_only set: %t; want %t:\n%s", leftOut, pullRequest, &stderr)
 			}
 			seen := map[[2]string]bool{}
 			for _, placed := range everyPlaced(p) {
@@ -239,7 +248,7 @@ func TestPlanRunPolicy(t *testing.T) {
 		})
 	}
 	// Every lane adds only its suite, including a mixed configuration's additional labels, and
-	// never the worker image; and no plan changes the configurations it reads.
+	// never a full_runs_only set; and no plan changes the configurations it reads.
 	before, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
@@ -380,7 +389,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 	} {
 		out := filepath.Join(t.TempDir(), "plan.json")
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("%s: exit %d: %s", tc.event, status, &stderr)
 		}
 		p, err := readPlan(out)

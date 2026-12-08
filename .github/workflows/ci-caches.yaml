@@ -67,8 +67,8 @@ jobs:
           restore-fills: 'false'
 
       # The Go SDK Bazel fetched, as the go-modules job takes it, and its version as setup-bazel's
-      # Go SDK step gives it, so the key below is lint's restore's. The steps after it read the
-      # entry's ~/go/pkg/mod and ~/.cache/go-build as GOMODCACHE and GOCACHE, in place of
+      # Go SDK step gives it, so the key below is setup-bazel's restore's. The steps after it read
+      # the entry's ~/go/pkg/mod and ~/.cache/go-build as GOMODCACHE and GOCACHE, in place of
       # setup-bazel's /tmp/legion-bazel ones, which this step's go reads.
       - id: go-sdk
         name: Put the Go SDK Bazel fetched on PATH, and the entry's caches in GOMODCACHE and GOCACHE
@@ -98,11 +98,10 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
 
-      # lint's own script, not a copy of its loops, so a target lint gains is warmed here too. With
-      # XDG_CACHE_HOME an empty directory, go-third-party-notices.sh builds go-licenses on every
-      # run, as lint's target does under its test's own HOME, so that build's compiles are used
-      # here and the working set's end keeps them; the go-licenses the restore put in
-      # ~/.cache/legion would have the script skip the build.
+      # Lint's script, not a copy of its loops, so every release target is warmed here too.
+      # This non-Bazel caller keeps the helper's cached host build. An empty XDG_CACHE_HOME
+      # makes it rebuild go-licenses, so the working set keeps those compiles. The Bazel
+      # notices target instead holds //tools:go_licenses as a declared tool.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/go-notices-xdg-cache
@@ -473,10 +472,12 @@ jobs:
           goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
           export PATH="$goroot/bin:$PATH"
           .github/scripts/check-go-work-sum.sh
-          execroot=$(bazel info execution_root)
+          # A repository's file is under the output base, where the fetch puts it: the execution
+          # root's external/ holds only the repositories of the last command that ran actions.
+          output_base=$(bazel info output_base)
           for repo in dispatch_previous_source dispatch_first_rollout_source; do
             mkdir -p "$RUNNER_TEMP/$repo"
-            tar -xzf "$execroot/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
             (cd "$RUNNER_TEMP/$repo" && go mod download)
           done
           packages/envoy/scripts/forced-order.sh -resolve-only -C packages/daemon -server 2.15.3 ./internal/testnats/
@@ -554,11 +555,12 @@ jobs:
         run: |
           set -euo pipefail
           bazel fetch --repo=@bun_deps
-          execroot=$(bazel info execution_root)
-          bun="$execroot/$(bazel cquery --output=files @bun//:bun)"
+          # Under the output base, as the go-modules job reads its sources above.
+          output_base=$(bazel info output_base)
+          bun="$output_base/$(bazel cquery --output=files @bun//:bun)"
           for repo in dispatch_previous_source dispatch_first_rollout_source; do
             mkdir -p "$RUNNER_TEMP/$repo"
-            tar -xzf "$execroot/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
             (cd "$RUNNER_TEMP/$repo" && "$bun" install --frozen-lockfile --ignore-scripts)
           done
       - if: steps.bun-cache.outputs.cache-hit != 'true'

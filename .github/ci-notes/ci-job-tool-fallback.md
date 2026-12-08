@@ -44,6 +44,7 @@ The command runs real Bash step bodies and propagates GITHUB_ENV, GITHUB_PATH an
 Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, the job token file, and the Bun ZIP install and cache-hit paths.
 Each rig server records its own PID before waiting for its port.
 On success or failure, the shell harness signals only those recorded origin/fault PIDs whose current command lines still name this job's rig directory, and waits for them to end.
+A live PID whose command line names no rig path is read again, 0.05 s apart, for up to half a second before the harness leaves it alone, because a server inside its exec shows such a command line for a moment; a PID that is gone is left at once.
 The stop-fault verb still clears proxy variables without stopping the servers early.
 
 [Source context for “The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red” copied from ci.md](ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red)

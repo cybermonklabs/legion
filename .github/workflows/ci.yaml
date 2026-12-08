@@ -108,7 +108,8 @@ jobs:
       # why: .github/ci-notes/ci-job-changes.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
 
-      # Each matrix's entries, as the plan writes them: {entry, architecture, runs_on, groups}.
+      # Each matrix's entries, as the plan writes them less their groups: entry, architecture,
+      # runs_on, and restores where a group's configuration declares one.
       shard: ${{ steps.plan.outputs.shard }}
 
       browser: ${{ steps.plan.outputs.browser }}
@@ -139,13 +140,7 @@ jobs:
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
-        run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
-          base=$(git rev-parse --verify "$base^{commit}")
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
-          mode='head'
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then mode=merged-range; fi
-          echo "registry_mode=$mode" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/ci-find-base.sh
       # why: .github/ci-notes/ci-job-changes.md#what-the-changes-job-copies-and-why-the-order-is-the-point
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/install-crane
@@ -171,6 +166,9 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          # Neither the planner nor the cache helpers read host-Go caches.
+          # why: .github/ci-notes/ci-job-changes.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
+          restore-go-caches: 'false'
       # Event policy changes membership alone; base and normalized mode reach the plan as flags.
       # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       # why: .github/ci-notes/ci-job-changes.md#the-plan-places-each-shard-label-by-its-cold-seconds
@@ -187,12 +185,13 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
+            --workflow .github/workflows/ci.yaml \
             --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
             --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
             --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" \
             ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
           for job in shard browser lint; do
-            echo "$job=$(jq -c --arg job "$job" '[.[$job][] | {entry, architecture, runs_on}]' "$RUNNER_TEMP/shard-plan.json")" >> "$GITHUB_OUTPUT"
+            echo "$job=$(jq -c --arg job "$job" '[.[$job][] | del(.groups)]' "$RUNNER_TEMP/shard-plan.json")" >> "$GITHUB_OUTPUT"
           done
       - name: Collect the planner invocation
         if: always()
@@ -341,42 +340,25 @@ jobs:
       # read off the plan's groups and fetched with no blob before Bazel runs: the plan's
       # ci_base_sha, one commit deep, for a group whose flags pass --test_env=CI_BASE_SHA; HEAD's
       # history and main's, which the contract entries' merge order reads, for one whose workspace
-      # status command is bazel/go/contract-order-status.sh or that holds x86-64-worker-image,
-      # fetched as worker-image.yaml's contract_order step fetches it. The fetch with no blob makes
-      # origin the checkout's promisor remote, so a blob a test reads later comes from origin then,
-      # and a test's own fetch from origin takes no blob either, as the move registry's of the
-      # commits from the base to HEAD (tools/moves/registry/registry_test.go). Where the entry holds
-      # x86-64-worker-image, the step then reads the checked-out commit's stamp, as that step reads
-      # it. The browser and lint jobs run this step too.
+      # status command is bazel/go/contract-order-status.sh or whose git_reads, the field its
+      # configuration declares, holds order, fetched as worker-image.yaml's contract_order step
+      # fetches it. The fetch with no blob makes origin the checkout's promisor remote, so a blob a
+      # test reads later comes from origin then, and a test's own fetch from origin takes no blob
+      # either, as the move registry's of the commits from the base to HEAD
+      # (tools/moves/registry/registry_test.go). Where a group's git_reads holds stamp, the step
+      # then reads the checked-out commit's contract-order stamp, as that step reads it. The step
+      # names no configuration. The browser and lint jobs run this step too.
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       # why: .github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from
       # why: .github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history
       - &git_history
-        name: Fetch the git history this entry's configurations read, and read the worker image's stamp
+        name: Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for
         id: history
         timeout-minutes: 3
         env:
           JOB: ${{ github.job }}
           ENTRY: ${{ matrix.entry.entry }}
-        run: |
-          plan=$RUNNER_TEMP/shard-plan/shard-plan.json
-          reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '[.[$job][] | select(.entry == $entry) | .groups[]]
-            | (if any(.[]; .configuration == "x86-64-worker-image" or any(.flags[]; . == "--workspace_status_command=bazel/go/contract-order-status.sh")) then "order" else empty end),
-              (if any(.[].flags[]; . == "--test_env=CI_BASE_SHA") then "base" else empty end),
-              (if any(.[]; .configuration == "x86-64-worker-image") then "stamp" else empty end)' "$plan")
-          [ -n "$reads" ] || exit 0
-          head=$(git rev-parse HEAD)
-          base=$(jq -r .ci_base_sha "$plan")
-          if grep -qx order <<<"$reads"; then
-            git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
-          fi
-          if grep -qx base <<<"$reads" && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
-          fi
-          grep -qx stamp <<<"$reads" || exit 0
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
-          [ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose Dockerfile requires one"; exit 1; }
-          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/ci-entry-history.sh
       # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
       # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
       # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
@@ -385,19 +367,18 @@ jobs:
         env:
           JOB_TOKEN: ${{ github.token }}
         run: umask 077 && mkdir -p /var/tmp/legion-ci && printf '%s' "$JOB_TOKEN" > /var/tmp/legion-ci/github-token
-      # The airlock's Go fuzz corpus, which //tests/models:airlock_ci_test holds through
-      # @airlock_fuzz_corpus (bazel/go/fuzz_corpus.bzl): restored on each arm64 entry, the formal
-      # models' architecture, before Bazel fetches it. The path is the text the deep legs save it
-      # from, `go env GOCACHE` with GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then
-      # go-build) and /fuzz, which setup-bazel's GOCACHE leaves as it is.
+      # Restore the Go fuzz corpus before its consumer runs, only where the entry's declared
+      # restores name airlock-fuzz. Use the same path text as the deep legs' save:
+      # `go env GOCACHE` with GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then go-build)
+      # and /fuzz, which setup-bazel's GOCACHE leaves as it is.
       # why: .github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families
       - name: Name the path the Go fuzz corpus is saved from
         id: fuzz-cache
-        if: matrix.entry.architecture == 'arm64'
+        if: contains(matrix.entry.restores, 'airlock-fuzz')
         run: printf 'path=%s/go-build/fuzz\n' "${XDG_CACHE_HOME:-$HOME/.cache}" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go fuzz corpus
-        if: matrix.entry.architecture == 'arm64'
+        if: contains(matrix.entry.restores, 'airlock-fuzz')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
@@ -412,7 +393,7 @@ jobs:
           # architecture; the runner context is a step's, not a job's env.
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
-          # The stamp the step above read, empty in an entry without x86-64-worker-image.
+          # The stamp the step above read, empty in an entry whose groups' git_reads ask for none.
           LEGION_CONTRACT_ORDER: ${{ steps.history.outputs.stamp }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
@@ -580,11 +561,9 @@ jobs:
     needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The lint configurations' targets, which a run with no Go build cache it can hit takes about 28
-    # minutes over (its lint job in run 47846105895, go_release_notices 1,095.4 s of it), the
-    # Runner.Worker case, the uploads, and the quality report, which ends 3 minutes before this
-    # limit (its --job-timeout). A fork's run and a run that cannot read the bucket are cold at
-    # every time, so the limit holds a cold run.
+    # The published one-target release-notices path remains in lint temporarily, with its existing
+    # 45-minute job limit. This is not acceptance of its cold time as the final timing fix.
+    # The quality report ends 3 minutes before this limit (its --job-timeout).
     # why: .github/ci-notes/ci-job-lint.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
     timeout-minutes: 45
     permissions:
@@ -611,7 +590,7 @@ jobs:
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           # Main's newest go-notices entry on every run, with no end condition: the build cache
           # //.github/scripts:go_release_notices compiles from.
-          # why: .github/ci-notes/ci-job-lint.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry
+          # why: .github/ci-notes/ci-job-lint.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
           go-notices: always
       - name: Download the shard plan
         timeout-minutes: 2
@@ -648,6 +627,12 @@ jobs:
         run: .github/scripts/gh-read.test.sh --runner-worker
       # The quality report's steps, after the targets so the binary its build writes into the
       # checkout is in no target's tree; on a pull request alone, and none of them fails the job.
+      # The first puts Bazel's own Bun on PATH, since the report runs a bare `bun`.
+      # why: .github/ci-notes/ci-job-lint.md#the-quality-report-in-the-lint-job
+      - name: Put the Bun Bazel fetched on PATH for the quality report
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
+        continue-on-error: true
+        run: .github/scripts/quality-bun-path.sh
       # why: .github/ci-notes/ci-job-lint.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
@@ -819,6 +804,7 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- report-skips
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --configurations .github/ci/configurations.json
+          --workflow .github/workflows/ci.yaml
           --results "$RUNNER_TEMP/results-shard-arm64"
       - name: Collect the skip report invocation
         if: ${{ !cancelled() }}
@@ -864,7 +850,10 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+      # Found by its id by packages/dispatch/e2e/tools/shard-weights.ts, which reads the merged
+      # report by the artifact name this step gives on a run's first attempt.
       - name: Upload the merged report
+        id: merged-report
         if: ${{ always() && steps.identity-out.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

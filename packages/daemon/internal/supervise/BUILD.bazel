@@ -163,6 +163,7 @@ go_test(
         "repairagain_test.go",
         "repoint_test.go",
         "restart_news_copy_test.go",
+        "restored_doubt_test.go",
         "resume_task_news_test.go",
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
@@ -191,8 +192,10 @@ go_test(
         "spawn_agent_test.go",
         "stale_contract_test.go",
         "stallbackstop_test.go",
+        "standing_test.go",
         "start_at_branch_test.go",
         "start_work_test.go",
+        "step_suspension_mark_test.go",
         "suspendturn_test.go",
         "table_test.go",
         "takeback_restart_test.go",
@@ -220,11 +223,21 @@ go_test(
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     embed = [":supervise"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",

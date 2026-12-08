@@ -1997,8 +1997,11 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models-chain job's two e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
+# The step-models-chain job's three e2e tests (daemon_step_models_chain_test), in //go:build e2e
+# files: the chain's two, and TestSessionsNATSURLNamesNatsdsOwnAddress, which holds the URL part
+# two's NATS setup of the approved-version news proof hands out to the address natsd claimed.
 STEP_MODELS_CHAIN = [
+    "TestSessionsNATSURLNamesNatsdsOwnAddress",
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

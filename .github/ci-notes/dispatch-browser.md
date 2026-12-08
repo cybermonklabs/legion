@@ -6,9 +6,9 @@ Each `# why:` line of `.github/workflows/dispatch-browser.yaml` names the sectio
 ## The suite, its full lane and the budget rule every job follows
 
 Every browser row of the Dispatch suite runs in a Bazel test target of `packages/dispatch/BUILD.bazel`, and no job step runs a row, starts a store or installs a tool for it.
-The full lane's targets are the six shard legs `e2e_full_shard_1` to `_6`, the four alone legs `e2e_chromium_alone`, `e2e_chromium_bus`, `e2e_firefox_alone` and `e2e_webkit_alone`, and `e2e_multiprocess`, `e2e_embedder` and `e2e_visual`.
+The full lane's targets are the shard legs `e2e_full_shard_1` to `_<n>`, as many as `packages/dispatch/BUILD.bazel#_SHARDS` says (#where-the-leg-count-is-written-and-how-it-was-chosen), the four alone legs `e2e_chromium_alone`, `e2e_chromium_bus`, `e2e_firefox_alone` and `e2e_webkit_alone`, and `e2e_multiprocess`, `e2e_embedder` and `e2e_visual`.
 `ci.yaml` requests these full-lane targets on merge groups, full dispatches, schedules, trusted large-PR approvals and pull requests carrying `lane:dispatch_browser`; an ordinary pull request holds them back but for `e2e_embedder`, which the fast `dispatch-browser-pr/embedder` set requests on every run (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-The remote cache decides which requested targets run: the x86-64 shard entries hold the six shard legs, the `browser` job's four entries hold the rest, and `browser-report` merges what the targets that ran wrote (`.github/ci-notes/ci-job-browser-report.md#the-browser-report-job`).
+The remote cache decides which requested targets run: the x86-64 shard entries hold the shard legs, the `browser` job's four entries hold the rest, and `browser-report` merges what the targets that ran wrote (`.github/ci-notes/ci-job-browser-report.md#the-browser-report-job`).
 `.github/workflows/dispatch-browser.yaml`, which `dispatch-browser-nightly.yaml` calls, runs the same targets with the same flags every night (#the-nightly-full-lane).
 The pull-request lane and the references lane have no targets, since the full lane holds every one of their rows (the plan of dispatch://INFRA-7803, departure 6).
 Their arms stay in `.github/scripts/dispatch-browser-shard-suite.sh`, and no target runs them: `packages/dispatch/web/src/__tests__/reference-lane.ts` reads them for the tests that hold the pull-request lane's `@pr` budget and the references lane's spec files.
@@ -77,8 +77,18 @@ Both preserve:
 
 ## Where the leg count is written, and how it was chosen
 
-The count is written twice: `packages/dispatch/BUILD.bazel#_SHARDS`, which names the shard targets and passes the count to `.github/scripts/dispatch-browser-shard-suite.sh` as the `--shard` denominator, and the shard matrix of `.github/workflows/dispatch-browser.yaml`, which runs one target a leg.
-`packages/dispatch/e2e/__tests__/shard-split.test.ts` reads the matrix (`shardLegs`) to list the split at the job's count, and refuses a matrix other than the one key `shard` listing 1 to N.
+The count is written once, in `packages/dispatch/BUILD.bazel#_SHARDS`, which names the shard targets `e2e_full_shard_1` to `_<n>` and passes the count to `.github/scripts/dispatch-browser-shard-suite.sh` as the `--shard` denominator.
+The other places that need the count hold no copy of it:
+
+- `.github/ci/configurations.json` names each shard target in the `x86-64-browser-full` configuration, and `.github/scripts/ci-bazel-jobs.test.sh` holds that list to Bazel's targets: a pattern that matches no target fails it, and so does a test target that no configuration holds.
+  A change of the count is that line and the configuration's list of targets, which the inventory test refuses to leave behind.
+
+- The nightly's `legs` job, `.github/workflows/dispatch-browser.yaml#legs`, reads the shard targets that configuration lists with `jq`, over a sparse checkout of that one file, and hands the `shard` job a matrix of one leg for each (`fromJSON`), so the shard job holds no count of its own.
+  It refuses a list other than 1 to N, which `--shard=<leg>/<legs>` numbers the legs by, rather than start a matrix that leaves some leg's rows to no job.
+  It runs the checkout and jq alone, so it runs on arm64 for the reason the merge job does (#why-the-merge-job-runs-on-arm64): at busy hours the x64 pool holds a short job far longer than it runs, and every shard leg of the night waits for this one.
+
+- `packages/dispatch/e2e/__tests__/shard-split.test.ts` lists the split at the count: `packages/dispatch/e2e/__tests__/shard-legs.ts#shardLegs` reads the one line `_SHARDS = <n>` out of the BUILD file's text, which the harness lane's data holds, and refuses no such line, a second one, or a value that is no whole number above 0, naming the file and `_SHARDS`.
+  It reads the file rather than a variable the harness lane's target would set, because the harness lane also runs outside Bazel: `dispatch-unit-repeat.yaml`'s harness legs and a workstation's `bun run test` run `bun run test:harness e2e/__tests__` in the checkout.
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, eight pairs of dispatched nightly runs, both arms of a pair started in one minute, timed from the run's creation to the end of its merge job:
 
@@ -112,7 +122,9 @@ A browser target that needs the image runs it from its own command (#what-a-brow
 A failed row failed its target too, so the report gates nothing the targets do not; `ci-ok` judges the shard and browser jobs.
 Where no target's blob report is there, because every browser target of the run was served from the cache with no outputs, it says so and ends.
 The target holds the pinned Bun and `@bun_deps`' install, which the script places in the checkout through `//bazel/tools:with_tools` before the merge, so the job installs no tool.
-The nightly uploads the merged report as `dispatch-browser-report-<attempt>`, the name `packages/dispatch/e2e/tools/shard-weights.ts` reads main's row times from.
+`browser-report` uploads the merged report as `browser-report-<attempt>`, and the nightly's merge job as `dispatch-browser-report-<attempt>`.
+Each uploads `report.json` and `report-html` of one directory, and actions/upload-artifact roots a zip of several paths at their common directory, so `report.json` is at the root of either zip: the nightly's of run 47811622603 holds it there, beside `report-html/`.
+`packages/dispatch/e2e/tools/shard-weights.ts` reads main's row times from both names: it finds each upload step by its id, `merged-report`, and reads the artifact name the step gives on a run's first attempt, the nightly's with the `job` input `dispatch-browser-nightly.yaml` passes, so a renamed artifact is read where it is renamed, and a step it cannot find or a name it cannot read stops it, naming the file and the step.
 
 Readings one and three of the merge job left with it.
 They read the run's jobs through the API to name the legs that owed a blob and the legs that failed with no failed row, and in a run the cache decides a leg is a target, which owes nothing when it is served.
@@ -151,10 +163,11 @@ A retried row contributes each attempt it passed, which is one.
 `dispatch-browser-nightly.yaml` calls `.github/workflows/dispatch-browser.yaml` with the full lane under the job id `dispatch-browser`, which keeps its artifact names those the readers of main's reports read.
 It runs the full lane's targets as `ci.yaml`'s jobs run them, with the flags of their configurations in `.github/ci/configurations.json`, so a night and a merge group run one command for each target:
 
-- `shard`, six legs on ubuntu-24.04, each running its `e2e_<lane>_shard_<n>` target with the `x86-64-browser-full` configuration's flags (`.github/scripts/dispatch-browser-run-legs.sh`), and uploading the target's test logs as `<job>-kept-shard-<n>-<attempt>`.
+- `legs`, on arm64, which lists the shard targets of the `x86-64-browser-full` configuration as the `shard` job's matrix (#where-the-leg-count-is-written-and-how-it-was-chosen).
+- `shard`, one leg on ubuntu-24.04 for each target `legs` lists, each running its `e2e_<lane>_shard_<n>` target with the `x86-64-browser-full` configuration's flags (`.github/scripts/dispatch-browser-run-legs.sh`), and uploading the target's test logs as `<job>-kept-shard-<n>-<attempt>`.
 - `browser`, four legs, each running the targets of one of the configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`.
 - `merge`, on arm64, which runs the report over every leg's kept test logs (#the-report-of-a-runs-browser-targets) and uploads it.
 
 Its jobs read no remote cache (the cache's reader identity admits `ci.yaml`'s runs alone), so every target runs, as a nightly of the full lane should.
-A scheduled run is held to no bar (`.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip`): the leg jobs' 60 minutes and the merge job's 15 are bounds on a cold build of the binaries and the dashboard and a leg's rows, which the first nightly after this change measures.
+A scheduled run is held to no bar (`.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip`): the leg jobs' 60 minutes and the merge job's 15 are bounds on a cold build of the binaries and the dashboard and a leg's rows, and the `legs` job's 5 a bound on a sparse checkout of one file and one jq program, which the first nightly after this change measures.
 A red night fails the run, which notifies the person who last edited its cron; the run posts no check, since no job of it reports ci-ok.

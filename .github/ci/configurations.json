@@ -242,6 +242,7 @@
         "--test_env=TESTCONTAINERS_RYUK_DISABLED=true",
         "--test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1"
       ],
+      "database_skips": "broker",
       "pattern_sets": [
         {
           "from": "envoy-go/legs",
@@ -389,8 +390,17 @@
         {
           "from": "formal-models/fixture",
           "patterns": ["//tests/models:fixture_ci_test"]
-        },
-
+        }
+      ]
+    },
+    {
+      "name": "arm64-formal-models-airlock",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=1500"],
+      "restores": ["airlock-fuzz"],
+      "pattern_sets": [
         {
           "from": "formal-models/airlock",
           "patterns": ["//tests/models:airlock_ci_test"]
@@ -593,6 +603,7 @@
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
       "flags": ["--config=race", "--test_timeout=3000"],
+      "database_skips": "dispatch-api",
       "pattern_sets": [
         {
           "from": "envoy-go-race-api/legs",
@@ -768,6 +779,7 @@
         {
           "from": "dispatch-two-builds/dispatch-two-builds",
           "held_back": "dispatch_two_builds",
+          "dispatch_admission": true,
           "patterns": ["//.github/ci/jobs:dispatch-two-builds_steps"]
         },
 
@@ -1297,6 +1309,7 @@
         {
           "from": "dispatch-two-builds/browser",
           "held_back": "dispatch_two_builds",
+          "dispatch_admission": true,
           "patterns": [
             "//packages/dispatch:e2e_cross_build_previous",
             "//packages/dispatch:e2e_cross_build_first_rollout"
@@ -1315,6 +1328,7 @@
         {
           "from": "dispatch-two-builds/dispatch-two-builds-go",
           "held_back": "dispatch_two_builds",
+          "dispatch_admission": true,
           "patterns": [
             "//packages/envoy/cmd/dispatch:dispatch_test",
             "//.github/ci/jobs:dispatch_two_builds_go_steps"
@@ -1333,6 +1347,7 @@
         {
           "from": "dispatch-two-builds/same",
           "held_back": "dispatch_two_builds",
+          "dispatch_admission": true,
           "patterns": [
             "//packages/envoy/cmd/dispatch:dispatch_test",
             "//.github/ci/jobs:dispatch-two-builds-same_steps"
@@ -1352,9 +1367,11 @@
         "--test_env=PI_LEGION_VERSION=",
         "--test_env=PI_ENVOY_VERSION="
       ],
+      "git_reads": ["order", "stamp"],
       "pattern_sets": [
         {
           "from": "worker-image/worker-image",
+          "full_runs_only": true,
           "patterns": ["//packages/daemon:worker_image", "//.github/ci/jobs:worker-image_steps"]
         }
       ]

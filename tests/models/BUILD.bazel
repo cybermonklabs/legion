@@ -22,7 +22,10 @@ exports_files(
 #   patches applied with git apply --check among it, before it does anything else: the airlock's
 #   directory, its code, its seeds and its fault patches (proxyrules' tree), the code paths fold
 #   and fixturelock, the airlock's axioms script, and the workspace's and each member's module
-#   files (//:go_work), which the Go SDK's `go mod edit` and `go work edit` read;
+#   files (//:go_work), which the Go SDK's `go mod edit` and `go work edit` read; the
+#   step-transitive-reads case of .github/scripts/ci-bazel-jobs.test.sh holds this list, as
+#   validate_test's data, to the paths the command's verb reads prints for each model, by the rule
+#   of each path's role;
 # - for a run, the installer and its pins, which it runs for a Quint model and copies into each Go
 #   tree, and the tools the run takes from the target and not the runner: Quint and its evaluator,
 #   with the Java runtime and Apalache for TLC, laid out as install-model-tools installs them, and
@@ -62,8 +65,8 @@ _QUINT_ENV = {
 }
 
 # A leg runs alone (exclusive), as each leg had a runner of its own: its limit is measured against
-# a machine no other test shares. The host go needs the job's module cache, and the proxy for a
-# module it lacks (requires-network).
+# a machine no other test shares. The go of the Go SDK each target holds needs the job's module
+# cache, and the proxy for a module it lacks (requires-network).
 _LEG_TAGS = [
     "exclusive",
     "manual",

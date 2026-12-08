@@ -90,6 +90,7 @@ type planEntry struct {
 	Entry        string      `json:"entry"`
 	Architecture string      `json:"architecture"`
 	RunsOn       string      `json:"runs_on"`
+	Restores     []string    `json:"restores,omitempty"`
 	Groups       []planGroup `json:"groups"`
 }
 
@@ -99,6 +100,7 @@ type planGroup struct {
 	StartupFlags  []string `json:"startup_flags"`
 	Flags         []string `json:"flags"`
 	RunUnder      string   `json:"run_under,omitempty"`
+	GitReads      []string `json:"git_reads,omitempty"`
 	LabelsFile    string   `json:"labels_file"`
 	Count         int      `json:"count"`
 }
