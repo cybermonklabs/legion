@@ -52,8 +52,10 @@ var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()},
 // the issue references and the reference names) are read by both readers in both orders, plain and
 // gzipped, and with the other reader's validator; the visibility of the reserved documents is
 // changed and changed back, once between two reads and once inside a read, and no answer or 304
-// may then name a document its reader may no longer see. Last, the live feed's frame of a new
-// comment names no document at all.
+// may then name a document its reader may no longer see. Then the live feed's frame of a new
+// comment names no document at all. Last, on an issue whose spec is reserved for its author, the
+// open questions of the decisions read name that spec to its author and null to bob
+// (requireReservedSpecOpenQuestions).
 func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
@@ -136,6 +138,91 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("the live frame of a new comment names no document", func(t *testing.T) {
 		requireLiveFrameNamesNoDocument(t, rig, f)
 	})
+	t.Run("the decisions read's open questions name a spec reserved for its author to its author alone", func(t *testing.T) {
+		requireReservedSpecOpenQuestions(t, rig)
+	})
+}
+
+// requireReservedSpecOpenQuestions: the v1 decisions read's open questions (specOpenQuestions)
+// name the document each question resolves against for the request's reader, as refs.ScopeOf
+// answers it. The inventory's issue keeps its spec open to every reader, so there the answer is
+// the same whichever reader the read binds; here the spec of a new issue is reserved for alice,
+// so her open question names the spec and bob's names null, with and without trees, and a read
+// that bound any reader but the caller would answer the two alike. The issue is written after
+// every other subtest has read, so no read of the inventory holds it.
+func requireReservedSpecOpenQuestions(t *testing.T, rig *liveSocketRig) {
+	t.Helper()
+	ctx := context.Background()
+	key := createProjectIssue(t, rig.handler, scopedReadProject, "Open questions of a spec its author keeps",
+		"# Spec\n\nThe kept question.\n\n"+questionBlockText("kq1", "Keep this question to its author?"))
+	var spec, specKey string
+	if err := rig.database.Pool.QueryRow(ctx, `select id::text, ref_key from artifacts where issue_key = $1 and is_primary`,
+		key).Scan(&spec, &specKey); err != nil {
+		t.Fatalf("read the spec of %s: %v", key, err)
+	}
+	ask := scopedBlockAsk(t, rig.handler, spec, "kq1")
+	awaitSettled(t, rig.database, spec)
+	author, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
+	if err != nil {
+		t.Fatalf("the visibility of a document reserved for alice: %v", err)
+	}
+	setScopedDocumentVisibility(t, rig.database, specKey, author)
+	// The readers must resolve the question apart, or the reads below could not tell a read that
+	// binds the caller from one that binds anyone else.
+	want := map[string]string{scopedReaders[0].login: spec, scopedReaders[1].login: ""}
+	for _, reader := range scopedReaders {
+		scope, err := refs.ScopeOf(ctx, rig.database.Pool, reader.actor, graphstore.KindAsk, ask)
+		if err != nil {
+			t.Fatalf("read the scope of the open question %s as %s: %v", ask, reader.login, err)
+		}
+		if scope.Document != want[reader.login] {
+			t.Fatalf("refs.ScopeOf answers %s the document %q for the open question %s; want %q", reader.login,
+				scope.Document, ask, want[reader.login])
+		}
+	}
+	target := "/api/v1/issues/" + key + "/decisions"
+	for _, trees := range []bool{false, true} {
+		for _, reader := range scopedReaders {
+			response := scopedGet(t, rig.handler, target, reader.login, trees, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s reads %s (trees: %t): status=%d body=%s, want 200", reader.login, target, trees,
+					response.Code, response.Body.String())
+			}
+			var answer struct {
+				OpenQuestions []map[string]json.RawMessage `json:"open_questions"`
+			}
+			if err := json.Unmarshal(scopedBody(t, response), &answer); err != nil {
+				t.Fatalf("%s reads %s (trees: %t): decode the answer: %v", reader.login, target, trees, err)
+			}
+			index := slices.IndexFunc(answer.OpenQuestions, func(row map[string]json.RawMessage) bool {
+				var id string
+				return json.Unmarshal(row["id"], &id) == nil && id == ask
+			})
+			if index < 0 {
+				t.Errorf("%s's open questions of %s (trees: %t) hold no ask %s: %d rows", reader.login, key, trees, ask,
+					len(answer.OpenQuestions))
+				continue
+			}
+			raw, present := answer.OpenQuestions[index]["question_document"]
+			var named *string
+			if present {
+				if err := json.Unmarshal(raw, &named); err != nil {
+					t.Fatalf("%s's open question %s (trees: %t): decode question_document %s: %v", reader.login, ask, trees, raw, err)
+				}
+			}
+			switch wanted := want[reader.login]; {
+			case !present:
+				t.Errorf("%s's open question %s (trees: %t) carries no question_document; want %s", reader.login, ask, trees,
+					scopedWanted(wanted))
+			case wanted == "" && named != nil:
+				t.Errorf("%s's open question %s (trees: %t) names question_document %s; want null: %s may see no document of it",
+					reader.login, ask, trees, *named, reader.login)
+			case wanted != "" && (named == nil || *named != wanted):
+				t.Errorf("%s's open question %s (trees: %t) names question_document %s; want %s", reader.login, ask, trees,
+					raw, scopedWanted(wanted))
+			}
+		}
+	}
 }
 
 // scopedReadVariant is the subtest name of a read with or without the trees header.
