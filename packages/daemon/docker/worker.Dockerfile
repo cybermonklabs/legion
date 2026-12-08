@@ -64,7 +64,7 @@
 # and trixie's python3 with PyYAML (python3-yaml), curl, wget, jq, openssh-client (ssh-keygen),
 # util-linux (flock), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
 # netcat-openbsd (nc), bind9-dnsutils (dig) and chromium (the browser Oh My Pi finds on PATH);
-# the PostgreSQL 18 server with pgvector and pg_textsearch 1.3.1, and /usr/local/bin/legion-testpg
+# the PostgreSQL 18 server with pgvector and pg_textsearch 1.5.1, and /usr/local/bin/legion-testpg
 # for the pod's own test database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own
 # where runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
 # and a generic toolchain for the
@@ -978,10 +978,11 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
 ARG PGDG_KEY_SHA256
-# timescale/pg_textsearch tag v1.3.1, the version Cloud SQL offers.
+# timescale/pg_textsearch v1.5.1: the commit its annotated tag points to, and the default_version
+# production's Cloud SQL offers.
 # .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 # hold this commit as a literal. Update all three together when the version changes.
-ARG PG_TEXTSEARCH_COMMIT=578ff529894992fb9e67cae4c69424e65c84868e
+ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
 # postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage.
 # hadolint ignore=DL3008
@@ -1001,7 +1002,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
-# v1.3.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
+# v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
 RUN git init \
     && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
     && git checkout --detach FETCH_HEAD \
@@ -2142,7 +2143,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     probe_db_dsn='postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable'; \
     psql -X -tAq "$probe_db_dsn" -c "select extname from pg_extension where extname = 'vector'" | grep -qx vector; \
     test "$(psql -X -tAq "$probe_db_dsn" -c 'show shared_preload_libraries')" = pg_textsearch; \
-    test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.3.1; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.5.1; \
     psql -X -q -v ON_ERROR_STOP=1 "$probe_db_dsn" -c 'create extension if not exists pg_textsearch'; \
     psql -X -q "$probe_dsn" -c 'drop database probe with (force)'; \
     LEGION_TESTPG_DIR="$scratch/testpg" legion-testpg stop; \
