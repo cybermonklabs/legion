@@ -746,7 +746,7 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas
 			for n := 1; n <= 3; n++ {
 				textversionstest.WriteIssue(t, database, broker, n)
 			}
-			if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+			if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 				t.Fatalf("fill the fixture: %v", err)
 			}
 			keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
