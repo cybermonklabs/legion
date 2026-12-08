@@ -29,6 +29,9 @@ name: CI job envoy-go-build
 # (it is the job's one command that fetches with a depth, through
 # .github/scripts/edited-migrations-base.sh and .github/scripts/fetch-depth-if-shallow.sh, and it
 # writes GITHUB_OUTPUT, which a pooled command cannot write for later steps).
+# "Check that envoy-dispatch links every package that declares an operating limit" also stays plain.
+# Its direct refusal prevents the later base fetch and README-guard work from starting on an
+# unlinked declaration.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -354,8 +357,7 @@ jobs:
       # the pool's bound covers it: when the change edits the server README, the guard builds
       # envoy-dispatch at the base and at the head. A plain step would run those two builds beside
       # the pooled commands, outside HARNESS_POOL_SLOTS, and the job would queue the pmdoc
-      # differential only after they ended. The guard's refusal (exit 1) and its error (exit 2)
-      # fail the wait step below, as every pooled command's nonzero exit does.
+      # differential only after they ended.
       # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
       - name: Check that a pull request that adds a route or a setting leaves the server README alone
         env:

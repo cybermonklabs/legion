@@ -14,6 +14,7 @@ The edited-migrations check, the README guard and the pmdoc differential (`--min
 The README guard is in the pool so that the pool's bound covers it.
 When a change edits the Dispatch server README, the guard builds envoy-dispatch at the base and at the head.
 A plain step would run those two builds beside the pooled commands, outside `HARNESS_POOL_SLOTS`, and the job would queue the pmdoc differential only after they ended.
-The guard's refusal (exit 1) and its error (exit 2) fail the wait, as every pooled command's nonzero exit does.
 The setup, cache-restore and base steps stay plain steps: each pooled command takes the PATH and caches left before it, the base step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
+The step "Check that envoy-dispatch links every package that declares an operating limit" also stays plain.
+Its direct refusal prevents the later base fetch and README-guard work from starting on an unlinked declaration.
 The wait comes before the `legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy binaries` and the gotestsum steps write those files in the pool.

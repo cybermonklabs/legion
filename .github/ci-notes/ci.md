@@ -812,8 +812,9 @@ The job installs Bun and the workspace for the generated Go contracts check, "Ch
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
-read-only engine. Both it and the edited-migrations check take the migration-base step's base
-output. Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head
+read-only engine. The differential, the edited-migrations check and the README guard take the
+migration-base step's base output.
+Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head
 panics, head panics in the gate's re-read, documents newly refused by the writer, engine readings
 Go's schema refuses, display readings unlike the read-only engine's, and version readings unlike
 the editing engine's.
@@ -1805,7 +1806,7 @@ main's tip is that group's head, and the base moves up to it.
 
 Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the filter generation and the paths-filter step's `base`,
-envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
+envoy-go-build's edited-migrations check, README guard and the pmdoc differential that takes its base,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the formal-models
 job's step "Select models" (.github/workflows/ci-job-formal-models.yaml), which selects the
 models a change reaches at `ci` depth from it, the lint job's
