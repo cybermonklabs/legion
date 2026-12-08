@@ -40,6 +40,8 @@ type Writer struct {
 	hang map[string]bool
 	// applied is Options.Applied as the writer was opened with it.
 	applied func(call string)
+	// afterReplace is Options.AfterReplace as the writer was opened with it.
+	afterReplace func()
 	// deadline bounds each store call it makes (secretstore.WriterOptions.CallDeadline).
 	deadline secretstore.CallDeadline
 }
@@ -77,7 +79,7 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secret
 	if err != nil {
 		return nil, err
 	}
-	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}, applied: own.Applied, deadline: opts.CallDeadline}
+	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}, applied: own.Applied, afterReplace: own.AfterReplace, deadline: opts.CallDeadline}
 	if own.Opened != nil {
 		own.Opened(w)
 	}
@@ -148,7 +150,7 @@ func lostAnswer(call string) error {
 // lock, before it reads, so a link made after the first check is refused too. It
 // waits for the lock only until ctx ends, and checks ctx again before it writes, so a call whose
 // time ran out writes nothing. written reports whether it replaced the file, which it has done
-// whatever it answers after that.
+// whatever it answers after that; Options.AfterReplace runs right after the replacement.
 func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secret, error)) (written bool, err error) {
 	if err := w.refuseSymlink(); err != nil {
 		return false, err
@@ -182,6 +184,9 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 	}
 	if err := writeWhole(w.path, secrets); err != nil {
 		return false, fileFailure("write", w.shown, err)
+	}
+	if w.afterReplace != nil {
+		w.afterReplace()
 	}
 	if err := syncDir(w.path); err != nil {
 		return true, fileFailure("sync the directory of", w.shown, err)
@@ -416,6 +421,10 @@ func (c *create) Unsettled() string {
 // MadeBeforeValue is false: the memory store makes a secret with its value.
 func (c *create) MadeBeforeValue() bool { return false }
 
+// write makes change under the writer's call deadline. An error edit answers after it replaced
+// the file (the directory's sync, or the read of the file back) follows a write the file may
+// hold, so it is answered as secretstore.TagsUnknown; an error from before the replacement wrote
+// nothing and stays as it is.
 func (w *Writer) write(ctx context.Context, call string, change func(secrets []Secret) ([]Secret, error)) error {
 	ctx, cancel := w.deadline.Bound(ctx)
 	defer cancel()
@@ -423,7 +432,10 @@ func (w *Writer) write(ctx context.Context, call string, change func(secrets []S
 	if err != nil {
 		return err
 	}
-	if _, err := w.edit(ctx, change); err != nil {
+	if written, err := w.edit(ctx, change); err != nil {
+		if written {
+			return secretstore.TagsUnknown{Err: err}
+		}
 		return err
 	}
 	w.didApply(call)
