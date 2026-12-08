@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// Ask followers are recorded in the ask_followers relation.
+
 // Queryer is the pgx surface shared by *pgxpool.Pool and pgx.Tx for reads.
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
