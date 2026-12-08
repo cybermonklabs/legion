@@ -16,4 +16,4 @@ body: |-
   version changes: the new release requires the same modules as the old one.
 time: 2026-12-08T09:50:25Z
 custom:
-    Issue: ygo-legion16
+    Issue: pr8045
