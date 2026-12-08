@@ -196,7 +196,7 @@ func transportHeader(item contracts.Envelope, jetStream bool) nats.Header {
 // anything it refuses a topic this build stores that the deployed stream does not capture, once a
 // read of its subjects that started after this call agrees (undeployedOnFreshRead), and otherwise
 // publishes over core NATS (publishCore), answering the zero StoredAck, or through JetStream
-// (publishJetStream), answering the stream's acknowledgement.
+// (publishJetStream), answering the stream's acknowledgement. Its fresh encoding needs no copy.
 func (c *Client) publishOn(ctx context.Context, msg *nats.Msg, jetStream bool) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), msg.Subject) {
 		return StoredAck{}, subjectNotDeployed(msg.Subject)
@@ -204,5 +204,5 @@ func (c *Client) publishOn(ctx context.Context, msg *nats.Msg, jetStream bool) (
 	if !jetStream {
 		return StoredAck{}, c.publishCore(ctx, msg)
 	}
-	return c.publishJetStream(ctx, msg)
+	return c.publishJetStream(ctx, msg, true)
 }
