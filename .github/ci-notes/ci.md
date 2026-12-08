@@ -1755,8 +1755,11 @@ on 2026-12-04 (run 47377105606), TestTwoBuildsAnswerEachOthersCLI was refused `j
 tree creates that that build's manifest does not declare, and
 TestTwoBuildsReadAndEditEachOthersDocuments waited until the test binary's deadline for an answer
 that build does not carry over. The previous build's cache entry is the one ci-caches.yaml saved
-in main's scope when that release was tagged. The `if:` of dispatch-two-builds-same admits no
-dispatch, so the run skips it.
+in main's scope when that release was tagged. The `if:` of dispatch-two-builds-same admits
+`merge_group`, `pull_request_review` and `schedule`, plus `workflow_dispatch` only when
+`github.ref == 'refs/heads/main'`. Every event also requires
+`inputs.dispatch_two_builds_go == 'true'`. It reads the caller's event and ref. Other events
+and dispatches on other refs skip it, so the previous-build dispatch described here skips it.
 
 ## A dispatch can run the formal models at deep depth
 
