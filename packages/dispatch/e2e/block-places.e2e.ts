@@ -35,7 +35,7 @@
 import { writeFile } from "node:fs/promises";
 import type { PlacementReport } from "../web/src/features/doc/block-places";
 import { createAsk, createComment, createIssue, createProject } from "./api";
-import { BLOCKS, bigDocument, LAST, TYPED } from "./big-document";
+import { BLOCKS, bigDocument, FIRST, LAST, TYPED } from "./big-document";
 import { documentEditor, expectMark, openSpec, placeCaret } from "./editor";
 import { frameAndTask } from "./focus";
 import { median } from "./shard-split";
@@ -235,7 +235,7 @@ for (const mode of ["caret", "select-all"] as const) {
       await expect(editor.locator(":scope > [data-block-id]")).toHaveCount(BLOCKS);
       expect(await editor.locator("[data-block-id]").count()).toBeGreaterThan(BLOCKS);
       await placeCaret(other, "after", LAST);
-      await placeCaret(page, "after", "Intro paragraph");
+      await placeCaret(page, "after", FIRST);
       if (mode === "select-all") await page.keyboard.press("ControlOrMeta+a");
       const selection = () =>
         page.evaluate(() => {
@@ -250,10 +250,10 @@ for (const mode of ["caret", "select-all"] as const) {
         });
       const held =
         mode === "caret"
-          ? { collapsed: true, focusParagraph: "Intro paragraph", text: "" }
+          ? { collapsed: true, focusParagraph: FIRST, text: "" }
           : {
               collapsed: false,
-              text: expect.stringMatching(/Intro paragraph[\s\S]*Outside paragraph/),
+              text: expect.stringMatching(new RegExp(`${FIRST}[\\s\\S]*${LAST}`)),
             };
       await expect.poll(selection).toMatchObject(held);
       await expect(editor).toBeFocused();
@@ -378,7 +378,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
     const other = await bob.newPage();
     await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
     await Promise.all(marks.map(({ id, quote }) => expectMark(page, id, quote)));
-    await placeCaret(page, "after", "Intro paragraph");
+    await placeCaret(page, "after", FIRST);
     await placeCaret(other, "after", EDITED);
     await reportsSettled(page);
     const loaded = await freshReport(page, "the report of the opened document", (report) =>

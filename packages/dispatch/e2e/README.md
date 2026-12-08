@@ -469,14 +469,14 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake, and
 `e2e/selection-in-view-cost.e2e.ts`.
-Its timing rows print the busy time per remote character that another reader's typing costs a reader who holds a selection over a 1804-block document, and assert no time.
-Its audit row holds a Mod+A selection there and asserts that no box y-prosemirror's in-view test reads while the other reader types reaches beyond the focus's own node.
+The timing rows of `e2e/selection-in-view-cost.e2e.ts` print the busy time per remote character that another reader's typing costs a reader who holds a selection over a 1804-block document, and assert no time.
+The audit row of that spec holds a Mod+A selection there and asserts that no box y-prosemirror's in-view test reads while the other reader types reaches beyond the focus's own node.
 `e2e/block-places.e2e.ts` uses that same document and two-reader surface.
 Its caret and Mod+A rows save a CDP CPU profile for each of twenty remote characters and print placement costs without reading an oracle.
 Its comparison row seeds a comment, suggestion and ask below the edit and compares every map passed to the margin against the unmodified full-read functions, synchronously in that layout.
 It checks a remote character, paragraph growth and block insertion, including the latest report's freshness.
 The placement report hook exists only when an init script opts in; the `selection-in-view-cost.e2e.ts` timing rows install no placement hook.
-Both specs take the document, its block count, its last paragraph and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
+Both specs take the document, its block count, its first and last paragraphs and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
 
 Run the placement spec alone against an already-built dashboard and real stack:
 

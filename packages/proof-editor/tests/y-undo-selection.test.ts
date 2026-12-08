@@ -8,10 +8,12 @@
  * `patches/y-prosemirror@1.3.7.patch` starts each walk at the top-level block that holds its
  * position, given the document the binding knows its mapping to hold (`_mappedDocNow()`): in the
  * dispatch of a remote or undone change (`_typeChanged`), the document it draws from the mapping's
- * nodes, kept until a Yjs transaction begins or the binding rewrites the mapping. That document,
- * not the old state's, is what upstream's walk from the first block counts, so the answers are
- * upstream's (`tests/y-walk-equivalence.test.ts` compares the undo plugin's, the binding's and the
- * cursor plugin's); this row holds the carets a reader sees to the unpatched package's.
+ * nodes. A walk is given that document through each Yjs transaction that changes nothing, and
+ * never again once a Yjs transaction changes something or the binding clears or rewrites the
+ * mapping. The mapping's document, not the old state's, is what upstream's walk from the first
+ * block counts, so the answers are upstream's (`tests/y-walk-equivalence.test.ts` compares the
+ * undo plugin's, the binding's and the cursor plugin's); this row holds the carets a reader sees
+ * to the unpatched package's.
  *
  * The paragraph holding `Alpha` is the third top-level block, after a paragraph and a list, so a
  * walk that starts at the holding block starts elsewhere than upstream's walk from the first. The

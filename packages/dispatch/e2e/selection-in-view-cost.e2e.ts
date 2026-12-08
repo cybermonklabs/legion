@@ -14,12 +14,11 @@
 // reading mean what it says: the editor focused and the selection held before and after the
 // typing. The rows are of two kinds, and each one's `OBS` line names which:
 //
-// - The timing rows, `S select-all 1804` and `S caret 1804`, print the reader's busy time per
-//   remote character, from the main-thread task time Chromium reports (the CDP `TaskDuration`
-//   metric). They add nothing to the page, so nothing of the reading is the measurement's own.
-//   They assert no time: a reading is compared with another build's reading, which no single
-//   row holds. Each timing row runs alone in its page with a fresh stack, alternating over 12
-//   pairs.
+// - The timing rows, `S select-all 1804` and `S caret 1804`, each print one reading: the reader's
+//   busy time per remote character, from the main-thread task time Chromium reports (the CDP
+//   `TaskDuration` metric). They add nothing to the page, so nothing of the reading is the
+//   measurement's own. They assert no time: a reading is compared with another build's reading,
+//   which no single row holds.
 // - The audit row, for Mod+A, prints every box the in-view test read and asserts that the test
 //   ran and that no box reached beyond the focus's own node. An init script wraps
 //   `Range.prototype.getClientRects`, `Range.prototype.getBoundingClientRect` and
@@ -36,7 +35,7 @@
 //   bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 \
 //     e2e/selection-in-view-cost.e2e.ts -g 'S select-all 1804$'
 import { createIssue, createProject } from "./api";
-import { BLOCKS, bigDocument, LAST, TYPED } from "./big-document";
+import { BLOCKS, bigDocument, FIRST, LAST, TYPED } from "./big-document";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { type Browser, type CDPSession, expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -49,7 +48,7 @@ const QUIET_TASK_S = 0.05;
 /** The caret each row starts from: collapsed at the end of the first paragraph, holding no text. */
 const CARET_IN_INTRO = {
   collapsed: true,
-  focusParagraph: expect.stringContaining("Intro paragraph"),
+  focusParagraph: expect.stringContaining(FIRST),
   text: "",
 };
 /** What the reader's selection holds in each row, before the other reader types and after: the
@@ -59,11 +58,11 @@ const HELD = {
   "select-all": {
     after: {
       collapsed: false,
-      text: expect.stringMatching(new RegExp(`Intro paragraph[\\s\\S]*${LAST}${TYPED}`)),
+      text: expect.stringMatching(new RegExp(`${FIRST}[\\s\\S]*${LAST}${TYPED}`)),
     },
     before: {
       collapsed: false,
-      text: expect.stringMatching(new RegExp(`Intro paragraph[\\s\\S]*${LAST}`)),
+      text: expect.stringMatching(new RegExp(`${FIRST}[\\s\\S]*${LAST}`)),
     },
   },
 };
@@ -259,7 +258,7 @@ async function withHeldSelection(
     await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
     await placeCaret(other, "after", LAST);
 
-    await placeCaret(page, "after", "Intro paragraph");
+    await placeCaret(page, "after", FIRST);
     if (mode === "select-all") await page.keyboard.press("ControlOrMeta+a");
     await expect.poll(() => selectionOf(page)).toMatchObject(HELD[mode].before);
     await expect(editor).toBeFocused();

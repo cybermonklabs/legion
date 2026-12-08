@@ -50,7 +50,9 @@ export interface BlockPlaces {
 export interface BlockPlaceReports {
   /** The layout `settle` asked for has been reported: `read` answers for it. */
   laidOut(): void;
-  /** The DOM or a block's size changed while no layout was asked for. */
+  /** A block may have moved: a DOM change that can move a block, reported whether or not a
+   *  layout was asked for, or a change of a block's or the root's size while no layout was asked
+   *  for. A size change in the layout `settle` asked for is reported by `laidOut`. */
   changed(): void;
 }
 
