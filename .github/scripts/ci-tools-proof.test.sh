@@ -1135,7 +1135,7 @@ for name in cases:
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
     server.daemon_threads = False
-    thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.01))
+    thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
     fixture_row = dict(row, digest=digest, max_time=2)
