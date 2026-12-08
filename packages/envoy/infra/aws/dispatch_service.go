@@ -177,6 +177,7 @@ func (b *dispatchBuild) newService() error {
 		serviceWaits = append(serviceWaits, tailnetState.mountTargets...)
 	}
 	serviceWaits = append(serviceWaits, b.network.egress()...)
+	serviceWaits = append(serviceWaits, b.groupRules...)
 	b.service, err = ecs.NewService(b.ctx, s.logical("service"), serviceArgs, withOpts(b.child,
 		pulumi.DependsOn(serviceWaits),
 		pulumi.IgnoreChanges([]string{"desiredCount"}),

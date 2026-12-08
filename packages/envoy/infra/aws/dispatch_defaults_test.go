@@ -78,6 +78,9 @@ func defaultDispatchMocks(t *testing.T) *pulumitest.Mocks {
 			out["cidrBlock"] = args.Inputs["cidrBlock"]
 		case "aws:cognito/userPoolClient:UserPoolClient":
 			out["clientSecret"] = resource.NewProperty("example-client-secret")
+		case "aws:secretsmanager/secretVersion:SecretVersion":
+			// The oracle's own mocks answer no version id; the tests below read one.
+			out["versionId"] = resource.NewProperty(args.Name + "-version-id")
 		}
 		return id, out
 	}
@@ -153,6 +156,83 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.Equal(t, "0.0.0.0/0", egress["cidrBlocks"].ArrayValue()[0].StringValue())
 	require.NotContains(t, children, "dispatch-task-egress-https")
 	require.Equal(t, "The Fargate tasks of Dispatch dispatch", children["dispatch-task-sg"].Inputs["description"].StringValue())
+}
+
+// Every task the component runs once reaches a public registry and Secrets Manager, so each waits
+// for the same way out the service waits for: the egress of a network the component made, and the
+// rules of the group it made, which the provider leaves the group without until they exist.
+func TestDispatchFirstTasksWaitForTheirWayOut(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	for _, once := range []string{"dispatch-asset-copy-first-run", "dispatch-database-bootstrap", "dispatch-census", "dispatch-backup-first-run"} {
+		deps := strings.Join(children[once].RPC.GetDependencies(), " ")
+		require.Contains(t, deps, "dispatch-private-routes", "%s waits for the private routes", once)
+		require.Contains(t, deps, "dispatch-nat", "%s waits for the NAT gateway", once)
+		require.Contains(t, deps, "dispatch-task-sg-egress", "%s waits for the group's egress", once)
+	}
+}
+
+// The database the component makes takes no caller from outside its VPC and keeps a week of
+// backups: inputs no other test reads, and a change of either is a change of the component.
+func TestDispatchMakesAPrivateDatabase(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	require.False(t, children["dispatch-db-writer"].Inputs["publiclyAccessible"].BoolValue())
+	require.Equal(t, 7.0, children["dispatch-db"].Inputs["backupRetentionPeriod"].NumberValue())
+	require.Equal(t, "aurora-postgresql", children["dispatch-db"].Inputs["engine"].StringValue())
+}
+
+// Each child of an adopted component takes over the root-level resource of its own name and type,
+// which is what moves a deployment onto the component with no change in AWS.
+func TestDispatchAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
+	args := minimalDispatchArgs()
+	args.Adopt = true
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	require.NotEmpty(t, children)
+	for name, c := range children {
+		adoption := 0
+		for _, a := range c.RPC.GetAliases() {
+			spec := a.GetSpec()
+			if spec != nil && spec.GetNoParent() && spec.GetName() == "" && spec.GetType() == "" {
+				adoption++
+			}
+		}
+		// A child may carry an alias of its own beside this one, as the versioning resources carry
+		// the type they had before the provider renamed them.
+		require.Equal(t, 1, adoption, "%s takes over the root-level resource of its own name and type", name)
+	}
+}
+
+// The bootstrap task names the credentials' secret, never its value, so a changed login name or
+// password leaves every input of that task as it was. The secret's version is among the triggers,
+// so the bootstrap runs again and creates or alters the role the service signs in as.
+func TestDispatchBootstrapRunsAgainWhenTheLoginChanges(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	got := []string{}
+	for _, v := range children["dispatch-database-bootstrap"].Inputs["triggers"].ArrayValue() {
+		got = append(got, v.StringValue())
+	}
+	require.Contains(t, got, "dispatch-database-credentials-value-version-id")
+}
+
+// Each CONNECT role is a psql variable named by its index, so a role whose own name is one of the
+// template's variables takes none of them. Named by the role, a CONNECT role called
+// dispatch_password would be overwritten by the login's password, and the GRANT would name that
+// password as a role, which PostgreSQL prints back in the error the bootstrap's log keeps.
+func TestDispatchBootstrapNamesEachConnectRoleByItsIndex(t *testing.T) {
+	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	c.args.ExistingDatabaseServer.ConnectRoles = pulumi.ToStringArray([]string{"dispatch_password", "reader"})
+	m := newDispatchMocks(t, "oracle/dispatch.values.json")
+	require.NoError(t, runDispatch(t, m, c.args, true))
+	children := componentChildren(t, m)
+	script := children["dispatch-bootstrap-task"].Inputs["containerDefinitions"].StringValue()
+	require.Contains(t, script, `--set=connect_role_0=dispatch_password`)
+	require.Contains(t, script, `--set=connect_role_1=reader`)
+	require.Contains(t, script, `:'connect_role_0', :'connect_role_1'`)
+	require.Equal(t, 1, strings.Count(script, "--set=dispatch_password="), "the login's password keeps its own variable")
+	require.NotContains(t, script, `--set=dispatch_password=dispatch_password`)
 }
 
 // With a namePrefix, which a deployment that names its own pieces sets, bucket names are exact.

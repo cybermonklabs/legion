@@ -44,7 +44,9 @@
       "update": "15m"
     },
     "deleteBeforeReplace": false,
-    "dependsOn": [],
+    "dependsOn": [
+      "dispatch-task-egress-https"
+    ],
     "ignoreChanges": [],
     "inputs": {
       "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:ecs:us-west-2:000000000000:cluster/example' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-asset-copy-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[subnet-private-a,subnet-private-b],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2>\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" >&2\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" >&2\n  sleep 10\ndone\ntest -n \"$task_arn\" && test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:ecs:us-west-2:000000000000:cluster/example' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:ecs:us-west-2:000000000000:cluster/example' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[?name==`dispatch-asset-copy`].exitCode | [0]' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-asset-copy exited $exit_code; container output: aws logs tail '/ecs/example-dispatch-asset-copy' --log-stream-names 'dispatch-asset-copy/dispatch-asset-copy/${task_arn##*/}' 'dispatch-asset-source/dispatch-asset-source/${task_arn##*/}' --region 'us-west-2'\" >&2\n  exit 1\nfi",
@@ -531,7 +533,8 @@
       "dispatch-database-credentials-policy",
       "dispatch-service",
       "dispatch-signin-client-secret-policy",
-      "dispatch-signing-key-policy"
+      "dispatch-signing-key-policy",
+      "dispatch-task-egress-https"
     ],
     "ignoreChanges": [],
     "inputs": {
@@ -848,7 +851,7 @@
     ],
     "ignoreChanges": [],
     "inputs": {
-      "containerDefinitions": "[{\"name\": \"dispatch-database-bootstrap\", \"image\": \"postgres:16.11-alpine\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\nexport PGPASSWORD=\\\"$DISPATCH_MASTER_PASSWORD\\\"\\npsql --set=ON_ERROR_STOP=1 \\\\\\n  --host=\\\"$DISPATCH_DB_HOST\\\" --username=\\\"$DISPATCH_MASTER_USERNAME\\\" --dbname=postgres \\\\\\n  --set=dispatch_database=\\\"$DISPATCH_DATABASE\\\" \\\\\\n  --set=dispatch_username=\\\"$DISPATCH_DB_USERNAME\\\" \\\\\\n  --set=exampledb_admin_iam=exampledb_admin_iam \\\\\\n  --set=exampledb_readonly=exampledb_readonly \\\\\\n  --set=dispatch_password=\\\"$DISPATCH_DB_PASSWORD\\\" <<'SQL'\\nSELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \\\\gexec\\nSELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \\\\gexec\\nSELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \\\\gexec\\nSELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \\\\gexec\\nSELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \\\\gexec\\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I, %I', :'dispatch_database', :'exampledb_admin_iam', :'exampledb_readonly') \\\\gexec\\n\\\\connect :dispatch_database\\nCREATE EXTENSION IF NOT EXISTS vector;\\nSQL\\n\"], \"environment\": [{\"name\": \"DISPATCH_DB_HOST\", \"value\": \"exampledb.cluster.us-west-2.rds.amazonaws.com\"}, {\"name\": \"DISPATCH_DATABASE\", \"value\": \"dispatch\"}, {\"name\": \"DISPATCH_MASTER_USERNAME\", \"value\": \"exampledb\"}], \"secrets\": [{\"name\": \"DISPATCH_MASTER_PASSWORD\", \"valueFrom\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:example/exampledb/db-password\"}, {\"name\": \"DISPATCH_DB_USERNAME\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:username::\"}, {\"name\": \"DISPATCH_DB_PASSWORD\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:password::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/example-dispatch-bootstrap\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-database-bootstrap\"}}}]",
+      "containerDefinitions": "[{\"name\": \"dispatch-database-bootstrap\", \"image\": \"postgres:16.11-alpine\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\nexport PGPASSWORD=\\\"$DISPATCH_MASTER_PASSWORD\\\"\\npsql --set=ON_ERROR_STOP=1 \\\\\\n  --host=\\\"$DISPATCH_DB_HOST\\\" --username=\\\"$DISPATCH_MASTER_USERNAME\\\" --dbname=postgres \\\\\\n  --set=dispatch_database=\\\"$DISPATCH_DATABASE\\\" \\\\\\n  --set=dispatch_username=\\\"$DISPATCH_DB_USERNAME\\\" \\\\\\n  --set=connect_role_0=exampledb_admin_iam \\\\\\n  --set=connect_role_1=exampledb_readonly \\\\\\n  --set=dispatch_password=\\\"$DISPATCH_DB_PASSWORD\\\" <<'SQL'\\nSELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \\\\gexec\\nSELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \\\\gexec\\nSELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \\\\gexec\\nSELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \\\\gexec\\nSELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \\\\gexec\\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I, %I', :'dispatch_database', :'connect_role_0', :'connect_role_1') \\\\gexec\\n\\\\connect :dispatch_database\\nCREATE EXTENSION IF NOT EXISTS vector;\\nSQL\\n\"], \"environment\": [{\"name\": \"DISPATCH_DB_HOST\", \"value\": \"exampledb.cluster.us-west-2.rds.amazonaws.com\"}, {\"name\": \"DISPATCH_DATABASE\", \"value\": \"dispatch\"}, {\"name\": \"DISPATCH_MASTER_USERNAME\", \"value\": \"exampledb\"}], \"secrets\": [{\"name\": \"DISPATCH_MASTER_PASSWORD\", \"valueFrom\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:example/exampledb/db-password\"}, {\"name\": \"DISPATCH_DB_USERNAME\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:username::\"}, {\"name\": \"DISPATCH_DB_PASSWORD\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:password::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/example-dispatch-bootstrap\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-database-bootstrap\"}}}]",
       "cpu": "256",
       "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/example-dispatch-bootstrap-execution-role",
       "family": "example-dispatch-bootstrap",
@@ -942,7 +945,8 @@
       "dispatch-execution-policy",
       "dispatch-execution-secrets-read",
       "dispatch-signin-client-secret-policy",
-      "dispatch-signing-key-policy"
+      "dispatch-signing-key-policy",
+      "dispatch-task-egress-https"
     ],
     "ignoreChanges": [],
     "inputs": {
@@ -1033,9 +1037,9 @@
       "dispatch-agent-token-policy",
       "dispatch-app-pem-policy",
       "dispatch-database-credentials-policy",
-      "dispatch-database-credentials-value",
       "dispatch-signin-client-secret-policy",
-      "dispatch-signing-key-policy"
+      "dispatch-signing-key-policy",
+      "dispatch-task-egress-https"
     ],
     "ignoreChanges": [],
     "inputs": {
@@ -1048,7 +1052,8 @@
         "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-bootstrap-task:7",
         "exampledb.cluster.us-west-2.rds.amazonaws.com",
         "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/exampledb/db-password",
-        "arn:aws:test::dispatch-database-credentials"
+        "arn:aws:test::dispatch-database-credentials",
+        ""
       ],
       "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:ecs:us-west-2:000000000000:cluster/example' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-bootstrap-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[subnet-private-a,subnet-private-b],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2>\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" >&2\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" >&2\n  sleep 10\ndone\ntest -n \"$task_arn\" && test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:ecs:us-west-2:000000000000:cluster/example' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:ecs:us-west-2:000000000000:cluster/example' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-database-bootstrap exited $exit_code; container output: aws logs tail '/ecs/example-dispatch-bootstrap' --log-stream-names 'dispatch-database-bootstrap/dispatch-database-bootstrap/${task_arn##*/}' --region 'us-west-2'\" >&2\n  exit 1\nfi"
     },
@@ -1817,7 +1822,8 @@
       "dispatch-asset-copy-first-run",
       "dispatch-census",
       "dispatch-database-bootstrap",
-      "dispatch-listener-rule"
+      "dispatch-listener-rule",
+      "dispatch-task-egress-https"
     ],
     "ignoreChanges": [
       "desiredCount"

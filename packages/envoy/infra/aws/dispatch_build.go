@@ -32,7 +32,8 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
-	network                                         taskNetwork // the network the component made, when it made one
+	network                                         taskNetwork       // the network the component made, when it made one
+	groupRules                                      []pulumi.Resource // the rules of the task's group, which the service and each task wait for
 	vpcId                                           pulumi.StringOutput
 	subnetIds                                       pulumi.StringArrayOutput
 	db                                              databaseServer
@@ -152,7 +153,7 @@ func (b *dispatchBuild) newTaskGroup() error {
 		// internet or the tailnet on whatever ports its URLs name: the task may reach any address,
 		// as every task group the components make may (newTaskSecurityGroup), and nothing reaches it.
 		var err error
-		b.taskGroup, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), b.s.taskGroupDescription,
+		b.taskGroup, b.groupRules, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), b.s.taskGroupDescription,
 			b.vpcId, b.network.cidrOf(b.ctx, b.invoke), nil, b.tags(""), b.child)
 		return err
 	}
@@ -163,12 +164,16 @@ func (b *dispatchBuild) newTaskGroup() error {
 		return err
 	}
 	b.taskGroup = group.ID().ToStringOutput()
-	if _, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical("task-egress-https"), &ec2.SecurityGroupRuleArgs{
+	// The provider takes the group's own allow-all egress away as it creates the group, so a task
+	// that starts before this rule exists reaches no registry, no secret and no AWS API.
+	egress, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical("task-egress-https"), &ec2.SecurityGroupRuleArgs{
 		Type: pulumi.String("egress"), SecurityGroupId: b.taskGroup, FromPort: pulumi.Int(443), ToPort: pulumi.Int(443),
 		Protocol: pulumi.String("tcp"), CidrBlocks: pulumi.StringArray{pulumi.String("0.0.0.0/0")},
-	}, b.child...); err != nil {
+	}, b.child...)
+	if err != nil {
 		return err
 	}
+	b.groupRules = append(b.groupRules, egress)
 	for _, p := range b.args.Peers {
 		if err := b.peerRules(p.Key, p.SecurityGroupId.ToStringOutput(), p.Port, p.IngressLogicalName); err != nil {
 			return err
