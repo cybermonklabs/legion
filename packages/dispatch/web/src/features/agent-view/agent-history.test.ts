@@ -1057,9 +1057,9 @@ test("an expired top still requests replay with a pending gap and accepts proof 
   expect(historyTopControl(recovered.history)).toBeUndefined();
 });
 
-// Review thread PRRT_kwDORFy7ds7AKJ8o, round 10. The host's order once U is published: u10, a20,
-// U at 20005, r1–r60 (a20's tool results), a100. The host puts U into its ring only when it
-// publishes it, after the batch, so a replay taken during the batch gave a20 and r1 side by side.
+// The host's order once U is published: u10, a20, U at 20005, r1–r60 (a20's tool results), a100.
+// The host puts U into its ring only when it publishes it, after the batch, so a replay taken
+// during the batch gives a20 and r1 side by side.
 const steeredBatch = {
   a100: turn(100_000, "a100"),
   a20: turn(20_000, "a20"),

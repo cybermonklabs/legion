@@ -126,9 +126,8 @@ export interface AgentHistory {
    * nothing. Every end of the connection drops every proof (`pauseHistory`), a cursor's first turn
    * included, and only the replays and pages read after it prove again.
    *
-   * One exception remains: a reconnect of Dispatch's own NATS connection does not end the view
-   * yet, so a frame published during that reconnect can be lost with no end, and a proof made
-   * before it is kept. LINUX-2834's pull request makes the relay end the view then.
+   * One exception: a reconnect of Dispatch's own NATS connection does not end the view, so a frame
+   * published during that reconnect can be lost with no end, and a proof made before it is kept.
    *
    * What each end does, by the same rule:
    * - `recordAfterCursor` is no proof, and stays. It names the record a cursor was issued before,
