@@ -19,15 +19,15 @@ import (
 
 // The tests of the exchange form (ExchangeFormat). Two kinds of document go through it: every
 // corpus document as the headless editor reads it (testdata/fixtures.json, the shared engine
-// fixtures of testdata/corpus), and the schema fixture (exchangeSchemaFixture), Markdown in the
-// shared grammar the parser reads, holding every block class, inline node and mark of the schema
-// the head installs and every typed attribute in every state, with the shapes only a tree holds
-// added to the tree the parser made of it. A tree read back is held to its document's canonical
-// inline projection (roundTripExchange), and
-// TestExchangeReadsInlineContentBackAsItsCanonicalProjection spells by hand what that projection
-// does not carry. Their subtests rt.codec-inventory, rt.codec-bytes, rt.ids-all-structural and
-// rt.metadata are supporting cases of c-round-trip: they prove the codec, not an import, which
-// writes through a store.
+// fixtures of testdata/corpus, and testdata/math-fixtures.json, the math documents of a build that
+// creates math), and the schema fixture (exchangeSchemaFixture), Markdown in the shared grammar
+// the parser reads, holding every block class, inline node and mark of the schema the head
+// installs and every typed attribute in every state, with the shapes only a tree holds added to the
+// tree the parser made of it. A tree read back is held to its document's canonical inline
+// projection (roundTripExchange), and TestExchangeReadsInlineContentBackAsItsCanonicalProjection
+// spells by hand what that projection does not carry. Their subtests rt.codec-inventory,
+// rt.codec-bytes, rt.ids-all-structural and rt.metadata are supporting cases of c-round-trip: they
+// prove the codec, not an import, which writes through a store.
 
 var exchangeTestHeader = ExchangeHeader{Base: "tx-41", Document: "CORE-1/spec"}
 
@@ -98,11 +98,11 @@ func refusedLine(refusal error) int {
 	return line
 }
 
-// engineTrees is every corpus document as the headless editor reads it, with the id it gave each
-// block.
+// engineTrees is every corpus document as the headless editor reads it, the math documents among
+// them (mathFixtures), with the id it gave each block.
 func engineTrees(t *testing.T) []namedTree {
 	t.Helper()
-	fixtures := loadFixtures(t)
+	fixtures := slices.Concat(loadFixtures(t), mathFixtures(t))
 	trees := make([]namedTree, 0, len(fixtures))
 	for _, fx := range fixtures {
 		tree, err := FromJSON(fx.PMJSON)
@@ -419,11 +419,12 @@ func exchangeSchemaFixture(t *testing.T) *Node {
 	return doc
 }
 
-// addExchangeOnlyShapes adds to doc what a tree holds and no markdown writes, which the exchange
-// carries: two empty paragraphs side by side, an empty quote, an empty list item, an empty code
-// block and code ending in two line feeds, an empty table row, a cell spanning two columns and two
-// rows with its widths, a third-level heading holding a line break, and the anchor marks no span
-// of markdown writes. Each block's id is outside ASCII.
+// addExchangeOnlyShapes adds to doc what a tree holds and the fixture's markdown does not make,
+// which the exchange carries: two empty paragraphs side by side, an empty quote, an empty list
+// item, an empty code block and code ending in two line feeds, an empty table row, a cell spanning
+// two columns and two rows with its widths, a third-level heading holding a line break, the anchor
+// marks no span of markdown writes, and an inline and a display formula, which ParseWithBlockIDs
+// reads from no markdown on a build that creates no math. Each block's id is outside ASCII.
 func addExchangeOnlyShapes(t *testing.T, doc *Node) {
 	t.Helper()
 	empty := func(id string) *Node { return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}} }
@@ -466,6 +467,10 @@ func addExchangeOnlyShapes(t *testing.T, doc *Node) {
 		&Node{Type: "heading", Attrs: Attrs{BlockID: Some("broken-heading-∅"), Core: HeadingAttrs{ID: Some(""), Level: Some(3.0)}}, Children: []*Node{
 			{Type: "text", Text: "a third level"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, {Type: "text", Text: "on two lines"},
 		}},
+		&Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("inline-formula-∑")}, Children: []*Node{
+			{Type: "text", Text: "Euler ü: "}, {Type: "math_inline", Children: []*Node{{Type: "text", Text: `e^{i\pi}+1=0`}}}, {Type: "text", Text: "."},
+		}},
+		&Node{Type: "math_block", Attrs: Attrs{BlockID: Some("display-formula-∑")}, Children: []*Node{{Type: "text", Text: "\\begin{aligned}\nx &= \\$5 \\\\\ny &= \\text{ü}\n\\end{aligned}"}}},
 	)
 }
 
@@ -636,7 +641,8 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 			})
 		}
 		// The corpus holds every built-in class, list items, rows, cells and empty containers among
-		// them (empty-containers.md), so each is written as an envelope and read back from one.
+		// them (empty-containers.md) and display formulas (math-fixtures.json), so each is written
+		// as an envelope and read back from one.
 		for _, name := range names.builtIn {
 			if !exchanged[name] {
 				t.Errorf("no corpus document's exchange holds a %q", name)
@@ -1387,6 +1393,58 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 				t.Errorf("the tree read back renders as %q (%v), want the stored tree's canonical Markdown %q", got, err, want)
 			}
 		})
+	}
+}
+
+// An exchange's header says whether its document holds math, and that is what makes a pair of
+// dollars in a body a formula. A document holding a formula, beside text whose dollars would pair
+// in its paragraph and in a paragraph of its own, reads back to the same tree on this build, which
+// creates no math: the formula is written bare and each text dollar that would pair escaped, in
+// both paragraphs. Read without its math key, the same exchange reads the formula as text. A
+// document holding no formula is written with no math key and its dollars bare, whatever its
+// caller's header says.
+func TestExchangeHeaderSaysWhetherItsDocumentHoldsMath(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	paragraph := func(id string, children ...*Node) *Node {
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: children}
+	}
+	formula := &Node{Type: "math_inline", Children: []*Node{text("x^2")}}
+	holding := &Node{Type: "doc", Children: []*Node{
+		paragraph("f", text("Costs "), formula, text(" and $a$ as text.")),
+		paragraph("t", text("Text $b$ alone.")),
+	}}
+	exchange, read := roundTripExchange(t, "a document holding math", holding)
+	if want := (ExchangeHeader{Base: exchangeTestHeader.Base, Document: exchangeTestHeader.Document, Math: true}); read.Header != want {
+		t.Errorf("the header reads back as %+v, want %+v", read.Header, want)
+	}
+
+	withoutKey := strings.Replace(exchange, `,"math":true}`, "}", 1)
+	if withoutKey == exchange {
+		t.Fatalf("the exchange of a document holding math has no math key:\n%s", exchange)
+	}
+	asText := &Node{Type: "doc", Children: []*Node{
+		paragraph("f", text("Costs $x^2$ and $a$ as text.")),
+		paragraph("t", text("Text $b$ alone.")),
+	}}
+	if difference := exchangeDifference(asText, parseExchangeForTest(t, withoutKey).Doc); difference != "" {
+		t.Errorf("the exchange without its math key reads back otherwise than its formula as text: %s", difference)
+	}
+
+	none := &Node{Type: "doc", Children: []*Node{paragraph("t", text("Text $b$ alone."))}}
+	written, err := RenderExchange(none, ExchangeHeader{Base: exchangeTestHeader.Base, Document: exchangeTestHeader.Document, Math: true}, exchangeRevisionOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := joinExchangeLines([]string{
+		`dispatch-exchange-v1 {"base":"tx-41","document":"CORE-1/spec"}`,
+		`::::dispatch-node {"attrs":{},"id":"t","kind":"node","revision":"r:t","type":"paragraph"}`,
+		`Text $b$ alone.`,
+		`::::dispatch-children`,
+		`::::`,
+	})
+	if written != want {
+		t.Errorf("a document holding no math is written otherwise: %s", firstDifferentLine(want, written))
 	}
 }
 

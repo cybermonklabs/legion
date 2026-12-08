@@ -38,26 +38,35 @@ import (
 // writes them in (attrs), its id, its kind (ElementKind: a node of the Proof schema or a typed
 // block), its base revision and its type. The body is the text the block owns (exchangeBodyOf): a
 // paragraph's or a heading's inline content as the canonical rendering writes a paragraph's (the
-// heading's level is its attribute), a code block's or front matter's text exactly, and nothing
-// for every other block, whose content is its children. One line feed after the body frames it:
-// an empty body is one empty line, and a body ending in line feeds keeps each of them. N is the
-// greater of three and one more than the longest run of colons that opens a line of any body, so
-// no line of a body is a delimiter, whatever it holds; a reader takes N from the first block's
-// opening line.
+// heading's level is its attribute), a code block's, front matter's or display formula's text
+// exactly, and nothing for every other block, whose content is its children. One line feed after
+// the body frames it: an empty body is one empty line, and a body ending in line feeds keeps each
+// of them. N is the greater of three and one more than the longest run of colons that opens a line
+// of any body, so no line of a body is a delimiter, whatever it holds; a reader takes N from the
+// first block's opening line.
+//
+// The document's header says whether the document holds a formula (ExchangeHeader's Math). Every
+// body of inline Markdown of a document that holds one is written and read as the canonical
+// rendering of such a document is, whatever this build creates: a pair of dollars is an inline
+// formula, and a text dollar that would pair with another is escaped, in a body holding no formula
+// too. Every body of any other document is written and read as this build renders and reads a
+// document holding no math.
 //
 // So an exchange carries every block, its id and every attribute as its typed attributes hold it,
-// a null apart from an attribute left out, and code and front matter byte for byte, but a
-// paragraph's or a heading's inline content only as its canonical inline projection: what the
-// canonical rendering writes of it (asWritten), which is all ParseExchange reads back. Four
-// distinctions inside such a block do not survive it: a hard break marked isInline, written as a
-// space; a line feed inside a text node, written as a hard break, or as nothing where only white
-// space follows it in its block; adjacent text runs under the same marks, written as one run; and
-// the anchor and record marks, which the rendering does not write (renderedMarkTypes). A tree
-// holding any of them reads back as its projection, which is then written again to the same bytes.
+// a null apart from an attribute left out, and code, front matter and display formulas byte for
+// byte, but a paragraph's or a heading's inline content only as its canonical inline projection:
+// what the canonical rendering writes of it (asWritten), which is all ParseExchange reads back.
+// Four distinctions inside such a block do not survive it: a hard break marked isInline, written
+// as a space; a line feed inside a text node, written as a hard break, or as nothing where only
+// white space follows it in its block; adjacent text runs under the same marks, written as one
+// run; and the anchor and record marks, which the rendering does not write (renderedMarkTypes). A
+// tree holding any of them reads back as its projection, which is then written again to the same
+// bytes.
 //
-// Canonical JSON writes object keys in byte order and escapes a string as encoding/json does with
-// HTML escaping off. A reader takes a header only in that spelling, so one exchange has one
-// spelling of every value, and a value read back is written back to the same bytes.
+// Canonical JSON writes object keys in byte order, leaves out a header's Math where it is false,
+// and escapes a string as encoding/json does with HTML escaping off. A reader takes a header only
+// in that spelling, so one exchange has one spelling of every value, and a value read back is
+// written back to the same bytes.
 const ExchangeFormat = "dispatch-exchange-v1"
 
 const (
@@ -84,14 +93,20 @@ var ErrExchangeFormat = fmt.Errorf("%w: the first line does not name %s", ErrExc
 // read as another's.
 var ErrExchangeDocument = fmt.Errorf("%w: it is another document's", ErrExchange)
 
-// ExchangeHeader is what an exchange's first line says of its document: the document's identity
-// and the base transaction the export read it at. Both are its caller's data: ParseExchange
-// compares the document with the one its caller names, and reads the base as written. Its fields
-// stand in the byte order of their JSON names, which is the order encoding/json writes them in, so
-// the line is canonical JSON (ExchangeFormat); a field added goes where its name sorts.
+// ExchangeHeader is what an exchange's first line says of its document: the document's identity,
+// the base transaction the export read it at, and whether the document holds math. The first two
+// are its caller's data: ParseExchange compares the document with the one its caller names, and
+// reads the base as written. Math is the tree's: RenderExchange sets it where the tree holds a
+// display formula or an inline formula that is not empty (holdsMath), whatever its caller passed,
+// and ParseExchange reads every inline body of an exchange whose header holds it with both math
+// nodes (ExchangeFormat). Where it is false it is left out of the line, and a line without it
+// reads as false. Its fields stand in the byte order of their JSON names, which is the order
+// encoding/json writes them in, so the line is canonical JSON (ExchangeFormat); a field added goes
+// where its name sorts.
 type ExchangeHeader struct {
 	Base     string `json:"base"`
 	Document string `json:"document"`
+	Math     bool   `json:"math,omitempty"`
 }
 
 // Exchange is an exchange read back (ParseExchange): its header, the document's tree with every
@@ -118,15 +133,17 @@ type exchangeEnvelopeHeader struct {
 }
 
 // RenderExchange writes doc, a valid tree whose every block holds an id of its own, as the
-// exchange ExchangeFormat describes, under header. It calls revision once for each block, in
-// document order, with the block's id, and writes what it answers as that block's base revision.
-// Every id, attribute and code or front matter text is written as the tree holds it, and every
-// inline body as its block's canonical inline projection (ExchangeFormat). So a tree holding U+0000
-// or a string that is not UTF-8, which no stored value holds and which canonical JSON and the
-// rendering would write as another character, is refused, as is a block with no id (storedBlockID)
-// or one whose id another block holds. So is a built-in block holding an attribute outside the
-// names and shapes ParseExchange reads (exchangeBuiltInAttributes): its export is refused
-// (ErrSchema, naming the block), rather than its exchange at import. doc itself is not changed.
+// exchange ExchangeFormat describes, under header, whose Math it sets to whether doc holds math,
+// whatever header holds there. It calls revision once for each block, in document order, with the
+// block's id, and writes what it answers as that block's base revision. Every id, attribute and
+// code, front matter or display formula text is written as the tree holds it, and every inline
+// body as its block's canonical inline projection in a document holding math or none, as Math
+// says (ExchangeFormat). So a tree holding U+0000 or a string that is not UTF-8, which no stored
+// value holds and which canonical JSON and the rendering would write as another character, is
+// refused, as is a block with no id (storedBlockID) or one whose id another block holds. So is a
+// built-in block holding an attribute outside the names and shapes ParseExchange reads
+// (exchangeBuiltInAttributes): its export is refused (ErrSchema, naming the block), rather than
+// its exchange at import. doc itself is not changed.
 func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID string) string) (exchange string, err error) {
 	defer recoverPanic(&exchange, &err, "rendering an exchange")
 	if revision == nil {
@@ -148,7 +165,8 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 		return "", err
 	}
 	written := asWritten(doc)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision}
+	header.Math = holdsMath(written)
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), math: createsMath() || header.Math, revision: revision}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -175,13 +193,14 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 }
 
 // exchangeWriter is one exchange's rendering: the footnote labels its document defines, which
-// every inline body is written against as the document's rendering writes it, the caller's
-// revisions, each block's envelope header and body in document order, the longest run of colons
-// opening a line of any body, the level of the deepest block, and the bytes that differ from one
-// block's envelope to another's: each header and body, and the d colons past N that each of a
-// block's three delimiters holds at level d.
+// every inline body is written against as the document's rendering writes it, whether that
+// rendering writes math (renderer.math), the caller's revisions, each block's envelope header and
+// body in document order, the longest run of colons opening a line of any body, the level of the
+// deepest block, and the bytes that differ from one block's envelope to another's: each header and
+// body, and the d colons past N that each of a block's three delimiters holds at level d.
 type exchangeWriter struct {
 	labels   footnoteLabelSet
+	math     bool
 	revision func(blockID string) string
 	blocks   []exchangeBlock
 	longest  int
@@ -246,15 +265,17 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		if len(block.Children) == 0 {
 			return "", nil
 		}
-		// The paragraph is written against the labels its document defines, so a call of one of
-		// them is written as a call and text shaped like one is escaped, as the document's own
-		// rendering writes them.
-		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, false, 0, false)
+		// The paragraph is written as the document's own rendering writes it (renderBlocks):
+		// against the labels its document defines, so a call of one of them is written as a call
+		// and text shaped like one is escaped, and with the whole document's math, so a text
+		// dollar that would pair is escaped in a block holding no formula too. block writes it
+		// without the line feed that ends a rendering.
+		r := &renderer{footnoteLabels: w.labels, math: w.math}
+		r.block(&Node{Type: "paragraph", Children: block.Children}, "")
 		if r.err != nil {
 			return "", r.err
 		}
-		return strings.TrimSuffix(r.b.String(), "\n"), nil
+		return r.b.String(), nil
 	case exchangeTextBody:
 		// Validate holds these to text children, and exchangeTreeError refused the U+0000 that
 		// TextContent reads as U+FFFD, so this is the tree's text byte for byte.
@@ -292,7 +313,8 @@ func (w *exchangeWriter) write(out *strings.Builder, block *Node, colons string,
 // of the document its caller reads it for: an exchange whose header names another is refused
 // (ErrExchangeDocument), and a caller that reads it for no document, as a check that stores
 // nothing does, passes "". Every body's inline Markdown is read as Parse reads a paragraph, beside a
-// stand-in definition of each footnote label the document's definitions carry that it calls.
+// stand-in definition of each footnote label the document's definitions carry that it calls, and
+// with both math nodes where the header's Math says the document holds math (ExchangeFormat).
 //
 // The exchange spends budget, which must not be nil, as markdown making the same tree spends an
 // upload's (elementWeight): every block once (exchangeBlockWeight) and every inline node once, as
@@ -359,7 +381,7 @@ func ParseExchange(markdown, document string, budget *WriteBudget) (exchange Exc
 	}
 	keys := KeyFootnoteLabels(FootnoteDefinitionLabels(doc))
 	for _, inline := range reader.inline {
-		children, err := readExchangeInline(inline.body, keys, inline.line, budget)
+		children, err := readExchangeInline(inline.body, keys, inline.line, header.Math, budget)
 		if err != nil {
 			return Exchange{}, fmt.Errorf("the body of the %s at line %d: %w", exchangeBlockName(inline.node), inline.line, err)
 		}
@@ -556,11 +578,11 @@ func (p *exchangeReader) open(value string) (*Node, error) {
 }
 
 // own gives block the text its envelope's body, starting at line, holds (exchangeBodyOf), and
-// charges the write the block (charge). Code's or front matter's text is the block's at once.
-// Inline Markdown is read once every envelope is, and the parse that reads it charges the paragraph
-// it reads as, so until then a block's weight is held back for that parse (deferred); a body of
-// blank lines alone, from which goldmark reads no block, reads as holding nothing and is charged
-// here. Any other block owns no text, so its body is empty.
+// charges the write the block (charge). Code's, front matter's or a display formula's text is the
+// block's at once. Inline Markdown is read once every envelope is, and the parse that reads it
+// charges the paragraph it reads as, so until then a block's weight is held back for that parse
+// (deferred); a body of blank lines alone, from which goldmark reads no block, reads as holding
+// nothing and is charged here. Any other block owns no text, so its body is empty.
 func (p *exchangeReader) own(block *Node, body string, line int) error {
 	switch exchangeBodyOf(block.Type) {
 	case exchangeInlineBody:
@@ -597,8 +619,8 @@ func (p *exchangeReader) charge(weight int) error {
 // every paragraph is. Markdown's front matter is read apart from goldmark and weighs nothing, and
 // is charged a block's weight here, since an exchange can write any number of it. The block an
 // empty container is read as holding (impliedBlockWeight) is an envelope of its own, and is charged
-// as one. Code and front matter text weighs nothing, as a code block's lines weigh nothing in
-// markdown.
+// as one. Code, front matter and display formula text weighs nothing, as the lines of a code block
+// or a display formula weigh nothing in markdown.
 func exchangeBlockWeight(typeName string) int {
 	if typeName == "table_cell" || typeName == "table_header" {
 		return tableCellWeight - blockWeight
@@ -640,10 +662,12 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 // readExchangeInline reads body, one paragraph's or heading's inline Markdown starting at line
 // of the exchange and not blank (blankMarkdown), as Parse reads a paragraph, after a stand-in
 // definition (writeStandInDefinition) of each label of keys it calls, so a call of a label the
-// document defines reads as a reference, as it does in the document's rendering. Markdown that
+// document defines reads as a reference, as it does in the document's rendering. Where readMath
+// says the document holds math, a pair of dollars reads as a formula whatever this build creates,
+// as the read-back of such a document reads its rendering (parseMathRendering). Markdown that
 // reads as anything but one paragraph is refused, since a paragraph's text is all a body of inline
 // Markdown holds, and so is markdown that a stand-in takes any line of.
-func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *WriteBudget) ([]*Node, error) {
+func readExchangeInline(body string, keys FootnoteLabelKeys, line int, readMath bool, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
 	for _, label := range labels {
@@ -651,7 +675,11 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *W
 		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()
-	doc, err := parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
+	reader := blockReader
+	if readMath {
+		reader = blockReader.withMath(true, true)
+	}
+	doc, err := parseMarkdown(reader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -698,7 +726,7 @@ const (
 	// exchangeInlineBody is a textblock's inline content, as the canonical rendering writes a
 	// paragraph's.
 	exchangeInlineBody
-	// exchangeTextBody is code's or front matter's text, byte for byte.
+	// exchangeTextBody is the text of code, front matter or a display formula, byte for byte.
 	exchangeTextBody
 )
 
@@ -707,7 +735,7 @@ func exchangeBodyOf(typeName string) exchangeBody {
 	switch typeName {
 	case "paragraph", "heading":
 		return exchangeInlineBody
-	case "code_block", "frontmatter":
+	case "code_block", "frontmatter", "math_block":
 		return exchangeTextBody
 	}
 	return exchangeNoBody
