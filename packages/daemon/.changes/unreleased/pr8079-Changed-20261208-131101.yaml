@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Guide checks use Envoy's shared Markdown comment reader instead of an internal copy.
+  The checks retain both their source-text and comment-free readings.
+time: 2026-12-08T13:11:01Z
+custom:
+  Issue: pr8079

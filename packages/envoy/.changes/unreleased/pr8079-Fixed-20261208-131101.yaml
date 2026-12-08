@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Guide checks use one source-preserving Markdown reader for HTML comments and DOCTYPE
+  declarations. The reader keeps code spans, fences, raw tags and line numbers unchanged.
+time: 2026-12-08T13:11:01Z
+custom:
+  Issue: pr8079
