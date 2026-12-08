@@ -1,0 +1,208 @@
+name: zz prove pr7766 boundary and image calls
+
+# Part of the ephemeral proof of pull request #7766, at the delivery's head H: the boundary cases
+# through the lint job's own preparation, and c-mise-calls in a container of the worker image built
+# at H. No other case of the proof runs here. It runs on a draft pull request whose one commit,
+# made on H, adds this file and .github/proof-pr7766/. It never merges and goes on no plant branch.
+# `heads` holds the commit's parent to H and its change to the proof's own files.
+# worker-image-build, the one job with `actions: write`, copies no driver and runs H's own dispatch
+# helper alone. prove and worker-image copy the proof drivers out of that commit, then check out H,
+# and test H alone, never the proof commit. Each job but `heads` keeps its raw output as an
+# artifact, whatever its outcome.
+#
+# H is the delivery's pushed head and M the main commit it merges, both fixed here.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PROOF_H: b6dbee0536a958662c861b4906e2400ed779dbfa
+  PROOF_M: b187459fa44e9a6d4629ae8b374318b5514a06ef
+  # The lint job's own GOPROXY (.github/workflows/ci-job-lint.yaml).
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  heads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: The proof commit's parent is H, it changes only the proof's files, and M is the main commit H merges
+        env:
+          PROOF_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q heads
+          cd heads
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --filter=tree:0 origin "$PROOF_COMMIT" +refs/heads/main:refs/remotes/origin/main
+          parents=$(git rev-list --parents -n 1 "$PROOF_COMMIT")
+          echo "proof commit and parents: $parents"
+          [ "$parents" = "$PROOF_COMMIT $PROOF_H" ] || { echo "::error::the proof commit's one parent is not H $PROOF_H"; exit 1; }
+          changed=$(git diff --name-only "$PROOF_H" "$PROOF_COMMIT")
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -v -E '^(\.github/proof-pr7766/[^/]+|\.github/workflows/zz-prove-pr7766\.yaml)$'; then
+            echo "::error::the proof commit changes a file outside the proof's own"
+            exit 1
+          fi
+          base=$(git merge-base "$PROOF_H" origin/main)
+          echo "merge base of H and main: $base"
+          [ "$base" = "$PROOF_M" ] || { echo "::error::M $PROOF_M is not the main commit H merges ($base)"; exit 1; }
+
+  # The lint job's runner, checkout, base fetch, mode, blob, setup-go, go-notices restore, module
+  # step and install-mise with `tools: locked` (prepare-lint.sh runs the `run:` steps out of H's
+  # ci-job-lint.yaml and holds the `uses:` steps below to it), then one group of cases.
+  prove:
+    name: prove ${{ matrix.group }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [boundary]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: proof-src
+          sparse-checkout: .github/proof-pr7766
+          persist-credentials: false
+      - name: Copy the proof drivers out of the checkout
+        run: cp -R proof-src/.github/proof-pr7766 "$RUNNER_TEMP/pr7766" && rm -rf proof-src && mkdir -p "$RUNNER_TEMP/pr7766-out" && printf 'PROOF_DIR=%s\nPROOF_OUT_ROOT=%s\n' "$RUNNER_TEMP/pr7766" "$RUNNER_TEMP/pr7766-out" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - id: prep
+        name: The lint job's install, base fetch, mode and blob steps, from H's ci-job-lint.yaml
+        run: '"$PROOF_DIR/prepare-lint.sh" before-go'
+
+      - id: setup-go
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/legion
+          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-notices-{0}-{1}-', runner.arch, runner.os) }}
+
+      - name: The lint job's module step, from H's ci-job-lint.yaml
+        run: '"$PROOF_DIR/prepare-lint.sh" modules'
+
+      - uses: ./.github/actions/install-mise
+        with:
+          tools: locked
+
+      - name: Run the proof group
+        env:
+          GROUP: ${{ matrix.group }}
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+          DISPATCH_MODULES_MODE: ${{ steps.prep.outputs.mode }}
+        run: '"$PROOF_DIR/linux.sh" "$GROUP"'
+
+      - name: Keep the raw output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-prove-${{ matrix.group }}
+          path: ${{ runner.temp }}/pr7766-out
+          if-no-files-found: error
+
+  # The worker image that a workflow_dispatch of worker-image.yaml on the delivery's branch builds
+  # at H, through the repository's own helper, which reuses a dispatched build of H or dispatches
+  # one and waits for its build job. This job alone holds `actions: write`, which the dispatch
+  # needs, and runs no code but H's helper.
+  worker-image-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    env:
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - name: Build H's worker image
+        timeout-minutes: 42 # the build job of the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30; 12 more for runners
+        env:
+          STEP_TIMEOUT_MINUTES: 42 # this step's timeout-minutes, for gh-read.sh's wait
+          GH_TOKEN: ${{ github.token }}
+          REF: legion/INFRA-8352
+          SHA: ${{ env.PROOF_H }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/pr7766-out/worker-image-build"
+          .github/scripts/dispatch-worker-image.sh 2>&1 | tee "$RUNNER_TEMP/pr7766-out/worker-image-build/dispatch-worker-image.log"
+      - name: Keep the raw output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-worker-image-build
+          path: ${{ runner.temp }}/pr7766-out
+          if-no-files-found: error
+
+  # c-mise-calls in a container of the image the job above waited for, pulled by its tag of H,
+  # pinned by its digest and held to H by its revision label. The job's token can read contents
+  # alone, and it is the only token the container's mise calls get.
+  worker-image:
+    needs: worker-image-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: proof-src
+          sparse-checkout: .github/proof-pr7766
+          persist-credentials: false
+      - name: Copy the proof drivers out of the checkout
+        run: cp -R proof-src/.github/proof-pr7766 "$RUNNER_TEMP/pr7766" && rm -rf proof-src && mkdir -p "$RUNNER_TEMP/pr7766-out" && printf 'PROOF_DIR=%s\nPROOF_OUT_ROOT=%s\n' "$RUNNER_TEMP/pr7766" "$RUNNER_TEMP/pr7766-out" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - name: c-mise-calls in a container of that image
+        timeout-minutes: 30
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: '"$PROOF_DIR/worker-image.sh"'
+      # Keep the cases, records and each call's output, status and lock state, the CI and trust
+      # settings the calls' shell inherited and held, and each store's trusted-configs entries
+      # before its first call and after its last. The mise stores hold the Oh My Pi and jj
+      # installs, npm dependencies, caches, state, config and HOME trees, not the receipts the
+      # assertions read.
+      - name: Keep the raw output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-worker-image
+          path: |
+            ${{ runner.temp }}/pr7766-out
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise-x-omp-first/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise-x-first/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/outer-*/**
+          if-no-files-found: error
