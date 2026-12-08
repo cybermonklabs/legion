@@ -106,14 +106,17 @@ type TouchedTable struct {
 	// names it and no foreign key's action writes it; empty for a table one names.
 	Through string
 	// Route is the first route, in statement order, that reaches the table through code, through
-	// a view the migration writes or through a foreign key's action; empty for direct names alone.
-	// A table a route reaches is sized without any exemption, even where a statement also names it.
+	// a view the migration writes, through a foreign key's action or through an ancestor whose
+	// write reaches it; empty for direct names alone. A table a route reaches is sized without any
+	// exemption, even where a statement also names it.
 	Route string
-	// Via says how Route reaches the table: "code", "a view" or "a key"; empty where Route is.
+	// Via says how Route reaches the table: "code", "a view", "a key" or "an ancestor"; empty
+	// where Route is.
 	Via string
-	// Conditional says only a DO block, code or a foreign key's action reaches the table, directly
-	// or through an index, or a view whose writes an instead of trigger or rule takes over. Whether
-	// the migration locks it can depend on its rows or a branch; the census reads it all.
+	// Conditional says only a DO block, code, a foreign key's action or a write of an ancestor
+	// reaches the table, directly or through an index, or a view whose writes an instead of
+	// trigger or rule takes over. Whether the migration locks it can depend on its rows or a
+	// branch; the census reads it all.
 	Conditional bool
 }
 
@@ -159,6 +162,15 @@ func (e *UnreadError) Error() string {
 //   - every table a foreign key's on delete or on update action writes (cascade, set null, set
 //     default), with the action's write kind, through further keys to a fixed point, Conditional
 //     and with a route naming the key (Via "a key"; codeFollower.keyActions);
+//   - every descendant a write reaches (pg_inherits, through descendants of descendants, read in
+//     statement order over each pending create table … partition of or inherits, attach and
+//     detach partition, inherit and no inherit, and drop table): every inheritance child and
+//     partition of a table an update, a delete or a truncate names without only, and every
+//     partition of a partitioned table an insert, a copy or a merge's insert writes, only or not;
+//     with the write's kind, Conditional, and with a route naming the ancestor, the descendant and
+//     the write kind (Via "an ancestor"; codeFollower.descendants). A partition bound is not
+//     evaluated, so every partition is read. An update of a partitioned table can move a row
+//     between its partitions, which runs their delete and insert row triggers;
 //   - every table a foreign key reaches from rows the migration writes, which a statement locks
 //     only when it writes a row, or from a table it drops, whose own foreign keys go with it and
 //     lock the table each references (ACCESS EXCLUSIVE). A row inserted or updated is checked
@@ -405,11 +417,11 @@ type touch struct {
 
 // censusReading is the census's reading of a migration (reader): the tables its statements name,
 // the indexes they drop or alter, whose tables the catalog names (indexTable), the tables and
-// indexes a route reaches (code, a view the migration writes, a foreign key's action), the
-// foreign keys they add, each from a create table's or an alter table's own table to the table it
-// references, and, for each statement whose tables or code the census cannot read, its refusal,
-// in the migration's order; locked holds the refusals of routes whose code another session's lock
-// on a table kept the census from reading.
+// indexes a route reaches (code, a view the migration writes, a foreign key's action, an ancestor
+// whose write reaches its descendants), the foreign keys they add, each from a create table's or
+// an alter table's own table to the table it references, and, for each statement whose tables or
+// code the census cannot read, its refusal, in the migration's order; locked holds the refusals of
+// routes whose code another session's lock on a table kept the census from reading.
 type censusReading struct {
 	tables, indexes           []touch
 	routeTables, routeIndexes []touch

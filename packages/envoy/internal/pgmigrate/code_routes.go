@@ -44,10 +44,12 @@ type codeVisit struct {
 }
 
 // codeWriteVisit is one event of a relation a follower has read the code of, at a generation of
-// the model; writeSeen holds the columns it has read that code for.
+// the model and at a level of the write (writeLevel), whose code differs; writeSeen holds the
+// columns it has read that code for.
 type codeWriteVisit struct {
 	relation   *codeRelation
 	event      rowWrite
+	level      writeLevel
 	generation uint64
 }
 
@@ -253,21 +255,24 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 			w.set, w.setDefaults = setColumns(n.GetOnConflictClause().GetTargetList())
 			literals = append(literals, setLiterals(n.GetOnConflictClause().GetTargetList())...)
 		}
+		// Postgres routes the rows of an insert, and of its do update, into the partitions of a
+		// partitioned table, and into no inheritance child; an insert names no only.
+		w.routes = w.events
 		f.childrenTyped(m, f.write(n.GetRelation(), w, literals, s), s)
 		return
 	case *pg_query.UpdateStmt:
-		w := codeWrite{events: updatesRows}
+		w := codeWrite{events: updatesRows, inherits: inherited(n.GetRelation(), updatesRows)}
 		w.set, w.setDefaults = setColumns(n.GetTargetList())
 		typed := f.write(n.GetRelation(), w, setLiterals(n.GetTargetList()), s)
 		f.fromList(n.GetFromClause(), s)
 		f.childrenTyped(m, typed, s)
 		return
 	case *pg_query.DeleteStmt:
-		f.write(n.GetRelation(), codeWrite{events: deletesRows}, nil, s)
+		f.write(n.GetRelation(), codeWrite{events: deletesRows, inherits: inherited(n.GetRelation(), deletesRows)}, nil, s)
 		f.fromList(n.GetUsingClause(), s)
 	case *pg_query.TruncateStmt:
 		for _, r := range n.GetRelations() {
-			f.write(r.GetRangeVar(), codeWrite{events: truncatesRows}, nil, s)
+			f.write(r.GetRangeVar(), codeWrite{events: truncatesRows, inherits: inherited(r.GetRangeVar(), truncatesRows)}, nil, s)
 		}
 	case *pg_query.MergeStmt:
 		// Each insert of a merge can leave out other columns, so every default can run.
@@ -286,11 +291,14 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 				w.events |= deletesRows
 			}
 		}
+		// Only keeps a merge's update and delete to the table it names, but its insert is routed
+		// into the partitions all the same.
+		w.routes, w.inherits = w.events&insertsRows, inherited(n.GetRelation(), w.events&^insertsRows)
 		f.write(n.GetRelation(), w, nil, s)
 		f.fromList([]*pg_query.Node{n.GetSourceRelation()}, s)
 	case *pg_query.CopyStmt:
 		if n.GetIsFrom() {
-			w := codeWrite{events: insertsRows, insert: insertColumns{known: true, every: len(n.GetAttlist()) == 0}}
+			w := codeWrite{events: insertsRows, routes: insertsRows, insert: insertColumns{known: true, every: len(n.GetAttlist()) == 0}}
 			for _, column := range n.GetAttlist() {
 				w.insert.listed = append(w.insert.listed, column.GetString_().GetSval())
 			}
@@ -924,14 +932,15 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 }
 
 // alterTable reads an alter table: the triggers it enables or disables; the changes of its
-// relation's columns, constraints, row security and rules (alterColumns) and the foreign keys it
-// adds (addKeys), each in order; and the code its subcommands run now on the rows the table holds:
-// an added column's default and checks, an added check (but one not valid, which checks no row
-// the table holds), a check it validates, a type change's using expression and a generation
-// expression it sets. A default it sets, and a check not valid, are only stored, for later writes
-// to run, but for the literals Postgres reads as it stores them (definition). An alter type of a
-// composite type's attributes is read into the type-input model (alterTypeAttributes), with the
-// literals and type modifiers of the definitions it gives (definition).
+// relation's columns, constraints, row security and rules (alterColumns), the foreign keys it adds
+// (addKeys) and the links between a parent and a child it makes or ends (linkOf, onLink), each in
+// order; and the code its subcommands run now on the rows the table holds: an added column's
+// default and checks, an added check (but one not valid, which checks no row the table holds), a
+// check it validates, a type change's using expression and a generation expression it sets. A
+// default it sets, and a check not valid, are only stored, for later writes to run, but for the
+// literals Postgres reads as it stores them (definition). An alter type of a composite type's
+// attributes is read into the type-input model (alterTypeAttributes), with the literals and type
+// modifiers of the definitions it gives (definition).
 func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 	if n.GetObjtype() == pg_query.ObjectType_OBJECT_TYPE {
 		f.fail(f.c.alterTypeAttributes(n, f.path(s)))
@@ -1000,6 +1009,13 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 		if alterColumnsSubtypes[a.GetSubtype()] {
 			f.fail(f.c.onRelation(schema, name, s.path, func(r *codeRelation, path []string) error { return f.c.alterColumns(r, a, path) }))
 		}
+		if parent, child, linked, ok := linkOf(n.GetRelation(), a); ok {
+			change := f.c.unlink
+			if linked {
+				change = f.c.link
+			}
+			f.fail(f.c.onLink(parent, child, s.path, change))
+		}
 		hasKey := false
 		if a.GetDef() != nil {
 			walk(a.GetDef().ProtoReflect(), func(m protoreflect.Message) {
@@ -1028,6 +1044,23 @@ var alterColumnsSubtypes = map[pg_query.AlterTableType]bool{
 	pg_query.AlterTableType_AT_EnableReplicaRule: true, pg_query.AlterTableType_AT_DisableRule: true,
 }
 
+// linkOf reads the link between a parent and a child that the subcommand a of an alter table of
+// rv makes (linked) or ends; ok is false for a subcommand that changes none. Attach partition and
+// detach partition, with or without finalize, alter the parent; inherit and no inherit the child.
+func linkOf(rv *pg_query.RangeVar, a *pg_query.AlterTableCmd) (parent, child *pg_query.RangeVar, linked, ok bool) {
+	switch a.GetSubtype() {
+	case pg_query.AlterTableType_AT_AttachPartition:
+		return rv, a.GetDef().GetPartitionCmd().GetName(), true, true
+	case pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
+		return rv, a.GetDef().GetPartitionCmd().GetName(), false, true
+	case pg_query.AlterTableType_AT_AddInherit:
+		return a.GetDef().GetRangeVar(), rv, true, true
+	case pg_query.AlterTableType_AT_DropInherit:
+		return a.GetDef().GetRangeVar(), rv, false, true
+	}
+	return nil, nil, false, false
+}
+
 // validate reads the code a validate constraint of r's check name runs now: its expression, for
 // each row the table holds. A foreign key it validates runs no code the census reads.
 func (f *codeFollower) validate(r *codeRelation, name string, s codeScope) {
@@ -1044,7 +1077,8 @@ func (f *codeFollower) validate(r *codeRelation, name string, s codeScope) {
 // createTable reads a create table into the model. Under if not exists, a relation that exists
 // stays as it is; otherwise the relation is a new one, with the columns, defaults, generation
 // expressions and checks of each parent it inherits or is a partition of, then of its own
-// elements and like clauses, and the foreign keys it adds.
+// elements and like clauses, and the foreign keys it adds; it is a child of each such parent
+// (codeReader.link).
 func (f *codeFollower) createTable(n *pg_query.CreateStmt, s codeScope) {
 	path := f.path(s)
 	r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), path)
@@ -1064,6 +1098,9 @@ func (f *codeFollower) createTable(n *pg_query.CreateStmt, s codeScope) {
 		p, err := f.c.relation(rv.GetSchemaname(), rv.GetRelname(), path)
 		if err == nil {
 			err = f.c.inherit(r, p)
+		}
+		if err == nil {
+			err = f.c.link(p, r)
 		}
 		if f.fail(err) {
 			return
@@ -1176,6 +1213,7 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 			r.dropped = true
 			r.triggers = nil
 			r.triggersRead = true
+			f.c.forget(r)
 		}
 	case pg_query.ObjectType_OBJECT_RULE, pg_query.ObjectType_OBJECT_POLICY:
 		for _, o := range n.GetObjects() {

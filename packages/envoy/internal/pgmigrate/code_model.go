@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -125,9 +126,9 @@ func (f *codeFunction) fits(n int) bool {
 // catalog's, read lazily, with each pending change over it, or one a pending statement creates
 // (pending; kind "" for a name no statement the census read creates). writeCode is the one place
 // that gathers what a write of it runs: its triggers, rules, stored expressions (columns, checks,
-// policies), the base tables of a view, and the actions of the foreign keys that reference it.
-// rowType is the catalog's row type of a relation the catalog holds (pg_class.reltype), 0 for an
-// index or a relation a pending statement creates.
+// policies), the base tables of a view, the actions of the foreign keys that reference it, and the
+// writes of its descendants. rowType is the catalog's row type of a relation the catalog holds
+// (pg_class.reltype), 0 for an index or a relation a pending statement creates.
 type codeRelation struct {
 	oid, rowType              uint32
 	schema, name, kind        string
@@ -149,6 +150,16 @@ type codeRelation struct {
 	rules       []*codeRule
 	viewRead    bool
 	view        *codeView
+	// children are the relations that inherit from r, its inheritance children or, where r is
+	// partitioned, its partitions: the catalog's (pg_inherits), once childrenRead, which it can hold
+	// only where hasChildren (pg_class.relhassubclass), with each pending link over them
+	// (codeReader.link, unlink). parent is the partitioned table r is a partition of, once
+	// parentRead: the catalog's, which it holds where isPartition (pg_class.relispartition), or
+	// the one a pending link gives it (codeReader.partitionParent).
+	childrenRead, parentRead bool
+	hasChildren, isPartition bool
+	children                 []*codeRelation
+	parent                   *codeRelation
 }
 
 // exists says a statement can name r: the catalog holds it or a pending statement creates it,
@@ -159,7 +170,7 @@ func (r *codeRelation) exists() bool { return !r.dropped && r.kind != "" }
 // it from the catalog, whose relation of that name a pending statement dropped, if there was one.
 func (r *codeRelation) fresh(kind string) {
 	*r = codeRelation{schema: r.schema, name: r.name, kind: kind, pending: true, triggersRead: true, keysRead: true,
-		exprsRead: true, rulesRead: true, viewRead: true, primaryKey: []string{}}
+		exprsRead: true, rulesRead: true, viewRead: true, childrenRead: true, parentRead: true, primaryKey: []string{}}
 }
 
 type codeTrigger struct {
@@ -739,7 +750,7 @@ func (c *codeReader) loadRelations(name string) error {
 // readRelations reads the catalog's relations of each of names, by name, each name's in the order
 // of their schemas.
 func (c *codeReader) readRelations(names []string) (map[string][]*codeRelation, error) {
-	rows, err := c.q.Query(c.ctx, `select c.oid,n.nspname::text,c.relname::text,c.relkind::text,pg_table_is_visible(c.oid),c.reltype from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relname=any($1) order by n.nspname`, names)
+	rows, err := c.q.Query(c.ctx, `select c.oid,n.nspname::text,c.relname::text,c.relkind::text,pg_table_is_visible(c.oid),c.reltype,c.relhassubclass,c.relispartition from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relname=any($1) order by n.nspname`, names)
 	if err != nil {
 		return nil, err
 	}
@@ -747,12 +758,42 @@ func (c *codeReader) readRelations(names []string) (map[string][]*codeRelation, 
 	read := map[string][]*codeRelation{}
 	for rows.Next() {
 		r := &codeRelation{}
-		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &r.visible, &r.rowType); err != nil {
+		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &r.visible, &r.rowType, &r.hasChildren, &r.isPartition); err != nil {
 			return nil, err
 		}
 		read[r.name] = append(read[r.name], r)
 	}
 	return read, rows.Err()
+}
+
+// readAhead reads the catalog's relations of each of names the census has not read, in one query,
+// for loadRelations to take in place of its own (keptRelations).
+func (c *codeReader) readAhead(names []string) error {
+	var unread []string
+	for _, name := range names {
+		if _, kept := c.keptRelations[name]; !c.relationNames[name] && !kept && !slices.Contains(unread, name) {
+			unread = append(unread, name)
+		}
+	}
+	if len(unread) == 0 {
+		return nil
+	}
+	read, err := c.readRelations(unread)
+	if err != nil {
+		return err
+	}
+	for _, name := range unread {
+		c.keptRelations[name] = read[name]
+	}
+	return nil
+}
+
+// pathOr is path, or the census's search path where path is nil.
+func (c *codeReader) pathOr(path []string) ([]string, error) {
+	if path != nil {
+		return path, nil
+	}
+	return c.searchPath()
 }
 
 // onRelation applies change, a pending statement's change of the relation schema.name names
@@ -762,12 +803,9 @@ func (c *codeReader) readRelations(names []string) (map[string][]*codeRelation, 
 // a statement that only changes a relation no later statement writes reads no catalog.
 func (c *codeReader) onRelation(schema, name string, path []string, change func(r *codeRelation, path []string) error) error {
 	apply := func() error {
-		at := path
-		if at == nil {
-			var err error
-			if at, err = c.searchPath(); err != nil {
-				return err
-			}
+		at, err := c.pathOr(path)
+		if err != nil {
+			return err
 		}
 		r, err := c.relation(schema, name, at)
 		if err != nil {
@@ -779,6 +817,39 @@ func (c *codeReader) onRelation(schema, name string, path []string, change func(
 		return apply()
 	}
 	c.deferred[name] = append(c.deferred[name], apply)
+	return nil
+}
+
+// onLink applies change, a pending statement's change of the link between the relations parent
+// and child name under path (nil for the census's), as onRelation applies a change of one
+// relation: at once where the census has read either name, and otherwise when it first reads
+// parent's name, whose pending changes run in statement order, or child's, which reads parent's
+// first. So the change resolves both names as the statement does, before any later statement
+// renames or drops either, and a statement that only links relations no later statement writes
+// reads no catalog.
+func (c *codeReader) onLink(parent, child *pg_query.RangeVar, path []string, change func(parent, child *codeRelation) error) error {
+	apply := func() error {
+		at, err := c.pathOr(path)
+		if err != nil {
+			return err
+		}
+		p, err := c.relation(parent.GetSchemaname(), parent.GetRelname(), at)
+		if err != nil {
+			return err
+		}
+		r, err := c.relation(child.GetSchemaname(), child.GetRelname(), at)
+		if err != nil {
+			return err
+		}
+		return change(p, r)
+	}
+	if c.relationNames[parent.GetRelname()] || c.relationNames[child.GetRelname()] {
+		return apply()
+	}
+	c.deferred[parent.GetRelname()] = append(c.deferred[parent.GetRelname()], apply)
+	if child.GetRelname() != parent.GetRelname() {
+		c.deferred[child.GetRelname()] = append(c.deferred[child.GetRelname()], func() error { return c.loadRelations(parent.GetRelname()) })
+	}
 	return nil
 }
 
@@ -905,20 +976,12 @@ func (c *codeReader) incomingKeys(r *codeRelation) error {
 		return err
 	}
 	r.keysRead = true
-	var unread []string
-	for _, k := range keys {
-		if _, kept := c.keptRelations[k.name]; !c.relationNames[k.name] && !kept && !slices.Contains(unread, k.name) {
-			unread = append(unread, k.name)
-		}
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = k.name
 	}
-	if len(unread) > 0 {
-		read, err := c.readRelations(unread)
-		if err != nil {
-			return err
-		}
-		for _, name := range unread {
-			c.keptRelations[name] = read[name]
-		}
+	if err := c.readAhead(names); err != nil {
+		return err
 	}
 	for _, k := range keys {
 		if err := c.loadRelations(k.name); err != nil {
@@ -930,6 +993,97 @@ func (c *codeReader) incomingKeys(r *codeRelation) error {
 		}
 	}
 	return nil
+}
+
+// loadChildren reads the catalog's children of r, once: each relation pg_inherits records as an
+// inheritance child or a partition of r, in the order of their names, as the census reads each
+// now (found by its oid, as incomingKeys finds a key's relation, so a pending rename keeps it, and
+// one a pending statement dropped is none). A child of a partitioned r is a partition, whose
+// partitioned table is r (parent), unless the census has read another for it already.
+func (c *codeReader) loadChildren(r *codeRelation) error {
+	if r.childrenRead || r.oid == 0 || !r.hasChildren || r.dropped {
+		return nil
+	}
+	rows, err := c.q.Query(c.ctx, `select c.oid, c.relname::text from pg_inherits i join pg_class c on c.oid = i.inhrelid where i.inhparent = $1 order by c.relname, c.oid`, r.oid)
+	if err != nil {
+		return fmt.Errorf("read the children of %s: %w", r.name, err)
+	}
+	type catalogChild struct {
+		oid  uint32
+		name string
+	}
+	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (catalogChild, error) {
+		var child catalogChild
+		return child, row.Scan(&child.oid, &child.name)
+	})
+	if err != nil {
+		return fmt.Errorf("read the children of %s: %w", r.name, err)
+	}
+	r.childrenRead = true
+	names := make([]string, len(children))
+	for i, child := range children {
+		names[i] = child.name
+	}
+	if err := c.readAhead(names); err != nil {
+		return err
+	}
+	for _, k := range children {
+		if err := c.loadRelations(k.name); err != nil {
+			return err
+		}
+		child := c.relationOID(k.oid)
+		if child == nil || slices.Contains(r.children, child) {
+			continue
+		}
+		r.children = append(r.children, child)
+		if r.kind == "p" && !child.parentRead {
+			child.parent, child.parentRead = r, true
+		}
+	}
+	return nil
+}
+
+// partitionParent is the partitioned table r is a partition of, as the census reads it now, nil
+// for none: the one a pending link gives it, or else the catalog's, read once by its oid where the
+// catalog marks r a partition (isPartition).
+func (c *codeReader) partitionParent(r *codeRelation) (*codeRelation, error) {
+	if r.parentRead {
+		return r.parent, nil
+	}
+	r.parentRead = true
+	if r.oid == 0 || !r.isPartition || r.dropped {
+		return nil, nil
+	}
+	var oid uint32
+	var name string
+	err := c.q.QueryRow(c.ctx, `select p.oid, p.relname::text from pg_inherits i join pg_class p on p.oid = i.inhparent where i.inhrelid = $1`, r.oid).Scan(&oid, &name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the partitioned table of %s: %w", r.name, err)
+	}
+	if err := c.loadRelations(name); err != nil {
+		return nil, err
+	}
+	r.parent = c.relationOID(oid)
+	return r.parent, nil
+}
+
+// partitionAncestors are the partitioned tables r is a partition of, nearest first, as
+// partitionParent reads each: Postgres clones each row trigger of a partitioned table onto every
+// partition below it, and onto each it later creates or attaches. A cycle, which only pending
+// links Postgres refuses can make, ends the list.
+func (c *codeReader) partitionAncestors(r *codeRelation) ([]*codeRelation, error) {
+	var ancestors []*codeRelation
+	for at := r; ; {
+		parent, err := c.partitionParent(at)
+		if err != nil || parent == nil || parent.dropped || parent == r || slices.Contains(ancestors, parent) {
+			return ancestors, err
+		}
+		ancestors = append(ancestors, parent)
+		at = parent
+	}
 }
 
 // relationOID is the relation the catalog holds as oid, as the census reads it now, nil where a

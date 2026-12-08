@@ -65,12 +65,43 @@ func (s *columnSet) add(o columnSet) bool {
 // codeWrite is one write of a relation a route makes: its events; for an insert, the columns it
 // gives a value (insert), which decide the defaults it runs; for an update, the columns it sets
 // (set), which decide the update of triggers that fire and the foreign-key actions it runs, and
-// those it sets to DEFAULT (setDefaults), whose defaults it runs.
+// those it sets to DEFAULT (setDefaults), whose defaults it runs. inherits holds the events that
+// reach every descendant of the relation, those of an update, a delete or a truncate that names it
+// without only, and routes those Postgres routes into the partitions of a partitioned table, only
+// or not, those of an insert, its do update and a copy (descendants). level is how the write
+// reaches the relation (writeLevel).
 type codeWrite struct {
-	events      rowWrite
-	insert      insertColumns
-	set         columnSet
-	setDefaults columnSet
+	events           rowWrite
+	insert           insertColumns
+	set              columnSet
+	setDefaults      columnSet
+	inherits, routes rowWrite
+	level            writeLevel
+}
+
+// writeLevel is how a write reaches a relation, which decides what of the relation's code runs. A
+// statement, a view's base table write or a foreign key's action that names the relation
+// (namedWrite) runs all of it. Postgres fires statement triggers and applies rules only for the
+// relation a statement names, so a write that reaches a descendant of that relation
+// (descendantWrite) runs the descendant's row triggers, a truncate's triggers, which fire on each
+// table a truncate empties, its stored expressions and the actions of the foreign keys that
+// reference it. An update that moves a row between partitions runs, on each (movedRow), the row
+// triggers of the delete from the one it leaves and of the insert into the one it enters alone.
+type writeLevel int
+
+const (
+	namedWrite writeLevel = iota
+	descendantWrite
+	movedRow
+)
+
+// inherited is events where rv names its relation without only, so they reach each of its
+// descendants, and none under only.
+func inherited(rv *pg_query.RangeVar, events rowWrite) rowWrite {
+	if rv.GetInh() {
+		return events
+	}
+	return 0
 }
 
 // insertColumns are the columns an insert gives a value other than DEFAULT: those of its column
@@ -179,13 +210,14 @@ type writeSeen struct {
 }
 
 // writeCode gathers every route a write runs. For each event of w, it reads the relation's code
-// once and again whenever the columns the event writes grow, until no event of any relation
-// grows: the triggers that fire (an update of trigger only where the write sets one of its
-// columns or a generated column), the rules of the event, the stored expressions of the rows it
-// writes (storedCode), the base tables of a view (throughView), and the actions of the foreign
-// keys that reference the relation (keyActions). A relation no statement the census read defines,
-// one an EXECUTE it cannot resolve creates among them, is refused: it can be a view, whose base
-// tables the census cannot read.
+// once for each level of the write (writeLevel) and again whenever the columns the event writes
+// grow, until no event of any relation grows: the triggers that fire (an update of trigger only
+// where the write sets one of its columns or a generated column), the rules of the event, the
+// stored expressions of the rows it writes (storedCode), the base tables of a view (throughView),
+// and the actions of the foreign keys that reference the relation (keyActions); then the writes it
+// makes of the relation's descendants (descendants). A relation no statement the census read
+// defines, one an EXECUTE it cannot resolve creates among them, is refused: it can be a view, whose
+// base tables the census cannot read.
 func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s codeScope) {
 	if f.err != nil || r.dropped || w.events == 0 {
 		return
@@ -197,17 +229,17 @@ func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s c
 	if f.fail(f.c.triggers(r)) {
 		return
 	}
-	if f.fail(f.c.expressions(r)) {
+	if w.level != movedRow && f.fail(f.c.expressions(r)) {
 		return
 	}
-	if f.fail(f.c.loadRules(r)) {
+	if w.level == namedWrite && f.fail(f.c.loadRules(r)) {
 		return
 	}
 	for _, event := range []rowWrite{insertsRows, updatesRows, deletesRows, truncatesRows} {
 		if w.events&event == 0 {
 			continue
 		}
-		key := codeWriteVisit{relation: r, event: event, generation: f.c.generation}
+		key := codeWriteVisit{relation: r, event: event, level: w.level, generation: f.c.generation}
 		seen := f.writes[key]
 		first := seen == nil
 		if first {
@@ -223,17 +255,21 @@ func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s c
 			grew = seen.defaults.add(w.setDefaults) || grew
 		}
 		if first || grew {
-			f.eventCode(r, event, *seen, route, s)
+			f.eventCode(r, event, w.level, *seen, route, s)
 		}
 		if f.err != nil {
 			return
 		}
 	}
+	if w.inherits|w.routes != 0 {
+		f.descendants(r, w, route, s)
+	}
 }
 
-// eventCode reads the code one event of a write of r runs, seen being the columns of the writes
-// read for it so far.
-func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, seen writeSeen, route string, s codeScope) {
+// eventCode reads the code one event of a write of r at level runs, seen being the columns of the
+// writes read for it so far. The row triggers of each partitioned table r is a partition of fire
+// too (partitionAncestors), on the clones Postgres makes of them.
+func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, level writeLevel, seen writeSeen, route string, s codeScope) {
 	set := columnSet{all: seen.set.all, names: slices.Clone(seen.set.names)}
 	changed := set
 	if event == updatesRows && !set.empty() {
@@ -244,16 +280,22 @@ func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, seen writeSeen
 		}
 		changed = set
 	}
+	ancestors, err := f.c.partitionAncestors(r)
+	if f.fail(err) {
+		return
+	}
 	instead := false
-	for _, trigger := range r.triggers {
-		if f.err != nil {
+	fire := func(trigger *codeTrigger, of string) {
+		if trigger.enabled != "O" && trigger.enabled != "A" || !triggerEvent(trigger.events, event) {
 			return
 		}
-		if trigger.enabled != "O" && trigger.enabled != "A" || !triggerEvent(trigger.events, event) {
-			continue
+		// A statement trigger fires only on the relation the statement names, but a truncate's,
+		// which fires on each table the truncate empties.
+		if trigger.events&triggerRow == 0 && level != namedWrite && event != truncatesRows {
+			return
 		}
 		if event == updatesRows && len(trigger.columns) > 0 && !set.meets(trigger.columns) {
-			continue
+			return
 		}
 		if trigger.events&triggerInstead != 0 {
 			instead = true
@@ -267,27 +309,111 @@ func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, seen writeSeen
 		if f.fail(err) {
 			return
 		}
+		step := route + ", whose trigger " + namePart(trigger.name) + of
 		if fn == nil {
-			f.refuse(route+", whose trigger "+namePart(trigger.name)+" runs "+strings.Join(names(trigger.functionName), ".")+"()", "a call it cannot resolve to one body")
-			continue
+			f.refuse(step+" runs "+strings.Join(names(trigger.functionName), ".")+"()", "a call it cannot resolve to one body")
+			return
 		}
-		f.function(fn, route+", whose trigger "+namePart(trigger.name)+" runs "+fn.label(), s)
+		f.function(fn, step+" runs "+fn.label(), s)
 	}
-	for _, rule := range r.rules {
+	for _, trigger := range r.triggers {
 		if f.err != nil {
 			return
 		}
-		if rule.enabled != "O" && rule.enabled != "A" || !ruleEvent(rule.event, event) {
-			continue
+		fire(trigger, "")
+	}
+	for _, ancestor := range ancestors {
+		if f.fail(f.c.triggers(ancestor)) {
+			return
 		}
-		instead = instead || rule.instead
-		f.ruleCode(rule, route+", which runs the rule "+namePart(rule.name), s)
+		for _, trigger := range ancestor.triggers {
+			if f.err != nil {
+				return
+			}
+			if trigger.events&triggerRow != 0 {
+				fire(trigger, " of its partitioned table "+f.c.relationName(ancestor))
+			}
+		}
+	}
+	if f.err != nil || level == movedRow {
+		return
+	}
+	if level == namedWrite {
+		for _, rule := range r.rules {
+			if f.err != nil {
+				return
+			}
+			if rule.enabled != "O" && rule.enabled != "A" || !ruleEvent(rule.event, event) {
+				continue
+			}
+			instead = instead || rule.instead
+			f.ruleCode(rule, route+", which runs the rule "+namePart(rule.name), s)
+		}
 	}
 	f.storedCode(r, event, seen, route, s)
 	if r.kind == "v" && event != truncatesRows {
 		f.throughView(r, event, instead, route, s)
 	}
 	f.keyActions(r, event, changed, route, s)
+}
+
+// descendants reads the writes w, a write of r, makes of r's descendants, through descendants of
+// descendants: each event of w.inherits reaches every child of r (an inheritance child or a
+// partition, codeReader.loadChildren), and each of w.routes every partition of a partitioned
+// table, which Postgres routes the rows into. The census evaluates no partition bound, so it reads
+// every partition. An update that reaches the partitions of a partitioned table can move a row from
+// one to another, whatever it sets, since a before update trigger can change the partition key:
+// Postgres runs that as a delete from the one and an insert into the other (movedRow). Each
+// descendant the catalog holds is recorded as a table the statement writes, with a route that
+// names r, the descendant and the write kind (Via "an ancestor"), Conditional, since Postgres
+// writes it only where a row reaches it; one a pending migration creates holds no row when the
+// census is taken, as for a foreign key's action (keyActions), while the code its write runs is
+// still followed. A cycle of links, which only pending statements Postgres refuses can make, is
+// read once around.
+func (f *codeFollower) descendants(r *codeRelation, w codeWrite, route string, s codeScope) {
+	record := func(descendant *codeRelation, events rowWrite, route string) {
+		if descendant.oid != 0 {
+			f.read.routeTables = append(f.read.routeTables, touch{name: f.c.relationName(descendant), writes: events, route: route, via: "an ancestor", conditional: true})
+		}
+	}
+	seen := map[*codeRelation]bool{r: true}
+	var moved []*codeRelation
+	var walk func(parent *codeRelation, route string)
+	walk = func(parent *codeRelation, route string) {
+		events, words := w.inherits, " its child table "
+		if parent.kind == "p" {
+			events, words = events|w.routes, " its partition "
+		}
+		if events == 0 || f.fail(f.c.loadChildren(parent)) {
+			return
+		}
+		// A child's write can change the links, so the walk reads the children as they stand here.
+		for _, child := range slices.Clone(parent.children) {
+			if f.err != nil {
+				return
+			}
+			if child.dropped || seen[child] {
+				continue
+			}
+			seen[child] = true
+			if parent.kind == "p" && w.inherits&updatesRows != 0 {
+				moved = append(moved, child)
+			}
+			next := route + ", which " + writeWords(events) + words + f.c.relationName(child)
+			record(child, events, next)
+			f.writeCode(child, codeWrite{events: events, insert: w.insert, set: w.set, setDefaults: w.setDefaults, level: descendantWrite}, next, s)
+			walk(child, next)
+		}
+	}
+	walk(r, route)
+	for _, partition := range moved {
+		if f.err != nil {
+			return
+		}
+		next := route + ", which can move a row between its partitions, deleting it from and inserting it into " + f.c.relationName(partition)
+		record(partition, deletesRows|insertsRows, next)
+		f.writeCode(partition, codeWrite{events: deletesRows | insertsRows, insert: insertColumns{known: true, every: true}, level: movedRow}, next, s)
+	}
 }
 
 // ruleEvent says whether a rule of event fires for writes.
@@ -446,7 +572,9 @@ func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSee
 // automatically updatable and locks it as it plans the write, so the table is one the statement
 // names; where an instead of trigger or a do instead rule takes the write over (instead), Postgres
 // writes no base table, and the census still reads each, reading more tables than Postgres
-// writes, never fewer, but as Conditional. A view whose query the census cannot read is refused.
+// writes, never fewer, but as Conditional. The write reaches the base table's descendants as the
+// view's query names it, with or without only (descendants). A view whose query the census cannot
+// read is refused.
 func (f *codeFollower) throughView(r *codeRelation, event rowWrite, instead bool, route string, s codeScope) {
 	if f.err != nil {
 		return
@@ -474,7 +602,11 @@ func (f *codeFollower) throughView(r *codeRelation, event rowWrite, instead bool
 		f.read.routeTables = append(f.read.routeTables, touch{name: name, writes: event, route: baseRoute, via: "a view", conditional: conditional})
 		inner := s
 		inner.conditional = conditional
-		f.writeCode(base, codeWrite{events: event, set: columnSet{all: true}}, baseRoute, inner)
+		w := codeWrite{events: event, set: columnSet{all: true}, inherits: inherited(rv, event)}
+		if event == insertsRows {
+			w.inherits, w.routes = 0, insertsRows
+		}
+		f.writeCode(base, w, baseRoute, inner)
 	}
 }
 
@@ -569,9 +701,10 @@ func (f *codeFollower) viewQuery(r *codeRelation, route string, s codeScope) {
 // tell). Cascade deletes the referencing rows; cascade on update, set null and set default update
 // the key's columns there (set default running their defaults), and each such write goes on
 // through the keys that reference that table, its triggers, checks, policies and rules (writeCode).
-// Each table an action writes that the database holds is recorded with a route that names the
-// key, as a table the migration writes, Conditional, since Postgres writes it only where a
-// referencing row exists. A table a pending migration creates holds no row and has no size to
+// Postgres runs the action on the table alone (only), but on a partitioned table's partitions
+// (descendants). Each table an action writes that the database holds is recorded with a route that
+// names the key, as a table the migration writes, Conditional, since Postgres writes it only where
+// a referencing row exists. A table a pending migration creates holds no row and has no size to
 // judge when the census is taken, so it keeps the reading of a table the key reaches
 // (TouchedTable.Through), while the code its write runs is still followed. No action and
 // restrict write no row. A truncate fires the truncate triggers of the tables a truncate …
@@ -624,6 +757,9 @@ func (f *codeFollower) keyActions(r *codeRelation, event rowWrite, changed colum
 			continue
 		}
 		next := route + ", whose foreign key " + namePart(key.name) + " " + writeWords(w.events) + " " + name + " " + on
+		if key.from.kind == "p" {
+			w.inherits = w.events
+		}
 		if key.from.oid != 0 {
 			f.read.routeTables = append(f.read.routeTables, touch{name: name, writes: w.events, route: next, via: "a key", conditional: true})
 		}

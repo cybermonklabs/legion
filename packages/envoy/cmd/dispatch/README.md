@@ -5389,39 +5389,48 @@ Those tables are:
 
 - the table behind each index it drops or alters;
 
-- every table a called function or procedure, or a fired trigger, writes, locks or alters:
-  SQL and PL/pgSQL bodies come from pending definitions in statement order or from `pg_get_functiondef` in the census's catalog.
-  Calls in statements, `CALL`, and every expression in a `DO` block or a called body are followed, including `PERFORM` and assignments.
-  A body with its own `search_path` resolves string-body names there; a body without one inherits the caller's path.
-  An SQL-standard body (`BEGIN ATOMIC` or `RETURN`) keeps its definition-time bound names, while calls it makes still run under its runtime path.
-  Constant-generated SQL is read by the same resolver as a `DO` block's.
-  Enabled row and statement triggers are followed for the write's event, including both events of an upsert, `UPDATE OF` columns and foreign-key cascades; `WHEN` does not hide a route.
-  Operators contribute every candidate visible on the search path, or every candidate in an explicitly named schema, and casts contribute every cast function to their target type.
-  Each candidate is judged or followed as a call.
-  Unchanged built-ins (OID below 16384) marked stable or immutable write no table; volatile natives need an entry in `volatileNativeEffects`.
-  An entry describes the built-in of its name, so a pending `create or replace`, rename or move of that built-in loses it, while an `alter` of its volatility keeps it.
-  An entry admits only a built-in, so every other native (an extension's, or one a pending migration defines) is refused whatever its volatility, but for one rule: the immutable functions of `vector` 0.8.1.
-  A literal runs the input function of the type Postgres reads it as, which the census follows as a call too, with what that function reads and calls: a domain's base type, an array's element type, a composite type's attributes, a range's subtype, canonical function and subtype comparison function (support function 1 of the subtype's B-tree operator class), and a multirange's range type.
-  The composite attributes come from the catalog or from pending definitions, including each `alter type … add attribute`, `alter attribute … type` and `drop attribute` in statement order.
-  For an explicit coercion (`x::t`, `cast(x as t)`, `t 'x'`) that is the input function of `t`, followed before the casts to `t`, with the checks of each domain it reads.
-  A type name with modifiers (`x::t(10)`, `cast(x as t(3))`, or a column defined as `t(10)`) also runs the type's type modifier input function (`pg_type.typmodin`, or a pending type's `typmod_in`), which the census follows before reading its literals.
-  A value written to a column whose type modifier is set also runs its type's length-coercion cast (the cast from that type to itself), followed as a call, including array elements and a domain's length-limited base type.
-  For a literal that an insert's `values`, an update's `set` or an upsert's `do update set` gives a column, it is the input function of the column's type, from the catalog or the pending definition of the table.
-  An untyped string literal anywhere else (a comparison, a function's argument, a select list, an expression of a `DO` block or of a body the census follows) can take any type, so the census takes as candidates the input functions of every type the catalog holds, read in one query per census, and of every type a pending migration creates (`create type`, `create domain`, a created table's row type), and refuses the statement once, naming each candidate type whose function has an effect the census does not know.
-  An untyped `null` takes the same candidates, but only input functions that are not strict, since Postgres calls a strict input function for no null.
-  Each untyped literal can also take a domain type, so its candidates include every domain's checks, read in one extra catalog query per census and overlaid with pending `create domain` and `alter domain` changes.
-  Postgres reads the literals and the type names with modifiers of a definition it stores (a view's query, a table's or a domain's defaults and checks, a policy, a rule, a trigger's `when`, a function's parameter defaults and the body of a function in `sql`) as it stores the definition, so the census follows their input functions there, and nothing else of the definition until it runs.
-  After a pending `create extension` of an extension the catalog does not hold, whose types the census does not read, an untyped literal, or an explicit coercion to a type the census finds no definition of, is refused, naming the extension.
-  A refusal of an unresolved type with modifiers uses the same quoted or schema-qualified name as its route.
-  A pending `alter extension X update [to …]` can change X's type-input functions too, so from that statement on an untyped literal or a coercion to one of X's types is refused, naming the extension, and vector's 0.8.1 native-function rule no longer admits its functions after a pending update.
-  A pending `drop extension` keeps the extension's types among the candidates, which can refuse more statements, never fewer.
-  A write also runs what Postgres stores for the rows it writes, which the census follows the same way: the default of each column an insert leaves out or writes `DEFAULT` for, and of each column an update or an upsert's `do update` sets to `DEFAULT` (its domain's default where the column has none);
-  for an insert or an update, each generation expression, each check constraint and the checks of each domain a written column's type is or holds;
-  and, where the table has row-level security on, its policies for the write's command, for all commands and for select.
-  For a table or a domain the catalog holds, the census parses the text `pg_get_expr` gives of each expression, and follows each function outside `pg_catalog` that `pg_depend` records for it, such as an implicit cast's, which that text does not print;
-  for one a pending migration creates or alters, it reads the definition's parse tree as each pending statement leaves it.
-  The actions of each enabled rule of a written table or view for the write's event, `do also` and `do instead` alike, are statements the write runs, from `pg_get_ruledef` or a pending `create rule`.
-  A statement that reads a view, or refreshes a materialized view, runs the view's query, from `pg_get_viewdef` or a pending `create view`, and the census follows its calls through the views it reads.
+- every table a called function or procedure, or a fired trigger, writes, locks or alters, read from:
+
+  - the bodies and the calls the census follows:
+    SQL and PL/pgSQL bodies come from pending definitions in statement order or from `pg_get_functiondef` in the census's catalog.
+    Calls in statements, `CALL`, and every expression in a `DO` block or a called body are followed, including `PERFORM` and assignments.
+    A body with its own `search_path` resolves string-body names there; a body without one inherits the caller's path.
+    An SQL-standard body (`BEGIN ATOMIC` or `RETURN`) keeps its definition-time bound names, while calls it makes still run under its runtime path.
+    Constant-generated SQL is read by the same resolver as a `DO` block's.
+    Enabled row and statement triggers are followed for the write's event, including both events of an upsert, `UPDATE OF` columns and foreign-key cascades; `WHEN` does not hide a route.
+    Operators contribute every candidate visible on the search path, or every candidate in an explicitly named schema, and casts contribute every cast function to their target type.
+    Each candidate is judged or followed as a call.
+
+  - the native functions the census judges:
+    Unchanged built-ins (OID below 16384) marked stable or immutable write no table; volatile natives need an entry in `volatileNativeEffects`.
+    An entry describes the built-in of its name, so a pending `create or replace`, rename or move of that built-in loses it, while an `alter` of its volatility keeps it.
+    An entry admits only a built-in, so every other native (an extension's, or one a pending migration defines) is refused whatever its volatility, but for one rule: the immutable functions of `vector` 0.8.1.
+
+  - the input functions a literal runs:
+    A literal runs the input function of the type Postgres reads it as, which the census follows as a call too, with what that function reads and calls: a domain's base type, an array's element type, a composite type's attributes, a range's subtype, canonical function and subtype comparison function (support function 1 of the subtype's B-tree operator class), and a multirange's range type.
+    The composite attributes come from the catalog or from pending definitions, including each `alter type … add attribute`, `alter attribute … type` and `drop attribute` in statement order.
+    For an explicit coercion (`x::t`, `cast(x as t)`, `t 'x'`) that is the input function of `t`, followed before the casts to `t`, with the checks of each domain it reads.
+    A type name with modifiers (`x::t(10)`, `cast(x as t(3))`, or a column defined as `t(10)`) also runs the type's type modifier input function (`pg_type.typmodin`, or a pending type's `typmod_in`), which the census follows before reading its literals.
+    A value written to a column whose type modifier is set also runs its type's length-coercion cast (the cast from that type to itself), followed as a call, including array elements and a domain's length-limited base type.
+    For a literal that an insert's `values`, an update's `set` or an upsert's `do update set` gives a column, it is the input function of the column's type, from the catalog or the pending definition of the table.
+    An untyped string literal anywhere else (a comparison, a function's argument, a select list, an expression of a `DO` block or of a body the census follows) can take any type, so the census takes as candidates the input functions of every type the catalog holds, read in one query per census, and of every type a pending migration creates (`create type`, `create domain`, a created table's row type), and refuses the statement once, naming each candidate type whose function has an effect the census does not know.
+    An untyped `null` takes the same candidates, but only input functions that are not strict, since Postgres calls a strict input function for no null.
+    Each untyped literal can also take a domain type, so its candidates include every domain's checks, read in one extra catalog query per census and overlaid with pending `create domain` and `alter domain` changes.
+    Postgres reads the literals and the type names with modifiers of a definition it stores (a view's query, a table's or a domain's defaults and checks, a policy, a rule, a trigger's `when`, a function's parameter defaults and the body of a function in `sql`) as it stores the definition, so the census follows their input functions there, and nothing else of the definition until it runs.
+    After a pending `create extension` of an extension the catalog does not hold, whose types the census does not read, an untyped literal, or an explicit coercion to a type the census finds no definition of, is refused, naming the extension.
+    A refusal of an unresolved type with modifiers uses the same quoted or schema-qualified name as its route.
+    A pending `alter extension X update [to …]` can change X's type-input functions too, so from that statement on an untyped literal or a coercion to one of X's types is refused, naming the extension, and vector's 0.8.1 native-function rule no longer admits its functions after a pending update.
+    A pending `drop extension` keeps the extension's types among the candidates, which can refuse more statements, never fewer.
+
+  - the code Postgres stores for the rows a write writes, rules and views:
+    A write also runs what Postgres stores for the rows it writes, which the census follows the same way: the default of each column an insert leaves out or writes `DEFAULT` for, and of each column an update or an upsert's `do update` sets to `DEFAULT` (its domain's default where the column has none);
+    for an insert or an update, each generation expression, each check constraint and the checks of each domain a written column's type is or holds;
+    and, where the table has row-level security on, its policies for the write's command, for all commands and for select.
+    For a table or a domain the catalog holds, the census parses the text `pg_get_expr` gives of each expression, and follows each function outside `pg_catalog` that `pg_depend` records for it, such as an implicit cast's, which that text does not print;
+    for one a pending migration creates or alters, it reads the definition's parse tree as each pending statement leaves it.
+    The actions of each enabled rule of a written table or view for the write's event, `do also` and `do instead` alike, are statements the write runs, from `pg_get_ruledef` or a pending `create rule`.
+    A statement that reads a view, or refreshes a materialized view, runs the view's query, from `pg_get_viewdef` or a pending `create view`, and the census follows its calls through the views it reads.
+
   The report prints `touches <table> through code (<route>)`, naming the statement, calls, triggers, rules and stored expressions.
   Above the limit such a table is refused even beside a bounded write or a reviewed trigger, and no catalog-only or concurrent-index exemption admits it.
   The runner's first locks still cover only the migration's own statements, not those code routes;
@@ -5429,6 +5438,17 @@ Those tables are:
 - every base table of a view the migration writes: each relation of the `from` list of the view's query, as it stands when the write runs, through views over views, with the statement's write kind.
   Postgres writes and locks that table for an automatically updatable view, so it is a table the statement names, printed `touches <table> through a view (<route>)`, and above the limit it is refused with no exemption, as a table code reaches is.
   Where an `instead of` trigger or a `do instead` rule takes the write over, Postgres writes no base table, and the census still reads it, as a table only code reaches;
+
+- every descendant a write reaches, read from `pg_inherits` and `pg_class` as each pending `create table … partition of` or `… inherits`, `alter table … attach partition`, `detach partition`, `inherit`, `no inherit` and `drop table` leaves the links, in statement order, a rename keeping them:
+  an `update`, a `delete` or a `truncate` that names a table without `only` writes every inheritance child and partition below it, also where a view's query or a body the census follows names it so, and `only` keeps the write to the named table;
+  an `insert`, a `copy … from` and a `merge`'s insert action write every partition below a partitioned table, under `only` too, and no child of an ordinary parent.
+  The census evaluates no partition bound, so it reads every partition.
+  Each such table the database holds is a table the migration writes, with the statement's write kind, printed `touches <table> through an ancestor (<route>)`, the route naming the ancestor, each descendant on the way and the write kind, and held to the size limit with no exemption, so an empty partitioned parent admits no partition above the limit.
+  The census follows the code each descendant's write runs: its row triggers, checks, policies and defaults, and the actions of the keys that reference it, but not its statement triggers or rules, which Postgres runs only for the table the statement names, save the truncate triggers of every table a `truncate` empties.
+  An update of a partitioned table can move a row from one partition to another, whatever its `set` names, since a `before update` trigger can change the partition key, so the census follows the row `delete` and row `insert` triggers of every partition, and none of their statement triggers.
+  A write of a partition also runs the row triggers of each partitioned table above it, which Postgres clones onto the partition, including one a pending migration makes and one on a table the partition is attached to or created under.
+  A descendant a pending migration creates holds no row and is not listed, while the code its write runs is still followed.
+  Only a route reaches a descendant, since Postgres writes it only where a row reaches it, and the runner's first locks still cover only the tables the statements name;
 
 - every table a foreign key reaches from a table whose rows it writes, or from a table it drops, read from `pg_constraint` when the census is taken, and from the `references` an earlier pending migration adds, which applies first at boot (in a `create table` or `alter table`, inside a `DO` block too, behind an `if not exists` over `pg_constraint` or not):
   a row inserted or updated (an upsert's `do update` included) is checked against the table its key references, a dropped table's own foreign keys go with it and take ACCESS EXCLUSIVE on each table they reference, and a row deleted, or one whose key an update changes, is checked against every table that references it or cascades into it, and on from there.
@@ -5444,7 +5464,7 @@ A concurrent drop still holds `SHARE UPDATE EXCLUSIVE` on its table in the last 
 A migration written in a form the census's reader does not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit, and the reader must learn the form.
 They apply the real set to an empty database, where a foreign key locks nothing, since it locks only the rows it checks or cascades into;
 the audit's own tests seed rows to hold the foreign-key reading to the locks it predicts.
-A table only a `DO` block, code or a foreign key's action reaches, or a base table of a view whose write a trigger or a rule takes over, is not held to the other half, a table read that the migration never locks:
+A table only a `DO` block, code, a foreign key's action or a write of its ancestor reaches, or a base table of a view whose write a trigger or a rule takes over, is not held to the other half, a table read that the migration never locks:
 the body can branch on rows the empty database does not hold (`if exists (select 1 from things) then update others …`), and an action writes only the rows that reference the ones the migration writes.
 The census checks such a table all the same.
 

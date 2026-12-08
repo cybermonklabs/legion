@@ -730,6 +730,57 @@ func (c *codeReader) inherit(r, source *codeRelation) error {
 	return nil
 }
 
+// link makes child a child of parent, as an attach partition, an inherit, or a create table …
+// partition of or inherits does: after parent's catalog children (loadChildren), and, where
+// parent is partitioned, as the partitioned table child is a partition of (partitionParent),
+// whose row triggers Postgres clones onto it. Postgres refuses to make a relation its own child,
+// which links nothing.
+func (c *codeReader) link(parent, child *codeRelation) error {
+	if parent == child {
+		return nil
+	}
+	if err := c.loadChildren(parent); err != nil {
+		return err
+	}
+	if !slices.Contains(parent.children, child) {
+		parent.children = append(parent.children, child)
+	}
+	if parent.kind != "p" {
+		return nil
+	}
+	if _, err := c.partitionParent(child); err != nil {
+		return err
+	}
+	child.parent = parent
+	return nil
+}
+
+// unlink takes child out of parent's children, as a detach partition or a no inherit does, and,
+// where it is a partition of parent, makes it a partition of none.
+func (c *codeReader) unlink(parent, child *codeRelation) error {
+	if err := c.loadChildren(parent); err != nil {
+		return err
+	}
+	parent.children = slices.DeleteFunc(parent.children, func(r *codeRelation) bool { return r == child })
+	if p, err := c.partitionParent(child); err != nil || p != parent {
+		return err
+	}
+	child.parent = nil
+	return nil
+}
+
+// forget takes r, which a pending statement drops, out of every link the census holds, so a
+// relation a later statement makes under its name (codeRelation.fresh) is neither a child of r's
+// parents nor the parent of r's children.
+func (c *codeReader) forget(r *codeRelation) {
+	for _, other := range c.relations {
+		other.children = slices.DeleteFunc(other.children, func(child *codeRelation) bool { return child == r })
+		if other.parent == r {
+			other.parent = nil
+		}
+	}
+}
+
 // addColumn reads a column definition into r: its type, default, generation expression, checks
 // and primary key. A column r has already, which a parent gave it, takes what the definition
 // gives.
