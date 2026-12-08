@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -518,18 +517,6 @@ func owedVersionOfDocument(t *testing.T, database *store.Store, document string)
 		t.Fatalf("read the owed row of %s: %v", document, err)
 	}
 	return version
-}
-
-// signingKeyFingerprints parses the key shared by registerProcess and the earlier-build fixtures:
-// processestest.MainProcessSigningKey, which the upgraded fixture's process holds too, so
-// processes.Register admits these processes beside one another.
-func signingKeyFingerprints(t *testing.T) []string {
-	t.Helper()
-	keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
-	if err != nil {
-		t.Fatalf("parse signing key %q: %v", processestest.MainProcessSigningKey, err)
-	}
-	return keys.Fingerprints()
 }
 
 // registerProcessOwingExcerptsByRow writes the registry row of a live server process of an earlier

@@ -1835,9 +1835,9 @@ with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run bui
 with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 A commit whose tree holds the `testhooks` build tag is built with `-tags testhooks` too, as
 `dispatchd-test`, the build every launcher of the test hooks starts.
-The rule, which every launcher that may build an older commit applies: a tree holds the tag when
-its `packages/envoy/cmd/dispatch` holds a `.go` file whose `//go:build` line names `testhooks`.
-A commit from before the tag is built with no tag, and mounts its hooks only with
+This script decides it by the rule: a tree holds the tag when its `packages/envoy/cmd/dispatch`
+holds a `.go` file whose `//go:build` line names `testhooks`.
+A commit from before the tag is built here with no tag, and mounts its hooks only with
 `DISPATCH_TEST_HOOKS=1`, which every launcher still sets for such a build.
 When the last pin to a build from before the tag moves to a tagged build, remove the setting
 from the launchers and remove its row from `dispatchd-test`'s settings table.

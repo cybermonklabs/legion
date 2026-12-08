@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -401,4 +403,43 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 	if data := agentFrameOf(t, again, agentEventResponder); data != `{"v":1,"responding":false}` {
 		t.Fatalf("the view opened again after the session left has data %s, want the responder answer of false", data)
 	}
+}
+
+// agentFrameOf reads the subscription's next frame, which must be agent's frame named event, and
+// answers its data.
+func agentFrameOf(t *testing.T, stream *gatedStream, event string) string {
+	t.Helper()
+	frame, ok := stream.next(t, "the "+event+" of agent").(LiveAgentFrame)
+	if !ok || frame.Sub != "agent" || frame.Event != event {
+		t.Fatalf("frame = %+v, want the %s of agent", frame, event)
+	}
+	return string(frame.Data)
+}
+
+// endedReasonOf answers the reason of frame, which must end sub.
+func endedReasonOf(t *testing.T, frame any, sub string) string {
+	t.Helper()
+	ended, ok := frame.(LiveEnded)
+	if !ok || ended.Sub != sub {
+		t.Fatalf("frame = %+v, want the end of %s", frame, sub)
+	}
+	return ended.Reason
+}
+
+// armedCountAt counts the timers due at at that are pending on fake now, so a row that waits for
+// one more there counts past any timer of the server's own already due at the same moment.
+func armedCountAt(fake *clocktest.Fake, at time.Time) int {
+	count := 0
+	for _, armed := range fake.Armed() {
+		if armed.Equal(at) {
+			count++
+		}
+	}
+	return count
+}
+
+// paddedFrame is a frame of exactly size bytes that names its place in the sequence.
+func paddedFrame(seq, size int) agentstream.Frame {
+	head := fmt.Sprintf(`{"seq":%d,"pad":"`, seq)
+	return agentstream.Frame(head + strings.Repeat("x", size-len(head)-len(`"}`)) + `"}`)
 }

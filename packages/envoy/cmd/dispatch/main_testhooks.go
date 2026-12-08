@@ -86,10 +86,11 @@ func documentTestHooks(built *docs.Deps) {
 
 // appTestHooks turns the API's test hooks on (api.Deps.TestHooks, through
 // routes.AppContextOptions): dispatchd-test serves every hook, with no setting to turn them on.
-// appContextOptions calls it. The production build's twin does nothing.
+// appContextOptions calls it, and keeps the test models testHookModels set. The production
+// build's twin does nothing.
 func appTestHooks(built *routes.AppContextOptions) {
 	if testHooksOff {
 		return
 	}
-	built.TestHooks = api.TestHooks{Enabled: true}
+	built.TestHooks.Enabled = true
 }

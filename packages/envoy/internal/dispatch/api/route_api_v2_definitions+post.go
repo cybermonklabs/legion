@@ -32,8 +32,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition changes nothing in the record, " +
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
-			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
-			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
+			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
+			"test model.",
 		Handler:  s.createDefinition,
 		Resource: "definitions", Kind: kindCollection, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: defineInput{}},

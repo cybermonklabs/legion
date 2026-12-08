@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -134,13 +133,8 @@ type Deps struct {
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
 	RewriteDefine *RewriteDefine
-	// TestModels are the models a request may name in its Dispatch-Test-Model header in place of
-	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
-	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
-	// header; nil names none.
-	TestModels map[string]reviewer.Model
-	Envoy      *envoy.Client
-	Events     *events.Broker
+	Envoy         *envoy.Client
+	Events        *events.Broker
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -417,9 +411,7 @@ type DepsInput struct {
 	Answerer Answerer
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
-	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
-	TestModels map[string]reviewer.Model
-	Events     *events.Broker
+	Events        *events.Broker
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
@@ -581,7 +573,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Embedder:               input.Embedder,
 		Answerer:               input.Answerer,
 		RewriteDefine:          input.RewriteDefine,
-		TestModels:             input.TestModels,
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
 		GitHub:                 github,

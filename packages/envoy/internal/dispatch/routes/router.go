@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -186,10 +185,6 @@ type AppContextOptions struct {
 	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
 	// api.Deps.RewriteDefine.
 	RewriteDefine *api.RewriteDefine
-	// TestModels are the models a test request may name in its Dispatch-Test-Model header
-	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
-	// api.Deps.TestModels.
-	TestModels    map[string]reviewer.Model
 	Events        *events.Broker
 	App           *auth.AppConfig
 	GitHubAPIBase string
@@ -345,7 +340,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:               opts.Embedder,
 		Answerer:               opts.Answerer,
 		RewriteDefine:          opts.RewriteDefine,
-		TestModels:             opts.TestModels,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,

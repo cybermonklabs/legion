@@ -859,7 +859,7 @@ jobs:
           mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the ask-card lane
         # why: .github/ci-notes/dispatch-browser.md#ask-card-server
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        run: go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install

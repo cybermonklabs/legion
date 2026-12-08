@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // testSettingsTaken is true in dispatchd-test, the build with -tags testhooks: it takes each
@@ -80,6 +83,8 @@ var testSettingRows = []setting{
 		Description: "How long a test process booted with `DISPATCH_SEARCH_FILL=off` waits on its own deadline for each read of whether a table the keyword fill writes holds a row, in place of the four seconds past the statement timeout a deployment waits (ten seconds in all at a deployment's lock timeout); Postgres's own lock timeout (`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT`) and statement timeout still end the read at the server. A Go duration longer than the statement timeout, for an end-to-end test that stages it past its run so that only Postgres ends the read, and never a real deployment."},
 	{Name: "DISPATCH_TEST_HTTP_DRAIN", Default: "`11s`", Required: "no",
 		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain."},
+	{Name: "DISPATCH_TEST_POOL_BUDGET", Required: "no",
+		Description: fmt.Sprintf("How many connections a test process may open to Postgres in all, the test hooks' own listener among them: its pools are scaled to fit, each scaled down toward, never below, the smallest size that still serves its callers, so the processes a test suite starts fit a test server too small for production's pool sizes. A whole number, at least %d, the budget with every pool at its smallest; unset keeps production's sizes, which a deployment never changes.", store.MinBudget())},
 	{Name: "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", Default: "`2s`", Required: "no",
 		Description: "How long each health probe a test process's shutdown runs to learn whether its database has stopped answering may take, in place of the two seconds a deployment's probe takes at most, with an eighth of it between two probes (a deployment's 250 ms at `2s`); a positive Go duration of at most `2s`, the store's own bound on a health probe, which bounds every probe whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits three failed probes out before the process exits."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s`", Required: "no",
@@ -96,6 +101,24 @@ var testSettingRows = []setting{
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait."},
 	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported. The browser never receives the override."},
+	{Name: "DISPATCH_TEST_MODEL_URL", Required: "no",
+		Description: "The base URL of a stand-in model, for an end-to-end test process: an absolute http or https URL with a host and no query or fragment, answering Anthropic Messages (`/v1/messages`) and OpenAI Chat Completions (`/chat/completions`). Every model group's calls go to it with no credential, each still naming its group's `_DEPLOYMENT` as its model, and so do the test models' (`DISPATCH_TEST_MODELS`), each naming its own id; a group beside it takes its `_KIND`, `_DEPLOYMENT`, `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`, refuses its `_ENDPOINT`, `_KEY_FILE` and `_SCOPE`, and needs no Azure sign-in. A credential in the URL refuses startup."},
+	{Name: "DISPATCH_TEST_MODELS", Required: "no",
+		Description: "The models a test request may name in its `Dispatch-Test-Model` header, for a test process that scores candidate models: a comma list of `name=kind`, each name once, kind `azure` or `anthropic`. A name is a model's id, or `<id>:<effort>`, which asks that model for that reasoning effort: `off`, `minimal`, `low`, `medium` or `high`; any other effort refuses startup. A name of the id alone asks for its kind's own, as a model group does: no thinking on `anthropic`, no reasoning effort at all on `azure`. A person's Rewrite of an ask and a person's Define that name one call it in place of Rewrite and Define's model group; the name's id is the deployment each request names. A request that names a model this list does not hold is refused 400 `TEST_MODEL_REFUSED`, and the production build refuses every request that names one. The models of each kind are called as that kind's `DISPATCH_TEST_MODELS_<KIND>_*` settings say."},
+	{Name: "DISPATCH_TEST_MODELS_AZURE_ENDPOINT", Required: "when `DISPATCH_TEST_MODELS` names an `azure` model and `DISPATCH_TEST_MODEL_URL` is unset",
+		Description: "The base URL `/chat/completions` is appended to for each `azure` test model, an absolute https URL with a host and no query or fragment; the models sign in with the shared Azure sign-in. Refused beside `DISPATCH_TEST_MODEL_URL`, whose stand-in every test model then calls."},
+	{Name: "DISPATCH_TEST_MODELS_AZURE_API_VERSION", Required: "no",
+		Description: "The `api-version` query value of each `azure` test model's requests; unset, a request sends none."},
+	{Name: "DISPATCH_TEST_MODELS_AZURE_SCOPE", Default: "`" + embed.DefaultEntraScope + "`, the scope the embedder asks for", Required: "no",
+		Description: "The token scope the `azure` test models' sign-in asks for. Refused beside `DISPATCH_TEST_MODEL_URL`."},
+	{Name: "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE", Required: "when `DISPATCH_TEST_MODELS` names an `azure` model",
+		Description: "Each `azure` test model's ceiling on its share of its deployment's quota, a positive integer, as a model group's `_TOKENS_PER_MINUTE` is. The test models serve Rewrite and Define's rewrites and definitions, so a ceiling not more than the least any of those calls is charged (" + testModelsLeastCharge + " tokens under the default rule sets) refuses startup, and so does a quota not more than it that paces a test model's deployment: the one `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the test model, or else the answerer's where the test model is the answerer's deployment."},
+	{Name: "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT", Required: "when `DISPATCH_TEST_MODELS` names an `anthropic` model and `DISPATCH_TEST_MODEL_URL` is unset",
+		Description: "The base URL `/v1/messages` is appended to for each `anthropic` test model, such as the model gateway's: an absolute https URL with a host and no query or fragment, or an http one to a host inside the cluster, as `DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT` says. Refused beside `DISPATCH_TEST_MODEL_URL`, whose stand-in every test model then calls."},
+	{Name: "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE", Required: "when `DISPATCH_TEST_MODELS` names an `anthropic` model and `DISPATCH_TEST_MODEL_URL` is unset",
+		Description: "The file holding the key the `anthropic` test models present, read on each call. Refused beside `DISPATCH_TEST_MODEL_URL`."},
+	{Name: "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE", Required: "when `DISPATCH_TEST_MODELS` names an `anthropic` model",
+		Description: "Each `anthropic` test model's ceiling on its share of its deployment's quota, a positive integer, as a model group's `_TOKENS_PER_MINUTE` is, with the floor `DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE` says for the `azure` test models."},
 }
 
 var _ = declareSettingGroup(settingGroup{Order: 130, Settings: testSettingRows})
@@ -190,6 +213,11 @@ func resolveTestSettings(env settingValues, boot *bootConfig) error {
 		return fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound)
 	}
+	budget, err := testHookPoolBudget(env)
+	if err != nil {
+		return err
+	}
+	boot.PoolBudget = budget
 	for _, setting := range []struct {
 		name   string
 		target *bool
@@ -266,5 +294,43 @@ func testHookCount(env settingValues, name string, target *int) error {
 		return err
 	}
 	*target = value
+	return nil
+}
+
+// testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
+// to Postgres in all, which its pools scale to (store.OpenWithin); zero when it is unset, which
+// keeps production's sizes. A value that is not a whole number of at least store.MinBudget is
+// refused.
+func testHookPoolBudget(env settingValues) (int, error) {
+	const name = "DISPATCH_TEST_POOL_BUDGET"
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return 0, nil
+	}
+	budget, err := strconv.Atoi(raw)
+	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
+		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
+	}
+	return budget, nil
+}
+
+// testHookURL reads the test-only URL setting name into target, leaving target as it is when the
+// setting is unset. A value that is not an absolute http or https URL with a host and no query or
+// fragment is refused: a test process reaches its stand-ins over plain HTTP. A value that can carry
+// a credential is refused by the setting alone (credentialURLRefusal), and the shape refusal names
+// the value through redact.URL, as a model group's endpoint is named (resolveModelGroup).
+func testHookURL(env settingValues, name string, target *string) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if err := credentialURLRefusal(name, "a stand-in's URL", raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, redact.URL(raw))
+	}
+	*target = raw
 	return nil
 }

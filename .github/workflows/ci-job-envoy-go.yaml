@@ -251,7 +251,7 @@ jobs:
         //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
         //packages/envoy/internal/dispatch/api:api_alone_test
         //packages/envoy/internal/dispatch/docs:docs_alone_test
-      # One target runs all 14 names, so a reached subset cannot make the pass check partial.
+      # One target runs all 15 names, so a reached subset cannot make the pass check partial.
       BAZEL_UNIT_2: envoy-go/production
       BAZEL_TARGETS_2: //packages/envoy:production_tests
     steps:
@@ -333,13 +333,13 @@ jobs:
           unit: production
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=1200
-      # A -run matching nothing passes; require the 14 top-level pass events, not subtests.
+      # A -run matching nothing passes; require the 15 top-level pass events, not subtests.
       # why: .github/ci-notes/ci-job-envoy-go.md#the-production-builds-untagged-tests
       - name: Check each test of the production build passed untagged
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null
         run: |
           log="$RUNNER_TEMP/bazel-test/envoy-go-production-1/testlogs/packages/envoy/production_tests/test.log"
-          jq -Rrn --arg names 'TestTheProductionBuildRefusesEachTestSetting TestTheProductionBuildServesNoHook TestAMisnamedAbsentRowLogsInTheProductionBuild TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured TestTheProductionTableMountsNoHook TestThePublicDocumentsHoldNoTestHook TestARolledBackWriteIsNoAuthorOfTheNextVersion TestFailedLiveWritesReloadTheDurableDocument TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened TestTheProductionBuildRefusesToCreateAStagedElement TestTheCountsLoopRecountsAtLeastEveryElevenMinutes TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence TestPutClearingGapDecidesFromEachPassRecord' '
+          jq -Rrn --arg names 'TestTheProductionBuildRefusesEachTestSetting TestTheProductionBuildServesNoHook TestAMisnamedAbsentRowLogsInTheProductionBuild TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured TestTheTestModelHeaderIsRefusedWithoutTheTestHooks TestTheProductionTableMountsNoHook TestThePublicDocumentsHoldNoTestHook TestARolledBackWriteIsNoAuthorOfTheNextVersion TestFailedLiveWritesReloadTheDurableDocument TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened TestTheProductionBuildRefusesToCreateAStagedElement TestTheCountsLoopRecountsAtLeastEveryElevenMinutes TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence TestPutClearingGapDecidesFromEachPassRecord' '
             [inputs | fromjson? | select(.Action == "pass") | .Test // empty] as $passed
             | [$names | splits(" ") | select(IN($passed[]) | not)]
             | if length == 0 then "each of the \([$names | splits(" ")] | length) tests of the production build reported a pass of its own"

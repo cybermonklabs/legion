@@ -1,9 +1,10 @@
-//go:build !race
+//go:build !race && testhooks
 
 // The decisions step reaches the upload's rebuild only past maxUpdateItems, the fixed decode cap
 // of 1 << 20 items. This history cannot shrink under the race detector. The full-size proof and
 // its controls run in envoy-go-race-impossible's existing plain step; upload_rebuild_test.go keeps
-// the shared rebuild's concurrent paths under the detector.
+// the shared rebuild's concurrent paths under the detector. The test holds the compaction queue
+// (compactionQueue.hold), which only the testhooks build declares.
 
 package docs
 
@@ -41,7 +42,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	service := issue.service
 	ctx := context.Background()
 	// The rollback assertions compare stored rows, so no background fold may change them.
-	resume := service.compactions.pause(ctx)
+	resume := service.compactions.hold(ctx)
 	defer resume()
 	versioned := NewPgVersioned(service.store)
 	// The fixture's settlement leaves the spec's room resident in this process, which the rebuild

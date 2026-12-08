@@ -292,7 +292,9 @@ type testServerOptions struct {
 	// that sets no model group for them.
 	rewriteDefine *RewriteDefine
 	// testModels are the models a request may name in its Dispatch-Test-Model header
-	// (Deps.TestModels), which a server with testHooks reads.
+	// (TestHooks.Models), which the testhooks build's applyTestServerHooks sets and a server with
+	// testHooks reads. The production build has no test model, so it drops them, and its server
+	// refuses every request that names one.
 	testModels map[string]reviewer.Model
 	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
 	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
@@ -598,7 +600,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		RewriteDefine:          options.rewriteDefine,
-		TestModels:             options.testModels,
 		BuildCommit:            options.buildCommit,
 		QuestionMapETagKeys:    questionMapKeys,
 		DashboardAssets:        options.dashboardAssets,

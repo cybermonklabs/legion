@@ -27,9 +27,25 @@ test(
     );
     // Refuse a build after the service is launched, before the readiness wait. Marking before
     // the fork makes the ordering failure independent of which process the scheduler runs first.
+    // The fake compiler writes the server where `-o` names, and refuses a build without
+    // `-tags testhooks`: run-server.sh passes DISPATCH_TEST_* settings that only dispatchd-test
+    // takes, and the production build refuses them at startup. It also refuses an `-o` inside the
+    // label's tree, where an older label's .gitignore does not ignore the server and tree_key
+    // (label-texts.sh) would count it as a change of the label.
     writeFileSync(
       path.join(bin, "go"),
-      '#!/bin/bash\n[ ! -e "$READINESS_MARKER" ] || { echo "the build consumed the readiness wait" >&2; exit 1; }\ncp "$FIXTURE_SERVER" "$3"\nchmod +x "$3"\n',
+      [
+        "#!/bin/bash",
+        '[ ! -e "$READINESS_MARKER" ] || { echo "the build consumed the readiness wait" >&2; exit 1; }',
+        "tags='' out=''",
+        'while [ "$#" -gt 0 ]; do case $1 in -tags) tags=$2; shift ;; -o) out=$2; shift ;; esac; shift; done',
+        '[ "$tags" = testhooks ] || { echo "the build is not dispatchd-test: -tags \'$tags\'" >&2; exit 1; }',
+        '[ -n "$out" ] || { echo "the build names no -o" >&2; exit 1; }',
+        'case $(realpath -m -- "$out") in "$(realpath -m -- "$LABEL_CHECKOUT")"/*) echo "the build writes the server inside the label\'s tree: $out" >&2; exit 1 ;; esac',
+        'cp "$FIXTURE_SERVER" "$out"',
+        'chmod +x "$out"',
+        "",
+      ].join("\n"),
       { mode: 0o755 }
     );
     const server = path.join(work, "server");
@@ -72,6 +88,7 @@ test(
           DISPATCH_E2E_SERVER_BIN: "",
           READINESS_MARKER: path.join(work, "readiness-started"),
           FIXTURE_SERVER: server,
+          LABEL_CHECKOUT: checkout,
           SKILL_SCENARIOS_TIMEOUT: "5",
         },
       }

@@ -1122,7 +1122,7 @@ step_test(
     ],
 )
 
-# The production unit is one target: selecting it always runs all 14 names, and the workflow
+# The production unit is one target: selecting it always runs all 15 names, and the workflow
 # requires a top-level pass for each in its test.log. These are the refusals and !testhooks
 # bodies, including the process test against the job's Postgres; no tagged build covers them.
 # keep
@@ -1137,7 +1137,7 @@ step_test(
         "-timeout",
         "10m",
         "-run",
-        "^(TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence|TestAMisnamedAbsentRowLogsInTheProductionBuild|TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce|TestARolledBackWriteIsNoAuthorOfTheNextVersion|TestFailedLiveWritesReloadTheDurableDocument|TestPutClearingGapDecidesFromEachPassRecord|TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened|TestTheCountsLoopRecountsAtLeastEveryElevenMinutes|TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured|TestTheProductionBuildRefusesEachTestSetting|TestTheProductionBuildRefusesToCreateAStagedElement|TestTheProductionBuildServesNoHook|TestTheProductionTableMountsNoHook|TestThePublicDocumentsHoldNoTestHook)$$",
+        "^(TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence|TestAMisnamedAbsentRowLogsInTheProductionBuild|TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce|TestARolledBackWriteIsNoAuthorOfTheNextVersion|TestFailedLiveWritesReloadTheDurableDocument|TestPutClearingGapDecidesFromEachPassRecord|TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened|TestTheCountsLoopRecountsAtLeastEveryElevenMinutes|TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured|TestTheProductionBuildRefusesEachTestSetting|TestTheProductionBuildRefusesToCreateAStagedElement|TestTheProductionBuildServesNoHook|TestTheProductionTableMountsNoHook|TestThePublicDocumentsHoldNoTestHook|TestTheTestModelHeaderIsRefusedWithoutTheTestHooks)$$",
         "./cmd/dispatch/",
         "./internal/dispatch/api/",
         "./internal/dispatch/docs/",

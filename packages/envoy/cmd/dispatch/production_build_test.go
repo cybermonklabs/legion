@@ -95,18 +95,20 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	databaseURL := storetest.Open(t).Pool.Config().ConnString()
-	// startDispatchProcessWith gives every process the two horizon settings; Without: horizon
-	// leaves the first start with DISPATCH_TEST_HOOKS=1 as its only DISPATCH_TEST_* setting, and
-	// the second start with none.
-	horizon := []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
+	// startDispatchProcessWith gives every process the two horizon settings, and the connection
+	// budget (DISPATCH_TEST_POOL_BUDGET) where the test server is too small for production's pool
+	// sizes; Without: given leaves the first start with DISPATCH_TEST_HOOKS=1 as its only
+	// DISPATCH_TEST_* setting, and the second start with none. This build does not read the budget,
+	// so requireConnectionCeiling holds the server to production's sizes for it.
+	given := []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}
 
-	refused := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Without: horizon})
+	refused := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Without: given})
 	refused.WaitExit(t, "its start with DISPATCH_TEST_HOOKS=1")
 	if code := refused.Cmd.ProcessState.ExitCode(); code == 0 || !strings.Contains(refused.Output.String(), "DISPATCH_TEST_HOOKS is a setting of dispatchd-test") {
 		t.Fatalf("started with DISPATCH_TEST_HOOKS=1, the production build exited %d, want a refusal naming the setting:\n%s", code, refused.Output.String())
 	}
 
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Without: append(horizon, "DISPATCH_TEST_HOOKS")})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Without: append(given, "DISPATCH_TEST_HOOKS")})
 	for _, variable := range process.Cmd.Env {
 		if strings.HasPrefix(variable, "DISPATCH_TEST_") {
 			t.Fatalf("the production build was started with %s, want no DISPATCH_TEST_* setting", variable)

@@ -16,6 +16,7 @@ import (
 // key test loosened from `found && stored.SessionID == sessionID` to `found` keeps the foreign
 // record's fields.
 func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -50,6 +51,7 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 // record and true; the no-key case copying the record whole, its unknown keys with it, stores
 // forged_key.
 func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

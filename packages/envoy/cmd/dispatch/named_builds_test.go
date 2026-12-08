@@ -7,15 +7,22 @@
 // A run names each commit by its full id in an environment variable: HEAD_SHA for the head,
 // BASELINE_SHA for the baseline (testbaseline.Variable), and ROLLBACK_SHA for a rollback, which
 // only a test that asks for one reads. Whoever starts the run gives each commit as that input.
-// The baseline and a rollback are binaries the run builds before the test, each from its commit's
-// own source and stamped with it, at $TMPDIR/base-dispatch and $TMPDIR/rollback-dispatch
-// (releaseBinary). A test of this run is a build Job's run once the head is a commit, from a clean
-// checkout of that commit: the Job builds the baseline from the baseline's own source and names
-// both commits. From packages/envoy, with the test's name for <Test>:
+// The baseline and a rollback are binaries built before the test, each from its commit's own
+// source and stamped with it, at $TMPDIR/base-dispatch and $TMPDIR/rollback-dispatch
+// (releaseBinary). scripts/build-dispatch-build.sh builds each: a tree that holds the testhooks
+// build tag with -tags testhooks, as dispatchd-test, and a tree from before the tag with no tag,
+// since the run starts every process with the end-to-end tests' settings (below), which the
+// production build of a tree that holds the tag refuses. The script needs git, tar, go and bun, a
+// commit that is an ancestor of HEAD, and the floor release's tag its header names in the clone.
+// A test that reads ROLLBACK_SHA gets its rollback the same way, with --commit "$ROLLBACK_SHA" and
+// the server copied to $TMPDIR/rollback-dispatch. A test of this run is a build Job's run once the
+// head is a commit, from a clean checkout of that commit: the Job builds the baseline from the
+// baseline's own source and names both commits. From packages/envoy, with the test's name for
+// <Test>:
 //
 //	export BASELINE_SHA=<the baseline's full commit id> HEAD_SHA=$(git rev-parse HEAD)
-//	source=$(mktemp -d) && git -C ../.. archive "$BASELINE_SHA" | tar -x -C "$source"
-//	(cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
+//	base=$(mktemp -d) && scripts/build-dispatch-build.sh --commit "$BASELINE_SHA" --out "$base"
+//	cp "$base/envoy-dispatch" "$TMPDIR/base-dispatch"
 //	log="$TMPDIR/<Test>.log"
 //	(
 //		set -o pipefail
@@ -30,7 +37,9 @@
 // HEAD_SHA is the commit the checkout's files are: in a jj checkout whose working-copy commit is
 // empty, git rev-parse HEAD names that commit's parent, the commit the files are.
 //
-// The head is this checkout's own build, cmdtest.BuildStamped with HEAD_SHA, so the run holds the
+// The head is this checkout's own build, dispatchd-test (stampedDispatchdTest: cmdtest.BuildStamped
+// with HEAD_SHA and -tags testhooks), since the test harness starts every process with the
+// end-to-end tests' settings, which the production build refuses. So the run holds the
 // checkout's files to HEAD_SHA's tree before that build and after it (sourceCheckout.requireTree).
 // It compares the files with the tree rather than git's HEAD with the commit: in a jj checkout git's
 // HEAD names the working-copy commit's parent, and the working-copy commit is never HEAD_SHA itself,
@@ -68,7 +77,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
@@ -204,7 +212,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Cleanup(func() { run.keep(t) })
 
 	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
-	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
+	binaries[headBuild.name] = stampedDispatchdTest(t, "dispatchd-test", commits[headBuild.name])
 	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
 	for _, role := range roles {
 		build := &namedBuild{Role: role.name, Commit: commits[role.name], Binary: binaries[role.name], role: role}

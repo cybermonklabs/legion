@@ -257,9 +257,10 @@ fi
 # group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
 # server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
 # e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
-# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
-# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
-# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
+# and dispatchd-test takes it as DISPATCH_TEST_MODEL_URL, a setting the production build refuses,
+# so every model group a run sets calls it, over plain HTTP and with no credential. The one group
+# set then is Rewrite and Define's, which a person chooses to use and which answers 503 with no
+# group:
 # its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
 # script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
 # Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its

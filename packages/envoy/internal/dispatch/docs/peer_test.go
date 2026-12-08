@@ -36,6 +36,18 @@ func holdRoomsResident(t *testing.T, service *Service) {
 	service.srv.RoomIdleTimeout = heldRoomIdleTimeout
 }
 
+// newResidentReadService is a document service whose rooms stay resident (holdRoomsResident) and
+// do not settle within a test (an hour's settle delay), with markdown seeded as its document's
+// text: the service the resident-read tests and the block-path visit counts read through.
+func newResidentReadService(t *testing.T, markdown string) (*Service, string) {
+	t.Helper()
+	service, id := newTestService(t)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, id, markdown)
+	return service, id
+}
+
 // roomPeer is a browser's editor on a room: its own copy of the document, synced from the room
 // once, which sends the room the update each edit it makes leaves, as one of the room's connected
 // peers, and takes in what another wrote when the room broadcasts it (sync). It can hold an edit

@@ -119,9 +119,9 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 
 // OpenWithin is Open for a test process that may open budget connections to Postgres in all: each
 // pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the Dispatch processes a test suite
-// starts fit a test server too small for production's sizes. cmd/dispatch calls it only under
-// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
-// below MinBudget is refused.
+// starts fit a test server too small for production's sizes. cmd/dispatch calls it only in
+// dispatchd-test, with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget below
+// MinBudget is refused.
 func OpenWithin(ctx context.Context, databaseURL string, budget int) (*Store, error) {
 	sizes, err := ScaledPoolSizes(budget)
 	if err != nil {

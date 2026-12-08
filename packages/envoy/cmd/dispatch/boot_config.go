@@ -230,7 +230,7 @@ type bootConfig struct {
 	ReconcileAtStart bool
 	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
 	// scale to (store.OpenWithin), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
-	// under the test hooks, sets it, which cmd/dispatch's test harness sets
+	// in dispatchd-test, sets it, which cmd/dispatch's test harness sets
 	// (startDispatchProcessWith).
 	PoolBudget int
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step

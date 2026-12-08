@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -30,3 +31,7 @@ func documentTestHooks(*docs.Deps) {}
 // appTestHooks does nothing: the production build's API has no test hooks to turn on
 // (api.Deps.TestHooks is empty).
 func appTestHooks(*routes.AppContextOptions) {}
+
+// testHookModels sets nothing: the production build has no test model a request may name, and
+// refuses every request that names one (api's testModel).
+func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -176,7 +175,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	primaryKey, primaryPEM := githubapptest.Key(t)
 	cancelKey, cancelPEM := githubapptest.Key(t)
 	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+	binary := stampedDispatchdTest(t, "dispatchd-test-merge-group-cancel", groupCancelCommit)
 	run := &groupCancelHarness{github: github, database: database, names: names, processes: map[string]*dispatchProcess{}}
 	for _, name := range names {
 		env := map[string]string{

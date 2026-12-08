@@ -173,7 +173,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled, boot.Answerer)
+	boot.Writing, err = resolveWritingSettings(env, boot.Answerer)
 	if err != nil {
 		return bootConfig{}, err
 	}

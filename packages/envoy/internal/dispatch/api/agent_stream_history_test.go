@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const agentHistoryPath = "/agents/" + plannerSessionID + "/stream/history"
+const (
+	agentHistoryPath      = "/agents/" + plannerSessionID + "/stream/history"
+	agentHistoryEmptyPage = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[]}`
+)
 
 type historyTestSource struct {
 	*agentstream.Memory
