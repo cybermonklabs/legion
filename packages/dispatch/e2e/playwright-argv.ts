@@ -1,7 +1,7 @@
 /** What each `playwright test` option takes of the tokens after it, read the way the runner's own
  *  parser reads argv.
  *
- *  Two readers in this tree ask it, both in `e2e/configurations.ts`. `projectsOnCommandLine`
+ *  Readers in `e2e/configurations.ts` ask two questions. `projectsOnCommandLine`
  *  asks about a DASH token: whether a `--project` is an option of the run or another option's
  *  value. `clockFileOnCommandLine` asks about both kinds - whether a `--ui` is the mode it
  *  spells or an option's value, and whether a NON-DASH token is a positional filter or an
@@ -9,8 +9,8 @@
  *  cannot tell an option from an option's VALUE: `--output --project=stub` hands Playwright
  *  `--project=stub` as the output directory and names no project at all, and `--grep --ui`
  *  hands it `--ui` as `--grep`'s value and the run is an ordinary one (dispatch://INFRA-1410).
- *  Both readers take the classification below and `valuesTakenAt` rather than carrying a rule
- *  of their own.
+ *  These readers, the module-timing fallback and its proof take the classification below and
+ *  `valuesTakenAt` rather than carrying option-value rules of their own.
  *
  *  The readings this is built on were taken against a configuration that refuses nothing and
  *  holds one trivial row, each command `bunx playwright test --config <that config> <arguments>`.
