@@ -44,16 +44,20 @@ func counterValue(t *testing.T, met *metrics.Registry, name string) int64 {
 	return 0
 }
 
-// reapPass runs one pass under the test's context with a stationary stored-read budget clock;
-// the registry's own clock still defines record ages. A real reply may take longer than five
-// seconds without spending that fake budget. The pass's answer is taken with the test binary's
-// deadline as its one bound (testwait.Receive), so a server that never answers fails the row by
-// name rather than at the binary's alarm.
+// reapPass runs one pass under the test's context with a stationary clock for the pass-wide
+// absolute stored-read time budget (reapStoredReadBudget); the registry's own clock still defines
+// record ages and the per-subject message-count cap (reapStoredMessageCap) still applies. A real
+// reply may take longer than five seconds without spending that fake time budget. The pass's
+// return is awaited with the test binary's deadline as its one bound (testwait.Returns), so a
+// server that never answers fails the row by name rather than at the binary's alarm.
 func reapPass(t *testing.T, r *SessionRegistry, reaper SessionReaper) int {
 	t.Helper()
-	reaped := make(chan int, 1)
-	go func() { reaped <- r.reapSessions(t.Context(), reaper, clocktest.New(time.Now())) }()
-	return testwait.Receive(t, "the reaper's pass to end", reaped)
+	ctx := t.Context()
+	var reaped int
+	testwait.Returns(t, "the reaper's pass to end", func() {
+		reaped = r.reapSessions(ctx, reaper, clocktest.New(time.Now()))
+	})
+	return reaped
 }
 
 // reapingRegistry opens a registry whose records outlive the horizon in the bucket - the maximum
@@ -109,7 +113,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("re-register ses_back: %v", err)
 	}
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate)
 		if err != nil {
@@ -156,7 +160,7 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 
 	met := metrics.New()
 	reaper := SessionReaper{Reaped: met.NewCounter("reaped", "test"), StoredAfterLastSeen: met.NewCounter("stored", "test")}
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 	if reaped := r.ReapSessions(ctx, reaper); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want only the one past the horizon", reaped)
 	}
@@ -212,7 +216,7 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 	reaper := SessionReaper{DeleteConsumer: func(_ context.Context, sessionID string) {
 		consumers = append(consumers, sessionID)
 	}}
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 	if reaped := r.ReapSessions(ctx, reaper); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want only ses_gone's", reaped)
 	}
@@ -230,7 +234,7 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	now := &clock{}
+	now := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, now.Now)
 	for _, id := range []string{"ses_one", "ses_two"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
@@ -244,7 +248,7 @@ func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	reaper := SessionReaper{DeleteConsumer: func(_ context.Context, sessionID string) {
 		asked = append(asked, sessionID)
 	}}
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 
 	if reaped := r.ReapSessions(ctx, reaper); reaped != 2 {
 		t.Fatalf("the pass reaped %d records, want both past the horizon", reaped)
@@ -519,7 +523,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("re-register ses_back: %v", err)
 	}
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 
 	// The same candidate with no revision on it, which is what a copy that cannot fence the key
 	// hands the pass (kvwatch.Copy.FenceFor).

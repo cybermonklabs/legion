@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
-  The session reaper measures a pass's 5 s budget for counting the messages stored after a reaped
-  session's last registration on the session registry's clock, as it measures the records' ages,
-  and each stored-message read waits for what is left of that budget. In production that clock is
-  the real one, so a pass reads and stops as before. The session package's tests hold that clock
-  where they judge a record's age, and where they waited a fixed span for a fact they now wait for
-  it by name up to the test binary's deadline.
+  The session reaper now uses a single deadline clock (independent of the registry's record-age
+  clock) both to measure a pass's 5 s stored-message read budget and to cancel each stored-message
+  read at that pass-wide deadline; in production that clock is the real clock, so a pass bounds its
+  reads as before without renewing the 5 s window per read. Carried tests in internal/session hold
+  clocks where they judge record ages or expiry, derive short-timeout-safe bucket TTLs, wait on
+  watcher delivery and scan-hold facts rather than fixed spans, and measure denied known-bucket
+  open timing inside a child-process synctest bubble.
 time: 2026-12-08T06:47:44Z
 custom:
     Issue: session-reaper-read-budget-clock

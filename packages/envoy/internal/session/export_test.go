@@ -11,13 +11,6 @@ import (
 // test NATS in an account of their own.
 var SetupNATS = setupNATS
 
-// withSessionFakeClock sets both the registry's time readings and its expiry timers.
-func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {
-	return func(o *sessionRegistryOpts) {
-		o.now, o.clock = c.Now, c
-	}
-}
-
 // withKnownSessionTimers sets the store's retry timers without changing its record timestamps.
 func withKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.clock = c }

@@ -35,8 +35,9 @@ func watchSessionChanges(t *testing.T, r *SessionRegistry) (<-chan sessionChange
 // slow to report a change is not a failure.
 func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(sessionChange) bool, what string) sessionChange {
 	t.Helper()
+	label := "a change reported: " + what
 	for {
-		if change := testwait.Receive(t, "a change reported: "+what, changes); want(change) {
+		if change := testwait.Receive(t, label, changes); want(change) {
 			return change
 		}
 	}
@@ -102,9 +103,9 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 
 // A lapse is reported to a callback that was already listening when it happened. The registry
 // reads a clock the test holds (heldClock), and the row is seeded with a deadline half a minute
-// past it, so neither the registry's own expiry timer nor anything else can find the lapse before
-// OnChange is registered, however long the machine takes; the test then moves the clock past that
-// deadline, so PruneLapsed is what finds it.
+// past it; the test then stops the real expiry timer under r.mu before moving the clock past that
+// deadline, so neither the registry's own expiry timer nor anything else can remove the row before
+// or while PruneLapsed runs, and PruneLapsed alone finds and reports the lapse.
 func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	t.Parallel()
 	moved := &heldClock{now: time.Now()}
@@ -116,6 +117,13 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	hold(t, r, map[string]cachedSession{
 		"ses_live":   {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(10 * time.Minute)},
 		"ses_lapsed": {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.Add(-6 * time.Minute).UnixMilli()}, expiresAt: now.Add(30 * time.Second)},
+	})
+	// Quiesce the real expiry timer under the lock its callback takes before advancing the clock,
+	// so only PruneLapsed below can remove ses_lapsed and report its lapse.
+	waitFor(t, "the expiry timer to stop with no callback pending", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.expiryTimer.Stop()
 	})
 	changes, _ := watchSessionChanges(t, r)
 	moved.advance(time.Minute)

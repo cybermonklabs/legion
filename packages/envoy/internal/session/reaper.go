@@ -20,12 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// reapStoredMessageCap bounds the reads one reaped session's stored-message count makes on each
-// form of its agent subject (so twice the cap per session while both forms are read), and
-// reapStoredReadBudget bounds the time a whole pass spends on those counts. A pass holds no
-// caller's deadline, but it shares one bus with every delivery this listener makes, and counts
-// that read a whole retention window per record would take that bus away from them. Each read is
-// held to the pass's own deadline as well, since a stored-message read waits 10 s of its own
+// reapStoredMessageCap is the per-subject message-count cap: it bounds the reads one reaped
+// session's stored-message count makes on each form of its agent subject (500 reads per subject
+// form, so twice the cap per session while both forms are read). Distinct from that count cap,
+// reapStoredReadBudget is the pass-wide absolute time budget shared across every stored-message
+// count in a pass, measured and enforced on a single deadline clock. A pass holds no caller's
+// deadline, but it shares one bus with every delivery this listener makes, and counts that read a
+// whole retention window per record would take that bus away from them. Each read is cancelled at
+// that single pass-wide deadline as well, since a stored-message read waits 10 s of its own
 // otherwise (bus.Client.NextStoredMessage), which is twice the budget for every count a pass
 // makes. A count that stopped at either bound says so on its log line, so the number is never
 // read as the whole of what was stored.
@@ -419,15 +421,17 @@ const (
 	storedFound storedOutcome = iota
 	// storedNone: the stream holds no such message, so there is nothing further out to find.
 	storedNone
-	// storedStopped: the read budget, the pass's deadline, ctx or a read that failed ended the
+	// storedStopped: the per-subject message-count cap (reapStoredMessageCap), the pass-wide
+	// absolute time budget deadline (reapStoredReadBudget), ctx, or a read that failed ended the
 	// walk, so what it counted is a part of what was stored.
 	storedStopped
 )
 
-// next reads the first message at or after seq on the walk's subject, and spends one of the
-// walk's reads on it. Each read is held to what is left of the pass's budget: the pass carries no
-// caller's deadline, and a stored-message read given none waits out its own 10 s (bus.Client's
-// storedMessageWait), twice the budget of every count a pass makes.
+// next reads the first message at or after seq on the walk's subject, and spends one read against
+// the per-subject message-count cap (reapStoredMessageCap). Each read is also cancelled at the
+// pass-wide absolute deadline (readBudget, reapStoredReadBudget) on that budget's clock: the pass
+// carries no caller's deadline, and a stored-message read given none waits out its own 10 s
+// (bus.Client's storedMessageWait), twice the time budget of every count a pass makes.
 //
 // A message past the last sequence the pass read for the stream is one stored since that read,
 // which this count does not reach for: it is the end of the walk, as no message at all is.

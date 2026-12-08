@@ -25,13 +25,14 @@ import (
 // answer fails naming it at the test binary's deadline.
 //
 // Each case runs twice. In the first the run is over before Rewatch is called: its context is
-// cancelled, so the move's answer is context.Canceled, which nothing but that run's end gives. A
-// wait for the lock bounded some other way, by a request's own timeout (bus.RequestTimeout) for
-// one, would answer context.DeadlineExceeded instead. In the second the run ends while Rewatch
-// waits for the lock: the row cancels the run once Rewatch has asked its context for Done, which
-// it does only when it finds the lock held and waits for it (ctxlock.Mutex.LockContext), so a
-// Rewatch that checked the run once and then waited on the lock alone (Lock) never asks, and the
-// row ends at the test binary's deadline by name.
+// cancelled, so for a store whose watcher is open the move's answer is context.Canceled, which
+// nothing but that run's end gives (a store whose bucket never opened still answers nil). For the
+// open-watcher case, a wait for the lock bounded some other way, by a request's own timeout
+// (bus.RequestTimeout) for one, would answer context.DeadlineExceeded instead. In the second the
+// run ends while Rewatch waits for the lock: the row cancels the run once Rewatch has asked its
+// context for Done, which it does only when it finds the lock held and waits for it
+// (ctxlock.Mutex.LockContext), so a Rewatch that checked the run once and then waited on the lock
+// alone (Lock) never asks, and the row ends at the test binary's deadline by name.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,6 +73,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 				t.Cleanup(conn.Close)
 				known, err := OpenKnownSessions(t.Context(), conn,
 					WithKnownSessionReplicas(1),
+					WithKnownSessionOpenWait(50*time.Millisecond),
 					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
 					// The retry the open arms waits an hour, so only the Rewatch's wake moves it.
 					withKnownSessionRetry(time.Hour, time.Hour))

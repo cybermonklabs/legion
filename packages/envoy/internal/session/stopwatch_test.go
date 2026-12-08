@@ -56,7 +56,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	t.Cleanup(conn.Close)
 	registry := openWatchedRegistry(t, conn)
 
-	release := hold.HoldWriteLock(t, conn)
+	hold.HoldWriteLock(t, conn)
 	reading := make(chan struct{})
 	read := make(chan natsgo.Status, 1)
 	go func() {
@@ -64,18 +64,12 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 		read <- conn.Status()
 	}()
 	waitClosed(t, reading, "the read of the connection's status to begin")
-	stopped := make(chan struct{})
-	go func() {
-		registry.StopWatch()
-		close(stopped)
-	}()
-	waitClosed(t, stopped, "StopWatch to return while the connection's lock is held")
+	testwait.Returns(t, "StopWatch to return while the connection's lock is held", registry.StopWatch)
 	select {
 	case status := <-read:
 		t.Fatalf("inconclusive: the read of the connection's status begun before StopWatch answered %v before StopWatch had returned, so the connection's lock was free while StopWatch ran", status)
 	default:
 	}
-	release()
 }
 
 // StopWatch is final: a Rewatch after it, from a recovery's reconnect hook or a self-health rebuild
@@ -85,11 +79,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	// Not parallel: logtest.SetDefault captures errors from every source, including internal/bus.
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
-	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	cacheReady(t, registry)
+	registry := openWatchedRegistry(t, conn)
 
 	var logs lockedWriter
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))

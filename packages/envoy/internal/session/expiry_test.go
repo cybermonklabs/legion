@@ -76,13 +76,10 @@ func watchedDelete(key string, revision uint64) watchedEntry {
 }
 
 // waitUntil polls condition until it holds. Its one bound is the test binary's deadline
-// (testwait.Until): an expiry timer a loaded machine fires late is not a failure.
+// (waitFor): an expiry timer a loaded machine fires late is not a failure.
 func waitUntil(t *testing.T, condition func() bool) {
 	t.Helper()
-	testwait.Until(t, "the registry's expiry", func() (bool, bool) {
-		held := condition()
-		return held, held
-	})
+	waitFor(t, "the registry's expiry", condition)
 }
 
 // waitForCacheSize waits, reading only CacheSize, until the cache holds want entries.
@@ -109,9 +106,10 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 }
 
 // TestRegistryReadsRaceWatchedWritesAndExpiry runs Get, List, LastSeen and LiveCount from several
-// goroutines while one applies watcher puts and deletes and a short TTL keeps the expiry callback
-// removing entries, for the race detector. Every read answers an entry that was written, and once
-// the writes stop every entry, lastSeen record and fence leaves at its deadline.
+// goroutines while one applies watcher puts and deletes and a short 20 ms TTL lets the expiry
+// callback remove entries whenever deadlines are reached (including under preemption), for the
+// race detector. Every read answers an entry that was written, and once the writes stop every
+// entry, lastSeen record and fence leaves at its deadline.
 func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 20 * time.Millisecond
@@ -170,8 +168,9 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 			}
 		})
 	}
-	// A span of time that is the test's subject: the window in which the writer, the readers and the
-	// 20 ms expiry race on the real scheduler.
+	// A span of time that is the test's subject: the window in which the writer, the readers and
+	// the 20 ms expiry callback race on the real scheduler (including when preemption lets entries
+	// reach their 20 ms TTL between writer updates).
 	time.Sleep(300 * time.Millisecond)
 	close(stop)
 	wg.Wait()

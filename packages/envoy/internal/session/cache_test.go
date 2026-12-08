@@ -73,8 +73,9 @@ func waitFollowing(t *testing.T, r *SessionRegistry) {
 	})
 }
 
-// cacheReady waits for r's first read to end (WaitForCacheReady: the session registry's, or the
-// known-session store's) and fails the test when that wait returns an error. Its one bound is the
+// cacheReady waits for r's cache to become ready (WaitForCacheReady: the session registry's first
+// read ending, or the known-session store's servable completed read rather than merely a first
+// timed-out scan ending) and fails the test when that wait returns an error. Its one bound is the
 // test binary's deadline (testwait.Receive).
 func cacheReady(t *testing.T, r interface{ WaitForCacheReady(context.Context) error }) {
 	t.Helper()
@@ -82,7 +83,7 @@ func cacheReady(t *testing.T, r interface{ WaitForCacheReady(context.Context) er
 	defer cancel()
 	what := "the session cache's first read to end"
 	if _, known := r.(*KnownSessions); known {
-		what = "the known-session store's first read to end"
+		what = "the known-session store's servable completed read"
 	}
 	ready := make(chan error, 1)
 	go func() { ready <- r.WaitForCacheReady(ctx) }()

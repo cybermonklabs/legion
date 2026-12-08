@@ -125,8 +125,11 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 // readers until its own next write.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	t.Parallel()
-	clock := time.Now()
-	known := openKnown(t, func() time.Time { return clock })
+	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
+	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
+	// through knownClock's lock.
+	clock := &knownClock{at: time.Now()}
+	known := openKnown(t, clock.Now)
 	const sessionID = "ses_newer_build"
 	const field, value = "newer_build_field", `{"kept":["by","both"]}`
 	kv := watchHandle(known)
@@ -135,7 +138,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	storeNewer := func(title string) {
 		t.Helper()
 		raw := fmt.Sprintf(`{"session_id":%q,"title":%q,"capabilities":["aside"],"topics":["notifications.team.newer"],"last_seen":%d,%q:%s}`,
-			sessionID, title, clock.UnixMilli(), field, value)
+			sessionID, title, clock.Now().UnixMilli(), field, value)
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
@@ -157,8 +160,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 			t.Fatalf("the record %s stored is no JSON object: %v: %s", rewrite, err, entry.Value())
 		}
-		if got := string(stored["last_seen"]); got != fmt.Sprint(clock.UnixMilli()) {
-			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, clock.UnixMilli(), entry.Value())
+		wantLastSeen := clock.Now().UnixMilli()
+		if got := string(stored["last_seen"]); got != fmt.Sprint(wantLastSeen) {
+			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, wantLastSeen, entry.Value())
 		}
 		got, ok := stored[field]
 		if !ok {
@@ -170,7 +174,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	}
 
 	storeNewer("written by a newer build")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := register(t, known, KnownSession{
 		SessionID:    sessionID,
 		Title:        "registered through this build",
@@ -183,7 +187,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordRegistrationWithin")
 
 	storeNewer("written by a newer build again")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.RecordWithin(context.Background(), KnownSession{
 		SessionID:    sessionID,
 		Title:        "its topics changed through this build",
@@ -195,7 +199,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordWithin")
 
 	storeNewer("written by a newer build once more")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.TouchWithin(context.Background(), sessionID); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
@@ -649,22 +653,45 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 
 	// The grant goes away, as it is away on every listener started before it is applied.
 	grant.Grant(t, "nothing.this.store.uses")
+	secondHeld := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSecond) }) }
+	var beforeMu sync.Mutex
+	beforeCalls := 0
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
-		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
+		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond),
+		withKnownSessionWatch(kvwatch.WithBeforeApply(func(kvwatch.Read) {
+			beforeMu.Lock()
+			beforeCalls++
+			hold := beforeCalls == 2
+			beforeMu.Unlock()
+			if !hold {
+				return
+			}
+			close(secondHeld)
+			<-releaseSecond
+		})))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
+	t.Cleanup(release)
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open while its user may not open it")
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (bool, bool) {
-		opened := known.Opened()
-		return opened, opened
-	})
+	testwait.Receive(t, "the late-opened watcher to hold the second scan entry before apply", secondHeld)
+	if known.Opened() {
+		t.Fatal("the store reports its bucket open while its initial scan is still incomplete")
+	}
+	if answered := len(matchedIDs(known, topic)); answered != 0 {
+		t.Fatalf("the store answered %d records while its initial scan was still incomplete, want 0", answered)
+	}
+	release()
+	awaitKnown(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", known.Opened)
 	if answered := len(matchedIDs(known, topic)); answered != records {
 		t.Fatalf("the store answered %d of the %d records the bucket holds at the moment it reported its bucket open; until its cache is filled a send to each of the other sessions is refused 404 no live session and a publish counts them for nothing",
 			answered, records)
@@ -1064,8 +1091,7 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 
 // heldClock is a clock that moves only when the test advances it, as kvwatch's own tests hold
 // theirs: a stale bound measured on it is passed by the test's advance, never by how long the
-// steps before that advance took. The package's other clock (clock) follows the real time, which
-// a stale episode would then measure too.
+// steps before that advance took.
 //
 // A clock held at the moment a test starts is safe beside a real NATS bucket: every record the
 // server stores after that has a Created at or after it, so no deadline the registry measures
@@ -1120,17 +1146,25 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	awaitKnown(t, "the retry to end at the stop", func() bool {
 		return !repairRunning(known)
 	})
+	select {
+	case <-known.stopped:
+	default:
+		t.Fatal("StopWatch did not close stopped")
+	}
 	// A move made after the stop, however it came, would still move the handle
 	// (kvwatch.Watcher.Rewatch), so the handle is what says none was made.
 	retired := watchHandle(known)
 
-	// The cluster takes the listener back, past several of the retry's waits: a store that
-	// stopped arms nothing, and moves nothing. Only the retry moves the handle with no caller and
-	// an arm after the stop is refused (armRepairLocked), and the retry has retired (above), but no
-	// event marks its goroutine's return, which is what a retry that went on past the stop would
-	// show in. So this settle stays a fixed span: a machine slower than it can only pass the checks
-	// below falsely, never fail them.
+	// The cluster takes the listener back: a store that stopped refuses new repair arms
+	// (armRepairLocked), leaves no retry timers armed, and moves nothing.
 	grant.Grant(t, knownBucketGrant()...)
+	known.repairMu.Lock()
+	known.armRepairLocked()
+	repairing := known.repairing
+	known.repairMu.Unlock()
+	if repairing {
+		t.Fatal("StopWatch allowed a new repair")
+	}
 	if armed := fake.Armed(); len(armed) != 0 {
 		t.Fatalf("armed retry deadlines after stop: %v, want none", armed)
 	}

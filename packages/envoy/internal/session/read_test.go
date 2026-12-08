@@ -548,15 +548,25 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r.watcher.End(ctx)
-	// No probe, so nothing finds the recreate below while the test runs.
+	// Even with no stream probe, the ordered consumer can detect a recreated stream on reset at
+	// its last delivered sequence + 1. Waiting for the filler revisions below to be delivered
+	// advances the old consumer past the recreated bucket's sequences before the old bucket is
+	// deleted, so the watcher stays on epoch 0.
 	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(r.StopWatch)
 	r.watcher.Start()
 	waitFollowing(t, r)
 
+	var finalRev uint64
 	for range 20 {
-		putRaw(t, r.watcher.KV().Legacy(), "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
+		finalRev = putRaw(t, r.watcher.KV().Legacy(), "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
 	}
+	waitFor(t, "the watcher to deliver every filler record", func() bool {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		_, epoch := r.watcher.Handle()
+		return r.cache.FenceFor(epoch, "ses_filler") >= finalRev
+	})
 	if err := r.Put("ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "old"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -584,26 +594,6 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if _, err := r.Refresh(context.Background(), "ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Refresh(ses_a) below the fence past its TTL = %v, want not found", err)
 	}
-}
-
-// clock is the registry's injected clock: the real time moved on by what the test advanced it, so
-// the creation times the server stamps on records and the registry's own time agree until the test
-// moves past a session's TTL without waiting it out.
-type clock struct {
-	mu     sync.Mutex
-	offset time.Duration
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return time.Now().Add(c.offset)
-}
-
-func (c *clock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.offset += d
 }
 
 // A row's state is its own registration's age, while a read of the bucket is under way and after
@@ -646,11 +636,11 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 	// armed and stops it with no callback left to run. Nothing else re-arms it in this row: every
 	// deadline the read schedules is the one already armed or a later one (armExpiryLocked).
 	//
-	// With the timer stopped, the row runs the timer's callback itself once the copy follows its
-	// bucket again (expireDue): only then does the row leave, on its deadline, and its last
-	// heartbeat is still answered (LastSeen). What the row no longer exercises is the timer firing
-	// on its own and running that callback; TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline
-	// and expiry_test.go's rows show the timer doing that, on a registry with no bucket.
+	// With the timer stopped, the row invokes expireDue directly once the copy follows its bucket
+	// again: only then does the row leave, on its deadline, and its last heartbeat is still
+	// answered (LastSeen). Because this test invokes expireDue directly, it does not prove
+	// automatic timer firing; TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline and
+	// expiry_test.go's rows exercise the timer firing on a registry with no bucket.
 	waitFor(t, "the expiry timer to stop with no callback pending", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -701,25 +691,29 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 // A session bucket recreated with another TTL expires its rows by its own: the read of the new
 // bucket adopts its MaxAge.
 //
-// The recreated bucket's MaxAge outlasts the run: what is left of the test binary's deadline, or a
-// day when the binary has none (-timeout 0). So the server keeps ses_long for as long as the test
-// can run and the read of the new bucket finds it however long the machine takes; the registry
-// reads a clock the test holds, and the expiry is checked at moments computed from the record's
-// own Created. What the row proves about MaxAge: the registry adopts the age the recreated bucket
+// Both TTLs are positive and ordered (firstTTL < maxAge), derived from what is left of a bounded
+// run (testwait.GiveUpAt and testwait.Now) so maxAge outlasts the bounded run and firstTTL is
+// strictly smaller even under a short -timeout such as 45 s; under -timeout 0 the test uses
+// finite fallbacks (1 m and 24 h). So the server keeps ses_long for as long as the test can run
+// and the read of the new bucket finds it however long the machine takes; the registry reads a
+// clock the test holds, and the expiry is checked at moments computed from the record's own
+// Created. What the row proves about MaxAge: the registry adopts the age the recreated bucket
 // carries as its TTL, and measures the row's deadline as that age past the record's Created, so
-// the row is live a millisecond before that deadline, far past the first bucket's minute, and gone
-// a millisecond after it. That the server itself drops the record at that age is the server's own
+// the row is live a millisecond before that deadline, past the first bucket's TTL, and gone a
+// millisecond after it. That the server itself drops the record at that age is the server's own
 // behaviour, which this row never measured.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
-	const firstTTL = time.Minute
+	// Finite fallbacks when the test binary has no deadline (-timeout 0).
+	firstTTL := time.Minute
 	maxAge := 24 * time.Hour
-	if deadline, ok := t.Deadline(); ok {
-		// Rounded up to whole seconds, so the age is no shorter than what is left.
-		maxAge = time.Until(deadline).Truncate(time.Second) + time.Second
-	}
-	if maxAge <= firstTTL {
-		t.Fatalf("the test binary's deadline leaves %s, no more than the first bucket's %s, so a maximum age taken from it cannot move the expiry past the first bucket's", maxAge, firstTTL)
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		left := max(end.Sub(testwait.Now()), 0)
+		// maxAge is what is left of the bounded run plus a minute, so it outlasts the run, the 30 s
+		// cleanup margin past GiveUpAt included. firstTTL is half of what is left, held between a
+		// second and a minute, so it is positive and always below maxAge.
+		maxAge = left.Truncate(time.Second) + time.Minute
+		firstTTL = min(time.Minute, max(time.Second, left.Truncate(time.Second)/2))
 	}
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
@@ -783,7 +777,7 @@ func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	if err := r.Put("ses_live", SessionEntry{Port: 1, MachineID: "m1", Title: "live"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 
 	leader, leaderErr := r.RefreshFromLeader(ctx, "ses_live")
 	direct, directErr := r.Refresh(ctx, "ses_live")
