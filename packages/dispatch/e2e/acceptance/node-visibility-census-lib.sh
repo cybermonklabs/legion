@@ -103,19 +103,21 @@ take_census() {
 # start_nats: builds natsd, packages/envoy's one nats-server for a shell script
 # (internal/testnats/cmd/natsd, the nats-server its go.mod pins, with JetStream on 127.0.0.1), as
 # scripts/e2e/dispatch-claimant-delivery.sh builds it for its Dispatch, and starts it on a port the
-# kernel picks (-p -1), its store under $work. It sets $nats_url, and its pid joins the fakes'
-# (pids), so stop_processes stops it with them. run-server.sh starts a server's events outbox only
-# for a server it hands a NATS (DISPATCH_E2E_NATS_URLS), and that publisher is the one writer of a
-# role's node and its page beside the row that addresses the role (outbox.deliveredGraph).
+# kernel picks (-p -1), its store under $work, with -envoy-stream, so the bus holds
+# ENVOY_NOTIFICATIONS before the head boots: Dispatch makes no stream and refuses to start on a bus
+# that answers without it. It sets $nats_url, and its pid joins the fakes' (pids), so
+# stop_processes stops it with them. run-server.sh starts a server's events outbox only for a
+# server it hands a NATS (DISPATCH_E2E_NATS_URLS), and that publisher is the one writer of a role's
+# node and its page beside the row that addresses the role (outbox.deliveredGraph).
 start_nats() {
   local pid line
   mkdir -p "$work/bin" "$work/nats-store"
   go -C "$tree/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
     fail setup "build packages/envoy's ./internal/testnats/cmd/natsd" "go build exited non-zero: $(tail -n 20 "$work/natsd-build.log")"
-  "$work/bin/natsd" -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
+  "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
   pid="$!"
   pids+=("$pid")
-  await_line setup "start the NATS server" "$pid" "$work/nats.log" 'Server is ready'
+  await_line setup "start the NATS server" "$pid" "$work/nats.log" 'natsd: provisioned ENVOY_NOTIFICATIONS'
   line="$(grep -m 1 -E 'Listening for client connections on 127\.0\.0\.1:[0-9]+$' "$work/nats.log")" ||
     fail_with_log setup "start the NATS server" "it logged no client port" "$work/nats.log"
   nats_url="nats://127.0.0.1:${line##*:}"
