@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { CodeHighlighter, CodeToken } from "../src/code-highlighting";
 import { withMarksEditor } from "./marks-editor";
+import { placeCaret } from "./paste";
 
 interface Request {
   text: string;
@@ -170,7 +170,7 @@ test("colours that arrive after a caret move ProseMirror has not read leave the 
       // `selectionchange` back from ProseMirror's.
       window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
       view.focus();
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start)));
+      placeCaret(view, start);
       // The browser moves the caret to the end of the first line, as End does.
       const { node, offset } = view.domAtPos(lineOneEnd);
       view.dom.ownerDocument.getSelection()?.collapse(node, offset);

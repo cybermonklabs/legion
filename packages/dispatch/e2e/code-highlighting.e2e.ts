@@ -14,7 +14,7 @@ import {
   publishAgentStreamFrame,
 } from "./api";
 import { codeSamples as samples } from "./code-samples";
-import { connectedDot, documentEditor, openSpec, placeCaret } from "./editor";
+import { documentEditor, openSpec, placeCaret } from "./editor";
 import { tabTo } from "./focus";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
@@ -399,11 +399,10 @@ for (const [key, offset] of [
         title: "Caret in code",
         spec: `Intro words.\n\n\`\`\`python\n${text}\n\`\`\`\n`,
       });
-      await page.goto(`/issues/${issue.key}/spec`);
+      await openSpec(page, issue.key, "abcdef = 1");
       const block = documentEditor(page).locator('pre[data-language="python"]');
       const code = block.locator("code");
       await expect(code).toHaveText(text);
-      await expect(connectedDot(page)).toHaveText("connected");
       await expect(code.locator(".proof-code-token")).toHaveCount(0);
       await placeCaret(page, "before", "abcdef", block);
       await keepDocumentView(page);
