@@ -108,17 +108,19 @@ func exportHeldXID(t *testing.T, x *exportRun) {
 	}
 	began := time.Now()
 	r.start(0, true, false)
-	round := r.awaitRound(0, began)
+	// The archive is read once the round of the discovery that began after began has settled:
+	// the exporter publishes and confirms a batch only after that discovery's transaction ends.
+	round := r.awaitRoundSettled(0, began)
 	before := r.cursor(lo.Generation)
 	beforeRows := exportRecords(t, r.storage)
-	fenced := round && before.Compare(lo) < 0 && exportOccurrences(beforeRows, hi) == 0 && exportOccurrences(beforeRows, lo) == 0
+	fenced := round.ended && before.Compare(lo) < 0 && exportOccurrences(beforeRows, hi) == 0 && exportOccurrences(beforeRows, lo) == 0
 	if err := tx.Commit(r.ctx); err != nil {
 		t.Fatal(err)
 	}
 	r.restart(0)
 	drained := r.await(hi)
 	rows := exportRecords(t, r.storage)
-	x.judge("held-xid-not-skipped", "held-lower-commit", fenced && drained && exportAllOnce(rows, []audit.Cursor{lo, hi}) && exportOccurrences(rows, gone) == 0, "no cursor or object passes xmin; committed lower and higher rows appear once; aborted row never appears", map[string]any{"discovery_finished": round, "fenced": fenced, "lower_occurrences": exportOccurrences(rows, lo), "higher_occurrences": exportOccurrences(rows, hi), "aborted_occurrences": exportOccurrences(rows, gone), "drained": drained, "failed_round_classes": r.failedRoundClasses()})
+	x.judgeSettled(round, "held-xid-not-skipped", "held-lower-commit", fenced && drained && exportAllOnce(rows, []audit.Cursor{lo, hi}) && exportOccurrences(rows, gone) == 0, "no cursor or object passes xmin; committed lower and higher rows appear once; aborted row never appears", map[string]any{"discovery_finished": round.ended, "offered": round.offered, "settle": round.settle, "fenced": fenced, "lower_occurrences": exportOccurrences(rows, lo), "higher_occurrences": exportOccurrences(rows, hi), "aborted_occurrences": exportOccurrences(rows, gone), "drained": drained, "failed_round_classes": r.failedRoundClasses()})
 	// The abort arm releases xmin without ever making its row visible.
 	r.stop(0, false)
 	tx2, err := lower.Begin(r.ctx)
@@ -129,7 +131,7 @@ func exportHeldXID(t *testing.T, x *exportRun) {
 	hi2 := r.append(1, 0, "after-aborted-lower")[0]
 	began = time.Now()
 	r.start(0, true, false)
-	round = r.awaitRound(0, began)
+	round = r.awaitRoundSettled(0, began)
 	blocked := exportOccurrences(exportRecords(t, r.storage), hi2) == 0
 	if err := tx2.Rollback(r.ctx); err != nil {
 		t.Fatal(err)
@@ -137,7 +139,7 @@ func exportHeldXID(t *testing.T, x *exportRun) {
 	r.restart(0)
 	drained = r.await(hi2)
 	rows = exportRecords(t, r.storage)
-	x.judge("held-xid-not-skipped", "held-lower-abort", round && blocked && drained && exportOccurrences(rows, lo2) == 0 && exportOccurrences(rows, hi2) == 1, "aborting the lower transaction releases the committed higher row without archiving the aborted row", map[string]any{"fenced": blocked, "drained": drained, "failed_round_classes": r.failedRoundClasses(), "aborted_occurrences": exportOccurrences(rows, lo2), "committed_occurrences": exportOccurrences(rows, hi2)})
+	x.judgeSettled(round, "held-xid-not-skipped", "held-lower-abort", round.ended && blocked && drained && exportOccurrences(rows, lo2) == 0 && exportOccurrences(rows, hi2) == 1, "aborting the lower transaction releases the committed higher row without archiving the aborted row", map[string]any{"offered": round.offered, "settle": round.settle, "fenced": blocked, "drained": drained, "failed_round_classes": r.failedRoundClasses(), "aborted_occurrences": exportOccurrences(rows, lo2), "committed_occurrences": exportOccurrences(rows, hi2)})
 }
 
 func exportByteBoundary(t *testing.T, x *exportRun) {
@@ -253,7 +255,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	r.cpu.stop()
 	pages.stop()
 	good, bad := pages.outcome(refs)
-	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters' fills and the bound's actual grant-log pages occupy their active work backends in each broker while a real CLI release completes; each of the three offered burst pages answers 200 or, past the bound, the account-bucket refusal", map[string]any{"bound": r.pageBound, "active": burst.Active, "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
+	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters' fills and the bound's actual grant-log pages occupy their active work backends in each broker while a real CLI release completes; each of the three offered burst pages answers 200 or, past the bound, the account-bucket refusal", map[string]any{"bound": r.pageBound, "active": burst.Active, "armed": burst.Armed(), "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
 	rows := exportRecords(t, r.storage)
 	bounded, counts := exportObjectBounds(r.storage)
 	batchRows := []int{}
