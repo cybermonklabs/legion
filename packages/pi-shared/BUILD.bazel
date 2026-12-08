@@ -31,6 +31,10 @@ _LANE_DATA = glob(["**"]) + [
 # the target holds the pinned jj, first on its PATH (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test",
+    tags = [
+        "local",
+        "no-sandbox",
+    ],
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
