@@ -13,13 +13,13 @@
 "aqua:oras-project/oras" = "1.4.0"
 "aqua:santhosh-tekuri/jsonschema" = "6.0.3"
 
-# The repository's one list of checks: each check task runs
-# its tool's own command with its configuration file in the repository. ci:lint is the lint job's
-# checks, which that job runs as `mise run --continue-on-error ci:lint`, and check:fast is every
-# check task, which the check before a push runs. No task installs or downloads anything: tools
-# come from `mise install --locked` and node_modules from `bun install --frozen-lockfile`, run
-# before `mise run`, and each tool that could fetch runs with its fetch off (GOPROXY=off and
-# GOTOOLCHAIN=local for Go, --no-install for Bun, GIT_NO_LAZY_FETCH=1 for the Git checks).
+# The repository's one list of checks: each check task runs its tool's own command with its
+# configuration file in the repository. ci:lint and ci:lint-go are the lint job's checks, and
+# check:fast is every check task, which the check before a push runs. No task installs or
+# downloads anything: tools come from `mise install --locked` and node_modules from
+# `bun install --frozen-lockfile`, run before `mise run`, and each tool that could fetch runs with
+# its fetch off (GOPROXY=off and GOTOOLCHAIN=local for Go, --no-install for Bun,
+# GIT_NO_LAZY_FETCH=1 for the Git checks).
 # A task with `sources` has `outputs = []` too: with `sources` and no `outputs`, mise skips the
 # task while its sources are unchanged and so reuses an old verdict, while with `outputs = []` it
 # runs the task on every invocation, and `sources` only select it for `mise run --affected`.
@@ -68,16 +68,16 @@ run = ".github/scripts/check-biome-tree.sh"
 # The gofmt of the Go that packages/daemon/go.mod selects, never a gofmt that PATH finds first;
 # with GOTOOLCHAIN=local it downloads no toolchain, so an older local Go fails with go's own
 # message. `gofmt -l` exits 0 when it lists files, so the task fails on its output; a gofmt that
-# fails, on a file it cannot parse, ends the task with gofmt's own status. The daemon-pane.go of
-# the skill-scenario rig and the citation check's ci_citations_code.go belong to no module, and no
-# other check formats the tools module.
+# fails, on a file it cannot parse, ends the task with gofmt's own status. The daemon-pane.go and
+# daemon-pane_test.go of the skill-scenario rig and the citation check's ci_citations_code.go belong
+# to no module, and no other check formats the tools module.
 [tasks."check:gofmt"]
-description = "gofmt -l lists no file of the daemon, the tools module and two loose Go files"
+description = "gofmt -l lists no file of the daemon, the tools module and three loose Go files"
 shell = "bash -c"
 run = '''
 set -eo pipefail
 gofmt="$(GOTOOLCHAIN=local go -C packages/daemon env GOROOT)/bin/gofmt"
-out=$("$gofmt" -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go .github/scripts/ci_citations_code.go tools)
+out=$("$gofmt" -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
 if [ -n "$out" ]; then
   echo "gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
   echo "$out"
@@ -87,6 +87,7 @@ fi
 sources = [
   "packages/daemon/**/*.go",
   "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go",
+  "packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go",
   ".github/scripts/ci_citations_code.go",
   "tools/**/*.go",
   "packages/daemon/go.mod",
@@ -191,7 +192,7 @@ description = "The guides keep one sentence per line, a blank line before each l
 run = "bun --no-install test scripts/semantic-line-breaks.guides.test.ts"
 
 # Every check task of this file. A later child adds each check of its own here, and in the
-# ci:<job> of the job that runs it.
+# CI group task that runs it: ci:lint or ci:lint-go for the lint job.
 [tasks."check:fast"]
 description = "Every check task of this file: the check before a push"
 depends = [
@@ -206,9 +207,11 @@ depends = [
   "check:guide-line-breaks",
 ]
 
-# The lint job's check tasks, which that job runs as `mise run --continue-on-error ci:lint`.
+# The lint job's check tasks but check:golangci-boundaries, none of which loads a Go package: the
+# lint job's step "Run the lint tasks" runs them on every run as
+# `mise run --continue-on-error ci:lint`.
 [tasks."ci:lint"]
-description = "The check tasks of CI's lint job"
+description = "The check tasks of CI's lint job that run on every lint run"
 depends = [
   "check:census",
   "check:ci-tools",
@@ -216,7 +219,14 @@ depends = [
   "check:shellcheck",
   "check:biome",
   "check:gofmt",
-  "check:golangci-boundaries",
   "check:actionlint",
   "check:guide-line-breaks",
 ]
+
+# The lint job's Go-filtered check task: the lint job's step "Run the Go-filtered lint tasks" runs
+# it as `mise run --continue-on-error ci:lint-go` only when the go_notices filter matched or the
+# changes job did not succeed, after the go-notices restore and the module-dependency step, which
+# run under the same condition. That filter holds every input of the task.
+[tasks."ci:lint-go"]
+description = "The check task of CI's lint job that runs under the go_notices filter"
+depends = ["check:golangci-boundaries"]

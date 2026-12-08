@@ -189,12 +189,15 @@ The self-contained `models tools` and `models run` commands also need Python 3 w
 They prepare checksum-verified Conftest before the native pairing preflight and model downloads, without requiring mise.
 `check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too.
 `mise run <task>` runs one task, such as `mise run check:actionlint`.
-CI's lint job runs the same tasks as
-`mise run --continue-on-error ci:lint`, which runs every task and fails naming each one that
-failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and `GIT_NO_LAZY_FETCH=1`,
-and on a pull request or a merge group with `MISE_AFFECTED_BASE` set to the commit the change is
-measured against. With `MISE_AFFECTED_BASE` unset, `check:shellcheck` reads every shell file and
-`check:census` compares the class values with `HEAD`'s own;
+CI's lint job runs the same tasks in two
+groups: `mise run --continue-on-error ci:lint`, the eight that load no Go package, on every run,
+and `mise run --continue-on-error ci:lint-go`, `check:golangci-boundaries` alone, when the change
+selects the `go_notices` filter or the `changes` job did not succeed; that filter holds every
+input of the task. Each command runs every task of its group and fails naming each
+one that failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and
+`GIT_NO_LAZY_FETCH=1`, and on a pull request or a merge group with `MISE_AFFECTED_BASE` set to
+the commit the change is measured against. With `MISE_AFFECTED_BASE` unset, `check:shellcheck`
+reads every shell file and `check:census` compares the class values with `HEAD`'s own;
 `MISE_AFFECTED_BASE=$(git merge-base origin/main HEAD)` checks a branch's own change, as a pull
 request's lint job checks it.
 
@@ -254,8 +257,8 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
-`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
+`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.3.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time

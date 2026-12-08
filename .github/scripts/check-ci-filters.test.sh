@@ -6771,12 +6771,15 @@ check "and one to only .github/scripts/go-cpu-runner.py" \
 check "and one to only .github/actions/go-test-events-check/ selects envoy_go alone" \
   "$(contains "$selected" '^.github/actions/go-test-events-check/action.yml: envoy_go$')"
 
-# The boundary task is ungated, and its preparation's go commands carry go_notices' Go closure.
-# The module step reads the package list and builds dispatch-modules; the mode step reads the
-# changes to the configuration and list, through its own script and fetch helper. The baseline
-# sits beside the command's source. Module notes and mise's pins are inputs of the ungated task
-# alone, so a change to one must not cross-build the notices and release commands.
-echo "case: the Dispatch module preparation and mode inputs select go_notices, and task-only inputs do not"
+# The boundary task is ci:lint-go's one task, which lint runs under go_notices after the module
+# step, so its inputs and its preparation's select go_notices, and its preparation's go commands
+# carry the filter's Go closure. The module step reads the package list and builds
+# dispatch-modules; the mode step reads the changes to the configuration and list, through its own
+# script and fetch helper. The task reads the module notes, the baseline beside the command's
+# source, and the root mise.toml and mise.lock, which hold the task and golangci-lint's pin and
+# asset. A file no step under the filter reads must not cross-build the notices and release
+# commands.
+echo "case: Dispatch boundary task and preparation inputs select go_notices, but the web entry does not"
 selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
 import sys, yaml, workflow_paths as wp
 from pathlib import Path
@@ -6797,6 +6800,7 @@ CHANGES = (
     ("claimed-outside-roots", ["packages/envoy/internal/cistore/marks.go"]),
     ("gomod", ["packages/envoy/go.mod"]),
     ("pin", ["mise.toml"]),
+    ("lock", ["mise.lock"]),
     ("mode", [".github/scripts/dispatch-modules-mode.sh"]),
     ("fetch", [".github/scripts/fetch-depth-if-shallow.sh"]),
     ("web", ["packages/dispatch/web/src/main.tsx"]),
@@ -6805,7 +6809,7 @@ for name, paths in CHANGES:
     print(f"{name}: {any(go_notices.covers(path) for path in paths)}")
 PY
 ) || selected=""
-check "a change to only a module note does not select go_notices" "$(contains "$selected" '^note: False$')"
+check "a change to only a module note selects go_notices" "$(contains "$selected" '^note: True$')"
 check "and one to only packages/envoy/.golangci-boundaries.yml" "$(contains "$selected" '^config: True$')"
 check "and one to only internal/dispatch/tables/lint-packages.txt" "$(contains "$selected" '^list: True$')"
 check "and one to only cmd/dispatch-modules/baseline.txt" "$(contains "$selected" '^baseline: True$')"
@@ -6816,7 +6820,8 @@ check "and one to only a Go file under cmd/dispatch*, a fixed root, that no note
 check "and one to only internal/cistore/marks.go, which dispatch-checks claims outside the fixed roots" \
   "$(contains "$selected" '^claimed-outside-roots: True$')"
 check "and one to only packages/envoy/go.mod" "$(contains "$selected" '^gomod: True$')"
-check "a change to only mise.toml, the tool pins and tasks, does not" "$(contains "$selected" '^pin: False$')"
+check "and one to only mise.toml, the tool pins and tasks" "$(contains "$selected" '^pin: True$')"
+check "and one to only mise.lock, the pins' checksummed release assets" "$(contains "$selected" '^lock: True$')"
 check "and one to only .github/scripts/dispatch-modules-mode.sh" "$(contains "$selected" '^mode: True$')"
 check "and one to only .github/scripts/fetch-depth-if-shallow.sh, which that script runs" "$(contains "$selected" '^fetch: True$')"
 check "a change to only packages/dispatch/web/src/main.tsx does not" "$(contains "$selected" '^web: False$')"

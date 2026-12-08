@@ -14,7 +14,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `.github/ci-notes/ci.md` says when to take a lane label off.
 
 - The lint checks are the nine check tasks of the root `mise.toml`: `check:census`, `check:ci-tools`, `check:tool-pins`, `check:shellcheck`, `check:biome`, `check:gofmt`, `check:golangci-boundaries`, `check:actionlint` and `check:guide-line-breaks`.
-  `mise run check:fast` runs all of them in a checkout, after the preparation in `README.md` ("Development"), and the `lint` job runs the same tasks as `mise run --continue-on-error ci:lint`.
+  `mise run check:fast` runs all of them in a checkout, after the preparation in `README.md` ("Development").
+  The `lint` job runs `mise run --continue-on-error ci:lint` on every run for the eight tasks that load no Go package.
+  It runs `mise run --continue-on-error ci:lint-go` for `check:golangci-boundaries` when `go_notices` matches or the `changes` job did not succeed.
+  That filter holds every input of the boundary task.
   Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `check:census` refuses a path with no class, and `check:shellcheck` refuses a ShellCheck error in a shell file the change adds or edits.
   Each finding that a pull request adds fails its `lint` job, and a pull request that fails `lint` cannot merge.
   `.github/ci-notes/ci.md` says how the census and ShellCheck work, and `.github/ci-notes/ci-job-lint.md` how the tasks run in CI.

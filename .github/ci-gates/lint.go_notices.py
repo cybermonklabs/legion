@@ -1,15 +1,21 @@
 # The go_notices filter's gate: what job lint reads.
 #
-# The boundary task runs on every lint run under no filter. Its preparation step lists the deps of
-# dispatch-modules, of the lint's patterns and of prove's extra real imports before the task runs
-# with GOPROXY=off. Rule 4 of check-ci-filters.sh needs a Run for each of those go commands, so
-# their Runs are here and go_notices takes their Go closure. go list is outside the simple form:
-# the module step is pinned whole, in build mode (golangci-lint's run.tests is false).
+# The boundary task, check:golangci-boundaries, is the one task of the root mise.toml's ci:lint-go,
+# which lint's step LINT_GO_STEP runs under this filter, after the go-notices restore and the
+# module step, which this filter gates too. The module step lists the deps of dispatch-modules, of
+# the lint's patterns and of prove's extra real imports before the task runs with GOPROXY=off.
+# Rule 4 of check-ci-filters.sh needs a Run for each of those go commands, so their Runs are here
+# and go_notices takes their Go closure. go list is outside the simple form: the module step is
+# pinned whole, in build mode (golangci-lint's run.tests is false).
 #
 # The mode script runs in a preparation step of its own and reads whether the change edits the
 # two generated outputs, .golangci-boundaries.yml and the package list. It and its fetch helper
-# are reads of that step, not of the mise command. No gate reads mise.toml for the ungated task,
-# so a change to a tool pin alone does not cross-build the release notices.
+# are reads of that step. The task reads the configuration and the list, the module notes,
+# cmd/dispatch-modules with its baseline, and the root mise.toml and mise.lock, which hold the
+# task and golangci-lint's pin and checksummed release asset, so a change to any of them selects
+# it. The notices step and the release-path check are this filter's too, so a change to only a
+# mise file or a module note also runs both: the cost of one filter for the three steps that
+# share the go-notices restore.
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs(), exact=[
     pinned_step("lint", BOUNDARY_MODULES_STEP, ".", BOUNDARY_MODULES_SCRIPT, [
         (ENVOY, ["./cmd/dispatch-modules"],
@@ -29,10 +35,18 @@ GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs(), exa
     (RELEASE_BUILD_LEGION, f"{NOTICES_LOOPS} runs its link mode for each legion target"),
     (CLIENT_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
     (INFRA_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
-    (f"{ENVOY}/{BOUNDARY_PACKAGE_FILE}", f"{at('lint', BOUNDARY_MODULES_STEP)}: patterns reads the committed package list"),
-    (f"{ENVOY}/.golangci-boundaries.yml", f"{at('lint', DISPATCH_MODULES_MODE_STEP)}: the mode script tests whether the change edits it"),
+    (f"{ENVOY}/{BOUNDARY_PACKAGE_FILE}", f"{at('lint', BOUNDARY_MODULES_STEP)}: patterns reads the committed package list, "
+                                         f"and {at('lint', LINT_GO_STEP)}: dispatch-modules' check holds it to the notes"),
+    (f"{ENVOY}/.golangci-boundaries.yml", f"{at('lint', DISPATCH_MODULES_MODE_STEP)}: the mode script tests whether the change edits it, "
+                                          f"and {at('lint', LINT_GO_STEP)} runs golangci-lint with it"),
     (DISPATCH_MODULES_MODE, f"{at('lint', DISPATCH_MODULES_MODE_STEP)} runs it to choose check or check --exact"),
     (f"{SCRIPTS}/fetch-depth-if-shallow.sh", f"{DISPATCH_MODULES_MODE} runs it to fetch the first parent"),
+    (".dispatch/architecture/**", f"{at('lint', LINT_GO_STEP)}: dispatch-modules' check and prove read the module notes"),
+    (f"{ENVOY}/cmd/dispatch-modules/**", f"{at('lint', LINT_GO_STEP)} runs dispatch-modules, and its check and prove read baseline.txt"),
+    ("mise.toml", f"{at('lint', LINT_GO_STEP)} runs its ci:lint-go task, check:golangci-boundaries, with the golangci-lint "
+                  "it pins, and dispatch-modules' prove refuses a golangci-lint of another release"),
+    ("mise.lock", f"{at('lint', LINT_GO_STEP)} runs the golangci-lint of this lock's checksummed release asset, which "
+                  "install-mise installs"),
 ))
 GATE = with_reads(GATE, [
     Read('**/*.go', "filter go_notices held **/*.go by hand before the filters were computed: it selected 945 file(s) no other read of this gate declares", but=('**/*_test.go', 'tools/**')),
