@@ -36,7 +36,7 @@ export interface DashboardTabProps {
    *  its opening view. */
   readonly page: DashboardPage;
   /** The reads of the results and the coverage the tiles and the list count: on the new page the
-   *  view's own (`features/issue-page/view-reads.ts`, dispatch://INFRA-6679 K1, K8), which on
+   *  view's own (`features/issue-page/view-reads.ts`), which on
    *  Dashboard's address are the results with their standing fields alone and no check's words,
    *  and the coverage without the requirements' words, so Dashboard sends no read its view does
    *  not. With none, the whole results and the whole coverage, as on `main`. */
@@ -87,7 +87,7 @@ function threadReads(
  */
 export default function DashboardTab({ issueKey, page, reads }: DashboardTabProps): ReactNode {
   // The issue as the page it is drawn on reads it: the new page holds the brief read
-  // (dispatch://INFRA-6679 K2), today's page the whole one, so each shares the read its page
+  // and today's page the whole one, so each shares the read its page
   // already made and neither sends a second.
   const whole = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH, enabled: page !== "new" });
   const brief = useQuery({
@@ -132,7 +132,7 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
     queries: shownThreads.map((row) => threadQuery(issueKey, row)),
     combine: threadReads,
   });
-  // What the page's one batched names read asks for (dispatch://INFRA-6679 K5). On the new page
+  // What the page's one batched names read asks for. On the new page
   // it is what the list draws: the items drawn, whose next five are named at the press that
   // draws them, and the tiles name the entries they draw as each opens (`names="drawn"`).
   // Today's page asks for every item and for every entry of every tile at once, as `main` does.

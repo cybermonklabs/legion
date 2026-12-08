@@ -30,8 +30,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const state = useQuery(userStateQuery());
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
   // The issue's head: what a dwell on the end marks read. Its `seq` is all the mark reads of it,
-  // so the one newest event comes with its marks alone (`fields=marks`, dispatch://INFRA-6679
-  // K7a).
+  // so the one newest event comes with its marks alone (`fields=marks`).
   const head = useQuery(issueHeadMarkQuery(issueKey));
   const headSeq = head.data?.[0]?.seq ?? 0;
   // The reads the outline draws the conversation from, under the keys Conversation reads them by

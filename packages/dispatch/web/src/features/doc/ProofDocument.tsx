@@ -23,7 +23,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
+import { artifactBlocksQuery, artifactQueryOptions, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
@@ -453,10 +453,7 @@ export function ProofDocument({
   const failedText = tooltips ? dangerText : pageFailedText;
   const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
   const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
-  const artifactQuery = useQuery({
-    queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
-  });
+  const artifactQuery = useQuery(artifactQueryOptions(artifact.id));
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   // The repair replaces this document, so it uploads under the document's own name whatever the
   // picked file is called; a closed issue takes none.

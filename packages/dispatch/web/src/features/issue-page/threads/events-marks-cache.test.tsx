@@ -1,5 +1,5 @@
 /**
- * The new issue page's two narrowed events reads on one cache (dispatch://INFRA-6679 K7a):
+ * The new issue page's two narrowed events reads on one cache:
  * Conversation's read of the issue's head with its marks alone (`issueHeadMarkQuery`,
  * `["events", key, "head", { fields: "marks" }]`, which `IssueReadMark` reads the `seq` of) and
  * Threads' page of the newest 200 marks (`threadEventMarksQuery`, `["events", key,

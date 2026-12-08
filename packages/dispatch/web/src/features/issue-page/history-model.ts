@@ -226,8 +226,8 @@ const UUID_BLOCK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * each ask's typed block by its question, at the ask's own address, which puts the focus on its
  * row; each check of the results read by its words, at the address its `ref` reads as, as
  * Details' references link a node (`NodeReferences.tsx`). A check is read as the history reads
- * it, alone and with no result (`results?check=<block id>&results=none`, dispatch://INFRA-6679
- * K1), which carries its words, and by its kind's word where the read left them out. The panel
+ * it, alone and with no result (`results?check=<block id>&results=none`),
+ * which carries its words, and by its kind's word where the read left them out. The panel
  * draws each by its node's one line, as the outline draws a node's, and by its kind's word where
  * its words hold none.
  */

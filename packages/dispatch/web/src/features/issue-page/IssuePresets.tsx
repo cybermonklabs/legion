@@ -75,8 +75,8 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * closes it with the focus on the control, Tab closes it with the focus on the control, and a
  * press outside it closes it.
  *
- * A press on a view sends that view's reads from its handler (`onPress`, dispatch://INFRA-6679's
- * act table), before the view is drawn, and the view it turns on is drawn current at once, its
+ * A press on a view sends that view's reads from its handler (`onPress`),
+ * before the view is drawn, and the view it turns on is drawn current at once, its
  * control busy (`aria-busy`) while the reads its first screen is drawn from are out
  * (`readsOut`), until they answer. A view the page opened on, with no press, draws no busy
  * control while its first load reads, so the first draw is the one it was.

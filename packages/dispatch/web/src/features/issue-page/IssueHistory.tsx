@@ -192,8 +192,8 @@ export function IssueHistory({
   // cache however long ago the view read it: never stale here, since the view's own reads and
   // every invalidation keep them current. No view reads the whole messages list, which holds
   // the threads the history draws and the outline leaves out, and only Conversation the whole
-  // comments, so the opening of Details is the act that reads them (dispatch://INFRA-6679 K3,
-  // K8). The asks tell a reply under a question, the outline's, from one under an approval
+  // comments, so the opening of Details is the act that reads them.
+  // The asks tell a reply under a question, the outline's, from one under an approval
   // request.
   const comments = useQuery({
     ...issueCommentsQuery(issueKey),
@@ -234,8 +234,8 @@ export function IssueHistory({
     ],
     [events]
   );
-  // Each such check's words alone, with no result (`results?check=<block id>&results=none`,
-  // dispatch://INFRA-6679 K1), as the history reads a check's words and nothing else
+  // Each such check's words alone, with no result (`results?check=<block id>&results=none`),
+  // as the history reads a check's words and nothing else
   // (`historyBlocks`): a refused check's line names the check's block by its words instead of
   // its id. Under the per-check key with its result mode, so Verification's whole read of the
   // same check never shares this answer. A history that holds no such line sends none of it.
@@ -799,7 +799,7 @@ export function IssueHistory({
   // Each read of what the history draws beside its log that stands failed (`standsFailed`): the
   // comments, the messages and the asks Details' opening read, and each refused check's words,
   // each with a Retry that asks that read alone again, under the heading, as the log's own line
-  // stands (dispatch://INFRA-6679's act table). A line's Retry takes the focus once for each
+  // stands. A line's Retry takes the focus once for each
   // failure it says, where the focus is in Details or nowhere, as the answer to the opening.
   const threadLines = [
     { key: "comments", message: STATE_LINES.comments_unreadable, read: comments },

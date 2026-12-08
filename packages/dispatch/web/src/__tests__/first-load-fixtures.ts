@@ -1,6 +1,6 @@
 /**
- * The real server's answers to the reads of the issue page's first load, each under its options of
- * dispatch://INFRA-6679 and without them, read from where they live rather than copied into a
+ * The real server's answers to the reads of the issue page's first load, each under its narrowed
+ * options and without them, read from where they live rather than copied into a
  * test: `packages/envoy/internal/dispatch/api/testdata/first_load/<route>.<option>.json` (the
  * default answers are `<route>.json`). `first_load_options_test.go` writes the option answers from
  * the real handlers over one seeded issue, `FLD-1`, and holds the default answers to the ones

@@ -475,8 +475,11 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 subscription budget and times a sleeping conversation's wake.
 `chromium-alone` also runs `e2e/issue-page-first-load.e2e.ts`, whose timing rows create both
 Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4 contexts themselves.
-Its untimed request inventories stay in `e2e/issue-page-first-load-reads.e2e.ts`, in the ordinary
-`chromium` and `iphone` projects.
+Only wall-clock act rows run there.
+Read-only acts share one seeded issue but create a fresh browser context and page for every row.
+Acts that seed extra records, post replies or replace the live-session registry keep their own seed.
+The untimed request inventories, absence checks and functional rows run in `e2e/issue-page-first-load-reads.e2e.ts`, in the ordinary `chromium` and `iphone` projects.
+Those rows use 1440×900 and 390×844 respectively, and check every moved read against one settled load of each of the seven views.
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
@@ -1091,7 +1094,7 @@ device variants: Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4.
 Its stem is in `clockSpecNames` (`e2e/configurations.ts`), whose `clockSpecPattern` supplies both
 this project's `testMatch` and the parallel projects' `testIgnore`.
 The project's `workers: 1` serializes these rows even when the run's worker limit is higher.
-The request inventories in `issue-page-first-load-reads.e2e.ts` remain in `chromium` and `iphone`.
+The request inventories, absence checks and functional rows in `issue-page-first-load-reads.e2e.ts` run in `chromium` and `iphone`.
 `inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
 proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
 These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:

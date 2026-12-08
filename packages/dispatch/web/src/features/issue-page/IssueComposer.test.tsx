@@ -3406,7 +3406,7 @@ test("every answer of the box's own list is one sentence", async () => {
   expect([...answers, ...warnings].filter((answer) => sentencesIn(answer).length > 1)).toEqual([]);
 });
 
-// dispatch://INFRA-6679: the box reads the comments and messages the page holds and sends none
+// The box reads the comments and messages the page holds and sends none
 // of them itself (`useHeldPosts`); the writer above it sends what its view reads whole. On Spec,
 // which reads neither the comments nor any messages, no comments or messages read is sent; on
 // Conversation the comments and the messages its outline draws (`messages?outline=true`) are,

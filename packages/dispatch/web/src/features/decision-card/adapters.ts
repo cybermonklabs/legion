@@ -115,7 +115,7 @@ export function textBelowHeading(
 
 /** The issue's spec as a card links into it: the fields `documentItemPath` writes its address
  *  from, so a host holding an issue read that lists its artifacts without their authors - the
- *  new issue page's brief read (dispatch://INFRA-6679 K2) - links a statement as a host of the
+ *  new issue page's brief read - links a statement as a host of the
  *  whole read does. */
 type CardSpec = Pick<
   Artifact,

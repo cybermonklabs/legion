@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import type { NavigateFunction } from "react-router-dom";
 
+import { appQueryClient } from "../../../__tests__/app-query-client";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
@@ -11,6 +12,7 @@ import {
   decisionsRead,
   issueDetails,
   SPEC_SLUG,
+  shaped,
   specRef,
 } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
@@ -18,7 +20,7 @@ import { TWO_THREADS } from "../outline-fixtures";
 import { STATE_LINES } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { nodeRowSelectorOf } from "../tree-focus";
-import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
+import { check, result, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import {
   commentGone,
   drawAtBrowserEntry,
@@ -215,6 +217,62 @@ for (const [name, preset, body] of PLAN_AND_SPEC) {
     }
   });
 }
+
+test("a missing comment under Verification draws Comment not found with focus and unmounts the verification body", async () => {
+  answerVerificationReads();
+  spyOn(api, "getNarrowedIssueResults").mockResolvedValue({
+    checks: [check({ block_id: CHECK, results: [result({ id: "drawn-result" })] })],
+    issue: KEY,
+    verification_artifact_id: VERIFICATION_DOCUMENT.id,
+  } as never);
+  const read = commentGone();
+  const client = appQueryClient();
+  try {
+    const view = drawStage(`?comment=${GONE_COMMENT}`, {
+      client,
+      issue: verifiedIssue(),
+      preset: "verification",
+    });
+    await goneLineTakesFocus(view, "the missing comment under Verification");
+    expect(view.container.querySelector("[data-verification-body]")).toBeNull();
+    await nextFrame();
+    expect(view.getByRole("heading", { name: "Comment not found" })).toHaveFocus();
+  } finally {
+    cleanup();
+    client.clear();
+    read.mockRestore();
+  }
+});
+
+test("Spec batches an ask cited by a shaping decision's drawn column instead of reading the ask individually", async () => {
+  answerVerificationReads();
+  const ask = "11111111-2222-4333-8444-555555555555";
+  const reference = `dispatch://${KEY}/ask/${ask}`;
+  spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(
+    decisionsRead([
+      decision("shaping", {
+        links: [shaped(specRef(STATEMENT))],
+        text: `:::decision{#shaping}\nDecided in ${reference}.\n:::\n`,
+      }),
+    ])
+  );
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const ownAsk = spyOn(api, "getAsk").mockImplementation(async () => {
+    throw new Error("The drawn decision's citation must use the batched names");
+  });
+  try {
+    const view = drawStage("", { issue: verifiedIssue(), preset: "spec" });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-spec-body]")?.textContent).toContain("Decided in")
+    );
+    await waitFor(() => expect(names.mock.calls.flatMap(([refs]) => refs)).toContain(reference));
+    expect(ownAsk).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    names.mockRestore();
+    ownAsk.mockRestore();
+  }
+});
 
 // A comment the tree holds is no task either, so the Plan view draws no row for it, where the
 // Verification view draws it as a row of its own: the stage draws the outline in the Plan view's

@@ -8,7 +8,7 @@ import { FIRST_LOAD_ISSUE, firstLoadRecord } from "./first-load-fixtures";
 
 // Details' opening reads a refused check's words alone (`check=<block id>&results=none`), and
 // Verification's "N earlier results" reads the same check whole (`check=<block id>`)
-// (dispatch://INFRA-6679 K1). On one cache, in either order, each read draws from its own answer,
+// on one cache, in either order. Each read draws from its own answer,
 // the real server's (`first-load-fixtures.ts`): the key names the result mode beside the check,
 // so the two never share an answer, and neither is kept under the whole results read's key.
 

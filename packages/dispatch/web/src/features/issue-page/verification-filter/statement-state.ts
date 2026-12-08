@@ -58,7 +58,7 @@ import {
 export const STATEMENT_STATES: readonly StatementState[] = ["met", "not_met", "unknown"];
 
 /** A check as a results read holds it, whole (`CheckBlock`) or narrowed for a view's first draw
- *  (`NarrowedCheckBlock`, dispatch://INFRA-6679 K1): its address, the server's answer over its
+ *  (`NarrowedCheckBlock`): its address, the server's answer over its
  *  results, and each result whole or with its standing fields alone (`CheckResultRow`), which is
  *  all a check's reading here reads. */
 export type ReadCheck = Pick<CheckBlock, "ref"> & {

@@ -442,8 +442,8 @@ export function IssueTree({
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
-  // What the reader's acts draw that the view's first load did not read (dispatch://INFRA-6679,
-  // `act-reads.tsx`). The first draw's rows are the ones the page named (`useIssueTree`'s
+  // What the reader's acts draw that the view's first load did not read (`act-reads.tsx`).
+  // The first draw's rows are the ones the page named (`useIssueTree`'s
   // `drawnNodes`, over this fold's first state), so the page's own opening and landings draw no
   // row it did not; from the reader's first unfold, deeper opening, zoom, cycle or key that
   // takes them to a node on, each draw says the addresses its rows need that the page asks for
@@ -1451,11 +1451,14 @@ export function IssueTree({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
+        // Chords leave an unsettled outline's opening to choose its question before taking focus.
+        data-opening={!readsSettled && rootRow && targetId === undefined ? "pending" : undefined}
         onBlur={releaseFocus}
         // A press in the tree, whose focus the row takes once the press is over (`press`).
         onMouseDown={press.onMouseDown}
         ref={body}
         role="tree"
+        tabIndex={-1}
       >
         {/* A decision's Change and the words typed in it outlive its row's body, which closes
             as the focus leaves the row and opens again as it comes back: the drafts are the

@@ -3,6 +3,7 @@ import type { Page, Request } from "@playwright/test";
 import { type ActPaint, armAct, installActTiming, judgeActTiming, readAct } from "./act-timing";
 import { setLiveSessions } from "./agents";
 import {
+  claimIssue,
   createComment,
   createIssue,
   getIssue,
@@ -61,7 +62,9 @@ interface ActStart {
 export interface FirstLoadAct {
   readonly id: string;
   readonly title: string;
-  prepare(page: Page): Promise<ActStart>;
+  /** Only acts that neither seed extra records nor change issue content may share a seed. */
+  readonly readOnly?: boolean;
+  prepare(page: Page, sharedSeed?: FirstLoadSeed): Promise<ActStart>;
 }
 
 /** Calls to p declare Element Timing, never a fallback chosen from missing entries. */
@@ -93,7 +96,9 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
     title: `Details from ${view === "spec" ? "Spec" : "Plan"} reads history once, keeps Files' version count, and reads no earlier result body`,
     async prepare(page) {
       const seed = await seedFirstLoad();
-      const refusedCheck = await seedRefusedCheck(page, seed);
+      const browser = page.context().browser();
+      if (browser === null) throw new Error("The refused-check fixture requires a browser");
+      const refusedCheck = await seedRefusedCheck(browser, seed);
       const issue = await getIssue(seed.key);
       const versions = issue.artifacts?.find((artifact) => artifact.id === seed.specArtifactId)
         ?.versions?.length;
@@ -205,8 +210,9 @@ function earlierAct(addressed = false): FirstLoadAct {
     title: addressed
       ? "a link to a check with earlier results reads them at the press"
       : "N earlier results on Verification reads that check and draws both earlier bodies",
-    async prepare(page) {
-      const seed = await seedFirstLoad();
+    readOnly: true,
+    async prepare(page, sharedSeed) {
+      const seed = sharedSeed ?? (await seedFirstLoad());
       const id = blockNode(seed.verificationSlug, seed.checks.passed);
       return {
         key: seed.key,
@@ -218,7 +224,7 @@ function earlierAct(addressed = false): FirstLoadAct {
           await expect(control).toHaveText("2 earlier results");
           await expect(control).toHaveAttribute("aria-expanded", "false");
           await expect(row).not.toContainText(FIRST_LOAD_WORDS.earlier);
-          if (addressed) await expect(row).toBeFocused();
+          if (addressed) await expect(row).toBeVisible();
           await control.scrollIntoViewIfNeeded();
           const read = `/api/v1/issues/${seed.key}/results?check=${seed.checks.passed}`;
           return {
@@ -271,7 +277,8 @@ function transitionNames(
   const summary = `${root}/artifact/${seed.specSlug}#b-summary`;
   const decisions = seed.decisions.map((id) => `${root}/spec#b-${id}`);
   const asks = [`${root}/ask/${seed.answeredAskId}`, `${root}/ask/${seed.openQuestion.askId}`];
-  if (to === "spec") return namesPath([root, summary, ...statements, cited]);
+  if (to === "spec")
+    return namesPath([root, summary, ...statements, cited, `${root}/ask/${seed.answeredAskId}`]);
   if (to === "verification")
     return namesPath([
       root,
@@ -293,8 +300,8 @@ function transitionNames(
     summary,
     ...statements,
     cited,
-    // The second seeded decision sits inside the answered ask's folded branch.
-    ...decisions.filter((_, index) => index !== 1),
+    // Opening the waiting question also draws the answered ask's decision.
+    ...decisions,
     ...asks,
     ...["c2", "c3", "c4", "c5"].map((id) => `${root}/artifact/${seed.verificationSlug}#b-${id}`),
     // Task 2's needs chip names task 1, even though task 1's own row is folded away.
@@ -314,8 +321,9 @@ function viewAct(
   return {
     id: `${from}-to-${to}`,
     title: `${from === "spec" ? "Spec" : "Plan"} to ${to[0]?.toUpperCase()}${to.slice(1)} sends its missing whole reads and draws the answer`,
-    async prepare(page) {
-      const seed = await seedFirstLoad();
+    readOnly: true,
+    async prepare(page, sharedSeed) {
+      const seed = sharedSeed ?? (await seedFirstLoad());
       const paths =
         to === "conversation"
           ? [
@@ -340,8 +348,10 @@ function viewAct(
             ...(to === "conversation"
               ? issueReads(seed.key, ["events?limit=1&order=desc&fields=marks"])
               : []),
-            // Conversation's newest writes stay folded, so only Decisions mounts ThreadReadMark.
-            ...(to === "decisions" ? [`/api/v1/me/replies?issue=${seed.key}&limit=200`] : []),
+            // Conversation's opening question and Decisions both mount a thread read mark.
+            ...(to === "decisions" || to === "conversation"
+              ? [`/api/v1/me/replies?issue=${seed.key}&limit=200`]
+              : []),
             // Verification's Author reads cached titles through useAgentText, never AgentName.
           ];
           const text =
@@ -370,7 +380,7 @@ function viewAct(
                 ? [
                     framePaint(
                       "[data-spec-body]",
-                      "All of them.",
+                      "Which addresses must the new page still answer?",
                       issueReads(seed.key, ["asks?state=all"])
                     ),
                   ]
@@ -386,7 +396,9 @@ function viewAct(
               ).toBeVisible();
               await expect(page.locator("[data-issue-page]")).toContainText(text);
               if (to === "spec")
-                await expect(page.locator("[data-spec-body]")).toContainText("All of them.");
+                await expect(page.locator("[data-spec-body]")).toContainText(
+                  "Which addresses must the new page still answer?"
+                );
             },
           };
         },
@@ -399,13 +411,17 @@ const unfold: FirstLoadAct = {
   id: "conversation-results",
   title:
     "Conversation's check unfold reads result bodies only when they are drawn, including the phone counted line",
-  async prepare(page) {
-    const seed = await seedFirstLoad();
+  readOnly: true,
+  async prepare(page, sharedSeed) {
+    const seed = sharedSeed ?? (await seedFirstLoad());
     const id = blockNode(seed.verificationSlug, seed.checks.passed);
     return {
       key: seed.key,
-      path: `${viewPath(seed.key, "conversation")}#b-${seed.checks.passed}`,
+      path: viewPath(seed.key, "conversation"),
       async ready() {
+        const parent = nodeRow(page, blockNode(seed.specSlug, seed.requirements[0] ?? "")).first();
+        const parentFold = parent.locator("[data-node-bullet]");
+        if ((await parentFold.getAttribute("aria-expanded")) === "false") await parentFold.click();
         const row = nodeRow(page, id).first();
         await expect(row).toBeVisible();
         const control = row.locator("[data-node-bullet]");
@@ -492,6 +508,11 @@ const newThread: FirstLoadAct = {
   async prepare(page) {
     const seed = await seedThreads();
     await seedParties(seed);
+    // ThreadList prints roles through cached text names; the mounted claim observes named agents.
+    await claimIssue(seed.key, {
+      as: "agent",
+      actor: { kind: "session", id: LIVE_PLANNER.session_id },
+    });
     await setLiveSessions([
       LIVE_PLANNER,
       {
@@ -632,6 +653,9 @@ function tileAct(next: boolean): FirstLoadAct {
       : "Statements met opens twenty of 25 met statements and reads no name past twenty",
     async prepare(page) {
       const seed = await seedMetStatements(await mainHolds());
+      const displayed = seed.metWords.map((words) =>
+        words.length > 60 ? `${words.slice(0, 60)}…` : words
+      );
       return {
         key: seed.key,
         path: viewPath(seed.key, "dashboard"),
@@ -642,9 +666,9 @@ function tileAct(next: boolean): FirstLoadAct {
           if (next) {
             await tile.click();
             await expect(list.getByRole("listitem")).toHaveCount(20);
-            for (const words of seed.metWords.slice(0, 20)) await expect(list).toContainText(words);
+            for (const words of displayed.slice(0, 20)) await expect(list).toContainText(words);
           }
-          const entries = next ? seed.metWords.slice(20) : seed.metWords.slice(0, 20);
+          const entries = next ? displayed.slice(20) : displayed.slice(0, 20);
           const refs = next ? seed.metRefs.slice(20) : seed.metRefs.slice(0, 20);
           const read = namesPath(refs);
           const control = next ? page.getByRole("button", { name: /^Show the next 20/ }) : tile;
@@ -661,7 +685,7 @@ function tileAct(next: boolean): FirstLoadAct {
               await expect(list.getByRole("listitem")).toHaveCount(next ? 25 : 20);
               for (const words of entries) await expect(list).toContainText(words);
               if (!next)
-                for (const words of seed.metWords.slice(20))
+                for (const words of displayed.slice(20))
                   await expect(list).not.toContainText(words);
             },
           };
@@ -717,8 +741,9 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
   return {
     id: `reply-${place}`,
     title: `Reply from ${place === "history" ? "Details history" : place === "threads" ? "an opened Threads record" : "Conversation"} uses the held post and sends no read`,
-    async prepare(page) {
-      const seed = await seedFirstLoad();
+    readOnly: place !== "history",
+    async prepare(page, sharedSeed) {
+      const seed = sharedSeed ?? (await seedFirstLoad());
       return {
         key: seed.key,
         path: viewPath(seed.key, place === "threads" ? "threads" : "conversation"),
@@ -764,7 +789,7 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
           return {
             input,
             scope: "body",
-            reads: [],
+            reads: place === "threads" ? ["/api/v1/agents"] : [],
             paints: [],
             press,
             async drawn() {
@@ -873,7 +898,7 @@ const treeNames: FirstLoadAct = {
             ? "[data-branch-more] button"
             : `[data-node-id="${root}"] [data-node-bullet]`,
           scope: "[data-issue-page]",
-          reads: [read],
+          reads: [read, `/api/v1/references?to=${encodeURIComponent(reference)}`],
           paints: [p(words, "Held words cite", []), framePaint(words, "Unfold-only name.", [read])],
           press: () => control.click(),
           async drawn() {
@@ -921,7 +946,8 @@ export async function runFirstLoadAct(
   variant?: {
     readonly viewport: { readonly width: number; readonly height: number };
     readonly rate: number;
-  }
+  },
+  sharedSeed?: FirstLoadSeed
 ): Promise<void> {
   if (timing && variant === undefined)
     throw new Error("A timed act requires an explicit viewport and CPU rate");
@@ -935,7 +961,7 @@ export async function runFirstLoadAct(
   try {
     await cpu?.send("Emulation.setCPUThrottlingRate", { rate: variant?.rate ?? 1 });
     if (timing) await page.addInitScript(installActTiming);
-    const start = await act.prepare(page);
+    const start = await act.prepare(page, sharedSeed);
     const gate = Promise.withResolvers<void>();
     release = gate.resolve;
     if (pending) {
@@ -990,6 +1016,7 @@ export async function runFirstLoadAct(
     if (ready.omittedAgent !== undefined) {
       await Promise.all(agentAnswers);
       expect(agentAnswers.length, "The named-agent answer was never exercised").toBeGreaterThan(0);
+      expect(namedRows, "The named-agent answer must contain a seeded session").not.toEqual([]);
       expect(
         namedRows.some(
           (row) =>

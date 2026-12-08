@@ -33,8 +33,8 @@ export interface MarkReads {
   readonly replies: MyRepliesResponse;
   /** The reader's state of each issue (`userStateQuery`). */
   readonly state: UserState;
-  /** The events read with their marks alone (`threadEventMarksQuery`, dispatch://INFRA-6679
-   *  K7a): the id, the sequence, the type, the actor and the payload's id this count reads. */
+  /** The events read with their marks alone (`threadEventMarksQuery`):
+   *  the id, the sequence, the type, the actor and the payload's id this count reads. */
   readonly events: EventPages<EventFeedMark>;
 }
 

@@ -55,7 +55,7 @@ export function IssueOutlinePage(): ReactNode {
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  // The issue as the page reads it: brief (`artifacts=brief`, dispatch://INFRA-6679 K2), each
+  // The issue as the page reads it: brief (`artifacts=brief`), each
   // artifact with its newest version alone and `version_count`, since nothing the page draws reads
   // an earlier version or its authors. Every slot reads this one answer, and no part of the page
   // reads the whole issue (`issueQuery`), which today's page alone reads.

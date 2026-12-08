@@ -2335,7 +2335,7 @@ test("a delete after a grown tree's names read failed names the deleted line, ne
   }
 });
 
-// dispatch://INFRA-6679 K5: Conversation's names read is asked for the addresses of the rows the
+// Conversation's names read is asked for the addresses of the rows the
 // outline draws before the reader acts, and for no other: its rows are `treeRows` over the
 // Conversation view of the tree with the fold of its first draw (`firstFold`), as `IssueTree`
 // draws them, so a root turn's row is named, with what its words cite, and the reply folded

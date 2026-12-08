@@ -895,7 +895,7 @@ test("a registry view that mounts while a read is out names the latest failure, 
   }
 });
 
-// dispatch://INFRA-6679 K4: on the new issue page - the page the shell hands its Details drawer
+// On the new issue page - the page the shell hands its Details drawer
 // to - a drawn session name reads the rows of the sessions the page names
 // (`GET /api/v1/agents?id=…`) in one request, never the whole list. Every name the page draws
 // is in that read, so a session the answer leaves out is one the registry does not list, and

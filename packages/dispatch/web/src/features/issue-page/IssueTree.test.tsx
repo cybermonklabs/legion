@@ -10533,7 +10533,7 @@ test("a failed names read draws its line over the tree with every row drawn, and
 // the names read of the smaller set answers, and the line leaves. The thread comes back: the names
 // read is back on the first set, which holds no answer and the refusal the line counted, and runs
 // again, so the line stands again, its words and its Retry drawn with no live role. The names are
-// read for the rows drawn alone (dispatch://INFRA-6679 K5), and the frontier draws each thread's
+// read for the rows drawn alone, and the frontier draws each thread's
 // head folded here, so the thread that goes is one whose head is drawn.
 test("a names line that stands again for a failure it counted is drawn without speaking", async () => {
   setViewport(1440);
@@ -13616,7 +13616,7 @@ function rowControl(container: HTMLElement, nodeId: string, label: string): HTML
   return control;
 }
 
-// dispatch://INFRA-6679 K5 on Conversation: the first load names the rows its first draw draws,
+// On Conversation the first load names the rows its first draw draws,
 // and an unfold of a branch reads the names of the rows it draws, and no others: its new rows'
 // addresses, in a read of their own, never the first draw's again. A fold and the same unfold
 // again draw rows the page holds the names of, and read nothing.
@@ -13808,7 +13808,7 @@ const CHECK_READ: [string, IssueResultsOptions] = [
 ];
 
 /**
- * The act that draws the check's result rows at `width` (dispatch://INFRA-6679's act table): at
+ * The act that draws the check's result rows at `width`: at
  * 1440 px the unfold of the check; at 390 px, where an unfold of a branch below the drawn levels
  * draws one counted line, the unfold, which draws no result row and reads nothing, then the
  * press on that line.
@@ -13840,7 +13840,7 @@ async function foldAndUnfoldCheck(user: UserEvent, container: HTMLElement): Prom
   await user.click(rowControl(container, CHECK_ROW, CONTROL_LABELS.unfold));
 }
 
-// dispatch://INFRA-6679 K1 and its act table, "a check's results folded on Conversation": the
+// With a check's results folded on Conversation, the
 // first load reads the results with their standing fields alone, so a result row holds no words,
 // and the act that draws a check's result rows reads that check's results whole
 // (`results?check=<block id>`): the rows read busy at once, the request goes out at once, and

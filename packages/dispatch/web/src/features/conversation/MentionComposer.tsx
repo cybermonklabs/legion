@@ -103,6 +103,7 @@ import {
 import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
 import {
+  effectiveTargetsOf,
   oneOrMany,
   resolveOutbound,
   resolveOutboundDelivery,
@@ -978,7 +979,7 @@ export function MentionComposer({
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
   // The registry list a pick offers from. The issue page's box at the foot of its outline reads it
-  // when the picker opens and not before (dispatch://INFRA-6679 K4); every other host reads it as
+  // when the picker opens and not before; every other host reads it as
   // it mounts, as on `main`. What the issue page's box sends is decided from its recipients' own
   // rows (`recipients`, below).
   const live = useAgents(
@@ -1203,13 +1204,7 @@ export function MentionComposer({
   const recipientNames = useMemo(() => {
     const ids: string[] = [];
     const roles: string[] = [];
-    const targets =
-      owner.kind === "session"
-        ? [`session:${owner.sessionId}`]
-        : replyTo?.parentKind === "message" && replyTo.thread !== undefined
-          ? [replyTo.thread.target]
-          : sendParties.targets;
-    for (const target of targets) {
+    for (const target of effectiveTargetsOf(owner, replyTo, sendParties)) {
       const party = partyOfAddress(target);
       if (party?.kind === "agent-session") ids.push(party.session);
       else if (party?.kind === "role") roles.push(party.role);

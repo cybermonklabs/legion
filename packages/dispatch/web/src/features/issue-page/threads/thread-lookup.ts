@@ -93,7 +93,7 @@ export const messageThreadQuery = (key: string, id: string | undefined) =>
 
 /**
  * The read that gives the whole words of the thread of `record`, which a page holds in part
- * (`heldInPart`, dispatch://INFRA-6679 K7b): a comment thread by its root's comment route, an
+ * (`heldInPart`): a comment thread by its root's comment route, an
  * ask by its ask route and a message thread by `getMessageThread`, each under the key every
  * reader of that thread reads it by, so the record's opening costs one request and a reference
  * to the same thread takes its answer. For no record it is the message read of no id, which
@@ -135,8 +135,8 @@ export function wholeThreadRead(issueKey: string, record: ThreadRecord | undefin
  * comment is a reply with a quote that can begin a record (R8), read the whole thread again
  * by its `reply_to` for a comment thread or its `ask_id` for an ask thread.
  *
- * `part` is the record a page holds in part, its replies' words left out (`heldInPart`,
- * dispatch://INFRA-6679 K7b): its thread's whole read is sent as the record opens
+ * `part` is the record a page holds in part, its replies' words left out (`heldInPart`):
+ * its thread's whole read is sent as the record opens
  * (`wholeThreadRead`), the record the page holds stands drawn with its busy mark while it is out
  * (`ThreadRecord.tsx`), and the whole record takes its place as it answers. None of the three
  * lookups is sent for it: a page has the record, and the kind of read its words come from is
@@ -181,7 +181,7 @@ export function useThreadLookup(
     ...lookup,
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
-  // The whole words of a record a page holds in part, read as the record opens (K7b). It is no
+  // The whole words of a record a page holds in part, read as the record opens. It is no
   // lookup: the record is known, and this read gives the words its entries draw.
   const partRead = wholeThreadRead(issueKey, part);
   const partThread = useQuery({ ...partRead, ...EVENT_FRESH, enabled: part !== undefined });

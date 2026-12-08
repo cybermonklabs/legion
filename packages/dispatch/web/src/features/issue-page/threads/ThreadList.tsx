@@ -372,8 +372,8 @@ export interface ThreadLists {
  * with its mark, and none gains one later as a read lands.
  *
  * Each page is read with the words of the replies that join their parent's record left out
- * (`replies=heads`, dispatch://INFRA-6679 K7b), and the events with their marks alone
- * (`fields=marks`, K7a): the rows, their marks and the record a reply with a quote begins draw
+ * (`replies=heads`), and the events with their marks alone
+ * (`fields=marks`): the rows, their marks and the record a reply with a quote begins draw
  * from these, and a record a page holds in part reads its thread whole as it opens
  * (`thread-lookup.ts`).
  */

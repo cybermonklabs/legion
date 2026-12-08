@@ -88,7 +88,7 @@ export function useSendToAgentOffer({
   const detail = useQuery({ ...issueQuery(issue), enabled: issue !== undefined && words !== "" });
   const claim = detail.data?.claim;
   // The session the issue is claimed by, which the new issue page reads the row of among the
-  // sessions it names (dispatch://INFRA-6679 K4).
+  // sessions it names.
   const held = claim?.actor.kind === "session" ? claim.actor.id : undefined;
   const registry = useAgentRegistry(
     held !== undefined,

@@ -66,7 +66,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // render that draws them (`published`), so none of them reads a reference the page asks for.
   const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } = useOutlineReads(
     issue,
-    readsAddress(address, route, search)
+    { ...readsAddress(address, route, search), preset: "conversation" }
   );
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.

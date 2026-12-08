@@ -216,7 +216,7 @@ export function SpecFilterBody({
   /** The reads of the view the address opens (`view-reads.ts`), whose coverage, results and
    *  asks the body draws from, each under the key the page's tree reads it by: the Spec view
    *  reads the coverage and the asks whole and the results with their standing fields alone
-   *  and no check's words (dispatch://INFRA-6679 K1), which is what its marks read. */
+   *  and no check's words, which is what its marks read. */
   reads: Pick<ViewQueries, "asks" | "coverage" | "results">;
   /** Whether every read the tree's rows come from has answered, with its data or with its
    *  failure (`useOutlineReads`'s `readsSettled`), which the node the address names waits on

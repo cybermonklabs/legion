@@ -10,7 +10,7 @@ import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 /** A document an item's link lands on, as `documentItemPath` writes its address and the landing
  *  reads its kind: the fields of a document as either issue read lists it, so an issue read
- *  without its artifacts' authors - the new issue page's brief read (dispatch://INFRA-6679 K2) -
+ *  without its artifacts' authors - the new issue page's brief read -
  *  lands an item as the whole read does. */
 type LandingDocument = Pick<
   Artifact,

@@ -11,7 +11,6 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
@@ -39,11 +38,10 @@ import {
   type ChangeAnchor,
   changeCommentInput,
   decisionBlockId,
-  keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
-import { decisionsViewKeys, issueDecisionsOutlineQuery } from "../doc/spec-marks";
-import { type DecisionEntries, wordsHeld } from "../issue/decision-entries";
+import { issueDecisionsOutlineQuery, landKeep } from "../doc/spec-marks";
+import { wordsHeld } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -244,16 +242,7 @@ function DecisionControls({
     onSuccess: (kept) => {
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
-      for (const queryKey of decisionsViewKeys(issueKey)) {
-        if (kept === null) {
-          void queryClient.invalidateQueries({ exact: true, queryKey });
-          continue;
-        }
-        // The Keep is of the text this node showed, which the server took (`keptDecisions`).
-        replaceQueryData<DecisionEntries>(queryClient, queryKey, (view) =>
-          keptDecisions(view, kept, decision)
-        );
-      }
+      landKeep(queryClient, issueKey, kept, decision);
     },
   });
   return (

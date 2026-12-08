@@ -391,10 +391,11 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         "aria-expanded",
         "true"
       );
-      expect(
-        (await drawnChecksNow()).find((check) => check.id === twice)?.results,
-        `the line does not open the earlier result in place at ${width} px`
-      ).toBe(2);
+      await expect
+        .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
+          message: `the line does not open the earlier result in place at ${width} px`,
+        })
+        .toBe(2);
       await folded.click();
       await page.mouse.move(0, 0);
       await expect

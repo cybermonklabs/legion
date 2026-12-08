@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 
 import { pinnedItemMarker } from "../web/src/features/issue/pins";
 import type { Preset } from "../web/src/features/issue-page/page-words";
@@ -24,6 +24,7 @@ import { checkText, planTaskText, requirementText } from "./issue-layout-seed-te
 import { marginShell, presetChooser, presetMenuItem, presetToggle } from "./issue-page";
 import { settledState } from "./settled";
 import { expect } from "./test";
+import { asUser } from "./users";
 
 export const VIEWS = [
   "conversation",
@@ -52,6 +53,25 @@ export interface FirstLoadSeed extends WholeIssueSeed {
   readonly earlierResult: string;
 }
 
+/** The result recorded by both the ordinary and live-editor refused-check fixtures. */
+function recordFixtureResult(key: string, check: string, observed: string) {
+  return recordCheckResult(
+    key,
+    {
+      check,
+      commit: HEAD_SHA,
+      failed: 0,
+      negative_control: "Removed the earlier result and the row failed.",
+      observed,
+      role: "tester",
+      run: "bun run e2e -- issue-page-first-load",
+      surface: "browser",
+      verdict: "pass",
+    },
+    { as: "agent", actor: recorderActor }
+  );
+}
+
 /** Additive to seedWholeIssue. The canonical inventory deliberately uses seedWholeIssue itself. */
 export async function seedFirstLoad(): Promise<FirstLoadSeed> {
   const seed = await seedWholeIssue();
@@ -68,26 +88,10 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
       pulls: { "11": { head_sha: HEAD_SHA, state: "open", title: `${seed.key} first-load acts` } },
     },
   });
-  const result = (observed: string) =>
-    recordCheckResult(
-      seed.key,
-      {
-        check: seed.checks.passed,
-        commit: HEAD_SHA,
-        failed: 0,
-        negative_control: "Removed the earlier result and the row failed.",
-        observed,
-        role: "tester",
-        run: "bun run e2e -- issue-page-first-load",
-        surface: "browser",
-        verdict: "pass",
-      },
-      { as: "agent", actor: recorderActor }
-    );
-  const earlier = await result(FIRST_LOAD_WORDS.earlier);
-  await result(FIRST_LOAD_WORDS.latest);
+  const earlier = await recordFixtureResult(seed.key, seed.checks.passed, FIRST_LOAD_WORDS.earlier);
+  await recordFixtureResult(seed.key, seed.checks.passed, FIRST_LOAD_WORDS.latest);
   const ask = withOpenedAsk(
-    await requestApproval(seed.planArtifactId, { summary: FIRST_LOAD_WORDS.pinnedAsk }, asPlanner)
+    await requestApproval(seed.specArtifactId, { summary: FIRST_LOAD_WORDS.pinnedAsk }, asPlanner)
   ).ask;
   expect(ask.question).toContain(FIRST_LOAD_WORDS.pinnedAsk);
   await createComment(seed.key, { body: FIRST_LOAD_WORDS.history }, asPlanner);
@@ -126,9 +130,9 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
   };
 }
 
-/** The existing verification.e2e.ts live-editor refusal route, applied before the measured cold
- * navigation. REST edits correctly refuse invalid attributes and cannot seed block.invalid. */
-export async function seedRefusedCheck(page: Page, seed: FirstLoadSeed): Promise<string> {
+/** Seed the live-editor refusal in a separate context, leaving the measured browser cold.
+ * REST edits correctly refuse invalid attributes and cannot seed block.invalid. */
+export async function seedRefusedCheck(browser: Browser, seed: FirstLoadSeed): Promise<string> {
   const id = randomUUID();
   await editArtifact(seed.verificationArtifactId, {
     ops: [
@@ -139,44 +143,36 @@ export async function seedRefusedCheck(page: Page, seed: FirstLoadSeed): Promise
       },
     ],
   });
-  const earlier = await recordCheckResult(
-    seed.key,
-    {
-      check: id,
-      commit: HEAD_SHA,
-      failed: 0,
-      negative_control: "Removed the earlier result and the row failed.",
-      observed: FIRST_LOAD_WORDS.earlier,
-      role: "tester",
-      run: "bun run e2e -- issue-page-first-load",
-      surface: "browser",
-      verdict: "pass",
-    },
-    { as: "agent", actor: recorderActor }
-  );
+  const earlier = await recordFixtureResult(seed.key, id, FIRST_LOAD_WORDS.earlier);
   await editArtifact(seed.verificationArtifactId, {
     ops: [{ block: id, op: "delete" }],
   });
-  await page.goto(`/issues/${seed.key}/artifacts/${seed.verificationSlug}?issue_page=new`);
-  await expect(connectedDot(page)).toHaveText("connected");
-  await placeCaret(page, "after", "How the issue page is proved.");
-  await paste(page, {
-    html: "",
-    text: `\n\n:::check{#${id} ci_check="ci-ok" negative_control="Break it and the run fails."}\n${FIRST_LOAD_WORDS.refused}\n:::\n`,
-  });
-  await expect
-    .poll(async () => (await getArtifactText(seed.verificationArtifactId)).markdown)
-    .toContain(FIRST_LOAD_WORDS.refused);
-  await expect
-    .poll(async () =>
-      (await getIssueEvents(seed.key, { limit: 200 })).some(
-        (event) =>
-          event.type === "block.invalid" &&
-          event.payload.block_type === "check" &&
-          event.payload.block_id === id
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${seed.key}/artifacts/${seed.verificationSlug}`);
+    await expect(connectedDot(page)).toHaveText("connected");
+    await placeCaret(page, "after", "How the issue page is proved.");
+    await paste(page, {
+      html: "",
+      text: `\n\n:::check{#${id} ci_check="ci-ok" negative_control="Break it and the run fails."}\n${FIRST_LOAD_WORDS.refused}\n:::\n`,
+    });
+    await expect
+      .poll(async () => (await getArtifactText(seed.verificationArtifactId)).markdown)
+      .toContain(FIRST_LOAD_WORDS.refused);
+    await expect
+      .poll(async () =>
+        (await getIssueEvents(seed.key, { limit: 200 })).some(
+          (event) =>
+            event.type === "block.invalid" &&
+            event.payload.block_type === "check" &&
+            event.payload.block_id === id
+        )
       )
-    )
-    .toBe(true);
+      .toBe(true);
+  } finally {
+    await context.close();
+  }
   const check = (await getIssueResults(seed.key)).checks?.find((check) => check.block_id === id);
   expect(check?.text).toContain(FIRST_LOAD_WORDS.refused);
   expect(check?.results?.map((result) => result.id)).toEqual([earlier.result.id]);

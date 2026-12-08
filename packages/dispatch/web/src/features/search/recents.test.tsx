@@ -11,7 +11,7 @@ import { useRecordRecents } from "./recents";
 
 // What the shell's record of recent items reads of the issue the page is on (`useRecordRecents`):
 // the page's own issue read, so it adds no request. The new issue page holds the brief read
-// (dispatch://INFRA-6679 K2), so there it reads that one and never the whole issue; today's page
+// so there it reads that one and never the whole issue; today's page
 // holds the whole read, which it reads as on `main`.
 
 /** The shell's record of recent items, mounted alone. */

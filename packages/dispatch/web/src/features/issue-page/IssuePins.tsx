@@ -57,7 +57,7 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  * answer and is read again only when the outline's is. They are read only while Details is
  * open, where the history reads the same three whole as it opens (`IssueHistory.tsx`), so a pin
  * draws its words from the history's answers with no second request, and a view's first load,
- * with Details shut, sends none of them (dispatch://INFRA-6679 K3, K8). A pinned line of the
+ * with Details shut, sends none of them. A pinned line of the
  * history that the history's own pages do not hold - an event that writes a post, which the
  * history's read leaves out, or one older than the pages read so far - is read by its id once
  * those pages have answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A

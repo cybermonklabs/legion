@@ -215,8 +215,8 @@ test("the outline's reads are settled once each read and each document's blocks 
   }
 });
 
-/** The requests each view's first load sends for its tree (dispatch://INFRA-6679's "Who reads
- *  what on each view"), the document the decisions stand in being the fixtures' spec
+/** The requests each view's first load sends for its tree, with the document the decisions
+ *  stand in being the fixtures' spec
  *  (`issueDetails`), which holds the case's one decision. */
 const VIEW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   conversation: CONVERSATION_ONCE,

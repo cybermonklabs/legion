@@ -76,6 +76,15 @@ export function isDocument<A extends { readonly kind: string }>(
   return artifact.kind === "doc";
 }
 
+/** Merge a field write without carrying a route's old reachability onto a new route. */
+function mergeIssueFields<T extends Issue>(current: T, next: Issue): T {
+  const reach =
+    current.route === next.route
+      ? {}
+      : { route_status: null, route_holder: null, route_status_reason: null };
+  return { ...current, ...next, ...reach };
+}
+
 /**
  * Applies a PATCH response to the cached `IssueDetails` for its key. The response carries only
  * the `Issue` fields, so they are merged over the details-only fields until the next full fetch.
@@ -89,21 +98,13 @@ export function mergeIssue(queryClient: QueryClient, next: Issue): void {
     if (current === undefined) {
       return undefined;
     }
-    const reach =
-      current.route === next.route
-        ? {}
-        : { route_status: null, route_holder: null, route_status_reason: null };
-    return { ...current, ...next, ...reach };
+    return mergeIssueFields(current, next);
   });
   queryClient.setQueryData<IssueBriefDetail>(["issue", next.key, "brief"], (current) => {
     if (current === undefined) {
       return undefined;
     }
-    const reach =
-      current.route === next.route
-        ? {}
-        : { route_status: null, route_holder: null, route_status_reason: null };
-    return { ...current, ...next, ...reach, artifacts: current.artifacts };
+    return { ...mergeIssueFields(current, next), artifacts: current.artifacts };
   });
 }
 

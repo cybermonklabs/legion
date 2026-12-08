@@ -23,7 +23,7 @@ import { THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
 /** One page of a route, as INFRA-5703's page reads answer it, and as Threads reads it under
- *  `replies=heads` (dispatch://INFRA-6679 K7b), where each reply that joins its parent's record
+ *  `replies=heads`, where each reply that joins its parent's record
  *  comes as its head. */
 export interface ThreadPage {
   readonly threads:

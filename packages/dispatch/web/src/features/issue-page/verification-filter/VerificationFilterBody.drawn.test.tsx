@@ -1185,7 +1185,7 @@ function failedCheckLine(staged: StagedCheck): HTMLElement | null {
 // results are one line with their count, which opens them in place, and the result the check's
 // state stands on is marked wherever it is drawn. The view reads each check's drawn result whole
 // and every other one with its standing fields alone (`results=drawn`, the first-load record), so
-// the line opens them once the check's own read answers (dispatch://INFRA-6679 K1).
+// the line opens them once the check's own read answers.
 test("a check draws its newest result, folds the rest behind their count, and marks the one that stands", async () => {
   const user = userEvent.setup();
   const staged = stageRecordedCheck();
@@ -1248,7 +1248,7 @@ test("a check of three results, two of them withdrawn, draws 2 earlier results a
 // An address that names a check on Verification focuses the check's row, as any node's does, and
 // leaves its earlier results folded: the focus opens the check's facts and never its line of
 // earlier results, so the view reads none of them beside its first load's reads
-// (dispatch://INFRA-6679 K1; a result row is no block, so no address names one).
+// (a result row is no block, so no address names one).
 test("an address naming a check focuses it with its earlier results folded, and reads none of them", async () => {
   const staged = stageRecordedCheck(RECORDED_DRAWN, `#b-${RECORDED_CHECK}`);
   try {
@@ -1268,7 +1268,7 @@ test("an address naming a check focuses it with its earlier results folded, and 
   }
 });
 
-// dispatch://INFRA-6679's act table, "not read | press": the press on the line reads busy at
+// The press on the line reads busy at
 // once, the check's own read goes out at once, and nothing is drawn under the line before it
 // answers, since the view's read holds no earlier result's author or words.
 test("the press on a check's earlier results reads busy and sends the check's own results read within 200 ms", async () => {

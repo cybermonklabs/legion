@@ -139,8 +139,8 @@ describe("load, failure, an older build and empty", () => {
     try {
       const { client } = drawn;
       // The keys Threads reads its pages and its events under: each reply that joins its
-      // parent's record as its head, and each event with its marks alone (dispatch://INFRA-6679
-      // K7a, K7b), which are the only keys the view holds an answer under.
+      // parent's record as its head, and each event with its marks alone,
+      // which are the only keys the view holds an answer under.
       await waitFor(() => {
         for (const queryKey of [
           commentThreadHeadsQuery(KEY).queryKey,

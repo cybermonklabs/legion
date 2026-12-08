@@ -240,7 +240,7 @@ export function SessionAgentName({
   const tooltips = useTooltips();
   const page = usePageWords();
   // The session this name draws, read from the host's own subject before the registry: the new
-  // issue page reads the rows of the sessions it names (dispatch://INFRA-6679 K4) in place of
+  // issue page reads the rows of the sessions it names in place of
   // the whole list, and this is one of them.
   const sessionId = "actor" in subject ? subject.actor.id : subject.sessionId;
   const registry = useAgentRegistry(true, { ids: [sessionId] });

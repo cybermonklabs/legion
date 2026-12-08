@@ -16,7 +16,7 @@ export type PageDocument = Omit<ArtifactWithTrees, "created_by" | "versions"> & 
  *  The brief read answers one with these fields alone (`ArtifactFileBrief`): its newest version's
  *  number, and `version_count`, how many versions it holds; the whole read answers it whole, every
  *  version listed, with no `version_count`. */
-export type PageFile = Pick<ArtifactWithTrees, "id" | "kind" | "name" | "primary" | "slug"> & {
+type PageFile = Pick<ArtifactWithTrees, "id" | "kind" | "name" | "primary" | "slug"> & {
   readonly version_count?: number;
   readonly versions: readonly FileVersionNumber[] | null;
 };

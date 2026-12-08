@@ -91,7 +91,7 @@ test("an open question whose words have not projected reads the word for an ask,
   );
 });
 
-// The names of a tile's list on the new issue page (dispatch://INFRA-6679 K5): the page's first
+// The names of a tile's list on the new issue page: the page's first
 // load names none of them, a tile names the twenty entries it draws as it opens, and the press
 // under them names the next twenty. A tile closed and opened again draws its names from the
 // cache and reads nothing.

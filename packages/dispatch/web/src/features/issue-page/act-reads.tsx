@@ -2,7 +2,7 @@ import { createContext, type ReactNode, useCallback, useContext, useMemo, useSta
 
 /**
  * What the reader's acts on the outline drew that the view's first load did not read
- * (dispatch://INFRA-6679's act table): the names of the rows an unfold draws, and the whole
+ * after the first load: the names of the rows an unfold draws, and the whole
  * results of a check whose result rows it draws, whose words the first load's results
  * (`results=standing`) leave out. The outline says what each act drew (`IssueTree.tsx`), and
  * every reader of the issue's tree reads them (`useIssueTree.ts`), so the outline, the view row,

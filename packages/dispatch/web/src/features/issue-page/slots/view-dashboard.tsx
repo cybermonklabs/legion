@@ -24,8 +24,7 @@ const DashboardTab = lazy(() => import("../../dashboard/DashboardTab"));
  * Dashboard reads the results and the coverage its tiles and its list count as the view reads
  * them (`view-reads.ts`: on Dashboard's own address `VIEW_READS.dashboard`'s, the results with
  * their standing fields alone and no check's words, and the coverage without the requirements'
- * words), so it shares the view row's reads and sends none of the whole ones
- * (dispatch://INFRA-6679).
+ * words), so it shares the view row's reads and sends none of the whole ones.
  */
 export function ViewDashboardSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   const { hash, search } = useLocation();

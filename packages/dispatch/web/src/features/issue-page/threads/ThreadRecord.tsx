@@ -121,7 +121,7 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  * stay (R12): the page's Escape that closes the record waits for the next press, with no caret in
  * a box (`ThreadsView`). A box that goes on Escape, one under an entry, goes as it does.
  *
- * A record a page holds in part (`heldInPart`, dispatch://INFRA-6679 K7b) opens with its root
+ * A record a page holds in part (`heldInPart`) opens with its root
  * and the busy mark, since the page holds no words of its replies; the view sends its thread's
  * whole read as it opens (`thread-lookup.ts`), the whole record takes its place as that answers,
  * and a read that failed draws the page's failed-read line with its Retry. Until then nothing
@@ -154,7 +154,7 @@ export function OpenedRecord({
     focused.current?.focus();
   }, []);
   const closed = issue.closed_at !== null;
-  // The words of a record the pages hold in part, read by the view as the record opens (K7b),
+  // The words of a record the pages hold in part, read by the view as the record opens,
   // observed here under that read's own key and sent by nothing: the record is busy while the
   // read is out, and draws the failed-read line where it failed.
   const inPart = heldInPart(record);

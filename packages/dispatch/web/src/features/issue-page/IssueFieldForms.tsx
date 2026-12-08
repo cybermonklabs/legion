@@ -177,6 +177,25 @@ function EditorForm({
   );
 }
 
+/** Opening removes the trigger, so focus the field once; both editors share submit and cancel. */
+function useFieldForm(submit: () => boolean, discard: () => void, close: () => void) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    input.current?.focus();
+  }, []);
+  return {
+    input,
+    save: (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (submit()) close();
+    },
+    cancel: () => {
+      discard();
+      close();
+    },
+  };
+}
+
 /** Where the issue's messages go: the box for the route, its buttons, and the words that say what
  *  the box takes, drawn here, where a reader is deciding what to set. */
 function RouteForm({
@@ -190,22 +209,11 @@ function RouteForm({
   onClose: () => void;
   saving: boolean;
 }): ReactNode {
-  const input = useRef<HTMLInputElement>(null);
-  // Focus the input once when the editor opens: the trigger button unmounts, so without this
-  // focus would drop to the body and a keyboard user would have to find the form again.
-  useEffect(() => {
-    input.current?.focus();
-  }, []);
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (drafts.requestRouteSubmit()) {
-      onClose();
-    }
-  };
-  const cancel = () => {
-    drafts.discardRoute();
-    onClose();
-  };
+  const { cancel, input, save } = useFieldForm(
+    drafts.requestRouteSubmit,
+    drafts.discardRoute,
+    onClose
+  );
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
       {/* The row of Details this editor is drawn in draws the property's label already, so this
@@ -253,20 +261,11 @@ function ParentForm({
   onClose: () => void;
   saving: boolean;
 }): ReactNode {
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    input.current?.focus();
-  }, []);
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (drafts.requestParentSubmit()) {
-      onClose();
-    }
-  };
-  const cancel = () => {
-    drafts.discardParent();
-    onClose();
-  };
+  const { cancel, input, save } = useFieldForm(
+    drafts.requestParentSubmit,
+    drafts.discardParent,
+    onClose
+  );
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
       {/* Named for a screen reader alone, as the route box is: the row draws the label. */}

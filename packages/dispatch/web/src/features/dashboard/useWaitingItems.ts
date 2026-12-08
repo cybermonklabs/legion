@@ -106,7 +106,7 @@ export interface WaitingReads {
 }
 
 /** The coverage as the rule reads it: whole, or without the requirements' words
- *  (`coverage?words=none`, dispatch://INFRA-6679 K8), since the rule reads each requirement's
+ *  (`coverage?words=none`), since the rule reads each requirement's
  *  block id alone (`coverageStatements`). */
 export type WaitingCoverage = IssueCoverage | IssueCoverageWordsOmitted;
 

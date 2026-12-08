@@ -1362,7 +1362,6 @@ function NodeReference({
           ? chipName(target, text.text)
           : "";
   const words = ambiguous ? chip.ref : (word ?? name);
-  if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   // A target's name is its author's words, but for the page's own in it: the deleted line's
   // opening and the edited mark, marked as the page's chrome (INFRA-1523, R3).
@@ -1401,33 +1400,43 @@ function NodeReference({
   // The page's word for a document is the page's, and a target's own words are its author's.
   const marks = word === undefined ? authorText : pageChrome;
   return (
-    <span className="min-w-0 [overflow-wrap:anywhere]" data-node-chip="">
+    <>
       {reads}
-      {label === undefined ? null : <span {...pageChrome}>{label} </span>}
-      {/* A sentence about the target, so a colon sets it apart from the target's own words. */}
-      {chip.stale === true ? <span {...pageChrome}>{CONTROL_LABELS.target_stale}: </span> : null}
-      {gone ? (
-        <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
-      ) : href === undefined ? (
-        // An address as written may run longer than the line, so it alone may wrap.
-        <span className={ambiguous ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
-          {shown}
+      {!gone && words === "" ? null : (
+        <span className="min-w-0 [overflow-wrap:anywhere]" data-node-chip="">
+          {label === undefined ? null : <span {...pageChrome}>{label} </span>}
+          {/* A sentence about the target, so a colon sets it apart from the target's own words. */}
+          {chip.stale === true ? (
+            <span {...pageChrome}>{CONTROL_LABELS.target_stale}: </span>
+          ) : null}
+          {gone ? (
+            <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
+          ) : href === undefined ? (
+            // An address as written may run longer than the line, so it alone may wrap.
+            <span
+              className={ambiguous ? undefined : "whitespace-nowrap"}
+              data-chip-name=""
+              {...marks}
+            >
+              {shown}
+            </span>
+          ) : (
+            // Out of the tab order, as every other control inside a row is, unless `tabStops` holds:
+            // the tree is one tab stop and the row's own keys reach what it holds: `f` steps to a
+            // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`).
+            <Link
+              className={`dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
+              data-chip-name=""
+              tabIndex={tabStops ? undefined : -1}
+              to={href}
+              {...marks}
+            >
+              {shown}
+            </Link>
+          )}
         </span>
-      ) : (
-        // Out of the tab order, as every other control inside a row is, unless `tabStops` holds:
-        // the tree is one tab stop and the row's own keys reach what it holds: `f` steps to a
-        // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`).
-        <Link
-          className={`dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
-          data-chip-name=""
-          tabIndex={tabStops ? undefined : -1}
-          to={href}
-          {...marks}
-        >
-          {shown}
-        </Link>
       )}
-    </span>
+    </>
   );
 }
 

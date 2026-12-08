@@ -22,7 +22,7 @@ afterEach(() => {
   cleanup();
 });
 
-/** The issue's newest event with its marks alone (`fields=marks`, dispatch://INFRA-6679 K7a),
+/** The issue's newest event with its marks alone (`fields=marks`),
  *  which is what a dwell on the end reads the issue through. */
 function headMark(seq: number) {
   return {
@@ -89,11 +89,11 @@ test("the end on screen for a second writes the mark once, and nothing when it i
       )
     );
     await waitFor(() => expect(viewport.observed()).toContain(unread.mark));
-    // The head is read with its marks alone, the whole event never (K7a).
+    // The head is read with its marks alone, never the whole event.
     expect(getIssueEventMarks).toHaveBeenCalledWith("CORE-1", { limit: 1, order: "desc" });
     expect(getIssueEvents, "the mark read the whole head event").not.toHaveBeenCalled();
     // No whole messages list is read for the end of the conversation: the outline draws the
-    // messages `outline=true` answers (K3).
+    // messages `outline=true` answers.
     expect(unread.client.getQueryState(["issue-messages", "CORE-1"])).toBeUndefined();
     jest.useFakeTimers();
     try {

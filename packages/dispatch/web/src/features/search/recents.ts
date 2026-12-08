@@ -113,8 +113,8 @@ export function useRecordRecents(): void {
   const issueKey = issueRoute?.key;
   const documentRoute = documentRouteOf(address.pathname, address.search);
   // The issue's read is the page's own: where the reader chose the new issue page, an issue's
-  // address draws that page, which holds the brief read (`issueBriefQuery`, dispatch://INFRA-6679
-  // K2) and its title with it; today's page holds the whole one.
+  // address draws that page, which holds the brief read (`issueBriefQuery`)
+  // and its title with it; today's page holds the whole one.
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined && !newPage });
   const brief = useQuery({
     ...issueBriefQuery(issueKey ?? ""),

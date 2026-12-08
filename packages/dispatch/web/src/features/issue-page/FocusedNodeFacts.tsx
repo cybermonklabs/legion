@@ -335,7 +335,7 @@ function ItemControls({
   // They are read only while Details is open, where the history reads them whole as it opens
   // (`IssueHistory.tsx`): the panel is drawn shut for the page's life, and a focus that lands on
   // a row with Details shut - the page's own opening on a question among them - sends none of
-  // them, since a view that reads them reads them already (dispatch://INFRA-6679).
+  // them, since a view that reads them reads them already.
   const drawer = useMarginDrawer();
   const open = drawer === undefined || drawer.open;
   const comments = useQuery({

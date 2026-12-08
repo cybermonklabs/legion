@@ -1,7 +1,7 @@
 import type { Ask, Comment, MessageRead } from "../../api/types";
 
 /** What the rule reads of a comment. A reply whose words a read left out
- *  (`threads/thread-records.ts`'s `ReplyHead`, dispatch://INFRA-6679 K7b) carries no `anchor`:
+ *  (`threads/thread-records.ts`'s `ReplyHead`) carries no `anchor`:
  *  the rule reads the anchor of a thread's head alone, and a head comes whole from every read,
  *  so a comment with none is a reply, which is tied to no text of its own. */
 type CommentTurn = Pick<Comment, "ask_id" | "author" | "id" | "reply_to"> & {

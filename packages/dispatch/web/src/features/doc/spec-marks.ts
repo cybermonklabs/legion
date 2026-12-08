@@ -1,18 +1,26 @@
 import type { BlockMark } from "@legion/proof-editor";
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, ArtifactBlock, GraphReferences, IssueDecisions } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactBlock,
+  DecisionEntry,
+  DecisionKeep,
+  GraphReferences,
+  IssueDecisions,
+} from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
+import { keptDecisions } from "../decision-card/change-anchor";
 import {
   type DecisionEntries,
   isDecisionEntry,
   outlineEntries,
   withEntries,
 } from "../issue/decision-entries";
-import { useMarginDrawer } from "../issue-page/margin-slot";
+import { useNewIssuePageFreshness } from "../refs/reference-target";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 /** What a stale block says when the reader rests on it. */
@@ -83,6 +91,24 @@ export function decisionsViewKeys(issueKey: string): readonly QueryKey[] {
     issueDecisionsQuery(issueKey, true).queryKey,
     issueDecisionsOutlineQuery(issueKey, true).queryKey,
   ];
+}
+
+/** Apply a Keep to each held shape of the decisions read, replacing any older in-flight answer. */
+export function landKeep(
+  queryClient: QueryClient,
+  issueKey: string,
+  kept: DecisionKeep | null,
+  decision: Pick<DecisionEntry, "ref" | "text_sha256">
+): void {
+  for (const queryKey of decisionsViewKeys(issueKey)) {
+    if (kept === null) {
+      void queryClient.invalidateQueries({ exact: true, queryKey });
+      continue;
+    }
+    replaceQueryData<DecisionEntries>(queryClient, queryKey, (view) =>
+      keptDecisions(view, kept, decision)
+    );
+  }
 }
 
 /** Every spec block a stale link of any decision names, each once, in the order the read names
@@ -185,9 +211,11 @@ export function useSpecMarks({
   shownVersion: number | undefined;
 }): { changed: ChangedSinceRead | undefined; marks: readonly BlockMark[] } {
   const queryClient = useQueryClient();
-  const decisions = useQuery(
-    pageDecisionsQuery(issueKey, enabled, useMarginDrawer() !== undefined)
-  );
+  const freshness = useNewIssuePageFreshness();
+  const decisions = useQuery({
+    ...pageDecisionsQuery(issueKey, enabled, freshness !== undefined),
+    ...freshness,
+  });
   const readKey = ["document-read", artifact.id] as const;
   const read = useQuery({
     enabled,

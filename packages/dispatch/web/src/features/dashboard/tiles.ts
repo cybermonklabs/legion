@@ -50,7 +50,7 @@ export interface ChildrenTile extends Tile<IssueChild> {
 }
 
 /** The fields of the issue read the met tile addresses a statement by, in either read's shape
- *  (`PageIssue`): the new page holds the brief read (dispatch://INFRA-6679 K2). */
+ *  (`PageIssue`): the new page holds the brief read. */
 export type TileIssue = Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">;
 
 /** How many entries the list under a tile draws at a time (R6). */
@@ -64,8 +64,8 @@ export const TILE_LIST_STEP = 20;
  * `serves` names it, each reference read as the tree addresses a node (`nodeIdOf`), so the spec's
  * block written in full or under the spec's own slug name the same statement, and a reference to
  * another issue's statement - an ancestor's, as Verification documents write them - serves none
- * of this issue's. The coverage and the results are read whole or narrowed (dispatch://INFRA-6679
- * K1, K8): the tile reads each requirement's block id and each check's standing fields alone.
+ * of this issue's. The coverage and the results are read whole or narrowed:
+ * the tile reads each requirement's block id and each check's standing fields alone.
  */
 export function metTile(
   issue: TileIssue,

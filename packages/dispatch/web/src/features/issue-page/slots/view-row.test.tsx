@@ -2,18 +2,24 @@ import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the press case reads what the press drew and sent in the press's own task, before any answer resolves, which user-event's awaited click lets pass
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { api } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
-import { issueResultsViewQuery, referenceTargetsQuery } from "../../../api/queries";
+import {
+  issueAsksWithoutWordsQuery,
+  issueResultsViewQuery,
+  referenceTargetsQuery,
+} from "../../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type {
   ArtifactBlock,
   Comment,
   DispatchEvent,
+  IssueAskRow,
   IssueCoverage,
   MyRepliesResponse,
   MyReplyRow,
@@ -21,6 +27,7 @@ import type {
 } from "../../../api/types";
 import { dashboardRepliesQuery, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
+import { issueAsk } from "../../inbox/inbox-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
@@ -41,6 +48,7 @@ import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
 import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
 import type { Filter } from "../presets";
+import { useIssueKeymap } from "../useIssueKeymap";
 import { briefIssue, sentTreeReads, spyTreeReads } from "../view-reads-fixtures";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
@@ -375,7 +383,7 @@ test("the view row draws no count while the reader's login is out, and the real 
 // until that read answered Plan matched none of the issue's steps and drew 0 as its count, which a
 // names read that failed left for good. Under one the row draws no count, unit word or flag until
 // the names are held, and the real counts once they are. A words filter names every node of the
-// tree on every view (dispatch://INFRA-6679 K5), so on Spec, which draws no step and names none
+// tree on every view, so on Spec, which draws no step and names none
 // without one, the step's words are read all the same, and Plan counts it as Conversation does.
 test("under a words filter the view row draws no count while the names read is out, and the real counts once it has answered", async () => {
   for (const preset of ["conversation", "spec"] as const) {
@@ -594,8 +602,8 @@ test("with no filter the view row draws the real counts while the names read is 
   }
 });
 
-/** The reads of the tree each view's row sends on its first load (dispatch://INFRA-6679's "Who
- *  reads what on each view"). The fixtures' issue holds no decision (`ANSWERED_COUNTS`), so no
+/** The reads of the tree each view's row sends on its first load.
+ *  The fixtures' issue holds no decision (`ANSWERED_COUNTS`), so no
  *  document holds a Change, and no view but Conversation reads any comments
  *  (`changeDocumentIds`). */
 const VIEW_ROW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
@@ -629,7 +637,6 @@ test("the view row of each view sends that view's reads of the tree, and draws t
     const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
     const client = newClient();
     const reads = answerReads();
-    reads.decisions.mockResolvedValue(decisionsRead([]) as never);
     const view = renderViewRow(client, undefined, preset);
     try {
       await waitFor(() =>
@@ -655,7 +662,7 @@ test("the view row of each view sends that view's reads of the tree, and draws t
   }
 });
 
-// Plan reads the asks without their words for its counts (K8), but a words filter matches on
+// Plan reads the asks without their words for its counts, but a words filter matches on
 // each node's words: under one Plan reads the asks whole, so a closed question whose words alone
 // hold the filter's word is counted by Decisions as it was before the cut.
 test("under a words filter on Plan the Decisions count holds a closed question its words match", async () => {
@@ -711,7 +718,7 @@ function RoutedRow(): ReactNode {
   );
 }
 
-/** What a press from Plan on each view sends (dispatch://INFRA-6679's act table): each read of
+/** What a press from Plan on each view sends: each read of
  *  that view's first load that Plan's does not hold. */
 const PRESS_FROM_PLAN: readonly (readonly [Preset, readonly string[]])[] = [
   ["spec", ["asks", "coverage"]],
@@ -743,7 +750,6 @@ test("a press from Plan on Spec, Verification, Decisions or Conversation sends t
     const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
     const client = newClient();
     const reads = answerReads();
-    reads.decisions.mockResolvedValue(decisionsRead([]) as never);
     const view = render(
       <MemoryRouter initialEntries={[presetPath(KEY, "plan")]}>
         <QueryClientProvider client={client}>
@@ -828,6 +834,7 @@ test("a pressed view stops being busy when its first read fails, keeps unknown s
   );
   try {
     await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
+    // fireEvent keeps the busy assertion synchronous, before the outstanding read answers.
     fireEvent.click(view.getByRole("button", { name: PRESET_NAMES.spec }));
     const spec = view.getByRole("button", { name: PRESET_NAMES.spec });
     expect(spec).toHaveAttribute("aria-busy", "true");
@@ -837,6 +844,7 @@ test("a pressed view stops being busy when its first read fails, keeps unknown s
     expect(drawnCounts(view.container)).toEqual({});
     const again = Promise.withResolvers<never[]>();
     reads.asks.mockReturnValue(again.promise as never);
+    // fireEvent checks the retry's busy state without waiting for its outstanding read.
     fireEvent.click(retry);
     await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
     expect(drawnCounts(view.container)).toEqual({});
@@ -849,6 +857,70 @@ test("a pressed view stops being busy when its first read fails, keeps unknown s
     client.clear();
     restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
+
+test("t c from Dashboard at 390 px leaves the pending outline's opening on its waiting question once whole asks answer", async () => {
+  const previousMatchMedia = window.matchMedia;
+  const restoreMatchMedia = stubViewport(390);
+  const viewportMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    query.startsWith("not all and ")
+      ? ({
+          ...viewportMatchMedia(query.slice("not all and ".length)),
+          matches: !viewportMatchMedia(query.slice("not all and ".length)).matches,
+          media: query,
+        } as MediaQueryList)
+      : viewportMatchMedia(query)) as typeof window.matchMedia;
+  const client = newClient();
+  const reads = answerReads();
+  const asks = Promise.withResolvers<IssueAskRow[]>();
+  reads.asks.mockReturnValue(asks.promise as never);
+  client.setQueryData(issueAsksWithoutWordsQuery(KEY).queryKey, []);
+  const issue = { ...issueDetails(), assignee: "alice" };
+  function Page(): ReactNode {
+    useIssueKeymap(KEY);
+    const route = parseIssuePath(useLocation().pathname) ?? { key: KEY, kind: "issue" };
+    return (
+      <ProvidersSlot issue={issue} route={route}>
+        <ViewRowSlot issue={issue} route={route} />
+        {route.kind === "conversation" ? <StageSlot issue={issue} route={route} /> : null}
+      </ProvidersSlot>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "dashboard")]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <Page />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await view.findByRole("button", { name: /Dashboard/ });
+    await userEvent.setup().keyboard("tc");
+    const tree = await view.findByRole("tree", { name: "Issue tree" });
+    await waitFor(() => expect(tree).toHaveFocus());
+    expect(view.container.querySelector('[data-node-id="spec#b-r1"]')).not.toHaveFocus();
+    await act(async () =>
+      asks.resolve([
+        issueAsk({
+          author: { id: "bob", kind: "user" },
+          id: "waiting-question",
+          issue_key: KEY,
+        }),
+      ])
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-node-id="waiting-question"]')).toHaveFocus()
+    );
+  } finally {
+    view.unmount();
+    for (const read of Object.values(reads)) read.mockRestore();
+    client.clear();
+    window.matchMedia = previousMatchMedia;
+    restoreMatchMedia();
   }
 });
 

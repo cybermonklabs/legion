@@ -54,8 +54,8 @@ export function mergeEventPages<E extends { readonly seq: number } = DispatchEve
 }
 
 /** `event`, an event of issue `issueKey`, as the feed's marks answer it
- *  (`GET /api/v1/issues/{key}/events?fields=marks`, dispatch://INFRA-6679 K7a; `eventFeedMarks` in
- *  `api/events.go`): its id, sequence, type, actor, owner and time, and of its payload the id of
+ *  (`GET /api/v1/issues/{key}/events?fields=marks`; `eventFeedMarks` in `api/events.go`):
+ *  its id, sequence, type, actor, owner and time, and of its payload the id of
  *  the entry it names, where it names one by a string id. An issue's event names its project; one
  *  this build reads without it is of the issue's project, which the issue's key begins with. */
 export function eventFeedMark(event: DispatchEvent, issueKey: string): EventFeedMark {

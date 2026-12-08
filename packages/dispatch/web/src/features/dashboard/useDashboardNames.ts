@@ -76,7 +76,7 @@ export function useDashboardNames(
 }
 
 /**
- * The names of what an act of the reader drew (dispatch://INFRA-6679 K5): `drawn` is every
+ * The names of what an act of the reader drew: `drawn` is every
  * address the page draws that its first load did not name - the entries of a tile as it opens,
  * and its next twenty at the press under it (`ProgressTiles.tsx`). Each draw that brings
  * addresses no earlier one asked for reads them in a batch of its own, under that batch's key

@@ -24,7 +24,7 @@ import { issueBriefQuery, issueHeadMarkQuery } from "./queries";
 import type { DispatchEvent } from "./types";
 
 // A correction writes its facts into every narrowed read of the issue page's first load that holds
-// a copy of the post (dispatch://INFRA-6679), as into the whole reads (`markCorrectedPost`): each
+// a copy of the post, as into the whole reads (`markCorrectedPost`): each
 // answer below is the real server's (`first-load-fixtures.ts`). A reply that a `replies=heads`
 // page holds as its head carries no words, no quote and no edit's time, so a delete writes its
 // `deleted_at` alone and an edit writes nothing; the feed's marks carry no post at all.

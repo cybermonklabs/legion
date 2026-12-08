@@ -27,7 +27,7 @@ export interface IssueComponentsWrite {
 
 interface Snapshot {
   details: IssueDetails | undefined;
-  /** The issue's brief read (`issueBriefQuery`, dispatch://INFRA-6679 K2), which the save writes
+  /** The issue's brief read (`issueBriefQuery`), which the save writes
    *  as it writes the details. */
   brief: IssueBriefDetail | undefined;
   tree: ArchitectureTree | undefined;

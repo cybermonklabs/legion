@@ -108,7 +108,7 @@ test("a slow GET answered after a PATCH leaves the PATCH's answer in place", asy
   }
 });
 
-// The new issue page reads the issue brief (`issueBriefQuery`, dispatch://INFRA-6679 K2): each
+// The new issue page reads the issue brief (`issueBriefQuery`): each
 // artifact with its newest version alone. A PATCH's answer lands in that read as in the whole one,
 // and the brief read keeps its own artifacts, so it stays brief even where the answer carries the
 // whole ones. Both reads are the real server's (`first-load-fixtures.ts`).

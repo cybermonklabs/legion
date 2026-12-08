@@ -2389,10 +2389,9 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // The reads the page's writer makes (`outline-writer.tsx`), answered before it mounts: on
-  // Conversation, the address here, it reads the messages the outline draws
-  // (`messages?outline=true`); and the decisions read the page's providers name the documents
-  // the decisions stand in by (`useViewReads`).
+  // The page's providers read the decisions to find the documents they stand in (`useViewReads`).
+  // This Dashboard route leaves the writer's conversation reads unsent; the held empty lists
+  // below are available to the row without changing that view's reads.
   for (const key of [
     ["asks", KEY],
     ["comments", KEY],

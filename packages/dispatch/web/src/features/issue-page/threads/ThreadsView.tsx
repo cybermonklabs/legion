@@ -86,8 +86,8 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       ? undefined
       : (lists.records.get(record) ??
         (sent?.id === record ? threadRecords({ message: sent, replies: null })[0] : undefined));
-  // A record a page holds with its replies' words left out is held in part (`replies=heads`,
-  // dispatch://INFRA-6679 K7b): it is drawn from the page as it opens, its thread's whole read
+  // A record a page holds with its replies' words left out is held in part (`replies=heads`):
+  // it is drawn from the page as it opens, its thread's whole read
   // is sent then, and the record that answer gives takes its place with its words.
   const part = held !== undefined && heldInPart(held) ? held : undefined;
   // While a route's pages are out, one of them may hold the record, so the lookups wait for it:

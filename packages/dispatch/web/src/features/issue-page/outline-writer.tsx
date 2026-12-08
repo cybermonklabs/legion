@@ -294,7 +294,7 @@ export type WriterView = Pick<ViewQueries, "asks" | "comments" | "messages">;
 const NOTHING_SENT = { comments: false, outline: false } as const;
 
 /**
- * The posts a reply can answer, as the page holds them (dispatch://INFRA-6679): the issue's whole
+ * The posts a reply can answer, as the page holds them: the issue's whole
  * comments, and the message threads in the two lists that hold them - those the outline draws
  * (`messages?outline=true`), which Conversation reads, and the whole list, which no view reads
  * and Details' opening reads for its history (`IssueHistory.tsx`), whose turns a Reply in the
@@ -482,7 +482,7 @@ export function OutlineWriterProvider({
   // its own, and a window focus past the app's 30 s `staleTime` reads none of them again. Each is
   // sent where the view reads it whole - the asks on Spec, Decisions and Conversation, the
   // comments and the outline's messages on Conversation - and observed unsent elsewhere, where it
-  // holds what Details' opening or an earlier view read (`useHeldPosts`, dispatch://INFRA-6679).
+  // holds what Details' opening or an earlier view read (`useHeldPosts`).
   const asks = useQuery({
     ...issueAsksQuery(issueKey),
     ...EVENT_FRESH,

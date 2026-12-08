@@ -1,6 +1,6 @@
 /**
- * Threads over the real server's answers under the first-load options (dispatch://INFRA-6679 K7a
- * and K7b), read from `packages/envoy/internal/dispatch/api/testdata/first_load/` where they are
+ * Threads over the real server's answers under the first-load options,
+ * read from `packages/envoy/internal/dispatch/api/testdata/first_load/` where they are
  * recorded (`first-load-fixtures.ts`): the thread pages with each reply that joins its parent's
  * record as its head, its words left out, and the events with their marks alone. The rows, their
  * order, what is left, the marks and the words an opened record draws come from those answers
@@ -132,8 +132,7 @@ test("a reply that quotes a parent on no text begins a record the list draws by 
   const drawn = drawThreads(at(), { issue: ISSUE });
   try {
     await waitFor(() => expect(rows().length, "the comment pages drew no row").toBe(3));
-    // The page is read with the replies' words left out (K7b) and the events with their marks
-    // alone (K7a).
+    // The page is read with the replies' words left out and the events with their marks alone.
     expect(asked.comments.every((search) => search.includes("replies=heads"))).toBe(true);
     expect(asked.events.every((search) => search.includes("fields=marks"))).toBe(true);
     // The quoted reply begins a record of its own, above the thread's own record, and the list

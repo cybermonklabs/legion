@@ -35,7 +35,7 @@ import { historyIds, isThreadsOnly } from "../agents-only";
 
 /** One thread as a route answers it. A row of a page carries the thread's `last_activity_at`,
  *  and the read of one thread by its id carries none. A page read under `replies=heads`
- *  (dispatch://INFRA-6679 K7b) answers each reply that joins its parent's record as its head,
+ *  answers each reply that joins its parent's record as its head,
  *  with its words left out. */
 export type ThreadSource =
   | AskRead
@@ -48,7 +48,7 @@ export type ThreadSource =
   | MessageThreadHeadsRow
   | MessageThreadRow;
 
-/** A reply whose words the read left out (`replies=heads`, dispatch://INFRA-6679 K7b): its id,
+/** A reply whose words the read left out (`replies=heads`): its id,
  *  its author and its time, which the record's writes, its people and its last activity are
  *  counted from, and no words for a surface to draw. */
 export type ReplyHead = CommentHead | MessageHead;
@@ -106,8 +106,8 @@ interface RecordFields {
   /** The person an open ask waits on (`waiting_on_person`), on each record of that ask's thread,
    *  and undefined for every other thread (R7). */
   readonly waitsOn: string | undefined;
-  /** The replies of the record whose words the read left out, oldest first (`ReplyHead`,
-   *  dispatch://INFRA-6679 K7b): none where the read gave the thread whole. A record that holds
+  /** The replies of the record whose words the read left out, oldest first (`ReplyHead`):
+   *  none where the read gave the thread whole. A record that holds
    *  one is held in part (`heldInPart`), and its thread is read whole as it opens
    *  (`thread-lookup.ts`'s `wholeThreadRead`); until that read answers no surface draws these
    *  replies, whose words nothing holds, and the record counts them as it counts any other
@@ -167,7 +167,7 @@ export function quoteOf(post: {
 }
 
 /** Whether a page holds `record` in part: a reply of it came as its head, with its words left
- *  out (`RecordFields.omitted`, dispatch://INFRA-6679 K7b). Such a record reads its thread whole
+ *  out (`RecordFields.omitted`). Such a record reads its thread whole
  *  as it opens; one held whole reads nothing. */
 export function heldInPart(record: Pick<ThreadRecord, "omitted">): boolean {
   return record.omitted.length > 0;
@@ -295,7 +295,7 @@ function fieldsOf<P extends Post>(
 }
 
 /** A comment of a thread as a read gives it: whole, or its head alone where the read left its
- *  words out (`replies=heads`, dispatch://INFRA-6679 K7b). */
+ *  words out (`replies=heads`). */
 type CommentPost = CommentWithTrees | CommentHead;
 
 /** A message of a thread as a read gives it, whole or its head alone (`CommentPost`). */

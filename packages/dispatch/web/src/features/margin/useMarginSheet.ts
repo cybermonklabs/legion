@@ -178,7 +178,7 @@ export function useMarginSheet(): MarginSheetModel {
   const marginRef = useRef<HTMLElement>(null);
   // The issue as the page the margin is drawn on reads it, so the margin shares that read and
   // adds none: the new issue page, where the margin is Details, holds the brief read
-  // (`issueBriefQuery`, dispatch://INFRA-6679 K2), which carries all the margin takes of the
+  // (`issueBriefQuery`), which carries all the margin takes of the
   // issue - each artifact's id, slug, name, kind and primary mark, and `closed_at` - and every
   // other page the whole one.
   const wholeIssue = useQuery({
@@ -251,7 +251,7 @@ export function useMarginSheet(): MarginSheetModel {
     documentBridge?.artifactId === visibleArtifact.id;
   // Details draws the margin's cards only while it is open, so on the new issue page the margin
   // sends its reads of the issue's whole comments and whole asks only where something draws them
-  // or is about to (dispatch://INFRA-6679 K3, K8): Details open; an address that names an item
+  // or is about to: Details open; an address that names an item
   // beside its document, whose landing opens Details on its card (`landedCard`); a mark the
   // reader pressed in a document, whose card Details opens on (`focusRequest`); and what the
   // margin holds of the reader's own for the document - a compose open there, a send of it out,

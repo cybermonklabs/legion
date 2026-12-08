@@ -13,7 +13,7 @@ import { briefIssue } from "./view-reads-fixtures";
 // `MarginDrawerPage`) is made here once.
 
 /** What the margin reads of the margin fixture's issue, answered before it asks: in Details the
- *  margin reads the page's brief issue read (dispatch://INFRA-6679 K2), held beside the whole. */
+ *  margin reads the page's brief issue read, held beside the whole. */
 export function detailsDrawerClient(): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {

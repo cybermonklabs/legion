@@ -62,7 +62,8 @@ function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
     if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1));
     return;
   }
-  const inside = TAKES_FOCUS[part];
+  // The tree itself is loose focus: its opening will hand it to the waiting question once ready.
+  const inside = found.dataset.opening === "pending" ? undefined : TAKES_FOCUS[part];
   const takes = inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found);
   // The focus is taken without scrolling to it, and what the chord opens is then shown from its
   // own top. A part taller than the screen cannot be shown whole, so there the chord shows the

@@ -143,7 +143,7 @@ function checkState(
 
 /** The fields of a result a check's state is read from: its standing at its check's basis, who
  *  withdrew it, its verdict, its commit and when it was recorded. A result a view reads for its
- *  counts alone holds these and nothing else (`StandingResult`, dispatch://INFRA-6679 K1), so
+ *  counts alone holds these and nothing else (`StandingResult`), so
  *  each rule here reads a check from it as from the whole result. */
 export type StandingFields = Pick<
   CheckResult,

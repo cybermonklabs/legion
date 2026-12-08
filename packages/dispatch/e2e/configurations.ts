@@ -340,6 +340,8 @@ export const clockSpecNames: readonly string[] = [
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
 
+const clockStemPattern = new RegExp(`(?:${clockSpecNames.join("|")})(?=\\.|:|$)`);
+
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
  *  fake listener reads (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts). Their rows are the ones
@@ -528,7 +530,7 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
     }
     if (word.startsWith("-")) continue;
     // The first such filter is held rather than answered, so that a `--ui` after it still wins.
-    if (file === undefined && clockSpecNames.some((name) => word.includes(name))) file = word;
+    if (file === undefined && clockStemPattern.test(word)) file = word;
   }
   return file;
 }

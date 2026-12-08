@@ -1,14 +1,8 @@
 # The shapes under `web/src/api` and `e2e` that are still written by hand
 
-The Dispatch HTTP API's request and response shapes are generated: `envoy-dispatch openapi`
-reflects the Go route table and the Go types each row takes and answers into
-`packages/contracts/schemas/dispatch-openapi.json`, and every `bun install` renders that into
-`packages/contracts/src/dispatch-api.generated.ts` (`bun run gen:api` in packages/contracts does
-it again), which `@legion/contracts` re-exports (dispatch://INFRA-1406).
-
-So a request or response shape written by hand here is a finding. This file is the list of what
-is left and why each one is not a shape of that kind, so a reader checks the grep's answer rather
-than deriving it again:
+A request or response shape written by hand here is a finding.
+This file lists the remaining hand-written shapes and why they are not request or response
+declarations, so a reader checks the search's answer rather than deriving it again:
 
 ```
 cd packages/dispatch && grep -rnE '^\s*(export )?(interface|type) [A-Za-z]' web/src/api e2e
@@ -16,24 +10,6 @@ cd packages/dispatch && grep -rnE '^\s*(export )?(interface|type) [A-Za-z]' web/
 
 A hit that is not an entry below, or not one of the classes below, is a shape that should be
 generated.
-
-## First-load response variants
-
-`GET /api/v1/issues/{key}/decisions?outline=true` answers the generated `IssueDecisionsOutline`: `entries` alone, without the legacy `document`, `open_questions` or `decisions` members.
-Each `DecisionEntryRow` is a whole `DecisionEntry` or a `DecisionEntryWordsOmitted`, marked `words_omitted: true`.
-Only an ask entry with no shaped link and no reading loses its words: `text`, `text_tree`, `question`, `options`, `answer`, `answer_tree`, `selected`, `resolution` and `declined_note`.
-Its identity, classification, node state, standing, links and Keep fields remain.
-Every block entry and every ask entry with shaped links or readings stays whole, including the words the Spec column uses when the asks read holds no answer.
-The new page stores this answer under `["decisions", key, {outline: true}]`; the default read stays under `["decisions", key]`.
-An older server may ignore the option and answer its whole read; `outlineEntries` uses the existing `withEntries` conversion for that response.
-
-`GET /api/v1/issues/{key}?artifacts=brief` answers the generated `IssueBriefDetail`, whose `ArtifactBriefRow` is a document (`ArtifactBriefRead`, kind `doc`) or an image/file (`ArtifactFileBrief`, kind `image` or `file`).
-Documents keep the existing brief fields, approval and newest version's dates.
-Images and files keep only `id`, `slug`, `name`, `kind`, `primary`, `version_count` and `versions`, which holds the newest version's `number` alone.
-The Details Files row reads the name and version count from this answer without a whole-issue read.
-The held reference summary reads the same identity fields and newest version number.
-Neither option changes the no-option or `/api/v2` response.
-
 
 ## `web/src/api`
 
@@ -52,7 +28,9 @@ Neither option changes the no-option or `/api/v2` response.
 - **`client.ts`'s projections of generated types** — `CreateArtifactReviewInput` is
   `Body<"/api/v1/artifacts/{id}/reviews", "post">`, `ErrorCandidate` is the union of the
   candidate shapes a refusal carries, and `ReferenceSourceKind` is read off that route's own
-  query schema. Each is derived from the document rather than declared beside it.
+  query schema. `issue-cache.ts`'s `DocumentOf<A>` selects the document members of either
+  generated issue read's artifact union. Each is derived from generated types rather than
+  declared beside them.
 - **`client.ts`'s projections of the first-load reads** —
   `IssueResultsOptions` is `Pick<Query<"/api/v1/issues/{key}/results", "get">, …>`, the route's
   own `results`, `check_words` and `check`. `NarrowedResults<O>` is the generated
@@ -99,12 +77,6 @@ Neither option changes the no-option or `/api/v2` response.
   the dev sign-in's cookie cache, and the argument record the typed call seam takes.
   `ApprovalRequested` is `Result<"/api/v1/artifacts/{id}/approval-requests", "post">`, read from
   the document.
-- **`__tests__/stub-recordings.test.ts`'s contract reader** — `OpenApiDocument`, `OpenApiOperation`
-  and `ResponseShape` describe the JSON Schema document, not Dispatch response bodies.
-  The recorded route, query values and status select one response arm before AJV validates it.
-  Default requests cannot use `x-narrowed` arms, and thread pages cannot use ordinary list arms.
-  Both normal validation and display-tree validation use that selection.
-  `GoResponseFixture` is the Go fixture file's envelope. Its body stays `unknown` until validation.
 - **Every other declaration under `e2e/`** is a fixture or a harness type of the test that holds
   it (`FakeSession`, `Seeded`, `ProbeLine`, the Playwright re-exports). None is a Dispatch
   request or response.

@@ -202,7 +202,7 @@ function listedIssue(client: QueryClient, issueKey: string): IssueSummary | unde
 }
 
 /** How `field` of `issueKey` shows in the client's caches now - its detail, else its brief read
- *  (`issueBriefQuery`, dispatch://INFRA-6679 K2), else its row of a list of issues, else an Inbox
+ *  (`issueBriefQuery`), else its row of a list of issues, else an Inbox
  *  row of it - or undefined where none holds the issue. */
 export function cachedLook(
   client: QueryClient,
@@ -322,8 +322,8 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 }
 
 /** Which of the caches a pick shows on the query under `queryKey` is: an issue's detail, or its
- *  brief read, which carries every field a pick changes as the detail does (`issueBriefQuery`,
- *  dispatch://INFRA-6679 K2); a list of issues (`issueLists`); or the Inbox; undefined for any
+ *  brief read, which carries every field a pick changes as the detail does (`issueBriefQuery`);
+ *  a list of issues (`issueLists`); or the Inbox; undefined for any
  *  other. */
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
   const [head, second] = queryKey;

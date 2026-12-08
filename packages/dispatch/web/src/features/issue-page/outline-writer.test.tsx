@@ -93,7 +93,7 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
   }
 });
 
-// dispatch://INFRA-6679: the writer observes the reads of the view the address opens, under the
+// The writer observes the reads of the view the address opens, under the
 // keys its tree reads them by, and sends only what that view reads whole. Spec reads the asks
 // whole and neither the comments nor any messages, so the writer sends the asks alone there; on
 // Conversation it sends the comments and the messages its outline draws
@@ -126,13 +126,13 @@ test("on Spec the writer sends no comments or messages read, and on Conversation
 
 /** What `drawWriter` reads beside the comments and messages: `openAsks`, the asks the issue holds
  *  open, none unless given, and `asks`, the answer of the asks read, none unless given; `asks`
- *  given as `undefined` seeds no answer, so the writer sends the read itself. `outline` is the
- *  answer of the messages the outline draws (`messages?outline=true`), none unless given, and
- *  `preset` the view the writer is drawn under, Conversation unless given. */
+ *  given as `undefined` seeds no answer, so the writer sends the read itself on a view that
+ *  reads it. `outline` is the outline messages answer, none unless given, and `preset` is the
+ *  view the writer is drawn under, Conversation unless given. */
 interface WriterReads {
   readonly asks?: readonly IssueAskRow[] | undefined;
   readonly openAsks?: IssueDetails["open_asks"];
-  readonly outline?: readonly MessageRead[];
+  readonly outline?: readonly MessageRead[] | undefined;
   readonly preset?: Preset;
 }
 
@@ -140,23 +140,25 @@ interface WriterReads {
  *  reads it - and the asks `reads` says, held under the keys the tree and the history read them
  *  by, with the query client that holds them. */
 function drawWriter(
-  comments: readonly Comment[],
-  messages: readonly MessageRead[],
+  comments: readonly Comment[] | undefined,
+  messages: readonly MessageRead[] | undefined,
   reads: WriterReads = {}
 ): {
   readonly client: QueryClient;
   readonly unmount: () => void;
   readonly writer: () => OutlineWriter | undefined;
 } {
-  const { openAsks = [], outline = [], preset = "conversation" } = reads;
+  const { openAsks = [], preset = "conversation" } = reads;
   const asks = "asks" in reads ? reads.asks : [];
+  const outline = "outline" in reads ? reads.outline : [];
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   if (asks !== undefined) client.setQueryData(["asks", "CORE-1"], [...asks]);
-  client.setQueryData(["comments", "CORE-1"], [...comments]);
-  client.setQueryData(["issue-messages", "CORE-1"], [...messages]);
-  client.setQueryData(issueMessagesOutlineQuery("CORE-1").queryKey, [...outline]);
+  if (comments !== undefined) client.setQueryData(["comments", "CORE-1"], [...comments]);
+  if (messages !== undefined) client.setQueryData(["issue-messages", "CORE-1"], [...messages]);
+  if (outline !== undefined)
+    client.setQueryData(issueMessagesOutlineQuery("CORE-1").queryKey, [...outline]);
   const held: { writer?: OutlineWriter } = {};
   function Capture(): null {
     held.writer = useOutlineWriter();
@@ -179,7 +181,7 @@ function drawWriter(
   };
 }
 
-// dispatch://INFRA-6679: the page offers Reply only on a post its view or an earlier act read, so
+// The page offers Reply only on a post its view or an earlier act read, so
 // Reply takes the held post and sends no read. A thread the history draws, the Legion daemon's
 // aimed at a session, is in no list the outline reads (`messages?outline=true`), and in the whole
 // messages list Details' opening read: a Reply to its reply in the history keeps the root's target
@@ -437,8 +439,12 @@ test("a landing's first look notes every node under it, and each later look take
 });
 
 test("Reply uses an already-held addressed comment's recipients and an addressed message thread's root delivery without any list read", async () => {
-  const page = drawWriter([], [], { preset: "spec" });
   const reads = spyTreeReads();
+  const page = drawWriter(undefined, undefined, {
+    asks: undefined,
+    outline: undefined,
+    preset: "plan",
+  });
   const addressed: Comment = {
     ...storedComment,
     id: "addressed-comment",
@@ -506,10 +512,15 @@ test("held addressed posts enforce issue ownership and an older detail does not 
     author: { id: "bob", kind: "user" },
     mentions: [{ target: "role:current" }],
   } as Comment;
-  const page = drawWriter([own], [], { preset: "spec" });
   const reads = spyTreeReads();
+  const page = drawWriter(undefined, undefined, {
+    asks: undefined,
+    outline: undefined,
+    preset: "plan",
+  });
   try {
     await act(async () => {
+      page.client.setQueryData(["comments", "CORE-1"], [own]);
       page.client.setQueryData(
         commentQuery(own.id).queryKey,
         {

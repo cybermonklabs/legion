@@ -119,7 +119,7 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  // In Details the margin reads the new page's brief issue read (dispatch://INFRA-6679 K2).
+  // In Details the margin reads the new page's brief issue read.
   queryClient.setQueryData(["issue", issue.key, "brief"], briefIssue(issue));
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
@@ -329,8 +329,8 @@ function spyWholeReads(asks: Ask[] = []) {
 }
 
 /** The client of a first load of the new issue page as the margin finds it: it holds what the
- *  page's own reads hold before the margin asks anything - the brief issue read
- *  (dispatch://INFRA-6679 K2), the inbox and the reader's state - and none of the issue's whole
+ *  page's own reads hold before the margin asks anything - the brief issue read,
+ *  the inbox and the reader's state - and none of the issue's whole
  *  reads, so each the margin needs goes out. */
 function firstLoadClient(): QueryClient {
   const queryClient = new QueryClient({
@@ -378,7 +378,7 @@ function observed(queryClient: QueryClient, queryKey: readonly unknown[]): boole
   );
 }
 
-// dispatch://INFRA-6679 K2, K3, K8: on the new issue page the margin is Details, and a shut
+// On the new issue page the margin is Details, and a shut
 // Details draws none of its cards, so its first load at an address that names no item beside a
 // document - Dashboard's own, which reads none of them - sends no whole comments, no whole asks
 // and no whole issue read: it takes the issue from the page's brief read, and observes the other

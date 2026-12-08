@@ -311,8 +311,8 @@ function drawBody(
     client.setQueryData(OUTLINE, answer);
     spies.decisions.mockResolvedValue(answer);
   });
-  // The comments of the decisions document, which the Spec view's tree reads for its Changes
-  // once the decisions read names that document (`VIEW_READS`): none.
+  // The comments of the documents the decisions stand in, which Spec reads for Changes
+  // once the decisions read names those documents (`VIEW_READS`): none.
   spies.comments.mockResolvedValue([]);
   settle(results, spies.results, () => {
     client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf(checks));
@@ -1088,11 +1088,7 @@ test("an address naming a statement puts the focus on it", async () => {
 function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
-  client.setQueryData(OUTLINE, {
-    decisions: [],
-    document: null,
-    open_questions: [],
-  });
+  client.setQueryData(OUTLINE, { entries: [] });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
@@ -1323,7 +1319,7 @@ test("a names line that stands again in the Spec view for a refusal it counted i
   const view = drawStage("", { client, issue, preset: "spec" });
   try {
     await waitFor(() => alertSaying(view, STATE_LINES.names_unreadable));
-    // The Spec view names its drawn rows alone (dispatch://INFRA-6679 K5), its statements among
+    // The Spec view names its drawn rows alone, its statements among
     // them, so a statement the coverage read brings is a new set of addresses, and taking it out
     // again brings back the set whose refusal the line counted.
     await act(async () => {

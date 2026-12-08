@@ -2,17 +2,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { api } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
 import type { DecisionEntry } from "../../api/types";
-import { decisionsViewKeys } from "../doc/spec-marks";
-import type { DecisionEntries } from "../issue/decision-entries";
+import { landKeep } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
   type ChangeAnchor,
   changeCommentInput,
   decisionBlockId,
-  keptDecisions,
   readChangeAnchor,
 } from "./change-anchor";
 import type { CardChangeAct, CardKeepAct } from "./DecisionCard";
@@ -54,7 +51,6 @@ export function useDecisionWrites({
   name: string;
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
-  const decisionsKeys = decisionsViewKeys(issueKey);
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const blockId = decisionBlockId(decision);
@@ -66,17 +62,7 @@ export function useDecisionWrites({
     method: "POST",
     write: (input: { block: string; document: string }, bounds) =>
       api.keepDecision(input.document, input.block, decision.text_sha256, bounds),
-    onSuccess: (kept) => {
-      for (const queryKey of decisionsKeys) {
-        if (kept === null) {
-          void queryClient.invalidateQueries({ exact: true, queryKey });
-          continue;
-        }
-        replaceQueryData<DecisionEntries>(queryClient, queryKey, (view) =>
-          keptDecisions(view, kept, decision)
-        );
-      }
-    },
+    onSuccess: (kept) => landKeep(queryClient, issueKey, kept, decision),
   });
   const send = useKeyedWrite({
     inline: true,

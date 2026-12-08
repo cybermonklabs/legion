@@ -79,8 +79,8 @@ function newestOf(thread: (typeof COMMENTS)[number]): string {
     .reduce((newest, at) => (compareTimestamps(at, newest) > 0 ? at : newest));
 }
 
-/** `page` as the server answers it under `replies=heads` (dispatch://INFRA-6679 K7b, the shape
- *  of `testdata/first_load/comments-threads.replies-heads.json`): every reply of these threads
+/** `page` as the server answers it under `replies=heads`, the shape of
+ *  `testdata/first_load/comments-threads.replies-heads.json`: every reply of these threads
  *  joins its parent's record - none quotes a parent on no text - so each comes as its head, its
  *  words left out, and each record of the page is held in part. */
 function pageWithHeads(page: CommentThreadPage): CommentThreadHeadsPage {
@@ -273,8 +273,8 @@ describe("the read mark (R9)", () => {
         id: "new-reply",
       };
       act(() => {
-        // The key Threads reads its comment pages under (`replies=heads`,
-        // dispatch://INFRA-6679 K7b), where a live write lands with the reply whole.
+        // The key Threads reads its comment pages under (`replies=heads`),
+        // where a live write lands with the reply whole.
         drawn.client.setQueryData(commentThreadHeadsQuery(KEY).queryKey, (data) =>
           data === undefined
             ? data
@@ -623,7 +623,7 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  // dispatch://INFRA-6679's act table, Reply at its three places: the page offers Reply only on a
+  // Reply at its three places: the page offers Reply only on a
   // post a view or an earlier act read, and an opened record holds its posts whole from the
   // thread pages it was drawn from, so Reply opens its box under the entry with the post it
   // holds, a comment's and a message's alike, and sends no read. The record is today's, drawn
@@ -669,7 +669,7 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  // dispatch://INFRA-6679 K7b and its act table: a record a page holds in part - its replies'
+  // A record a page holds in part - its replies'
   // words left out under `replies=heads` - opens with its root and the busy mark, sends its
   // thread's whole read then, and draws its replies' words from that answer. The Reply under a
   // reply so read opens its box with the post it holds and sends nothing more.

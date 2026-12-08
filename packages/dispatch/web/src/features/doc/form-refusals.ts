@@ -84,7 +84,7 @@ export function requestVersions(
 
 /** The key and versions that the document's chip reads for a form refusal: of the two fields
  *  either issue read lists a document with, so the new issue page's brief read
- *  (dispatch://INFRA-6679 K2) reads the refusal the whole read does. */
+ *  reads the refusal the whole read does. */
 export function approvalRefusalRead(artifact: Pick<Artifact, "approval" | "id">): {
   readonly key: string;
   readonly versions: string | undefined;

@@ -262,11 +262,12 @@ export function installActTiming(isolated?: unknown): void {
                 entry.responseEnd <= at
             )
           );
+          if (!answered) continue;
           const drawn = group.targets.every((target) => {
             const paint = current.paints[target];
             return paint !== undefined && contentRows(paint).length > 0;
           });
-          if (!answered || !drawn) continue;
+          if (!drawn) continue;
           for (const target of group.targets) frames.push({ target, at });
           pending.delete(group);
         }

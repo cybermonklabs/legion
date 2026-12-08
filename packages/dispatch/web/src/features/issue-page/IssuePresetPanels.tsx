@@ -7,6 +7,7 @@ import type { Artifact } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
+import { retryRead } from "./details-error";
 import { DocumentStage } from "./document-stage";
 import { KEY_REPORTS } from "./page-structure";
 import { EditorBox, StagedDocument } from "./StagedDocument";
@@ -42,7 +43,7 @@ export function useOutlineEditing(issue: PageIssue): {
     []
   );
   // The document the editor is drawn for, whole: the page's issue read lists each artifact with
-  // its newest version alone (dispatch://INFRA-6679 K2), and the editor draws every version of
+  // its newest version alone, and the editor draws every version of
   // the document it edits. It is read under the key the editor itself reads it by
   // (`ProofDocument`'s `["artifact", <id>]`), so the panel costs no request of its own, and the
   // panel waits for that answer, or offers its failed-read line on the row's stage.
@@ -97,7 +98,7 @@ function EditingReadFailure({ read }: { read: UseQueryResult<Artifact, Error> })
       <FailedReadLine
         failure={read.errorUpdateCount}
         message={KEY_REPORTS.editor_closed}
-        onRetry={() => void read.refetch({ cancelRefetch: false })}
+        onRetry={retryRead(read)}
         retrying={read.isFetching}
       />
     </div>

@@ -68,7 +68,7 @@ export const agentsQuery = () =>
   });
 
 /** The registry's rows of the sessions `ids` names and of the sessions holding a role `roles`
- *  names (`GET /api/v1/agents?id=&role=`, dispatch://INFRA-6679 K4), which a page that names a few
+ *  names (`GET /api/v1/agents?id=&role=`), which a page that names a few
  *  sessions reads in place of the whole list. Each set is keyed sorted and once, so two readers
  *  naming the same sessions and roles share one read. Beneath the whole list's key, so a refresh of
  *  the list by its prefix reaches it, and never that key, so no reader of the whole list draws
@@ -178,7 +178,7 @@ function holdNamedAgents(): () => void {
 }
 
 /** The sessions and the roles a reader of the registry names, which the page reads in place of
- *  the whole list (dispatch://INFRA-6679 K4). A reader that names none reads the whole list, as
+ *  the whole list. A reader that names none reads the whole list, as
  *  every reader does on `main`. */
 export interface AgentNames {
   /** The ids of the sessions whose rows the reader draws. */
@@ -458,7 +458,7 @@ export function AgentRegistryPoller(): null {
     // remounts moments after the last one unmounted does not add a request inside the cadence.
     staleTime: pollMs,
   });
-  // The named reads of the page that made them (dispatch://INFRA-6679 K4) are refreshed on the
+  // The named reads of the page that made them are refreshed on the
   // same cadence, so a session renamed or a role taken up while the new issue page is open reads
   // as it is now. They stand for the whole list there, and only a page that names sessions has
   // any, so this poller polls one of the two and never both.
@@ -494,8 +494,8 @@ export interface AgentRegistry {
 
 /**
  * Reads the registry: the whole list, as every surface reads it on `main`, or - on the new issue
- * page, for a reader that names the sessions and roles it draws - the rows of those alone
- * (dispatch://INFRA-6679 K4). The page is the one the shell hands its Details drawer to
+ * page, for a reader that names the sessions and roles it draws - the rows of those alone.
+ * The page is the one the shell hands its Details drawer to
  * (`useMarginDrawer`), as the page's other narrowed reads find it, so every other surface reads
  * the whole list whatever it names. A reader reads the page's named rows whether or not it names
  * any, so a reader that only spells a name out of the registry's titles (`useAgentText`) draws
@@ -509,9 +509,11 @@ export function useRegistryRows(
    *  the shell's poller refreshes their read. */
   reference = false
 ): RegistryRows {
-  const narrowed = useMarginDrawer() !== undefined && names !== undefined;
+  const inDrawer = useMarginDrawer() !== undefined && names !== undefined;
+  const wholeActive = useSyncExternalStore(subscribePolling, pollingWanted, pollingWanted);
+  const narrowed = inDrawer && !wholeActive;
   const { answers, asked } = useNamedAgents(narrowed ? names : undefined);
-  useRegistryPolling(enabled && !narrowed);
+  useRegistryPolling(enabled && !inDrawer);
   const read = useReferenceQuery(
     reference && !enabled
       ? undefined

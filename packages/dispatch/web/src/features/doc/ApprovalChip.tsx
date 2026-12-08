@@ -391,7 +391,7 @@ function ActionsGroup({
 
 /** The document the chip draws an approval of and writes a review on: the fields it reads of an
  *  artifact as either issue read lists it, so a host holding an issue read without its
- *  artifacts' authors - the new issue page's brief read (dispatch://INFRA-6679 K2) - draws the
+ *  artifacts' authors - the new issue page's brief read - draws the
  *  chip the whole read draws. */
 export type ReviewedDocument = Pick<
   ArtifactWithTrees,

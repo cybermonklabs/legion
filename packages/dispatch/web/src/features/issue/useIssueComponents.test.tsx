@@ -703,7 +703,7 @@ test("a read of the issue's coverage already out at a components press is not ca
   }
 });
 
-// The new issue page reads the issue brief (`issueBriefQuery`, dispatch://INFRA-6679 K2), the real
+// The new issue page reads the issue brief (`issueBriefQuery`), the real
 // server's answer here (`first-load-fixtures.ts`), which the save writes as it writes the issue's
 // detail: the pick shows there while the save is out, a read of it asked meanwhile waits for the
 // save's answer, and Dispatch's refusal puts back the brief read the press found, still brief.

@@ -22,6 +22,7 @@ import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { artifactQueryOptions } from "../../api/queries";
 import type {
   Actor,
   AnswerAskInput,
@@ -4596,7 +4597,7 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
 /** A document header's approval chip, on the document as `ProofDocument` reads it: an approval
  *  invalidates that read, and the chip draws the document the read answers next. */
 function ReadApprovalChip({ id }: { id: string }): ReactNode {
-  const read = useQuery({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  const read = useQuery(artifactQueryOptions(id));
   return read.data === undefined ? null : <ApprovalChip artifact={read.data} variant="header" />;
 }
 
@@ -5358,7 +5359,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
 /** The chip as a header that draws its actions only while its request waits draws it, as the new
  *  page's header does: the read after a review then removes Approve and Request changes. */
 function ReadWaitingApprovalChip({ id }: { id: string }): ReactNode {
-  const read = useQuery({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  const read = useQuery(artifactQueryOptions(id));
   return read.data === undefined ? null : (
     <ApprovalChip
       artifact={read.data}

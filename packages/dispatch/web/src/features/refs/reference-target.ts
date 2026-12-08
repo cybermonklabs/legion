@@ -663,7 +663,7 @@ function heldSummary(
 
 /**
  * What a reference to the current issue and its documents shows on the new issue page, from
- * that page's brief read (dispatch://INFRA-6679 K6). An inactive whole issue left by today's
+ * that page's brief read. An inactive whole issue left by today's
  * page is not its answer. Neither is an inactive read of another issue: references to it keep
  * their summary read and its event-refresh policy. The cache-only observer sends no request.
  */
@@ -812,7 +812,7 @@ export function useReferenceData(
   const roleRoute = route?.kind === "role" ? route : undefined;
   const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
   // The rows of the session or the role this reference names: on the new issue page the page's
-  // read of the sessions it names (dispatch://INFRA-6679 K4), which this one is among, and
+  // read of the sessions it names, which this one is among, and
   // everywhere else the whole list, as on `main`. A reference retries a transient failure on
   // mount or late enabling, but keeps a cached 404 (`REFERENCE_READ`).
   const registry = useRegistryRows(

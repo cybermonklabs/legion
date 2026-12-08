@@ -195,10 +195,7 @@ export function nodeReferences(nodes: readonly TreeNode[], declined: readonly Vi
     for (const chip of [...node.chips, ...node.alsoUnder]) addAskedReference(refs, chip.ref);
     const line = node.parentLine?.reference;
     if (line !== undefined) addAskedReference(refs, line);
-    for (const reference of citedReferences(nodeWords(node))) addAskedReference(refs, reference);
-    for (const reference of citedReferences(node.answer?.text ?? "")) {
-      addAskedReference(refs, reference);
-    }
+    addNodeCitations(refs, node);
   }
   for (const ask of declined) {
     if ("words_omitted" in ask || askState(ask) !== "declined") continue;
@@ -207,6 +204,14 @@ export function nodeReferences(nodes: readonly TreeNode[], declined: readonly Vi
     }
   }
   return [...refs];
+}
+
+/** References in a drawn node's words, including an answered question's answer. */
+function addNodeCitations(refs: Set<string>, node: TreeNode): void {
+  for (const reference of citedReferences(nodeWords(node))) addAskedReference(refs, reference);
+  for (const reference of citedReferences(node.answer?.text ?? "")) {
+    addAskedReference(refs, reference);
+  }
 }
 
 /**
@@ -273,12 +278,31 @@ function viewReferences(
   if (reads.names === "every") return nodeReferences(nodesInOrder(root), asks);
   const nodes = drawnNodes(root, reads.preset, reads.target, specSlug);
   const drawn = new Set(nodes.map((node) => node.reference));
-  return nodeReferences(
-    nodes,
-    asks.filter((ask) =>
-      drawn.has(buildDispatchReference({ id: ask.id, key: root.id, kind: "ask" }))
+  const refs = new Set(
+    nodeReferences(
+      nodes,
+      asks.filter((ask) =>
+        drawn.has(buildDispatchReference({ id: ask.id, key: root.id, kind: "ask" }))
+      )
     )
   );
+  if (reads.preset === "spec") {
+    // Spec's left column draws shaping decisions' words, even though the filter draws no
+    // row for them. Their citations need batched names too; the links to the decisions
+    // themselves already carry their quotes and need no separate name.
+    const statements = new Set(
+      nodes.filter((node) => node.statement).map((node) => node.reference?.replace(/@v\d+/g, ""))
+    );
+    for (const node of nodesInOrder(root)) {
+      if (
+        !node.replaced &&
+        (node.type === "decision" || (node.type === "ask" && node.answer !== undefined)) &&
+        node.chips.some((chip) => statements.has(chip.ref.replace(/@v\d+/g, "")))
+      )
+        addNodeCitations(refs, node);
+    }
+  }
+  return [...refs];
 }
 
 /** The set of addresses the batched names read is given until the gate first opens: none, and

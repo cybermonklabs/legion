@@ -47,7 +47,7 @@ interface TileView {
 }
 
 /** The four tiles' numbers, wholes, bars and entries, from the reads Dashboard holds: the coverage
- *  and the results whole, or narrowed to what the tiles count (dispatch://INFRA-6679 K1, K8). */
+ *  and the results whole, or narrowed to what the tiles count. */
 export function tileViews({
   asks,
   coverage,
@@ -283,8 +283,7 @@ const NOTHING_DRAWN: readonly string[] = [];
  *
  * How many steps of its list each open tile draws is held here, so the page knows what the
  * tiles draw and can name it: under `names="drawn"` the entries a tile draws as it opens, and
- * its next twenty at the press under it, are read then and no sooner (`useActNames`,
- * dispatch://INFRA-6679 K5).
+ * its next twenty at the press under it, are read then and no sooner (`useActNames`).
  */
 export function Tiles({
   names = "page",

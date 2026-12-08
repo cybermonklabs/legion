@@ -71,8 +71,7 @@ export function ViewVerificationSlot({
     [named, root, typed]
   );
   // The line of each check's own results read an act of the reader's sent that stands failed,
-  // which the body draws over its tree beside its own: its line of earlier results sends one
-  // (dispatch://INFRA-6679 K1).
+  // which the body draws over its tree beside its own: its line of earlier results sends one.
   const checkLines = useMemo(
     () => failed.filter((line) => line.key.startsWith(CHECK_RESULTS_LINE)),
     [failed]
@@ -127,7 +126,7 @@ export function ViewVerificationSlot({
  * read by their own options alone. The coverage and the results are read as the view reads them
  * (`view`, `view-reads.ts`): the coverage whole and each check's drawn result whole
  * (`results=drawn`), the results whole under a words filter, so the view sends no read its tree
- * does not (dispatch://INFRA-6679 K1).
+ * does not.
  */
 export function useVerificationReads(view: Pick<ViewQueries, "coverage" | "results">): {
   checks: readonly ReadCheck[];

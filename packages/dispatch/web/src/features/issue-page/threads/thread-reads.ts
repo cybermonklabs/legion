@@ -16,7 +16,7 @@
  */
 import type { EventFeedMark } from "@legion/contracts";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
-import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
+import { infiniteQueryOptions, type QueryKey, replaceEqualDeep } from "@tanstack/react-query";
 
 import { ApiError, api } from "../../../api/client";
 import { type EventPages, mergeEventPages } from "../../../api/event-feed";
@@ -69,7 +69,7 @@ export const commentThreadsQuery = (key: string, author?: string) =>
   });
 
 /** `commentThreadsQuery`'s pages with each reply that joins its parent's record as its head
- *  (`replies=heads`, dispatch://INFRA-6679 K7b), under that read's key with the option named, so
+ *  (`replies=heads`), under that read's key with the option named, so
  *  the comment events that refresh it refresh this one, and no reader of whole pages draws one
  *  with heads. */
 export const commentThreadHeadsQuery = (key: string, author?: string) =>
@@ -107,7 +107,7 @@ export const messageThreadsQuery = (key: string, person: "in" | "none", author?:
   });
 
 /** `messageThreadsQuery`'s pages with each reply that joins its parent's record as its head
- *  (`replies=heads`, dispatch://INFRA-6679 K7b), under that read's key with the option named. */
+ *  (`replies=heads`), under that read's key with the option named. */
 export const messageThreadHeadsQuery = (key: string, person: "in" | "none", author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
@@ -143,7 +143,7 @@ export const askThreadsQuery = (key: string, author?: string) =>
   });
 
 /** `askThreadsQuery`'s pages with each reply of a thread that joins its parent's record as its
- *  head (`replies=heads`, dispatch://INFRA-6679 K7b), under that read's key with the option named. */
+ *  head (`replies=heads`), under that read's key with the option named. */
 export const askThreadHeadsQuery = (key: string, author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
@@ -159,6 +159,30 @@ export const askThreadHeadsQuery = (key: string, author?: string) =>
     retry: pageRetry,
   });
 
+/** Both event-page shapes use the same cursor, page size and streamed-event reconciliation. */
+function eventPagesQuery<E extends { readonly seq: number }>(
+  queryKey: QueryKey,
+  read: (options: { before?: number; limit: number; order?: "desc" }) => Promise<E[]>
+) {
+  return infiniteQueryOptions({
+    initialPageParam: null as number | null,
+    queryKey,
+    queryFn: ({ pageParam }) =>
+      read(
+        pageParam === null
+          ? { limit: EVENTS_PAGE, order: "desc" }
+          : { before: pageParam, limit: EVENTS_PAGE }
+      ),
+    // Streamed events can put more than one full response ahead of the older pages.
+    getNextPageParam: (page) => (page.length >= EVENTS_PAGE ? page.at(-1)?.seq : undefined),
+    structuralSharing: (current, incoming) =>
+      replaceEqualDeep(
+        current,
+        mergeEventPages(current as EventPages<E> | undefined, incoming as EventPages<E>)
+      ),
+  });
+}
+
 /**
  * The events read the marks count from (R7): the `["events", key]` infinite query in the shape
  * that today's Activity tab (`features/activity/ActivityTab.tsx`) and the new page's history
@@ -168,28 +192,10 @@ export const askThreadHeadsQuery = (key: string, author?: string) =>
  * one of them must not take it back, so the merge is the same `mergeEventPages`.
  */
 export const threadEventsQuery = (key: string) =>
-  infiniteQueryOptions({
-    initialPageParam: null as number | null,
-    queryKey: ["events", key],
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
-        key,
-        pageParam === null
-          ? { limit: EVENTS_PAGE, order: "desc" }
-          : { before: pageParam, limit: EVENTS_PAGE }
-      ),
-    // A page can hold more than the server's 200 once streamed events sit above a full response
-    // (mergeEventPages, prependEventToLog). It is still a full page with older events beneath it.
-    getNextPageParam: (page) => (page.length >= EVENTS_PAGE ? page.at(-1)?.seq : undefined),
-    structuralSharing: (current, incoming) =>
-      replaceEqualDeep(
-        current,
-        mergeEventPages(current as EventPages | undefined, incoming as EventPages)
-      ),
-  });
+  eventPagesQuery(["events", key], (options) => api.getIssueEvents(key, options));
 
 /**
- * `threadEventsQuery` with each event's marks alone (`fields=marks`, dispatch://INFRA-6679 K7a):
+ * `threadEventsQuery` with each event's marks alone (`fields=marks`):
  * its id, sequence, type, actor, owner and time, and its payload's id, which is all the marks
  * count from (`thread-marks.ts`). Its key is its own, beside the whole log's (`["events", key]`)
  * and beneath it, so every event of the issue refreshes it and no reader of the whole log draws
@@ -197,23 +203,6 @@ export const threadEventsQuery = (key: string) =>
  * is the whole log's (`mergeEventPages`).
  */
 export const threadEventMarksQuery = (key: string) =>
-  infiniteQueryOptions({
-    initialPageParam: null as number | null,
-    queryKey: ["events", key, { fields: "marks" }],
-    queryFn: ({ pageParam }) =>
-      api.getIssueEventMarks(
-        key,
-        pageParam === null
-          ? { limit: EVENTS_PAGE, order: "desc" }
-          : { before: pageParam, limit: EVENTS_PAGE }
-      ),
-    getNextPageParam: (page) => (page.length >= EVENTS_PAGE ? page.at(-1)?.seq : undefined),
-    structuralSharing: (current, incoming) =>
-      replaceEqualDeep(
-        current,
-        mergeEventPages(
-          current as EventPages<EventFeedMark> | undefined,
-          incoming as EventPages<EventFeedMark>
-        )
-      ),
-  });
+  eventPagesQuery<EventFeedMark>(["events", key, { fields: "marks" }], (options) =>
+    api.getIssueEventMarks(key, options)
+  );

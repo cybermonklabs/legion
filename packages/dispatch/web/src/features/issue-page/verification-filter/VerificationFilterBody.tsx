@@ -113,8 +113,8 @@ export interface FailedRead {
   readonly retrying: boolean;
 }
 
-/** What a check's line of earlier results reads beside the view's own reads
- *  (dispatch://INFRA-6679 K1): the view reads each check's drawn result whole and every other one
+/** What a check's line of earlier results reads beside the view's own reads:
+ *  the view reads each check's drawn result whole and every other one
  *  with its standing fields alone (`results=drawn`), so the line's press reads the check's own
  *  results whole (`results?check=<block id>`, an act of the reader's, `act-reads.tsx`), which the
  *  page's tree takes in place of the view's row of that check (`useIssueTree`'s `withWholeChecks`).
@@ -1322,7 +1322,7 @@ function Statement({
  * opened; the line opens them all, each drawn once.
  *
  * The view reads each check's earlier results with their standing fields alone
- * (dispatch://INFRA-6679 K1, `results=drawn`): enough for the count on the line, withdrawn ones
+ * (`results=drawn`): enough for the count on the line, withdrawn ones
  * among them, and for how the check stands, and nothing of who recorded them or what they saw.
  * So the line's press, where an earlier result's words are not held, reads the check's own
  * results whole (`EarlierReads.read`), and the line reads busy (`aria-busy`) from that press

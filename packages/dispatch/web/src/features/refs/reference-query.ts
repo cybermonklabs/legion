@@ -7,6 +7,26 @@ import {
 
 import { ApiError } from "../../api/client";
 
+/** The fields references draw from. Observer bookkeeping (mount flags and timestamps) is not
+ * reference state and must not notify every reference when options are reconciled. */
+type ReferenceAnswer<T> = Pick<
+  UseQueryResult<T, Error>,
+  "data" | "error" | "errorUpdateCount" | "status"
+>;
+
+/** A stable combiner lets QueriesObserver structurally share the consumed answer. */
+function referenceAnswer(results: readonly UseQueryResult<unknown, Error>[]) {
+  const result = results[0];
+  return result === undefined
+    ? undefined
+    : {
+        data: result.data,
+        error: result.error,
+        errorUpdateCount: result.errorUpdateCount,
+        status: result.status,
+      };
+}
+
 /** Whether a read failed because Dispatch answered that its record does not exist. */
 export function answeredNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
@@ -58,9 +78,8 @@ export function useReferenceQuery<
   TQueryKey extends QueryKey = QueryKey,
 >(
   options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
-): UseQueryResult<TData, Error> | undefined {
+): ReferenceAnswer<TData> | undefined {
   const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
     options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
-  const [result] = useQueries({ queries });
-  return result as UseQueryResult<TData, Error> | undefined;
+  return useQueries({ queries, combine: referenceAnswer }) as ReferenceAnswer<TData> | undefined;
 }

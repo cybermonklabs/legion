@@ -377,8 +377,8 @@ export interface TreeNode {
   readonly type: NodeType;
   /** Whether the model marks this decision unsure, which its row says in one word (R9). */
   readonly unsure?: true;
-  /** Whether the read this node comes from left its own words out (dispatch://INFRA-6679 K1,
-   *  K8): a check, an ask, a statement or a result as the view's counts read it. Its `text` and
+  /** Whether the read this node comes from left its own words out:
+   *  a check, an ask, a statement or a result as the view's counts read it. Its `text` and
    *  `tree` are then the batched reference read's, where that read names the node's block, and
    *  none for an ask or a result; its body holds no fact, option or answer its read did not
    *  hold, so no view draws words it did not read. Absent on every node whose read held its
@@ -431,8 +431,8 @@ export interface DocumentBlocks {
 export type TreeAsk = Omit<Ask, "answer" | "options" | "resolution"> &
   Pick<AskWithTrees, "answer" | "options" | "question_tree" | "resolution">;
 
-/** An ask as a view reads it: whole (`TreeAsk`), or without its words (`AskWordsOmitted`,
- *  dispatch://INFRA-6679 K8), which a view whose first draw holds no ask's words reads for its
+/** An ask as a view reads it: whole (`TreeAsk`), or without its words (`AskWordsOmitted`),
+ *  which a view whose first draw holds no ask's words reads for its
  *  counts. */
 export type ViewAsk = TreeAsk | AskWordsOmitted;
 
@@ -461,7 +461,7 @@ export interface IssueTreeReads {
    *  thread only Threads draws (`buildIssueTree`). */
   readonly messages?: readonly MessageRead[];
   /** Each check of the Verification document with the results recorded against it, whole or
-   *  narrowed (`NarrowedCheckResults`, dispatch://INFRA-6679 K1). */
+   *  narrowed (`NarrowedCheckResults`). */
   readonly results?: IssueCheckResults | NarrowedCheckResults;
   /** What every `dispatch://` address the tree holds points at, in one read. */
   readonly targets?: readonly ReferenceTarget[];

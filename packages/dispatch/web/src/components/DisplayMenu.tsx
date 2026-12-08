@@ -45,7 +45,7 @@ export interface DisplayMenuProps {
    *  any bar is given none and keeps `PanelTrigger`'s own look. */
   readonly appearance?: PanelTriggerAppearance;
   /** Whether the trigger reads busy (`aria-busy`, `PanelTrigger`'s `busy`): the new issue page's
-   *  view chooser while the reads of the view a press turned on are out (dispatch://INFRA-6679).
+   *  view chooser while the reads of the view a press turned on are out.
    *  Off, the default, the trigger carries no busy mark. */
   readonly busy?: boolean;
   /** Whether the menu is one pick that a choice ends, as a menu button's menu is: it opens with

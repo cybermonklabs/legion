@@ -5072,7 +5072,7 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
   }
 });
 
-// dispatch://INFRA-6679 K4: the issue page reads the rows of the sessions it draws, not the
+// The issue page reads the rows of the sessions it draws, not the
 // whole registry, so the box at the foot of its outline reads the whole list at the act that
 // offers every agent - the picker's opening - and not as it mounts. A session the page never
 // named is offered from that answer. Every other host reads the list as it mounts, as on `main`.

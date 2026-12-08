@@ -31,8 +31,8 @@ import {
  * The reads are the ones the page's tree is built from: the reads the Decisions view's tree
  * reads, under the keys it reads them by, the asks by the tree's own definition of that read
  * (`issueAsksQuery`), the comments of each document a decision a Change can be asked of stands
- * in (`changeDocumentIds`), which hold every Change, by the view's own (`VIEW_READS`,
- * dispatch://INFRA-6679 K3), and the blocks of each document the tree reads (`treeDocumentIds`)
+ * in (`changeDocumentIds`), which hold every Change, by the view's own (`VIEW_READS`),
+ * and the blocks of each document the tree reads (`treeDocumentIds`)
  * that such a decision stands in, under the tree's own key for them (`artifactBlocksQuery`), as
  * the header's count reads them (`IssuePropertiesRow.tsx`), so the view adds no request of its
  * own. Each takes the tree's freshness too (`EVENT_FRESH`), whose own doc gives the reason. The

@@ -86,7 +86,7 @@ type OpenAPIDocument = {
 
 // The keyword the Go emitter marks an answer's arm with when only a query option asks for it
 // (`openAPINarrowedKeyword`, packages/envoy/internal/dispatch/api/openapi.go): a first-load option
-// of dispatch://INFRA-6679 such as `results=drawn`. The document holds that arm beside the route's
+// such as `results=drawn`. The document holds that arm beside the route's
 // own answer, as `anyOf`, so every validator admits both; the render leaves the arm out of the
 // operation's answer type, so a reader that sends no option (the dashboard's `read`, which takes
 // its answer's type from `paths`) reads the type it read before the option existed, and a reader

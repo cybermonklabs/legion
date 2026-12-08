@@ -5891,8 +5891,8 @@ const PINNED_ASK = {
   state: "open",
 };
 
-/** The question as a view that reads the asks without their words holds it (`asks?words=none`,
- *  dispatch://INFRA-6679 K8), which names no words of it. */
+/** The question as a view that reads the asks without their words holds it (`asks?words=none`),
+ *  which names no words of it. */
 const PINNED_ASK_WITHOUT_WORDS = {
   answer: null,
   block_id: PINNED_ASK.block_id,
@@ -6024,7 +6024,7 @@ interface OpeningAnswers {
   readonly messages: HeldRead;
 }
 
-/** The reads Details' opening sends (dispatch://INFRA-6679's act table), each held until the case
+/** The reads Details' opening sends, each held until the case
  *  answers it (`held`), spied (`reads`); the log answers `openingLog`. `restore` puts them back. */
 function openingReads(): {
   readonly held: OpeningAnswers;
@@ -6086,9 +6086,9 @@ function openingDrawn() {
   };
 }
 
-// dispatch://INFRA-6679's act table, "Details shut, on a view that read no whole comments or
+// Details shut, on a view that read no whole comments or
 // messages (Spec), or no whole asks and only standing results (Plan), with a pinned ask and a
-// pinned message | open Details": the opening reads busy at once, sends at once each read the
+// pinned message, opening Details reads busy at once and sends at once each read the
 // history needs that the view does not hold - the whole comments and messages, from Plan the
 // whole asks too, and the refused check's words alone (`results?check=<block id>&results=none`),
 // never a result body - and from the answers draws the thread only the history holds, the

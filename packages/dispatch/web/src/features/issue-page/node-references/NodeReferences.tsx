@@ -46,7 +46,7 @@ const NO_TARGETS: readonly ReferenceTarget[] = [];
  * ids (`issueItemWords`), while the list is open. They come from the reads the outline and
  * Details' history are drawn from, under their own keys (`useIssueTree.ts`), watched and never
  * asked for, so they cost no request: the list stands in Details, whose opening reads all three
- * whole for its history (`IssueHistory.tsx`, dispatch://INFRA-6679). While a read has no answer
+ * whole for its history (`IssueHistory.tsx`). While a read has no answer
  * its items have no words here. A row whose address names no issue has no items to read.
  */
 function useIssueItemWords(

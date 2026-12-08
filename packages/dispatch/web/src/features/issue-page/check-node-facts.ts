@@ -62,12 +62,8 @@ export function checkFacts(check: CheckBlock | NarrowedCheckBlock): NodeFact[] {
   return facts;
 }
 
-/** What one recorded result says of itself: its verdict, whether it still speaks for the work,
- *  why it counts for nothing where the server says it does (`not_counted`), who ran it where and
- *  how, the commit it ran at, what it counted, and its screenshots. The result's own `observed`
- *  is the node's text and is no fact of its own. The role is drawn always, in words where the
- *  recording session held none (`resultRoleWords`). */
-export function resultFacts(result: CheckResult): NodeFact[] {
+/** The verdict and standing fields shared by whole and standing-only results. */
+function resultStandingFacts(result: CheckResult | StandingResult): NodeFact[] {
   // "Up to date" means both halves: at the commit the work stands at, and against the words the
   // result proved. A check reworded since the result ran keeps the first and loses the second,
   // so the result is out of date whatever its commit is (`check_words_moved`, which
@@ -89,6 +85,16 @@ export function resultFacts(result: CheckResult): NodeFact[] {
   // does not run, which no reading of the page counts (`statement-rules.ts`'s `standingResults`).
   const notCounted = result.not_counted ?? "";
   if (notCounted !== "") facts.push({ draw: "text", name: "not_counted", value: notCounted });
+  return facts;
+}
+
+/** What one recorded result says of itself: its verdict, whether it still speaks for the work,
+ *  why it counts for nothing where the server says it does (`not_counted`), who ran it where and
+ *  how, the commit it ran at, what it counted, and its screenshots. The result's own `observed`
+ *  is the node's text and is no fact of its own. The role is drawn always, in words where the
+ *  recording session held none (`resultRoleWords`). */
+export function resultFacts(result: CheckResult): NodeFact[] {
+  const facts = resultStandingFacts(result);
   facts.push({ draw: "text", name: "role", value: resultRoleWords(result) });
   if (result.surface !== "") facts.push({ draw: "text", name: "surface", value: result.surface });
   if (result.run !== "") facts.push({ draw: "command", name: "run", value: result.run });
@@ -112,23 +118,11 @@ export function resultFacts(result: CheckResult): NodeFact[] {
 }
 
 /** What a result read with its standing fields alone says of itself (`StandingResult`,
- *  dispatch://INFRA-6679 K1): its verdict, whether it still speaks for the work, and the commit
- *  it ran at, each by `resultFacts`' rule. Who ran it, how, what it counted and saw are no part
- *  of that read, so none of them is drawn until a read of the whole result holds them. */
+ *  its verdict, whether it still speaks for the work, why it counts for nothing (`not_counted`),
+ *  and the commit it ran at, each by `resultFacts`' rule. Who ran it, how, what it counted and saw
+ *  are no part of that read, so none is drawn until a read of the whole result holds them. */
 export function standingResultFacts(result: StandingResult): NodeFact[] {
-  const stands =
-    result.check_words_moved === true
-      ? NODE_STATE_WORDS.check.older
-      : result.commit_stands === undefined
-        ? undefined
-        : RESULT_STANDS_WORDS[result.commit_stands.answer];
-  const verdicts: Readonly<Record<string, string>> = RESULT_VERDICT_WORDS;
-  const facts: NodeFact[] = [
-    { draw: "word", name: "verdict", value: verdicts[result.verdict] ?? result.verdict },
-  ];
-  if (stands !== undefined) facts.push({ draw: "word", name: "stands", value: stands });
-  const notCounted = result.not_counted ?? "";
-  if (notCounted !== "") facts.push({ draw: "text", name: "not_counted", value: notCounted });
+  const facts = resultStandingFacts(result);
   if (result.commit_sha !== "")
     facts.push({ draw: "text", name: "commit", value: result.commit_sha });
   return facts;

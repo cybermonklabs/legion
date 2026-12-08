@@ -204,8 +204,8 @@ function IssueScope(): null {
 }
 
 /** The new issue page's header over `shown`, as that page's root mounts it (`HeaderSlot`), with
- *  the reads it makes answered: the issue, whole and as the page's brief read
- *  (dispatch://INFRA-6679 K2), and the reader's state of it, and the comments, decisions,
+ *  the reads it makes answered: the issue, whole and as the page's brief read,
+ *  and the reader's state of it, and the comments, decisions,
  *  coverage and projects that its count of what waits and its approval read. */
 function renderOutlineHeader(shown: IssueDetails) {
   const reads = [

@@ -369,7 +369,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   // the login and the decisions answered here, and the coverage, the comments of the document the
   // decision stands in (the spec), the open asks and the reader's unread threads by what the file
   // and the suite already answer them with. No blocks are read. The bare address opens Dashboard,
-  // which reads the coverage without the requirements' words (dispatch://INFRA-6679 K8), and so
+  // which reads the coverage without the requirements' words, and so
   // does the count.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
@@ -4530,7 +4530,7 @@ test("the labels' box and count are hidden from the commit that lays them out fo
   }
 });
 
-// dispatch://INFRA-6679 K2: the new page holds the issue's brief read and hands it to every slot,
+// The new page holds the issue's brief read and hands it to every slot,
 // and the header's count of what waits reads that read: drawn from the brief read alone, the
 // header sends no whole issue read.
 test("the header's count reads the page's brief issue read and sends no whole one", async () => {

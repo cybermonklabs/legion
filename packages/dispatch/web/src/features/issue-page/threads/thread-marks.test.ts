@@ -21,8 +21,8 @@ import { threadRecords } from "./thread-records";
 // The answers the server gave the reader, alice, at the stack base (fixtures/README.md).
 const KEY = "PDFD720CB-1";
 const SECOND_KEY = "PDFD720CB-2";
-// The events as Threads reads them, with their marks alone (`fields=marks`,
-// dispatch://INFRA-6679 K7a): the captured answers hold every field a mark carries, and the
+// The events as Threads reads them, with their marks alone (`fields=marks`):
+// the captured answers hold every field a mark carries, and the
 // count reads no other.
 const EVENTS = eventsBody as unknown as EventFeedMark[];
 const EVENTS_PAST_200 = eventsPast200Body as unknown as EventFeedMark[];

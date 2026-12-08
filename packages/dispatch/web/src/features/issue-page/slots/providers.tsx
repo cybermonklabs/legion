@@ -20,7 +20,7 @@ export function ProvidersSlot({
   route,
 }: SlotProps & { readonly children: ReactNode }): ReactNode {
   // The reads of the view the address opens (`view-reads.ts`), which the writer observes under
-  // the keys its view reads them by, so it sends no read its view does not (dispatch://INFRA-6679):
+  // the keys its view reads them by, so it sends no read its view does not:
   // each slot reads the same address the same way (`readsAddress`), so the keys are one.
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);

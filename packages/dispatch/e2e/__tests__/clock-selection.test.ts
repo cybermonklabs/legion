@@ -47,6 +47,11 @@ function playwrightArgv(...rest: readonly string[]): readonly string[] {
 
 const refused: readonly { title: string; argv: readonly string[]; answer: string }[] = [
   {
+    title: "the first-load wall-clock spec",
+    argv: playwrightArgv("e2e/issue-page-first-load.e2e.ts"),
+    answer: "e2e/issue-page-first-load.e2e.ts",
+  },
+  {
     title: "the path of a wall-clock spec, which is what a person copies out of the suite",
     argv: playwrightArgv("e2e/heavy-bodies.e2e.ts"),
     answer: "e2e/heavy-bodies.e2e.ts",
@@ -117,6 +122,10 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
 ];
 
 const allowed: readonly { title: string; argv: readonly string[] }[] = [
+  {
+    title: "the parallel first-load request inventory, not the wall-clock spec",
+    argv: playwrightArgv("e2e/issue-page-first-load-reads.e2e.ts"),
+  },
   {
     title: "a title grep that holds a wall-clock name",
     argv: playwrightArgv("--grep", "heavy-bodies"),
