@@ -416,8 +416,7 @@ the suite's scripts would have built and hands them over in one artifact. This j
 one must stay POSIX. A script a step calls runs in the shell its own first line names, out of reach
 of that `-e`: the suite's, PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The
 file store's wait script and the one-collection.sh it runs carry `#!/bin/sh` and begin with
-`set -eu`, and packages/envoy's TestTheStoreStepsRunTheRuleWholeUnderTheirBounds refuses any other
-first line or first statement for them, and any later `set`.
+`set -eu`.
 
 The stacks' PostgreSQL binaries, this run's worker count, and the browser-suite script inputs are
 passed as arguments or set inside `.github/scripts/dispatch-browser-shard-suite.sh` rather than in
@@ -807,11 +806,7 @@ minutes, which is also the rule's floor. The readiness object's wait keeps its 6
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
 some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
-script is POSIX sh, as this job's own steps are, and packages/envoy's
-TestTheStoreStepsRunTheRuleWholeUnderTheirBounds (internal/tests3/storesteps_test.go) holds the
-two store steps to their `timeout-minutes`, the script to `set -eu` and to running
-one-collection.sh's prepare and check each as a line of its own, and the S3 port's wait to the
-Go tests' bound for the same start.
+script is POSIX sh, as this job's own steps are.
 
 ## Shard browser budget
 

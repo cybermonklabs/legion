@@ -367,7 +367,6 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 
