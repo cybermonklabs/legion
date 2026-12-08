@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify/publishfixture"
 )
 
 // capturedAnswersDir holds the answers of the listener's publish route to a role publish request,

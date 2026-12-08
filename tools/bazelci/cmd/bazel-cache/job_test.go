@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket/bucketfake"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 // The cases of a job's two artifacts that hold several invocations. The job of most of them runs

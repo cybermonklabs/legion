@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
 )
 
 // pauseAskEvery is how often a paused fill asks again whether the answers reads are slow.

@@ -15,8 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
-	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	awsstore "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
 func TestAStoreCallFailsInTheSignInsWords(t *testing.T) {

@@ -23,8 +23,8 @@ import (
 
 	"cloud.google.com/go/auth/credentials"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWhatTheyName: an

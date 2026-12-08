@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 )
 
 // TestNoCallPrintsAPartOfAHostThatCarriesACredential: GCE_METADATA_HOST is a host, so a value with

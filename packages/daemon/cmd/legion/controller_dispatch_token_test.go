@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/tlstimeout"
-	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout/tlstimeouttest"
 )
 
 // controllerBrokerToken is the access token the stub broker mints: a value no file and no

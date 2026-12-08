@@ -6,7 +6,7 @@ go_library(
         "reader.go",
         "token.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/groups",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/groups",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/record",

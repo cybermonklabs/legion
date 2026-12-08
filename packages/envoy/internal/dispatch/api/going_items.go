@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // goingItemTextQuery reads one page of hits' texts in one statement, whatever kinds the page
