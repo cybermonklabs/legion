@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -697,10 +698,18 @@ func testerRolesDir(t *testing.T) string {
 // test that runs it is not parallel, and runs its own commands through guard or while the reaper
 // is stopped.
 //
-// stop does not wait on the reaper past its share of what is left of the test binary's deadline
-// (reaperBound): a pass that never ends fails t by name there rather than hold the test until Go's
-// alarm.
-func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop func()) {
+// passed waits until a whole pass of the reaper that began after the call has ended, and reports
+// whether one did. The signals channel holds one SIGCHLD, so a send completes only once the reaper
+// has taken the one before it, and the reaper takes the next only once its pass is over. When
+// passed is called, n sends are counted: send n+2 completes after the call (the count of send n+1
+// had not been made, and the sender counts each send before it makes the next), so the pass that
+// takes it begins after the call, and send n+4 completes only once the reaper has taken send n+3,
+// after that pass ended.
+//
+// Neither waits on the reaper past its share of what is left of the test binary's deadline
+// (reaperBound): a pass that never ends fails t by name there, in stop, or answers false from
+// passed, rather than hold the test until Go's alarm.
+func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop func(), passed func() bool) {
 	t.Helper()
 	orphan := exec.Command("/bin/sh", "-c", "exit 0")
 	if err := orphan.Start(); err != nil {
@@ -708,6 +717,7 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
+	var sent atomic.Uint64
 	var reaping sync.WaitGroup
 	reaping.Go(func() { reapOrphans(ctx, signals, managers, guard) })
 	reaping.Go(func() {
@@ -716,6 +726,7 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 			case <-ctx.Done():
 				return
 			case signals <- syscall.SIGCHLD:
+				sent.Add(1)
 			}
 		}
 	})
@@ -734,7 +745,11 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 			t.Errorf("the orphan %d's own wait answered %v, want ECHILD or ESRCH: the reaper left it unreaped, so it never ran while the test's commands did", orphan.Process.Pid, err)
 		}
 	}
-	return stop
+	passed = func() bool {
+		from := sent.Load()
+		return testwait.Holds(reaperBound(t), time.Millisecond, func() bool { return sent.Load() >= from+4 })
+	}
+	return stop, passed
 }
 
 // reaperBound is how long a wait on PID 1's reaper that begins now may last: its share of what is
@@ -744,6 +759,36 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 func reaperBound(t *testing.T) time.Duration {
 	t.Helper()
 	return testwait.Remaining(t)
+}
+
+// metTheReaper is start with the race between PID 1's reaper and a command's own wait run to its
+// end before that wait reads the command's exit: once start has started the command, the answer
+// waits for the command to exit and then for a whole pass of the reaper that began after it
+// (passed). By then a command the guard holds is still its own wait's, and any other's exit is the
+// reaper's, so its own wait answers ECHILD. A control that left the race to the machine needed a
+// pass to land between an unguarded command's exit and its wait, and failed whenever none did: the
+// 200 unguarded installs of TestLeakCheckInstallPIDOneHelper met no pass under a reaper that waits
+// between its passes. A command that never exits, or a reaper that never finishes a pass, fails t
+// by name at its share of what is left of the test binary's deadline (reaperBound).
+func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) procgroup.Starter {
+	return func(cmd *exec.Cmd) (func(), error) {
+		done, err := start(cmd)
+		if err != nil {
+			return done, err
+		}
+		pid := cmd.Process.Pid
+		ended := func() bool {
+			_, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid)))
+			return errors.Is(err, os.ErrNotExist) || zombie(pid)
+		}
+		switch {
+		case !testwait.Holds(reaperBound(t), time.Millisecond, ended):
+			t.Errorf("the command %d (%s) never exited, within its share of what was left of the test binary's deadline", pid, strings.Join(cmd.Args, " "))
+		case !passed():
+			t.Errorf("the reaper finished no pass after the command %d exited, within its share of what was left of the test binary's deadline", pid)
+		}
+		return done, nil
+	}
 }
 
 // While the install's verification runs — the served check's `--help`, a child of the launcher,
@@ -809,7 +854,7 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 }
 
 // installsUnderReaper is how many installs TestLeakCheckInstallPIDOneHelper makes under PID 1's
-// reaper, and how many its control may try before one is reaped.
+// reaper, each run of which meets a whole pass of it before its own wait (metTheReaper).
 const installsUnderReaper = 200
 
 // The launcher is its pod's PID 1, whose reaper reaps every exited child the launcher does not
@@ -819,21 +864,26 @@ const installsUnderReaper = 200
 // first fails its own wait with `waitid: no child processes`, or under gVisor at times `wait: no
 // child processes` or `waitid: no such process`, and the role's launch is refused with it.
 // The race needs a pod's shape: PID 1 of a PID namespace whose /proc lists a handful of processes,
-// so a reaper's pass is short. Under a host's /proc of thousands, a pass took long enough that 200
-// unguarded installs met no reap at all, so the installs run in the test binary as PID 1 of a PID
-// namespace of its own (TestLeakCheckInstallPIDOneHelper).
+// and a process of its own, since the reaper takes the exit of every child of its process that it
+// does not hold. So the installs run in the test binary as PID 1 of a PID namespace of its own
+// (TestLeakCheckInstallPIDOneHelper). Each run meets a whole pass of the reaper between its exit
+// and its own wait (metTheReaper), so whether a pass takes an unguarded run's exit does not depend
+// on how soon the passes come: under a host's /proc of thousands, a pass took long enough that 200
+// unguarded installs left to chance met no reap at all.
 func TestTheLeakCheckInstallSurvivesPID1sReaper(t *testing.T) {
 	t.Parallel()
 	t.Logf("%s", runAsPIDOne(t, "TestLeakCheckInstallPIDOneHelper"))
 }
 
 // TestLeakCheckInstallPIDOneHelper is TestTheLeakCheckInstallSurvivesPID1sReaper's body, run as
-// PID 1 under relentlessReaper. The check is installed installsUnderReaper times, each by a
-// container's managers as newManagers wires them, and every install must succeed. The control
-// comes after them, with the reaper still running: the same check installed with
-// procgroup.NoReaper, as an install outside a launcher runs it, must be refused, its run reaped by
-// the reaper (reapedByAnother), within installsUnderReaper tries, or the reaper never met a run's
-// exit and the installs before it prove nothing.
+// PID 1 under relentlessReaper. The check is installed installsUnderReaper times, each run started
+// through the guard's starter, as newManagers gives the pod's install
+// (TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns reads that wiring), and
+// held until a whole pass of the reaper has followed its exit (metTheReaper), and every install
+// must succeed. The control comes after them, with the reaper still running: the same check
+// installed with procgroup.NoReaper, as an install outside a launcher runs it, and held the same
+// way, must be refused on its first try, its run reaped by the reaper (reapedByAnother), or the
+// reaper does not take an unguarded run's exit and the installs before it prove nothing.
 func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
@@ -856,19 +906,15 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop := relentlessReaper(t, managers, guard)
+	stop, passed := relentlessReaper(t, managers, guard)
 
 	var refused []string
 	for index := range installsUnderReaper {
 		dir := filepath.Join(installs, fmt.Sprintf("install-%d", index))
-		installers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, LeakCheckDir: dir}, guard)
-		if err != nil {
-			stop()
-			t.Fatal(err)
-		}
+		check := newCheckInstall(leakCheckPin, dir, filepath.Join(rolesDir, RoleHomesDir), metTheReaper(t, guard.starter(), passed))
 		var last shimwire.LauncherLeakCheckResult
 		for _, frame := range frames {
-			last = installers[0].check.receive(context.Background(), frame, func(string, ...any) {})
+			last = check.receive(context.Background(), frame, func(string, ...any) {})
 		}
 		if !last.OK || !last.Installed {
 			refused = append(refused, fmt.Sprintf("install %d: %s", index, last.Error))
@@ -876,28 +922,17 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		_ = os.RemoveAll(dir)
 	}
 
-	controlTries, controlCause := 0, ""
-	for controlTries < installsUnderReaper && controlCause == "" {
-		controlTries++
-		dir := filepath.Join(installs, fmt.Sprintf("control-%d", controlTries))
-		_, err := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: dir, BuildDir: build, Tag: leakCheckPin, Body: body, Start: procgroup.NoReaper})
-		switch {
-		case err == nil:
-			// Each install is read once, so it goes before the next: the fixture is large.
-			_ = os.RemoveAll(dir)
-		case reapedByAnother(err):
-			controlCause = err.Error()
-		default:
-			stop()
-			t.Fatalf("the control's install %d failed otherwise: %v", controlTries, err)
-		}
-	}
+	_, controlErr := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: filepath.Join(installs, "control"), BuildDir: build, Tag: leakCheckPin, Body: body,
+		Start: metTheReaper(t, procgroup.NoReaper, passed)})
 	stop()
 
-	if controlCause == "" {
-		t.Fatalf("none of %d installs with no guard was reaped: the reaper never met a run's exit, so the installs before them prove nothing", controlTries)
+	switch {
+	case controlErr == nil:
+		t.Fatal("the control's install with no guard succeeded, though a whole pass of the reaper followed its run's exit before its own wait: the reaper did not take an unguarded run's exit, so the installs before it prove nothing")
+	case !reapedByAnother(controlErr):
+		t.Fatalf("the control's install with no guard failed otherwise: %v", controlErr)
 	}
-	t.Logf("control: install %d with no guard was refused: %s", controlTries, controlCause)
+	t.Logf("control: the install with no guard was refused on its first try: %v", controlErr)
 
 	if len(refused) != 0 {
 		t.Errorf("%d of %d installs under the reaper were refused, want none:\n%s", len(refused), installsUnderReaper, strings.Join(refused, "\n"))
