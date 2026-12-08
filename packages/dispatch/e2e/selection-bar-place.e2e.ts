@@ -101,7 +101,7 @@ async function widenEarlier(other: Page, page: Page): Promise<void> {
 /** Reads `page`'s selection and bar in the next animation frame, once the page's fonts have
  *  loaded. The bar asked for its frame in the editor update the row waited for, before this asks
  *  for one, so its read for that update has run by then. */
-function readBar(page: Page): Promise<BarReading> {
+function readSelectionAndBar(page: Page): Promise<BarReading> {
   return documentEditor(page).evaluate(async (editor, earlier) => {
     await document.fonts.ready;
     const frame = Promise.withResolvers<void>();
@@ -267,7 +267,7 @@ test("the selection bar follows a later paragraph's selection that an earlier pa
     await selectEditorText(other, NARROW);
     await selectEditorText(page, QUOTE);
     const before = await settledValue("the reader's selection and bar before the change", () =>
-      readBar(page)
+      readSelectionAndBar(page)
     );
     expect(before.text).toBe(QUOTE);
     expect(before.placement.branch, "the branch of the bar's rule before the change").not.toBe(
@@ -277,7 +277,7 @@ test("the selection bar follows a later paragraph's selection that an earlier pa
 
     await widenEarlier(other, page);
     const after = await settledValue("the reader's selection and bar after the change", () =>
-      readBar(page)
+      readSelectionAndBar(page)
     );
     expect(after.earlier, "the earlier paragraph's height").toBeGreaterThan(before.earlier);
     expect(after.ends, "the selection's ends").toEqual(before.ends);
@@ -315,7 +315,7 @@ test("the selection bar over the whole document stands where its rule puts it af
     await page.keyboard.press("ControlOrMeta+a");
     await expect(actionBar(page)).toBeVisible();
     const before = await settledValue("the reader's selection and bar before the change", () =>
-      readBar(page)
+      readSelectionAndBar(page)
     );
     for (const words of [OPENING, NARROW, LATER]) {
       expect(before.text, "the whole document's selection").toContain(words);
@@ -324,7 +324,7 @@ test("the selection bar over the whole document stands where its rule puts it af
 
     await widenEarlier(other, page);
     const after = await settledValue("the reader's selection and bar after the change", () =>
-      readBar(page)
+      readSelectionAndBar(page)
     );
     expect(after.earlier, "the earlier paragraph's height").toBeGreaterThan(before.earlier);
     expect(after.ends, "the selection's ends").toEqual(before.ends);

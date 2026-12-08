@@ -26,24 +26,20 @@
 //
 // The rows assert what makes a reading mean what it says - the editor focused, the selection held
 // before and after the typing, and, in an audit, the in-view test run - and neither a time nor a
-// box: the check compares these readings across two builds, the one with the patch and the same
-// build without it, each row run alone in its page with a fresh stack, alternating over 12 pairs.
+// box: the check compares these readings across two builds, this branch's head and the main tip
+// it is merged with, which holds none of the pull request's changes. No third build is needed.
+// Each row runs alone in its page with a fresh stack, alternating over 12 pairs.
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
 // `chromium-alone` alone, which a command names with its one worker:
 //
 //   bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 \
 //     e2e/selection-in-view-cost.e2e.ts -g 'S select-all 1804'
 import { createIssue, createProject } from "./api";
+import { BLOCKS, bigDocument, LAST, TYPED } from "./big-document";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { type CDPSession, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const SECTIONS = 600;
-/** The opening paragraph and heading, three blocks in each section, and the closing heading and
- *  paragraph. */
-const BLOCKS = SECTIONS * 3 + 4;
-const LAST = "Outside paragraph";
-const TYPED = "abcdefghijklmnopqrst";
 /** Whether this run audits the in-view test's boxes rather than timing the reader's page. */
 const AUDIT = process.env.IN_VIEW_AUDIT === "1";
 /** How long a window `quiet` reads the page's task time across. */
@@ -79,21 +75,6 @@ type BoxRead = { beyond: boolean; kind: string; length: number };
 
 /** The page's record of the in-view test's boxes, which `auditInViewBoxes` keeps. */
 type AuditWindow = { inViewBoxes: BoxRead[] };
-
-/** The document of the round-12 tester rows: an opening paragraph and heading, then 600 sections
- *  of a heading, a paragraph and a nested list each, then a closing heading and paragraph. */
-function bigDocument(): string {
-  const blocks = ["Intro paragraph", "# Top"];
-  for (let i = 0; i < SECTIONS; i++) {
-    blocks.push(
-      `## Section ${i}`,
-      `Paragraph ${i} with some words in it.`,
-      `- Item ${i}a\n  - Child ${i}`
-    );
-  }
-  blocks.push("# End", LAST);
-  return `${blocks.join("\n\n")}\n`;
-}
 
 /** The audit's init script: it records each box y-prosemirror's in-view test reads, in
  *  `window.inViewBoxes`. Playwright runs it in the page before the page's own scripts, so it
