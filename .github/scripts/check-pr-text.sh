@@ -329,7 +329,6 @@ digest=$(jq -cj '[.title, (.body // "")]' "$live" | sha256sum)
 receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg sha256 "${digest%% *}" \
   '{v: 1, pr: $pr, head: $head, updated_at: .updatedAt, sha256: $sha256, encoding: "json-array-utf8-v1"}' \
   "$live")
-echo "PR_TEXT_RECEIPT $receipt"
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
