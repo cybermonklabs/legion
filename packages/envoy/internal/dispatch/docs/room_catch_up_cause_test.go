@@ -362,7 +362,7 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 	armNotifiedRetry := func(t *testing.T, service *Service, artifactID string) {
 		t.Helper()
 		catchUps := service.catchUps
-		now := time.Now()
+		now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 		catchUps.now = func() time.Time { return now }
 		blind, release := store.HoldsConnection(context.Background())
 		defer release()

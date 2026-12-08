@@ -1293,7 +1293,8 @@ func TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts(t
 			func(*restoreIssue, string, string) {}, true, ""},
 		{"a section holding a declined ask", "# Decisions\n\n" + plain + "## Which region goes first\n\n" + ask("q-declined") + lean, "q-declined",
 			func(issue *restoreIssue, decisions, held string) {
-				at := time.Now().UTC()
+				// The resolution's time is stored, and nothing here compares it with a clock.
+				at := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 				change := asks.Resolved(model.AskResolution{Kind: model.AskResolutionDeclined, Reason: "Not ours to rule.", Actor: alice, At: at})
 				change.Who, change.At = alice, at
 				settleAskAs(issue.t, issue.service, decisions, "q-declined", held, alice, change)
@@ -1755,7 +1756,9 @@ func TestTheRestoreWritesBackTheBytesOfTheAskBlockAPersonApproved(t *testing.T) 
 			issue := newRestoreIssue(t, nil, head+block(approvedLink))
 			ask := blockAskOn(t, issue.service, issue.spec, "q-bytes")
 			alice := model.Actor{Kind: "user", ID: "alice"}
-			at := time.Now().UTC()
+			// The answer comes before the approval on the clock approval freshness compares them on
+			// (approverAnswers): the approval's created_at, which Postgres stamps with now().
+			at := databaseClock(t, issue.database)
 			change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Archive"}, At: at})
 			change.Who, change.At = alice, at
 			settleAskAs(t, issue.service, issue.spec, "q-bytes", ask.ID, alice, change)

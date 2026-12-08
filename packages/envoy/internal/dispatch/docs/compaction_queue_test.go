@@ -547,9 +547,11 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 
 // Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
 // once it has begun, and returns only once the queue's worker has. That Shutdown waits is read
-// from the order of events: it runs on a goroutine of its own and records, as it returns, whether
+// inside Shutdown, as it returns, by the leak check's return hook (observeShutdownReturns): whether
 // the test had let the compaction go of its fold by then, the compaction's step had ended and the
-// worker had returned (returnWhileHeld).
+// worker had returned (readQueueAt). The goroutine Shutdown runs on reports the return whenever it
+// next runs, so a reading it took after the call would let a Shutdown that returned early pass,
+// once the fold, the step and the worker had ended before it read.
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -561,13 +563,22 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
 	untouched := storedRows(t, database, later)
 	held, released, release := holdCompactionFold(t, persist, compacting)
+	// The channel keeps the first Shutdown's reading; the test's end clears the observer before the
+	// cleanup's Shutdown runs.
+	atReturn := make(chan queueAt, 1)
+	observeShutdownReturns(t, service, func(returning *Service) {
+		select {
+		case atReturn <- readQueueAt(returning, steps, compacting, released):
+		default:
+		}
+	})
 
 	if _, err := persist.Load(context.Background(), compacting); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
 	testwait.Receive(t, "the queue's compaction to reach its fold", held)
 	ctx := testwait.Context(t)
-	shutdown := returnWhileHeld(service, steps, compacting, released, func() error { return service.Shutdown(ctx) })
+	shutdown := returnWhileHeld(func() error { return service.Shutdown(ctx) })
 	testwait.Until(t, "Shutdown to stop the queue's intake", func() (string, bool) {
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
@@ -580,15 +591,21 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 		t.Fatal("the queue took a note after Shutdown began")
 	}
 	select {
-	case returned := <-shutdown:
-		t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", returned.err)
+	case err := <-shutdown:
+		t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
 	default:
 	}
 
 	release()
-	returned := testwait.Receive(t, "Shutdown to return once the queue's compaction was released", shutdown)
-	if returned.err != nil {
-		t.Fatalf("shutdown: %v", returned.err)
+	if err := testwait.Receive(t, "Shutdown to return once the queue's compaction was released", shutdown); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	// The hook read the queue before Shutdown returned, so before its goroutine sent the return.
+	var returned queueAt
+	select {
+	case returned = <-atReturn:
+	default:
+		t.Fatal("Shutdown returned without the leak check's return hook reading the queue")
 	}
 	if !returned.afterRelease {
 		t.Fatal("Shutdown returned while the queue's compaction was inside its fold")
@@ -609,8 +626,10 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 }
 
 // Quiesce waits for the queue's compaction in flight, takes no note while it runs and drops what the
-// queue held, and the queue takes notes again once it returns. That Quiesce waits is read from the
-// order of events, as Shutdown's is (returnWhileHeld).
+// queue held, and the queue takes notes again once it returns. That Quiesce waits is read on the
+// queue's worker as the compaction's step ends (pausedAtFirstStep): a Quiesce that waits for the
+// step still holds the queue paused there, and only its return clears the pause, however late the
+// goroutine it runs on reports that return.
 func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -622,6 +641,7 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	young := storeAgedRows(t, database, 4, 0)
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
 	held, released, release := holdCompactionFold(t, persist, compacting)
+	pausedAtStep := pausedAtFirstStep(service, compacting)
 
 	if _, err := persist.Load(context.Background(), young); err != nil {
 		t.Fatalf("load the young document: %v", err)
@@ -634,7 +654,10 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	}
 	testwait.Receive(t, "the queue's compaction to reach its fold", held)
 	ctx := testwait.Context(t)
-	quiesced := returnWhileHeld(service, steps, compacting, released, func() error { return service.Quiesce(ctx) })
+	quiesced := returnWhileHeld(func() heldReturn {
+		err := service.Quiesce(ctx)
+		return heldReturn{err: err, queueAt: readQueueAt(service, steps, compacting, released)}
+	})
 	// Quiesce clears the flag this reads as it returns, so a Quiesce that returned would leave the
 	// wait asking for a flag it had cleared: a return seen here ends the test at once.
 	testwait.Until(t, "Quiesce to pause the queue", func() (string, bool) {
@@ -663,6 +686,9 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	returned := testwait.Receive(t, "Quiesce to return once the queue's compaction was released", quiesced)
 	if returned.err != nil {
 		t.Fatalf("quiesce: %v", returned.err)
+	}
+	if !testwait.Receive(t, "the queue's worker to end the compaction's step", pausedAtStep) {
+		t.Fatal("Quiesce returned before the queue's compaction step ended: the queue was no longer paused as the step ended")
 	}
 	if !returned.afterRelease {
 		t.Fatal("Quiesce returned while the queue's compaction was inside its fold")
@@ -953,42 +979,83 @@ func holdCompactionFold(t *testing.T, versioned *PgVersioned, artifactID string)
 	return held, released, release
 }
 
-// heldReturn is what the queue had come to as a call that the test made while it held the queue's
-// compaction of a document inside its fold returned: the call's error, whether the test had let
-// the compaction go by then (afterRelease), the steps the queue had run for the document by then
-// (compacted), and whether the queue's worker had returned by then (stopped).
-type heldReturn struct {
-	err          error
+// queueAt is what the queue had come to at one reading, in a test that holds the queue's compaction
+// of a document inside its fold: whether the test had let the compaction go by then
+// (afterRelease), the steps the queue had run for the document by then (compacted), and whether
+// the queue's worker had returned by then (stopped).
+type queueAt struct {
 	afterRelease bool
 	compacted    []compactionStepRecord
 	stopped      bool
 }
 
+// readQueueAt reads what service's compaction queue has come to for room's compaction (queueAt);
+// released is closed as the test lets the compaction go (holdCompactionFold). Each reading only
+// moves one way: released is closed once, the steps only grow, and the worker's done is closed
+// once. A late reading can turn false into true and never back, so it proves that a call waited
+// only where it is taken before the call has returned; taken after, it can only show that the call
+// did not wait.
+func readQueueAt(service *Service, steps *compactionSteps, room string, released <-chan struct{}) queueAt {
+	var at queueAt
+	select {
+	case <-released:
+		at.afterRelease = true
+	default:
+	}
+	at.compacted = steps.of(room)
+	select {
+	case <-service.compactions.done:
+		at.stopped = true
+	default:
+	}
+	return at
+}
+
+// heldReturn is a call's error and what the queue had come to when the goroutine the call ran on
+// read it, after the call returned (readQueueAt).
+type heldReturn struct {
+	err error
+	queueAt
+}
+
 // returnWhileHeld runs call on a goroutine of its own while the test holds the queue's compaction
-// of room inside its fold, and answers with what the queue had come to as call returned
-// (heldReturn); released is closed as the test lets the compaction go (holdCompactionFold). A call
-// that returned before then did not wait for the compaction, however late it returned, and one
-// that returned before the compaction's step was recorded, or the worker returned, did not wait
-// for that.
-func returnWhileHeld(service *Service, steps *compactionSteps, room string, released <-chan struct{}, call func() error) <-chan heldReturn {
-	returned := make(chan heldReturn, 1)
-	go func() {
-		err := call()
-		answer := heldReturn{err: err}
-		select {
-		case <-released:
-			answer.afterRelease = true
-		default:
-		}
-		answer.compacted = steps.of(room)
-		select {
-		case <-service.compactions.done:
-			answer.stopped = true
-		default:
-		}
-		returned <- answer
-	}()
+// of a document inside its fold, and answers with what call answers once it returns. Nothing orders
+// that goroutine's answer against the queue: it can come any time after the call returned. So the
+// test reads whether the call waited where the call cannot yet have returned: inside Shutdown
+// (observeShutdownReturns), or on the queue's worker as the compaction's step ends
+// (pausedAtFirstStep).
+func returnWhileHeld[T any](call func() T) <-chan T {
+	returned := make(chan T, 1)
+	go func() { returned <- call() }()
 	return returned
+}
+
+// pausedAtFirstStep answers whether service's compaction queue was paused as room's first step
+// ended, read under the queue's lock on the worker, in afterStep, after the recorder
+// quickCompactionQueue installed has recorded the step. The worker closes idle only after
+// afterStep returns, and a correct pause waits on idle (compactionQueue.pause), so a Quiesce that
+// waits for the step reads true in every schedule. Only the resume that Quiesce runs as it returns
+// clears paused, so a Quiesce that returned before the step ended reads false, however late its
+// goroutine reports the return. It is set before anything notes a room, as quickCompactionQueue's
+// recorder is.
+func pausedAtFirstStep(service *Service, room string) <-chan bool {
+	q := service.compactions
+	paused := make(chan bool, 1)
+	var once sync.Once
+	record := q.afterStep
+	q.afterStep = func(stepped string, retry time.Duration, next compactionNext) {
+		record(stepped, retry, next)
+		if stepped != room {
+			return
+		}
+		once.Do(func() {
+			q.mu.Lock()
+			held := q.paused
+			q.mu.Unlock()
+			paused <- held
+		})
+	}
+	return paused
 }
 
 // storeAgedRows stores rows rows of a new document through a store no service notes, each created

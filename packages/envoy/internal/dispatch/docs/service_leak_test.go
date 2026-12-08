@@ -30,13 +30,18 @@ var (
 	leakReportAfterGC func(elapsed time.Duration)
 )
 
-// builtService records the test that built a service and the number of Shutdown calls that began
-// and returned.
+// builtService records the test that built a service, the number of Shutdown calls that began
+// and returned, and the observer a test set to run as each of them returns.
 type builtService struct {
 	service   weak.Pointer[Service]
 	test      string
 	shutdowns int
 	returned  int
+	// atReturn, while the test that set it runs (observeShutdownReturns), is called inside each
+	// Shutdown of the service as it returns. It is handed the service, so it need not hold it: the
+	// registry lives as long as the binary, and an observer that held the service would keep it
+	// alive until the test's end cleared the observer.
+	atReturn func(*Service)
 }
 
 func (entry *builtService) shutdownReturned() bool {
@@ -73,13 +78,51 @@ func recordShutDownService(service *Service) {
 	}
 }
 
-// recordEndedService counts each Shutdown at return.
+// recordEndedService runs the observer a test set for the service (observeShutdownReturns), then
+// counts the Shutdown at return. The observer runs outside builtServicesMu, so it holds up no
+// other service's New or Shutdown.
 func recordEndedService(service *Service) {
 	builtServicesMu.Lock()
-	defer builtServicesMu.Unlock()
-	if entry := builtByService[weak.Make(service)]; entry != nil {
-		entry.returned++
+	entry := builtByService[weak.Make(service)]
+	var atReturn func(*Service)
+	if entry != nil {
+		atReturn = entry.atReturn
 	}
+	builtServicesMu.Unlock()
+	if entry == nil {
+		return
+	}
+	if atReturn != nil {
+		atReturn(service)
+	}
+	builtServicesMu.Lock()
+	defer builtServicesMu.Unlock()
+	entry.returned++
+}
+
+// observeShutdownReturns has observe called inside each Shutdown of service as it returns, until t
+// ends. Shutdown calls the leak check's hook last, once every other step of it has returned, and
+// returns only after the hook does (shutdownServiceHook), so a reading observe takes is what
+// Shutdown had done before it returned. A reading taken on the caller's goroutine after Shutdown
+// returned could be taken any time later. The package's hook stays the leak check's for every
+// test: observe goes on this service's own entry, which t's end clears, and is handed the service,
+// so it need not capture it.
+func observeShutdownReturns(t *testing.T, service *Service, observe func(*Service)) {
+	t.Helper()
+	builtServicesMu.Lock()
+	entry := builtByService[weak.Make(service)]
+	if entry != nil {
+		entry.atReturn = observe
+	}
+	builtServicesMu.Unlock()
+	if entry == nil {
+		t.Fatal("the leak check holds no entry for the service, which New records")
+	}
+	testcleanup.Add(t, func() {
+		builtServicesMu.Lock()
+		defer builtServicesMu.Unlock()
+		entry.atReturn = nil
+	})
 }
 
 // serviceEnded reports whether a service has had a Shutdown and all its calls returned.
