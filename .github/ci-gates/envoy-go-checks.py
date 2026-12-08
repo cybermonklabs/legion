@@ -1,3 +1,4 @@
+PENDING_CAP_PARSERS = "Test the pending cap harness parsers"
 # envoy's script tests, the merge-queue half of the old envoy-go-checks job
 # (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only): each
 # step runs a bash harness of packages/envoy over fakes, and none starts a go command.
@@ -28,6 +29,19 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     ("packages/cipher-client/src/dpop.ts",
      f"{at('envoy-go-checks', SCAN_TESTS_STEP)}: packages/envoy/scripts/approve/scan.ts imports "
      "../../../cipher-client/src/dpop.ts (newDpopKey), which imports node:crypto and jose's JWK type alone"),
+    # The pending cap parser test's reads outside packages/envoy: the evidence readers and the
+    # relay predicate it runs with Bun, and the predicate's committed request-line captures.
+    ("scripts/e2e/lib/pending-cap-evidence.ts",
+     f"{at('envoy-go-checks', PENDING_CAP_PARSERS)}: pending-cap-check.test.sh runs its inventory, plans, window, pin, "
+     "approval and image readers through `packages/envoy/scripts/pending-cap-check.sh#PARSER=`"),
+    ("scripts/e2e/pending-relay-predicate.sh",
+     f"{at('envoy-go-checks', PENDING_CAP_PARSERS)}: the production and proof-control modes the test runs execute it "
+     "through `packages/envoy/scripts/pending-cap-check.sh#PREDICATE=`"),
+    ("scripts/e2e/lib/pending-relay-predicate.ts",
+     f"{at('envoy-go-checks', PENDING_CAP_PARSERS)}: `scripts/e2e/pending-relay-predicate.sh#exec bun` runs it"),
+    ("scripts/e2e/lib/testdata/pending-relay-predicate/**",
+     f"{at('envoy-go-checks', PENDING_CAP_PARSERS)}: the test's captured production cases copy these request lines, "
+     "and `packages/envoy/scripts/pending-cap-check.sh#proof_control_mode` runs the predicate over each of them"),
     # Every script harness step queues its harness through the pool, and the wait step is the
     # verdict on them, so a change to the pool must start this job.
     (".github/scripts/harness-pool.sh",

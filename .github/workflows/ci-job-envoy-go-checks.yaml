@@ -396,6 +396,9 @@ jobs:
       - name: Exit test for approve-check.sh (its steps library alone; no stack)
         run: ../../.github/scripts/harness-pool.sh start scripts/approve-check.test.sh bash scripts/approve-check.test.sh
         working-directory: packages/envoy
+      - name: Test the pending cap harness parsers
+        run: ../../.github/scripts/harness-pool.sh start scripts/pending-cap-check.test.sh bash scripts/pending-cap-check.test.sh
+        working-directory: packages/envoy
       # The verdict on the script harnesses the steps above queued: it waits for the last of them,
       # prints each one's log in a group of its own with its wall and CPU seconds, and fails naming
       # each harness that failed (.github/scripts/harness-pool.sh). A job that passed every step
