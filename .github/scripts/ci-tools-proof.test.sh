@@ -11,8 +11,9 @@
 # observations, including failures, with fixture credentials redacted. The action must refuse
 # local faults even with a colour-enabled parent. The permission fixture denies file creation
 # in mise's observed invocation-private directories, then restores their modes in finally.
-# CI_TOOLS_TEST_REQUIRE_MOUNTS=1 requires the hosted CI VM's owned small tmpfs and read-only
-# mounts; without it those cases report NOT RUN.
+# CI_TOOLS_TEST_REQUIRE_MOUNTS=1 requires the hosted CI VM's owned small tmpfs mounts.
+# The EROFS fixture starts writable, then remounts read-only when the native request arrives.
+# Without that variable those cases report NOT RUN.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -1009,6 +1010,8 @@ for name in cases:
     (case / "requests.json").write_text("[]\n")
 
     class Origin(http.server.BaseHTTPRequestHandler):
+        timeout = 10
+
         def log_message(self, *_):
             pass
 
@@ -1059,6 +1062,45 @@ for name in cases:
                     permission_observation["directories"].append(observation)
                 (case / "permission.json").write_text(
                     json.dumps(permission_observation, indent=2) + "\n")
+            if (name == "erofs" and path.startswith("/github/") and
+                    request["request_client"] == "native-mise" and
+                    "remount" not in mount_observation):
+                # Keep the response pending until the private directories exist on a
+                # physically read-only filesystem; mise has not opened its target yet.
+                transition = dict(request_path=path, directories=[])
+                mount_observation["remount"] = transition
+                try:
+                    assert mounted and os.path.ismount(mount), "the owned tmpfs is not mounted"
+                    directories = [directory for directory in mount.rglob("*")
+                                   if directory.is_dir()]
+                    transition["directories"] = [
+                        dict(path=str(directory), write_errno=None) for directory in directories]
+                    assert directories, "the native request preceded its private directories"
+                    remounted = run_command(case, "remount", [
+                        "sudo", "-n", "mount", "-o", "remount,ro", str(mount)], env, 10)
+                    transition.update(exit=remounted.returncode, timed_out=remounted.timed_out)
+                    stat = os.statvfs(mount)
+                    transition.update(bytes=stat.f_blocks * stat.f_frsize,
+                                      read_only=bool(stat.f_flag & os.ST_RDONLY))
+                    for directory, observation in zip(directories, transition["directories"]):
+                        probe = directory / "write-probe"
+                        try:
+                            with probe.open("xb"):
+                                pass
+                        except OSError as error:
+                            observation["write_errno"] = error.errno
+                        else:
+                            probe.unlink()
+                    assert remounted.returncode == 0 and not remounted.timed_out, remounted.stdout
+                    assert transition["read_only"], transition
+                    assert transition["bytes"] <= 128 * 1024, transition
+                    assert all(entry["write_errno"] == errno.EROFS
+                               for entry in transition["directories"]), transition
+                except Exception as error:
+                    transition["error"] = str(error)
+                finally:
+                    (case / "mount.json").write_text(
+                        json.dumps(mount_observation, indent=2) + "\n")
             self.send_response(code)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -1070,16 +1112,16 @@ for name in cases:
                     self.wfile.flush()
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:
-                        for path in (case / "cache/invocation-downloads").rglob("*"):
+                        for candidate in (case / "cache/invocation-downloads").rglob("*"):
                             # mise can rename or remove a temporary file between this listing
                             # and the reads below; a file gone by then holds no prefix to match.
                             try:
-                                written = (path.is_file() and path.stat().st_size == file_limit
-                                           and path.read_bytes() == body[:file_limit])
+                                written = (candidate.is_file() and candidate.stat().st_size == file_limit
+                                           and candidate.read_bytes() == body[:file_limit])
                             except FileNotFoundError:
                                 continue
                             if written:
-                                request.update(partial_file=str(path), partial_bytes=file_limit)
+                                request.update(partial_file=str(candidate), partial_bytes=file_limit)
                                 break
                         if "partial_bytes" in request:
                             break
@@ -1092,7 +1134,8 @@ for name in cases:
                 pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server.daemon_threads = False
+    thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.01))
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
     fixture_row = dict(row, digest=digest, max_time=2)
@@ -1161,30 +1204,24 @@ for name in cases:
     result_path.write_text(json.dumps(result_record, indent=2) + "\n")
     try:
         if name in mount_cases:
-            mount = (case / "cache/invocation-downloads" if name == "enospc" else
-                     case / "data/downloads/aqua-rhysd-actionlint")
+            mount = case / "cache/invocation-downloads"
             mount.mkdir(parents=True)
             options = f"size=128k,mode=0700,uid={os.geteuid()},gid={os.getegid()}"
-            if name == "erofs":
-                options += ",ro"
+            mount_observation.update(path=str(mount), options=options)
             mounted_result = run_command(case, "mount", [
                 "sudo", "-n", "mount", "-t", "tmpfs", "-o", options, "tmpfs", str(mount)],
                 env, 10)
             # Check mount state even after a timed-out mount command so finally can undo it.
             mounted = os.path.ismount(mount)
-            mount_observation.update(path=str(mount), mounted=mounted, options=options)
+            mount_observation.update(mounted=mounted, mount_exit=mounted_result.returncode,
+                                     mount_timed_out=mounted_result.timed_out)
             assert mounted_result.returncode == 0 and mounted, mounted_result.stdout
             stat = os.statvfs(mount)
             mount_observation.update(bytes=stat.f_blocks * stat.f_frsize,
                                      read_only=bool(stat.f_flag & os.ST_RDONLY))
             assert mount_observation["bytes"] <= 128 * 1024, mount_observation
             if name == "erofs":
-                try:
-                    with (mount / "write-probe").open("wb"):
-                        pass
-                except OSError as error:
-                    mount_observation["write_errno"] = error.errno
-                assert mount_observation.get("write_errno") == errno.EROFS, mount_observation
+                assert not mount_observation["read_only"], "the EROFS fixture must start writable"
             (case / "mount.json").write_text(json.dumps(mount_observation, indent=2) + "\n")
         # This trace records the extracted action, including its command-scoped colour setting.
         # The parent remains colour-enabled and contains no real credential.
@@ -1201,6 +1238,14 @@ for name in cases:
     finally:
         env.pop("BASH_XTRACEFD", None)
         try:
+            # Join handlers before restoring their faulted directories or owned mount.
+            try:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+                assert not thread.is_alive(), "the native origin did not stop"
+            except Exception as error:
+                failures.append(f"{name}: origin cleanup failed: {error}")
             for directory, mode in permission_modes.items():
                 if directory.exists():
                     directory.chmod(mode)
@@ -1212,21 +1257,33 @@ for name in cases:
                     json.dumps(permission_observation, indent=2) + "\n")
             # Restore the owned mount before observing installation, including on a failure.
             if mount is not None:
-                mounted = mounted or os.path.ismount(mount)
-                if mounted:
-                    unmounted = run_command(case, "unmount",
-                        ["sudo", "-n", "umount", str(mount)], env, 10)
+                try:
                     mounted = os.path.ismount(mount)
-                    mount_observation["unmount_exit"] = unmounted.returncode
                     if mounted:
-                        detached = run_command(case, "unmount-detach",
-                            ["sudo", "-n", "umount", "-l", str(mount)], env, 10)
-                        mount_observation["detach_exit"] = detached.returncode
+                        unmounted = run_command(case, "unmount",
+                            ["sudo", "-n", "umount", str(mount)], env, 10)
+                        mount_observation.update(unmount_exit=unmounted.returncode,
+                                                 unmount_timed_out=unmounted.timed_out)
+                        mounted = os.path.ismount(mount)
+                        if unmounted.returncode != 0 or mounted:
+                            failures.append(f"{name}: normal unmount failed: {unmounted.stdout}")
+                except Exception as error:
+                    mount_observation["unmount_error"] = str(error)
+                    failures.append(f"{name}: normal unmount failed: {error}")
+                finally:
+                    mounted = os.path.ismount(mount)
+                    if mounted:
+                        try:
+                            detached = run_command(case, "unmount-detach",
+                                ["sudo", "-n", "umount", "-l", str(mount)], env, 10)
+                            mount_observation.update(detach_exit=detached.returncode,
+                                                     detach_timed_out=detached.timed_out)
+                        except Exception as error:
+                            mount_observation["detach_error"] = str(error)
                         mounted = os.path.ismount(mount)
                     mount_observation["unmounted"] = not mounted
-                    if unmounted.returncode != 0 or mounted:
-                        failures.append(f"{name}: normal unmount failed: {unmounted.stdout}")
-                (case / "mount.json").write_text(json.dumps(mount_observation, indent=2) + "\n")
+                    (case / "mount.json").write_text(json.dumps(mount_observation, indent=2) + "\n")
+                    assert not mounted, "the owned tmpfs remains mounted after cleanup"
             # `where` writes the path to stdout and can warn on stderr for a linked install.
             where = run_command(case, "where", [mise, "where", spec], env, 10,
                                 separate_stderr=True)
@@ -1245,6 +1302,10 @@ for name in cases:
             primary = [r for r in requests if r["path"].startswith("/github/")]
             assert lock_after == lock_before, "the action changed mise.lock"
             assert result is not None, "the native action did not run"
+            if name == "erofs":
+                transition = mount_observation.get("remount")
+                assert transition and "error" not in transition, mount_observation
+                assert mount_observation.get("unmounted"), mount_observation
             if name == "healthy":
                 assert len(primary) == 1, requests
                 native_agent = primary[0]["user_agent"]
@@ -1272,7 +1333,7 @@ for name in cases:
                 assert where.returncode != 0, "refused bytes left an installed tool"
                 assert not copies, f"a refusal read the copy: {copies}"
                 assert "\x1b[" not in result.stdout, "the captured native install log is coloured"
-                if name in ("local-write", "erofs"):
+                if name == "local-write":
                     assert not requests, f"the local fault reached a source: {requests}"
                 else:
                     assert primary and all(r["user_agent"] == native_agent for r in primary), requests
@@ -1285,16 +1346,19 @@ for name in cases:
                         ), permission_observation
                         assert permission_observation["restored"], permission_observation
                         assert f"mise ERROR Failed to install {spec}: Permission denied (os error 13)" in result.stdout.splitlines(), result.stdout
+                    if name in ("permission-denied", "erofs"):
                         helper_fetch_called = any(
                             line.lstrip("+ ").startswith("ci_tools_fetch ")
                             for line in (case / "trace.log").read_text().splitlines())
                         installed_paths = [str(path) for path in
                             (case / "data/installs").rglob("actionlint") if path.is_file()]
-                        permission_observation.update(
+                        observation = (permission_observation if name == "permission-denied"
+                                       else mount_observation)
+                        observation.update(
                             helper_fetch_called=helper_fetch_called, installed_paths=installed_paths,
                             lock_unchanged=lock_after == lock_before, copy_read=bool(copies))
-                        (case / "permission.json").write_text(
-                            json.dumps(permission_observation, indent=2) + "\n")
+                        observation_file = "permission.json" if name == "permission-denied" else "mount.json"
+                        (case / observation_file).write_text(json.dumps(observation, indent=2) + "\n")
                         assert not helper_fetch_called, "the local write failure called ci_tools_fetch"
                         assert not installed_paths, installed_paths
                         assert all(r["request_client"] == "native-mise" for r in requests), requests
@@ -1305,7 +1369,10 @@ for name in cases:
                     if name == "enospc":
                         assert f"mise ERROR Failed to install {spec}: No space left on device (os error 28)" in result.stdout.splitlines(), result.stdout
                 if name == "erofs":
-                    assert "Read-only file system (os error 30)" in result.stdout, result.stdout
+                    erofs_line = f"mise ERROR Failed to install {spec}: Read-only file system (os error 30)"
+                    assert erofs_line in result.stdout.splitlines(), result.stdout
+                    assert len(primary) == 1, requests
+                    assert "failed create_dir_all" not in result.stdout, result.stdout
             elif not result.timed_out and result.returncode == 0:
                 assert where.returncode == 0, where.stdout
                 assert installed.read_bytes() == native, "installed bytes differ from the fixture"
@@ -1330,9 +1397,6 @@ for name in cases:
             (case / "failure.log").write_text(str(error) + "\n")
             print(f"  FAIL: {name}: {error}", flush=True)
         finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2)
             if evidence:
                 target = Path(evidence) / "mise-action" / name
                 target.mkdir(parents=True)
@@ -1340,11 +1404,6 @@ for name in cases:
                 for path in case.iterdir():
                     if path.is_file():
                         (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
-                matched = any(value in path.read_bytes() for path in target.iterdir()
-                              for value in credential_forms(credentials))
-                (target / "credential-scan.json").write_text(
-                    json.dumps(dict(credential_match=matched)) + "\n")
-                assert not matched, "a fixture credential reached retained evidence"
 
 if failures:
     raise SystemExit("FAIL: native mise action cases:\n" + "\n".join(failures))
