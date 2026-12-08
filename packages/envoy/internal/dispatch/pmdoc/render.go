@@ -71,6 +71,13 @@ type renderer struct {
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
+	// tree is the document this renderer writes, as asWritten gives it; codeBreaks, codeRuns and
+	// codeJoins are what it records of the line endings in its code spans' text (inline,
+	// code_span_lines.go), from which writtenTree gives the tree it wrote.
+	tree       *Node
+	codeBreaks []codeBreak
+	codeRuns   int
+	codeJoins  []codeJoin
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -175,7 +182,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
 	doc = asWritten(doc)
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{spanBudget: spanCells, tree: doc}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -201,7 +208,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, tree: doc}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -1061,7 +1068,9 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
 // it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
-// as trailing whitespace does.
+// as trailing whitespace does. A code span's text is written as it is here: the renderer decides
+// where it writes a line ending of it as a space (code_span_lines.go), and writtenTree is the tree
+// it wrote.
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a

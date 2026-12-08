@@ -747,7 +747,7 @@ func displayRefusals(root ast.Node, source []byte) error {
 		case *typedDirective:
 			return ast.WalkContinue, nil
 		}
-		if err := blockRefusal(node, source, 1, htmlFlow); err != nil {
+		if err := blockRefusal(node, source, 1, htmlFlow, goReading); err != nil {
 			return ast.WalkStop, err
 		}
 		switch node.(type) {

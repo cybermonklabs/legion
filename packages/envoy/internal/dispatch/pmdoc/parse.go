@@ -970,7 +970,7 @@ func footnoteLabels(root ast.Node) map[int]string {
 // (refuseBlocks, which numbers source's lines from firstLine), and then the conversion, which reads
 // what they leave on the tree (typedDirective.values).
 func convert(node ast.Node, source []byte, firstLine int, footnotes map[int]string) (*Node, error) {
-	if err := refuseBlocks(node, source, firstLine); err != nil {
+	if err := refuseBlocks(node, source, firstLine, goReading); err != nil {
 		return nil, err
 	}
 	return parseBlock(node, source, footnotes, 0)

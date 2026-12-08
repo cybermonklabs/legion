@@ -531,7 +531,8 @@ func directiveNameByte(char byte) bool {
 //     escapes the opening (`\:::`) or writes it in code is text on purpose and never matches; the
 //     paragraph's first line is the typed block itself wherever a block can open, and in inline
 //     markdown the text a replace writes on purpose. A line opening with another space character -
-//     a no-break space a rendering can carry raw - is text.
+//     a no-break space a rendering can carry raw - is text. This reading is Go's alone, and is not
+//     made where reading is browserReading.
 //   - As the browser editor's parser reads it: that parser takes the paragraph's source from where
 //     its text starts to where it ends, and each line of it with the whitespace it opens with
 //     trimmed, so a line continuing the paragraph refuses it however far in it stands, while a
@@ -539,11 +540,11 @@ func directiveNameByte(char byte) bool {
 //     block opening as text, and refuses any other line opening with three colons, a four-colon
 //     opening a block would open with included, and a leaf or text directive. A line that could
 //     open a block is refused as it is read (unsupportedDirectiveParser).
-func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine int) (string, bool) {
+func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine int, reading refusalReading) (string, bool) {
 	for index := range lines.Len() {
 		segment := lines.At(index)
 		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), "\n")
-		if index > 0 && paragraphTypedOpening.Match(written) {
+		if index > 0 && reading == goReading && paragraphTypedOpening.Match(written) {
 			number := firstLine + bytes.Count(source[:segment.Start], []byte("\n"))
 			return fmt.Sprintf("line %d, %q, continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text", number, written), true
 		}

@@ -1,0 +1,296 @@
+[
+  {
+    "name": "top/line-start/LF",
+    "template": "`probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "``` b  ``\n ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "top/line-start/CRLF",
+    "template": "`probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "``` b  ``\r\n ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "top/after-hard-break/LF",
+    "template": "x\\\n`probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "x\\\n``` b  ``\n ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "top/after-hard-break/CRLF",
+    "template": "x\\\n`probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "x\\\n``` b  ``\r\n ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote/line-start/LF",
+    "template": "> `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> ``` b  ``\n>  ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote/line-start/CRLF",
+    "template": "> `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> ``` b  ``\r\n>  ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote/after-hard-break/LF",
+    "template": "> x\\\n> `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> x\\\n> ``` b  ``\n>  ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote/after-hard-break/CRLF",
+    "template": "> x\\\n> `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> x\\\n> ``` b  ``\r\n>  ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "list/line-start/LF",
+    "template": "1. `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "1. ``` b  ``\n    ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "list/line-start/CRLF",
+    "template": "1. `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "1. ``` b  ``\r\n    ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "list/after-hard-break/LF",
+    "template": "1. x\\\n   `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "1. x\\\n   ``` b  ``\n    ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "list/after-hard-break/CRLF",
+    "template": "1. x\\\n   `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "1. x\\\n   ``` b  ``\r\n    ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "footnote/line-start/LF",
+    "template": "x[^1]\n\n[^1]: `probe`\n\n    next\n",
+    "value": "b\n ``\n `",
+    "markdown": "x[^1]\n\n[^1]: ``` b  ``\n     ` ```\n\n    next\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "footnote/line-start/CRLF",
+    "template": "x[^1]\n\n[^1]: `probe`\n\n    next\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "x[^1]\n\n[^1]: ``` b  ``\r\n     ` ```\n\n    next\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "footnote/after-hard-break/LF",
+    "template": "x[^1]\n\n[^1]: x\\\n    `probe`\n\n    next\n",
+    "value": "b\n ``\n `",
+    "markdown": "x[^1]\n\n[^1]: x\\\n    ``` b  ``\n     ` ```\n\n    next\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "footnote/after-hard-break/CRLF",
+    "template": "x[^1]\n\n[^1]: x\\\n    `probe`\n\n    next\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "x[^1]\n\n[^1]: x\\\n    ``` b  ``\r\n     ` ```\n\n    next\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote-in-list/line-start/LF",
+    "template": "1. > `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "1.\n   > ``` b  ``\n   >  ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote-in-list/line-start/CRLF",
+    "template": "1. > `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "1.\n   > ``` b  ``\r\n   >  ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote-in-list/after-hard-break/LF",
+    "template": "1. > x\\\n   > `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "1.\n   > x\\\n   > ``` b  ``\n   >  ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote-in-list/after-hard-break/CRLF",
+    "template": "1. > x\\\n   > `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "1.\n   > x\\\n   > ``` b  ``\r\n   >  ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote-in-footnote/line-start/LF",
+    "template": "x[^1]\n\n[^1]: > `probe`\n\n    next\n",
+    "value": "b\n ``\n `",
+    "markdown": "x[^1]\n\n[^1]: > ``` b  ``\n    >  ` ```\n\n    next\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote-in-footnote/line-start/CRLF",
+    "template": "x[^1]\n\n[^1]: > `probe`\n\n    next\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "x[^1]\n\n[^1]: > ``` b  ``\r\n    >  ` ```\n\n    next\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote-in-footnote/after-hard-break/LF",
+    "template": "x[^1]\n\n[^1]: > x\\\n    > `probe`\n\n    next\n",
+    "value": "b\n ``\n `",
+    "markdown": "x[^1]\n\n[^1]: > x\\\n    > ``` b  ``\n    >  ` ```\n\n    next\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote-in-footnote/after-hard-break/CRLF",
+    "template": "x[^1]\n\n[^1]: > x\\\n    > `probe`\n\n    next\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "x[^1]\n\n[^1]: > x\\\n    > ``` b  ``\r\n    >  ` ```\n\n    next\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "list-in-quote/line-start/LF",
+    "template": "> 1. `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> 1. ``` b  ``\n>     ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "list-in-quote/line-start/CRLF",
+    "template": "> 1. `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> 1. ``` b  ``\r\n>     ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "list-in-quote/after-hard-break/LF",
+    "template": "> 1. x\\\n>    `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> 1. x\\\n>    ``` b  ``\n>     ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "list-in-quote/after-hard-break/CRLF",
+    "template": "> 1. x\\\n>    `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> 1. x\\\n>    ``` b  ``\r\n>     ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote-in-quote/line-start/LF",
+    "template": "> > `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> > ``` b  ``\n> >  ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote-in-quote/line-start/CRLF",
+    "template": "> > `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> > ``` b  ``\r\n> >  ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "quote-in-quote/after-hard-break/LF",
+    "template": "> > x\\\n> > `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> > x\\\n> > ``` b  ``\n> >  ` ```\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "quote-in-quote/after-hard-break/CRLF",
+    "template": "> > x\\\n> > `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> > x\\\n> > ``` b  ``\r\n> >  ` ```\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "typedquote/line-start/LF",
+    "template": "> :::callout{#block-1 kind=\"note\" title=\"T\"}\n> `probe`\n> :::\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> :::callout{#block-1 kind=\"note\" title=\"T\"}\n> ``` b  ``\n>  ` ```\n> :::\n\nnext\n",
+    "code": "b  ``\n `"
+  },
+  {
+    "name": "typedquote/line-start/CRLF",
+    "template": "> :::callout{#block-1 kind=\"note\" title=\"T\"}\n> `probe`\n> :::\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> :::callout{#block-1 kind=\"note\" title=\"T\"}\n> ``` b  ``\r\n>  ` ```\n> :::\n\nnext\n",
+    "code": "b  ``\r\n `"
+  },
+  {
+    "name": "top/after-soft-break/LF",
+    "template": "x\n`probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "x ``` b\n ``\n ` ```\n\nnext\n",
+    "code": "b\n ``\n `"
+  },
+  {
+    "name": "top/after-soft-break/CRLF",
+    "template": "x\n`probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "x ``` b\r\n ``\r\n ` ```\n\nnext\n",
+    "code": "b\r\n ``\r\n `"
+  },
+  {
+    "name": "quote/after-soft-break/LF",
+    "template": "> x\n> `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "> x ``` b\n>  ``\n>  ` ```\n\nnext\n",
+    "code": "b\n ``\n `"
+  },
+  {
+    "name": "quote/after-soft-break/CRLF",
+    "template": "> x\n> `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "> x ``` b\r\n>  ``\r\n>  ` ```\n\nnext\n",
+    "code": "b\r\n ``\r\n `"
+  },
+  {
+    "name": "list/after-soft-break/LF",
+    "template": "1. x\n   `probe`\n\nnext\n",
+    "value": "b\n ``\n `",
+    "markdown": "1. x ``` b\n    ``\n    ` ```\n\nnext\n",
+    "code": "b\n ``\n `"
+  },
+  {
+    "name": "list/after-soft-break/CRLF",
+    "template": "1. x\n   `probe`\n\nnext\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "1. x ``` b\r\n    ``\r\n    ` ```\n\nnext\n",
+    "code": "b\r\n ``\r\n `"
+  },
+  {
+    "name": "footnote/after-soft-break/LF",
+    "template": "x[^1]\n\n[^1]: x\n    `probe`\n\n    next\n",
+    "value": "b\n ``\n `",
+    "markdown": "x[^1]\n\n[^1]: x ``` b\n     ``\n     ` ```\n\n    next\n",
+    "code": "b\n ``\n `"
+  },
+  {
+    "name": "footnote/after-soft-break/CRLF",
+    "template": "x[^1]\n\n[^1]: x\n    `probe`\n\n    next\n",
+    "value": "b\r\n ``\r\n `",
+    "markdown": "x[^1]\n\n[^1]: x ``` b\r\n     ``\r\n     ` ```\n\n    next\n",
+    "code": "b\r\n ``\r\n `"
+  }
+]
