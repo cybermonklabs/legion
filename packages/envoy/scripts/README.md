@@ -59,7 +59,7 @@ bash packages/envoy/scripts/audit-check.sh reader-resources \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/reader-resources"
 ```
 
-`build --broker-only` builds only the broker and agent-secrets, without a driver or controls.
+`build --broker-only` builds only the ordinary broker and agent-secrets, without a tagged broker, driver or controls.
 `--integration-base SHA` explicitly archives and builds the integration base.
 `build --checks CHECK[,CHECK...]` builds and declares only the controls whose `# check:` header the list names; without it, the build makes every control.
 A list of `c-export-fence`, `c-export-large` and `c-reader-resources` alone also skips what only the other modes read: the source-invariant test, the architecture checker, its helper and inventory, the previous serving broker's extraction and the release captures.
@@ -68,11 +68,42 @@ An unrelated mode does not build a baseline merely because `BASELINE_SHA` is set
 The build extracts both previous-release binaries from `testdata/audit-previous-broker-image`.
 Their image digest is independent of the integration-base commit.
 Every binary manifest records its source identity, SHA-256, supplied flags and embedded Go build information.
+The head manifest keeps `broker` ordinary.
+It adds `capacity_broker`, a separate `cipher_test_time_unit` build from the same source, only when the selected checks need it.
+The tagged head is built when `--checks` is absent or includes `c-maintenance-prerequisite`, `c-export-fence` or `c-reader-resources`.
+Other selective builds, including backfill-only and export-large-only, omit it.
+Each applicable code control keeps its ordinary `binary` and its own tagged `capacity_binary`, built from the same patched tree.
+Both records include the source/head, flags, hash and patch hash.
+The seven applicable must-fail property IDs are:
+
+- `replay-reconciles`
+- `no-source-during-output`
+- `page-bound-before-connection`
+- `work-pool-capacity-auth`
+- `test-page-bound-ordinary-refused`
+- `test-page-bound-cluster-refused`
+- `test-page-bound-store-refused`
+
+Seeds that name these IDs in either fail or pass declarations keep the matching head `capacity_binary`, not a separate build.
+The runner refuses missing, inapplicable or mismatched variants instead of substituting clean head.
+The four stdout build keys do not change.
+Only children receive `AUDIT_CAPACITY_BROKER`, selected from those records, while `AUDIT_BROKER` stays ordinary.
 The build also compiles the canonical source-invariant test once.
 That test scans each control's actual retained source, not the unmodified checkout.
 Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends; `writer` and `backfill` share a second one that also builds their integration base.
 Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
 Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does, and keep each symbolic link as a link.
+
+The normal compiled page bound is candidate 1, with the unchanged two-second wait and maximum of three.
+This is a measurement candidate, not adoption of a production value.
+Timed ordinary and writer-produced large-row cases, their bursts, no-load memory/native-piece/fill-budget groups, boot, prior-broker, migration and token-redial cases use ordinary binaries with the override absent.
+Only `exportNetwork`, the reader-resource `connections` family and maintenance's `runtimeGrantLogCapacity` use the tagged binary with `BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3`.
+An unset variable or `NAME=` is absent.
+Every nonempty value must be an integer from 1 through 3.
+Ordinary builds, Kubernetes and each nondevelopment store independently refuse the input before database access.
+It has no Dispatch or TTL dependency and changes no wait or pool.
+Ordinary starts and release captures clear inherited overrides.
+Capacity rigs append their explicit override last, never to a whole mode's environment.
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
 It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
@@ -229,7 +260,10 @@ Each seed records `seed-fault-observed` from the scratch notes on disk and from 
 It holds a lower transaction open while a higher one commits, and the exporter archives neither until the lower commits or aborts; the committed rows appear once and the aborted row never.
 Rows of escaped text cut batches by encoded bytes, and a cut inside one transaction resumes there; every object stays within 8 MiB.
 Two contained 500m/1 GiB brokers drain a 25,000-row backlog and new ordinary rows within two minutes under the grant-log page bound (`api.GrantLogPageBound` pages building at once in each broker, a page past it refused after `api.GrantLogPageWait`), and a real CLI release succeeds.
-For the whole of that case, the ordinary two-minute case and `export-large`'s judged case, every reader account (`exportReaderAccounts`, each a listed access-review caller with its own token and bucket) reads real pages of the period that holds the 8-MiB row from each broker at the admitted rate, a page every 200 ms, so the places stay full and pages past the bound wait or are refused; the in-flight probe's and the burst's few pages beside that stay inside an account's burst of 20. The burst holds the bound's page answers and the export fill's FETCH, so the bound's pages and the fill keep four work backends active in each broker at a bound of 3.
+For the whole of that case, the ordinary two-minute case and `export-large`'s judged case, every reader account (`exportReaderAccounts`, each a listed access-review caller with its own token and bucket) reads real pages of the period that holds the 8-MiB row from each broker at the admitted rate, a page every 200 ms, so the places stay full and pages past the bound wait or are refused.
+The in-flight probe's and burst's pages stay inside an account's burst of 20.
+Each ordinary burst offers three real pages and requires `min(effective bound + 1, 4)` active work backends per broker: two at candidate 1.
+The separate tagged reader-resource burst also offers three real pages and requires four active work backends at bound 3.
 Before the timed case starts, readiness waits for a full building-gauge sample from every broker whose scrape started after the paced readers started; probe samples and pre-run scrapes answered late cannot satisfy it.
 All samples remain in the gauge history, and every sample in the timed case is still judged.
 `page-bound-holds` holds, for each broker of those cases: every 100-ms `cipher_grant_log_pages_building` sample of the case reads the bound and none ever reads more, the samples at most a second apart; the relay never carries more page reads in flight at once than the bound, an in-flight probe at the load's start holding every page read that reaches it; each page past the bound answers 200 or is refused after at least the wait; and the 100-ms backend samples show four work backends active at once where the bound and the fill reach four, the evidence saying so with the bound where they cannot.
@@ -239,8 +273,10 @@ A case whose samples, probe or reference refusal are missing, or where no page m
 Ordinary rows go through runs, each one source operation that reads a bounded run of rows through one READ ONLY transaction and one NO SCROLL cursor, and a row above the run bound leaves its run for the per-row fill.
 `drain-operations` records, for each confirmed batch, its discovery reads, caller fills and pure Window calls, runs and the rows they served or that left them, and per-row fill selections; it holds them to the DECLAREs each relay saw of each portal, and requires that the backlog's rows come through runs and that only rows above the run bound leave one.
 A failed index create, a held upload, a crash between the object and the cursor's compare-and-set, and a lost create answer each leave the cursor unadvanced, keep no source transaction open over the upload, and reconcile the recorded index on restart with no new object.
-With the upload held, the bound's page reads held at their wire Execute and pages past the bound waiting at the admitted rate, the lag sample due then, a real non-page work acquisition, must acquire a work connection and complete while those pages wait and the places stay full (`page-bound-before-connection`); the same sample is the further acquisition of `work-pool-release`'s release arm, which needs every work connection but one held, so a bound below 3 leaves that arm UNKNOWN.
-With every work connection held, the bound's page reads and the real lag sample held at its Execute, the exporter waits for one and issues no compare-and-set on the request pool, and releases continue; where the bound and the lag sampler are fewer than the work pool's four connections, that arm is UNKNOWN, naming the bound and the holders needed and reached.
+The tagged `exportNetwork` rig retains three real page reads at their wire Execute, its actual held upload and pages waiting at the admitted rate.
+A further real lag sample must acquire the released work connection and complete while the upload and pages remain held (`page-bound-before-connection` and `work-pool-release`).
+Its saturation arm holds three real pages plus the actual lag sampler, then releases the upload.
+The exporter must wait for work capacity and issue no compare-and-set on the request pool, while actual CLI releases continue.
 The storage-failure case (`storage-failure-crash-replay-and-capacity`) bounds each wait for an exporter action at five minutes.
 The test binary's remaining deadline, less its margin, shortens that bound when needed.
 At the bound, the case records UNKNOWN for each property it still owes.
@@ -322,14 +358,13 @@ A cancel during the first span FETCH reaches the server; the fill reports the ca
 Orphans whose client is lost end within their bound plus 100 ms, the idle one by the transaction's own 30-second setting with the URL's timeout off; they hold no transaction ID and delay no export eligibility, and their RssAnon, RssShmem and lifetimes are recorded.
 The idle-loss fixture uses the measured unfinished-header scalar to force a real backward MOVE after a full span batch, and loses only that argument-free, simple-protocol MOVE before it is sent.
 Losing a binary FETCH at its Execute is not the idle fixture: its earlier Parse/Bind traffic can leave the backend active, so its lifetime does not measure the idle-in-transaction bound.
-In `work-connection-release`, a real lag sample acquires the connection released by the round's held upload, alongside the held page reads.
-This needs all but one work connection held.
-A page bound below 3 leaves this arm UNKNOWN.
+The tagged `connections` family keeps three real page reads in `work-connection-release`, beside the actual held upload.
+A further real lag sample must acquire the upload's released connection and complete while those holds remain.
 
-In `work-pool-no-fallback`, held page reads and a held lag sample saturate the work pool across the round's tick.
+In `work-pool-no-fallback`, three held page reads and the actual held lag sample saturate all four work connections across the round's tick.
 An ordinary CLI release must still succeed during saturation.
 Source work on a connection outside those holders is a request-capacity escape and fails the property.
-If the page bound and sampler cannot hold all four work connections, the arm is UNKNOWN.
+These rigs remain registered with the resource suite, so its source-transaction assertions cover them too.
 
 After release, the first source statement or exact cursor CAS must show recovery within five seconds.
 A bare READ ONLY BEGIN does not count because a lag sample sends the same statement.
@@ -345,7 +380,7 @@ It includes connections that later became holders and can include the sampler's 
 These kinds do not prove that a statement belongs to the round.
 The evidence contains no SQL text.
 
-Two exporters keep the bound's pages and their fill active in each broker under admitted pages.
+The tagged admitted burst keeps three real pages and an export fill active as four work backends in each of two brokers.
 Ordinary releases still succeed.
 A burst page beyond the bound answers only with its broker's account-bucket refusal.
 Archive v1 preserves NULL facts after backfill.
@@ -356,6 +391,15 @@ Its mutants must fail `native-piece-bound` (a whole 128-MiB native piece; a 256-
 Its seeds rewrite a header count, which must fail `continuity-check`, and replayed bytes, which must fail `replay-reference-bytes`, and supply deep malformed variants, which must pass `deep-malformed-refused`.
 
 `maintenance` proves preserved migration history, bigint/timestamp order, interruption and INVALID-index repair.
+Only its real HTTP capacity arm uses the tagged target at bound 3: three real page consumers plus the actual held sampler, without an upload hold.
+The independent token-redial, long boot, prior-serving and migration cases stay ordinary.
+Its three test-page-bound refusal properties drive isolated actual ordinary/tagged binaries on memory, Kubernetes and every registered nondevelopment store.
+The ordinary-build rows include an explicit override equal to the normal compiled bound.
+Each guard-removal control must fail its own property through acceptance or database access, while the other two properties pass.
+An unrelated startup or parser failure is UNKNOWN.
+The refusal helper's parallel rows join before the driver records properties or scenario completion.
+Each guard needs its exact row count: two ordinary, one cluster and one for every registered nondevelopment store.
+Missing or extra rows leave it UNKNOWN, even when an observed sibling accepted the override or reached the database.
 A serving boot leaves a pending concurrent-index file unexecuted and unrecorded, and a failed or interrupted build stays unrecorded.
 It holds a real concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.
 That broker starts once the builder's `pg_stat_progress_create_index` row shows the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the route's login and enrollment.

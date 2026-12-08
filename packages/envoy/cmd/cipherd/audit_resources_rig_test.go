@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -53,6 +54,8 @@ type resourceRig struct {
 	releases, releaseFailures int
 	indexKeys                 []string
 	monitor                   *backendMonitor
+	binary                    string
+	pageBound                 int
 }
 
 func newResourceRig(t *testing.T, in auditInputs, e *auditEvidence, suites ...*resourceSuite) *resourceRig {
@@ -84,7 +87,7 @@ func newResourceRig(t *testing.T, in auditInputs, e *auditEvidence, suites ...*r
 	if err := os.WriteFile(f.secrets, []byte(memory), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r := &resourceRig{t: t, ctx: ctx, in: in, e: e, dsn: dsn, admin: admin, f: f, front: startForwarder(t)}
+	r := &resourceRig{t: t, ctx: ctx, in: in, e: e, dsn: dsn, admin: admin, f: f, front: startForwarder(t), binary: in.broker, pageBound: api.GrantLogPageBound}
 	r.uiToken = issuer.Mint(t, f.podKey, issuer.Claims(resourceReviewer, approvalPodAudience))
 	for _, suite := range suites {
 		suite.rigs = append(suite.rigs, r)
@@ -115,7 +118,11 @@ func (r *resourceRig) start() *containedBroker {
 	env := append(productionEnv(t, []string{"BROKER_SECRETS_STORE=memory"}), r.f.baseEnv(through, r.front.url)...)
 	env = append(env, r.f.signInEnv()...)
 	env = append(env, metricsListenEnv, drainEnv, "BROKER_AUDIT_EXPORT_BUCKET=audit-resource-fixture", "BROKER_AUDIT_TEST_GCS_URL="+stand.URL(), "BROKER_API_ACCOUNTS=dispatch="+approvalDispatchAccount+" access-review="+resourceReviewer)
-	b := startContainedBroker(t, containedOptions{Binary: r.in.broker, Env: env, Files: []string{r.f.secrets, r.f.clientFile}, Name: strconv.Itoa(len(r.brokers))})
+	if r.binary != r.in.broker {
+		env = append(env, capacityPageBoundEnv)
+	}
+	r.e.record("", "resource-broker-start", auditPass, "concrete family's binary and effective bound", map[string]any{"binary_sha256": runtimeBinaryDigest(t, r.binary), "bound": r.pageBound, "capacity": r.binary != r.in.broker})
+	b := startContainedBroker(t, containedOptions{Binary: r.binary, Env: env, Files: []string{r.f.secrets, r.f.clientFile}, Name: strconv.Itoa(len(r.brokers))})
 	r.stands = append(r.stands, stand)
 	r.brokers = append(r.brokers, b)
 	if len(r.brokers) == 1 {

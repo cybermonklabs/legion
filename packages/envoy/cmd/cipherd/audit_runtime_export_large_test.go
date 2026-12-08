@@ -140,7 +140,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	pages := r.newPageLoad()
 	pages.probe()
 	token := r.readerToken()
-	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return r.readPage(ctx, slot, token, since, until)
 	})
 	pages.run(burst.Since, burst.Until)
@@ -151,7 +151,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	burstResult := awaitBurst(t, "admitted judged export burst under the page bound", burstDone)
 	activeBurst, burstRelease, burstAnswers := burstResult.active, burstResult.release, burstResult.answers
 	pagesOK := burstAnswered(burstAnswers, 2, refs)
-	x.judge("large-two-minute-delivery", "admitted-page-burst", activeBurst && burstRelease && pagesOK, "the bound's pages and the export fill observed active in each broker (four at a bound of 3), actual pages answered 200 or, past the bound, the account-bucket refusal, and an ordinary release during the export fill", map[string]any{"active": burst.Active, "active_wanted": burstActive, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease})
+	x.judge("large-two-minute-delivery", "admitted-page-burst", activeBurst && burstRelease && pagesOK, "the bound's pages and the export fill observed active in each broker, three offered real pages answered 200 or, past the bound, the account-bucket refusal, and an ordinary release during the export fill", map[string]any{"bound": r.pageBound, "active": burst.Active, "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease})
 	if !observed.Complete {
 		x.unknownWith("judged-over-8m", "writer-produced-row", "one committed store.AppendAudit row: 2000 prepared failed-call entries, each with a distinct key, an error and 2000 raw-answer runes, persisted in order, writer-stored facts equal to the source request's state, and an independent reference above 8 MiB", "a writer-produced row precondition is missing", map[string]any{"preconditions": observed})
 	} else {
@@ -183,8 +183,8 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	// runs for the per-row fill; no ordinary row is claimed here.
 	exportBatchOperations(t, x, r, "new-writer-produced-judged", 0, published.Identity.AuditID, burst.Fixture.Identity.AuditID)
 	for slot := range 2 {
-		active := exportActive(r.relays[slot], r.monitor.Samples(), began, burstActive)
-		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), active, "each broker shows the bound's pages and the export fill active together in its 100-ms samples, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burstActive, "active_seen": active})
+		active := exportActive(r.relays[slot], r.monitor.Samples(), began, burst.ActiveWanted)
+		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), active, "each broker shows the bound's pages and the export fill active together in its 100-ms samples, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burst.ActiveWanted, "active_seen": active})
 	}
 	for slot := range 2 {
 		isolation := r.brokers[slot].container.Isolation(t)

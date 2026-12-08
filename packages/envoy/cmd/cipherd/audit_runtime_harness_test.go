@@ -31,18 +31,19 @@ import (
 )
 
 const (
-	auditChildEnv        = "AUDIT_CHILD"
-	auditBrokerEnv       = "AUDIT_BROKER"
-	auditAgentSecretsEnv = "AUDIT_AGENT_SECRETS"
-	auditEvidenceFileEnv = "AUDIT_EVIDENCE_FILE"
-	auditLabelEnv        = "AUDIT_LABEL"
-	auditScriptsEnv      = "AUDIT_SCRIPTS"
-	auditSourceRootEnv   = "AUDIT_SOURCE_ROOT"
-	auditPreviousEnv     = "AUDIT_PREVIOUS_BROKER"
-	auditBinariesEnv     = "AUDIT_BINARIES"
-	auditDriverEnv       = "AUDIT_DRIVER"
-	auditControlsEnv     = "AUDIT_CONTROLS"
-	auditEvidenceEnv     = "AUDIT_EVIDENCE"
+	auditChildEnv          = "AUDIT_CHILD"
+	auditCapacityBrokerEnv = "AUDIT_CAPACITY_BROKER"
+	auditBrokerEnv         = "AUDIT_BROKER"
+	auditAgentSecretsEnv   = "AUDIT_AGENT_SECRETS"
+	auditEvidenceFileEnv   = "AUDIT_EVIDENCE_FILE"
+	auditLabelEnv          = "AUDIT_LABEL"
+	auditScriptsEnv        = "AUDIT_SCRIPTS"
+	auditSourceRootEnv     = "AUDIT_SOURCE_ROOT"
+	auditPreviousEnv       = "AUDIT_PREVIOUS_BROKER"
+	auditBinariesEnv       = "AUDIT_BINARIES"
+	auditDriverEnv         = "AUDIT_DRIVER"
+	auditControlsEnv       = "AUDIT_CONTROLS"
+	auditEvidenceEnv       = "AUDIT_EVIDENCE"
 )
 
 func auditChild() bool { return os.Getenv(auditChildEnv) == "1" }
@@ -68,11 +69,11 @@ type auditRecord struct {
 
 // previous is the broker extracted from the pinned production image, or "" when the build
 // could not extract it.
-type auditInputs struct{ broker, agentSecrets, evidence, label, scripts, source, previous string }
+type auditInputs struct{ broker, capacityBroker, agentSecrets, evidence, label, scripts, source, previous string }
 
 func childInputs(t *testing.T) auditInputs {
 	t.Helper()
-	in := auditInputs{broker: os.Getenv(auditBrokerEnv), agentSecrets: os.Getenv(auditAgentSecretsEnv), evidence: os.Getenv(auditEvidenceFileEnv), label: os.Getenv(auditLabelEnv), scripts: os.Getenv(auditScriptsEnv), source: os.Getenv(auditSourceRootEnv), previous: os.Getenv(auditPreviousEnv)}
+	in := auditInputs{broker: os.Getenv(auditBrokerEnv), capacityBroker: os.Getenv(auditCapacityBrokerEnv), agentSecrets: os.Getenv(auditAgentSecretsEnv), evidence: os.Getenv(auditEvidenceFileEnv), label: os.Getenv(auditLabelEnv), scripts: os.Getenv(auditScriptsEnv), source: os.Getenv(auditSourceRootEnv), previous: os.Getenv(auditPreviousEnv)}
 	for name, value := range map[string]string{auditBrokerEnv: in.broker, auditAgentSecretsEnv: in.agentSecrets, auditEvidenceFileEnv: in.evidence, auditScriptsEnv: in.scripts, auditSourceRootEnv: in.source} {
 		if !filepath.IsAbs(value) {
 			t.Fatalf("the audit child needs %s, an absolute path, and has %q", name, value)
@@ -86,6 +87,22 @@ func childInputs(t *testing.T) auditInputs {
 	}
 	return in
 }
+
+// capacity requires the manifest-selected tagged target. A control must never rebuild clean
+// source or silently use the ordinary broker when its own variant is missing.
+func (in auditInputs) capacity(t *testing.T) string {
+	t.Helper()
+	if !filepath.IsAbs(in.capacityBroker) {
+		t.Fatal("UNKNOWN: the scenario needs its own manifest-selected AUDIT_CAPACITY_BROKER")
+	}
+	if info, err := os.Stat(in.capacityBroker); err != nil || info.Mode()&0o111 == 0 {
+		t.Fatalf("UNKNOWN: the capacity broker is not executable: %v", err)
+	}
+	return in.capacityBroker
+}
+
+const capacityPageBound = 3
+const capacityPageBoundEnv = "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3"
 
 type auditEvidence struct {
 	t     *testing.T

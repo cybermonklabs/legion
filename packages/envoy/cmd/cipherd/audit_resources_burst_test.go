@@ -24,11 +24,6 @@ import (
 // many page reads' answers it holds there at most.
 const burstPages = 3
 
-// burstActive is how many actually active work backends the burst waits for in each broker: the
-// pages the bound lets build at once and the exporter's fill beside them, capped at the work
-// pool's four connections. At a bound of 3 it is all four.
-const burstActive = min(pageBound+1, store.WorkPoolSize)
-
 // auditBurst is a deterministic admitted load, not a new production concurrency limit. Once the
 // exporter's per-row fill of the burst's own 8-MiB fixture row sends its first FETCH (the row is
 // above the run bound, so it leaves its run for that fill), the relay holds that FETCH's answer
@@ -38,7 +33,7 @@ const burstActive = min(pageBound+1, store.WorkPoolSize)
 // never held. At most the bound's pages build at once, so the answers held are the bound's pages'
 // (or burstPages', when fewer); a burst read past the bound waits for a place and may be refused
 // with the refusal page-bound-refusal accepts. AwaitActive reads the actual backend states, a
-// run's FETCH counting as export work too, and waits for burstActive of them in each broker:
+// run's FETCH counting as export work too, and waits for ActiveWanted of them in each broker:
 // failure to observe them is a failed proof, never an assumption.
 type auditBurst struct {
 	t            *testing.T
@@ -55,11 +50,12 @@ type auditBurst struct {
 	cancel       context.CancelFunc
 	workers      sync.WaitGroup
 	Active       []int
+	ActiveWanted int
 }
 
-func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays []*pgrelay.Relay, read func(context.Context, int, time.Time, time.Time) pageAnswer) *auditBurst {
+func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays []*pgrelay.Relay, bound int, read func(context.Context, int, time.Time, time.Time) pageAnswer) *auditBurst {
 	t.Helper()
-	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays))}
+	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize)}
 	b.Until = b.Since.Add(time.Minute)
 	ctx, b.cancel = context.WithCancel(ctx)
 	b.ctx = ctx
@@ -136,7 +132,7 @@ func (b *auditBurst) awaitActive() (bool, error) {
 				err = e
 				return true
 			}
-			all = all && b.Active[slot] >= burstActive
+			all = all && b.Active[slot] >= b.ActiveWanted
 		}
 		return all
 	})

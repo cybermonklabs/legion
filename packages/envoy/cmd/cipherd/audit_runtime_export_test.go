@@ -230,7 +230,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	// Commit only after both startup drains. This uses normal 60-second ticks,
 	// not a restart, a sleep masquerading as a tick, or a head-only clock hook.
 	token := r.readerToken()
-	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return r.readPage(ctx, slot, token, since, until)
 	})
 	pages.run(burst.Since, burst.Until)
@@ -253,7 +253,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	r.cpu.stop()
 	pages.stop()
 	good, bad := pages.outcome(refs)
-	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters' fills and the bound's actual grant-log pages occupy their active work backends in each broker (four at a bound of 3) while a real CLI release completes; each burst page answers 200 or, past the bound, the account-bucket refusal", map[string]any{"active": burst.Active, "active_wanted": burstActive, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
+	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters' fills and the bound's actual grant-log pages occupy their active work backends in each broker while a real CLI release completes; each of the three offered burst pages answers 200 or, past the bound, the account-bucket refusal", map[string]any{"bound": r.pageBound, "active": burst.Active, "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
 	rows := exportRecords(t, r.storage)
 	bounded, counts := exportObjectBounds(r.storage)
 	batchRows := []int{}
@@ -275,8 +275,8 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	// No held/steered source transaction is excluded from this timed run.
 	r.assertPremise("25000-and-ordinary", start, nil, "fill", "run", "discovery", "sampler")
 	for slot := range 2 {
-		active := exportActive(r.relays[slot], r.monitor.Samples(), start, burstActive)
-		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), active, "100-ms samples show the bound's pages and the export fill active together in each broker, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burstActive, "active_seen": active})
+		active := exportActive(r.relays[slot], r.monitor.Samples(), start, burst.ActiveWanted)
+		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), active, "100-ms samples show the bound's pages and the export fill active together in each broker, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burst.ActiveWanted, "active_seen": active})
 	}
 	r.judgePageBound("25000-and-ordinary", pages, refs, burstAnswers, start, end)
 }
@@ -309,6 +309,8 @@ func exportActive(relay *pgrelay.Relay, samples []backendSample, since time.Time
 
 func exportNetwork(t *testing.T, x *exportRun) {
 	r := newExportRig(t, x, "")
+	r.binary, r.pageBound = x.in.capacity(t), capacityPageBound
+	began := time.Now()
 	// The warm release and the bucket-failure arm feed release-availability, and the warm
 	// session work-pool-release's held work too; replay-reconciles and no-source-during-output
 	// read neither.
@@ -405,6 +407,8 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	recovered := r.await(uncertainRows[0])
 	occurrences := exportOccurrences(exportRecords(t, r.storage), uncertainRows[0])
 	x.judge("replay-reconciles", "uncertain-index-response", recovered && occurrences == 1, "create then lost answer reconciles the existing object", map[string]any{"recovered": recovered, "failed_round_classes": r.failedRoundClasses(), "occurrences": occurrences})
+	r.stop(0, false)
+	r.assertPremise("tagged-export-network", began, nil, "run", "discovery", "sampler")
 }
 
 // exportRewoundCursor is the export-restored-cursor seed: it rewinds the committed cursor
@@ -521,7 +525,7 @@ func exportPagesBeforeConnection(t *testing.T, x *exportRun, r *exportRig) {
 	<-timer.C
 	pages := r.newPageLoad()
 	token := r.readerToken()
-	held := holdPages(r.relays[0], pageBound)
+	held := holdPages(r.relays[0], r.pageBound)
 	held.send(func() int { return r.readLog(r.ctx, 0, token) })
 	heldAll := held.await(30 * time.Second)
 	waitingFrom := time.Now()
@@ -546,23 +550,23 @@ func exportPagesBeforeConnection(t *testing.T, x *exportRun, r *exportRig) {
 	if sampled {
 		end = sample.End
 	}
-	gauge := judgeGaugeSpan(pages.gauge, 0, from, end)
+	gauge := judgeGaugeSpan(pages.gauge, 0, r.pageBound, from, end)
 	around := sampled && waitedAround(answers, sample.Begin, sample.End)
 	sampleSeen := map[string]any{"due_after_waiting_seconds": tick.Sub(waitingFrom).Seconds(), "completed": sampled}
 	if sampled {
 		sampleSeen["began_after_waiting_seconds"] = sample.Begin.Sub(waitingFrom).Seconds()
 		sampleSeen["seconds"] = sample.End.Sub(sample.Begin).Seconds()
 	}
-	observed := map[string]any{"bound": pageBound, "wait_seconds": pageWait.Seconds(), "held_pages": held.reached, "held_statuses": statuses, "offered": judgePageOffer(answers, len(pages.tokens), waitingFrom, checked), "waiting": waits, "gauge": gauge, "lag_sample": sampleSeen, "pages_waited_around_sample": around}
+	observed := map[string]any{"bound": r.pageBound, "wait_seconds": pageWait.Seconds(), "held_pages": held.reached, "held_statuses": statuses, "offered": judgePageOffer(answers, len(pages.tokens), waitingFrom, checked), "waiting": waits, "gauge": gauge, "lag_sample": sampleSeen, "pages_waited_around_sample": around}
 	if !heldAll {
 		x.unknownWith("page-bound-before-connection", name, "the bound's held pages, pages waiting beside them and a lag sample that acquires a work connection and completes meanwhile", "the bound's page reads never all reached their hold", observed)
 	} else {
 		ok := sampled && around && gauge.Samples > 0 && gauge.Below == 0 && gauge.Above == 0 && waits.Refused > 0 && waits.OK == 0 && waits.Early == 0 && waits.Other == 0
 		x.judge("page-bound-before-connection", name, ok, "with the bound's page reads held at Execute and pages past the bound waiting for a place, the lag sample due meanwhile acquires a work connection and completes while those pages wait and the places stay full; every waiting page is refused after at least the wait", observed)
 	}
-	releaseObserved := map[string]any{"bound": pageBound, "holders_needed": releaseNeeded, "holders_reached": held.reached, "lag_sample": sampleSeen, "release": available}
+	releaseObserved := map[string]any{"bound": r.pageBound, "holders_needed": releaseNeeded, "holders_reached": held.reached, "lag_sample": sampleSeen, "release": available}
 	const releaseExpected = "every work connection but one held at Execute beside the held upload leaves the connection the upload released to a real lag sample, which completes; a real CLI release completes"
-	if pageBound < releaseNeeded {
+	if r.pageBound < releaseNeeded {
 		x.unknownWith("work-pool-release", releaseName, releaseExpected, "the bound's pages are fewer than the holders the arm needs, and the lag sampler is its probe", releaseObserved)
 	} else {
 		x.judge("work-pool-release", releaseName, heldAll && sampled && available, releaseExpected, releaseObserved)
@@ -580,8 +584,8 @@ func exportSaturatedWork(t *testing.T, x *exportRun, r *exportRig, upload *expor
 	const availabilityName, releaseName = "work-pool-saturated", "saturated-export-never-borrows-request-pool"
 	const availabilityExpected = "a real agent-secrets release retains request capacity while every work acquisition is held"
 	const releaseExpected = "a confirmed upload waits for work capacity rather than issuing its CAS on request capacity"
-	observed := map[string]any{"bound": pageBound, "holders_needed": store.WorkPoolSize, "holders_reached": pageBound + 1}
-	if pageBound+1 < store.WorkPoolSize {
+	observed := map[string]any{"bound": r.pageBound, "holders_needed": store.WorkPoolSize, "holders_reached": r.pageBound + 1}
+	if r.pageBound+1 < store.WorkPoolSize {
 		why := "the bound's pages and the lag sampler are fewer than the work pool's connections"
 		x.unknownWith("release-availability", availabilityName, availabilityExpected, why, observed)
 		x.unknownWith("work-pool-release", releaseName, releaseExpected, why, observed)
@@ -596,7 +600,7 @@ func exportSaturatedWork(t *testing.T, x *exportRun, r *exportRig, upload *expor
 		return
 	}
 	token := r.readerToken()
-	held := holdPages(r.relays[0], pageBound)
+	held := holdPages(r.relays[0], r.pageBound)
 	held.send(func() int { return r.readLog(r.ctx, 0, token) })
 	heldAll := held.await(20 * time.Second)
 	upload.Release()

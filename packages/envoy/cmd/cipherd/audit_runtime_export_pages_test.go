@@ -24,14 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// pageBound and pageWait are the broker's grant-log page bound and the wait of a page that finds
-// every place taken (api.GrantLogPageBound, api.GrantLogPageWait), read from the tested source: the
-// harness sizes its page load, its held pages and its judgments from them. A control that admits
-// one page more than the bound changes the admission, never these.
-const (
-	pageBound = api.GrantLogPageBound
-	pageWait  = api.GrantLogPageWait
-)
+// pageWait stays the compiled wait for both ordinary and guarded capacity rigs.
+const pageWait = api.GrantLogPageWait
 
 const (
 	// pageInterval is the gap between two pages one reader account sends one broker: the admitted
@@ -260,6 +254,7 @@ type gaugeSample struct {
 // scrapes of its refusal counter is one a reader received.
 type pageLoad struct {
 	r           *exportRig
+	bound       int
 	slots       []int
 	addrs       map[int]string
 	metrics     map[int]string
@@ -283,7 +278,7 @@ type pageLoad struct {
 // newPageLoad scrapes each started broker's refusal counter and starts sampling its building gauge.
 func (r *exportRig) newPageLoad() *pageLoad {
 	r.t.Helper()
-	l := &pageLoad{r: r, addrs: map[int]string{}, metrics: map[int]string{}, tokens: r.readerTokens(), refusedFrom: map[int]float64{}, refusedTo: map[int]float64{}, probeHeld: map[int]int{}}
+	l := &pageLoad{r: r, bound: r.pageBound, addrs: map[int]string{}, metrics: map[int]string{}, tokens: r.readerTokens(), refusedFrom: map[int]float64{}, refusedTo: map[int]float64{}, probeHeld: map[int]int{}}
 	for slot, b := range r.brokers {
 		if b == nil {
 			continue
@@ -332,7 +327,7 @@ func (l *pageLoad) record(a pageAnswer) {
 	l.answers = append(l.answers, a)
 }
 
-// probe sends each broker pageBound+2 pages at once, inside one account's burst of 20, while its
+// probe sends each broker bound+2 pages at once, inside one account's burst of 20, while its
 // relay holds every page read that reaches it at its wire Execute, until each relay holds the
 // bound's and for pageProbeSpan after; then it lets them go and waits for every probe page's
 // answer. A held read keeps its page's place, so the most reads a relay held is how many pages its
@@ -364,7 +359,7 @@ func (l *pageLoad) probe() {
 	q := grantLogPeriod(time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour))
 	var probes sync.WaitGroup
 	for _, slot := range l.slots {
-		for range pageBound + 2 {
+		for range l.bound + 2 {
 			probes.Add(1)
 			go func() {
 				defer probes.Done()
@@ -378,7 +373,7 @@ func (l *pageLoad) probe() {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, slot := range l.slots {
-			if held[slot] < pageBound {
+			if held[slot] < l.bound {
 				return false
 			}
 		}
@@ -451,7 +446,7 @@ func (l *pageLoad) awaitFull(within time.Duration) bool {
 			}
 		}
 		for _, slot := range l.slots {
-			if s, ok := latest[slot]; !ok || !s.Read || s.Value != pageBound {
+			if s, ok := latest[slot]; !ok || !s.Read || s.Value != float64(l.bound) {
 				return false
 			}
 		}
@@ -532,7 +527,7 @@ type gaugeSpan struct {
 	Max     float64      `json:"max_ever"`
 }
 
-func judgeGaugeSpan(samples []gaugeSample, slot int, start, end time.Time) gaugeSpan {
+func judgeGaugeSpan(samples []gaugeSample, slot, bound int, start, end time.Time) gaugeSpan {
 	var g gaugeSpan
 	last := start
 	for _, s := range samples {
@@ -553,12 +548,12 @@ func judgeGaugeSpan(samples []gaugeSample, slot int, start, end time.Time) gauge
 		g.MaxGap = max(g.MaxGap, s.At.Sub(last).Seconds())
 		last = s.At
 		switch {
-		case s.Value < pageBound:
+		case s.Value < float64(bound):
 			g.Below++
 			if len(g.BelowAt) < 10 {
 				g.BelowAt = append(g.BelowAt, [2]float64{s.At.Sub(start).Seconds(), s.Value})
 			}
-		case s.Value > pageBound:
+		case s.Value > float64(bound):
 			g.Above++
 		}
 	}
@@ -684,7 +679,8 @@ func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRe
 	gauge := append([]gaugeSample(nil), l.gauge...)
 	l.mu.Unlock()
 	backends := r.monitor.Samples()
-	fourApplies := pageBound+1 >= store.WorkPoolSize
+	bound := l.bound
+	fourApplies := bound+1 >= store.WorkPoolSize
 	for _, slot := range l.slots {
 		answers := l.answersOf(slot)
 		for _, a := range extra {
@@ -692,10 +688,10 @@ func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRe
 				answers = append(answers, a)
 			}
 		}
-		g := judgeGaugeSpan(gauge, slot, start, end)
+		g := judgeGaugeSpan(gauge, slot, bound, start, end)
 		inFlight := pagesInFlight(r.relays[slot].Statements(), l.Started, l.Stopped)
 		waits := judgePageWaits(answers)
-		four := map[string]any{"applies": fourApplies, "bound": pageBound, "work_pool": store.WorkPoolSize}
+		four := map[string]any{"applies": fourApplies, "bound": bound, "work_pool": store.WorkPoolSize}
 		fourOK := true
 		if fourApplies {
 			fourOK = exportActive(r.relays[slot], backends, start, store.WorkPoolSize)
@@ -704,17 +700,17 @@ func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRe
 			four["why"] = "the bound and the exporter's fill reach fewer than the work pool's four connections, so no sample can show four"
 		}
 		caseName := name + "-broker-" + strconv.Itoa(slot)
-		observed := map[string]any{"broker": slot, "bound": pageBound, "wait_seconds": pageWait.Seconds(), "case_seconds": end.Sub(start).Seconds(), "offered": judgePageOffer(answers, len(l.tokens), start, end), "gauge": g, "relay_most_in_flight": inFlight, "probe_held_at_once": l.probeHeld[slot], "waits": waits, "four_active": four}
+		observed := map[string]any{"broker": slot, "bound": bound, "wait_seconds": pageWait.Seconds(), "case_seconds": end.Sub(start).Seconds(), "offered": judgePageOffer(answers, len(l.tokens), start, end), "gauge": g, "relay_most_in_flight": inFlight, "probe_held_at_once": l.probeHeld[slot], "waits": waits, "four_active": four}
 		const holdsExpected = "100-ms samples show the bound's places full in this broker for the whole case and never more; the relay never carries more page reads at once than the bound; each page past the bound answered 200 or was refused after at least the wait; four work backends active where the bound and the fill reach four"
 		switch {
 		case g.Samples == 0 || g.MaxGap > gaugeGapLimit.Seconds():
 			r.x.unknownWith("page-bound-holds", caseName, holdsExpected, "the building-gauge samples did not cover the case", observed)
-		case l.probeHeld[slot] < pageBound:
+		case l.probeHeld[slot] < bound:
 			r.x.unknownWith("page-bound-holds", caseName, holdsExpected, "the in-flight probe never held the bound's page reads at once", observed)
 		case waits.Refused == 0:
 			r.x.unknownWith("page-bound-holds", caseName, holdsExpected, "no page past the bound was observed", observed)
 		default:
-			ok := g.Below == 0 && g.Above == 0 && g.Max <= pageBound && inFlight <= pageBound && l.probeHeld[slot] <= pageBound && waits.Early == 0 && waits.Other == 0 && fourOK
+			ok := g.Below == 0 && g.Above == 0 && g.Max <= float64(bound) && inFlight <= bound && l.probeHeld[slot] <= bound && waits.Early == 0 && waits.Other == 0 && fourOK
 			r.x.judge("page-bound-holds", caseName, ok, holdsExpected, observed)
 		}
 		ref, known := refs[slot]

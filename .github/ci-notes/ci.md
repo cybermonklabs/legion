@@ -4491,9 +4491,18 @@ Before its tagged run, each leg calls `audit-check.sh build` once with `--checks
 declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
 checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
 `BASELINE_SHA`.
-That build makes the head broker, client and driver, and a broker for each code mutant of the
-leg's checks under `testdata/audit-mutants`; a seeded fault under `testdata/audit-seeds` runs the
-unchanged head broker.
+That build makes the ordinary head broker, client and driver, and an ordinary broker for each code
+mutant of the leg's checks under `testdata/audit-mutants`.
+It also builds the exact-source `cipher_test_time_unit` head when `--checks` is absent or includes
+`c-maintenance-prerequisite`, `c-export-fence` or `c-reader-resources`.
+Backfill-only, export-large-only and other ordinary-only builds omit that unused tagged head.
+Applicable mutants get their OWN tagged binary from the same patched source as their ordinary
+binary. `packages/envoy/scripts/README.md` lists the seven applicable property IDs.
+Seeded faults under `testdata/audit-seeds` use the exact head variants, including a matching
+`capacity_binary` when a declared property needs it.
+The manifests record each variant's hash, flags, source/head and, for code mutants, patch hash.
+The runner validates those records and refuses missing, inapplicable or mismatched tagged variants.
+Only children receive the selected `AUDIT_CAPACITY_BROKER`. `AUDIT_BROKER` stays ordinary.
 `core`'s build also makes the source-invariant test, the unchanged architecture checker and its
 test binary with the `go list` package inventory the architecture scenario judges, and the
 integration-base broker and client, and it extracts the pinned previous-serving image's binaries
@@ -4527,9 +4536,10 @@ budgets: each child of those modes has a 30-minute guard
 (`export-large`), and their sums (14, 14 and 21 children) pass GitHub's 360-minute job limit, so
 each leg's job takes that limit and its tagged step a `-timeout` of 340 minutes.
 Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed.
-The head broker and client, control brokers, integration-base broker and client, the architecture
-checker and its test binary, copied maintenance brokers, archived lock/schema baseline broker,
-storetest bootstraps and copied-source test targets use `-trimpath`.
+The ordinary and tagged head brokers, client, each mutant's ordinary and applicable own tagged
+broker, integration-base broker and client, architecture checker and its test binary, copied
+maintenance brokers, archived lock/schema baseline broker, storetest bootstraps and copied-source
+test targets use `-trimpath`.
 With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
 The audit driver keeps ordinary `go test -c -tags multiprocess` flags, without `-trimpath`, to match gotestsum's compile flags.
 The source-invariant test is also built without `-trimpath`.

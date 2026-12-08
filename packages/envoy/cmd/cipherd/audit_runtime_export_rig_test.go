@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -142,6 +143,8 @@ type exportRig struct {
 	key           *oidctest.Key
 	files         []string
 	env           []string
+	binary        string
+	pageBound     int
 	relays        [2]*pgrelay.Relay
 	brokers       [2]*exportBroker
 	routePrepared [2]bool
@@ -161,7 +164,7 @@ func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatal("BROKER_TEST_DATABASE_URL is required; runtime proof cannot skip")
 	}
-	r := &exportRig{t: t, x: x, ctx: testwait.Context(t), dsn: suppliedDSN, front: newFront(t), storage: newExportStorage(t), issuer: oidctest.New(t)}
+	r := &exportRig{t: t, x: x, ctx: testwait.Context(t), dsn: suppliedDSN, front: newFront(t), storage: newExportStorage(t), issuer: oidctest.New(t), binary: x.in.broker, pageBound: api.GrantLogPageBound}
 	if r.dsn == "" {
 		r.dsn = storetest.DatabaseURL(t)
 	}
@@ -247,6 +250,11 @@ func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *e
 		env = append(env, "BROKER_AUDIT_EXPORT_BUCKET=", "BROKER_AUDIT_TEST_GCS_URL=")
 	}
 	env = append(env, extra...)
+	// Only exportNetwork selects this rig's capacity target. The override is explicit and last.
+	if r.binary != r.x.in.broker {
+		env = append(env, capacityPageBoundEnv)
+	}
+	r.x.e.record("", "export-broker-start", auditPass, "concrete rig's binary and effective bound", map[string]any{"slot": slot, "binary_sha256": runtimeBinaryDigest(r.t, r.binary), "bound": r.pageBound, "capacity": r.binary != r.x.in.broker})
 	b := &exportBroker{}
 	r.startedAt[slot] = time.Now()
 	if contained {
@@ -258,10 +266,10 @@ func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *e
 			}
 			r.routePrepared[slot] = true
 		}
-		b.container = startContainedBroker(r.t, containedOptions{Binary: r.x.in.broker, Env: env, Files: r.files, Name: "export-" + strconv.Itoa(slot)})
+		b.container = startContainedBroker(r.t, containedOptions{Binary: r.binary, Env: env, Files: r.files, Name: "export-" + strconv.Itoa(slot)})
 		b.p = b.container.brokerProcess
 	} else {
-		b.p = startBroker(r.t, brokerOptions{Binary: r.x.in.broker, Env: env})
+		b.p = startBroker(r.t, brokerOptions{Binary: r.binary, Env: env})
 	}
 	r.brokers[slot], r.started[slot] = b, true
 	if slot == 0 {

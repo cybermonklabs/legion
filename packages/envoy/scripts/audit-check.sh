@@ -160,6 +160,44 @@ binary_matches() { # <binary record JSON>
 	[[ "${actual%% *}" == "$hash" ]]
 }
 
+# Code controls need their own tagged variant for these must-fail properties, even when another
+# concrete scenario of the same property stays ordinary. Seeds use the same head variant.
+capacity_required() { # <control declaration JSON>
+	jq -e '(.must_fail + (if .kind == "seed" then .must_pass else [] end)) |
+		any(. == "replay-reconciles" or . == "no-source-during-output" or
+		    . == "page-bound-before-connection" or . == "work-pool-capacity-auth" or
+		    . == "test-page-bound-ordinary-refused" or . == "test-page-bound-cluster-refused" or
+		    . == "test-page-bound-store-refused")' <<<"$1" >/dev/null
+}
+
+# Select only a verified exact-source pair. A clean head record cannot stand in for a mutant's
+# variant: source root, head, patch identity and every ordinary flag must agree.
+capacity_broker() { # <ordinary binary record> <tagged binary record>
+	binary_matches "$1" && binary_matches "$2" || return 1
+	jq -e --argjson ordinary "$1" '
+		.path != $ordinary.path and .head == $ordinary.head and .source_root == $ordinary.source_root and
+		(.patch_sha256 // "") == ($ordinary.patch_sha256 // "") and
+		.flags == ($ordinary.flags + ["-tags","cipher_test_time_unit"]) and
+		($ordinary.flags | index("cipher_test_time_unit") | not)' <<<"$2" >/dev/null || return 1
+	jq -er .path <<<"$2"
+}
+
+control_capacity_broker() { # <control JSON> <head manifest JSON>
+	local control="$1" head="$2" hash ordinary tagged
+	ordinary="$(jq -c .binary <<<"$control")" && tagged="$(jq -c '.capacity_binary // null' <<<"$control")" || return 1
+	if ! capacity_required "$control"; then [[ "$tagged" == null ]]; return; fi
+	[[ "$(jq -r .head <<<"$ordinary")" == "$(jq -r .head <<<"$head")" ]] || return 1
+	case "$(jq -r .kind <<<"$control")" in
+	patch)
+		hash="$(sha256sum "$(jq -er .patch <<<"$control")")" || return 1
+		[[ "$(jq -r .patch_sha256 <<<"$ordinary")" == "${hash%% *}" ]] || return 1 ;;
+	seed)
+		[[ "$ordinary" == "$(jq -c .broker <<<"$head")" && "$tagged" == "$(jq -c .capacity_broker <<<"$head")" ]] || return 1 ;;
+	*) return 1 ;;
+	esac
+	capacity_broker "$ordinary" "$tagged"
+}
+
 patch_headers() {
 	jq -Rn '[inputs | select(startswith("# check: ") or startswith("# must fail: ") or startswith("# must pass: ") or startswith("# seed: "))] |
 		{check: ([.[] | select(startswith("# check: ")) | ltrimstr("# check: ")] | if length == 1 then .[0] else "" end),
@@ -298,7 +336,7 @@ build_mode() (
 	[[ -z "$checks" || "$checks" =~ ^c-[a-z0-9-]+(,c-[a-z0-9-]+)*$ ]] || { usage >&2; return 2; }
 	absolute --source-root "$source_root" && absolute --out "$out" || return 2
 	need go && need jq && need sha256sum && need tar && need patch || return 2
-	local module="$source_root/packages/envoy" start=$SECONDS work flags
+	local module="$source_root/packages/envoy" start=$SECONDS work flags capacity_flags
 	[[ -f "$module/go.mod" ]] || { echo 'audit-check: source root has no packages/envoy/go.mod' >&2; return 2; }
 	mkdir -p "$out/head" "$out/driver" "$out/previous" "$out/controls" || return 1
 	out="$(cd "$out" && pwd -P)"
@@ -308,6 +346,7 @@ build_mode() (
 	trap 'rm -rf "$work"' EXIT
 	export CGO_ENABLED=0 GOWORK=off GOMAXPROCS=1
 	flags="$(jq -cn --arg stamp "-X main.buildCommit=$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","-p=1","-trimpath","-ldflags",$stamp]')"
+	capacity_flags="$(jq -c '. + ["-tags","cipher_test_time_unit"]' <<<"$flags")" || return 1
 	if ! (cd "$module" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/head/broker" ./cmd/cipherd &&
 		go build -p=1 -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi
 	binary_record "$out/head/broker" "$source_root" "$head" "$flags" >"$work/broker.json" || return 1
@@ -325,6 +364,13 @@ build_mode() (
 		for check in ${checks//,/ }; do [[ "$own_inputs_checks" == *",$check,"* ]] || shared_inputs=true; done
 	fi
 	if [[ "$broker_only" == false ]]; then
+		if [[ -z "$checks" || ",$checks," == *",c-maintenance-prerequisite,"* ||
+			",$checks," == *",c-export-fence,"* || ",$checks," == *",c-reader-resources,"* ]]; then
+			if ! (cd "$module" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -tags cipher_test_time_unit -o "$out/head/broker-capacity" ./cmd/cipherd); then return 1; fi
+			binary_record "$out/head/broker-capacity" "$source_root" "$head" "$capacity_flags" >"$work/capacity-broker.json" || return 1
+			jq --slurpfile capacity "$work/capacity-broker.json" '. + {capacity_broker:$capacity[0]}' "$out/head/manifest.json" >"$work/head.json" &&
+				mv "$work/head.json" "$out/head/manifest.json" || return 1
+		fi
 		driver="$out/driver/cipherd.test"
 		if ! (cd "$module" && go test -p=1 -c -tags multiprocess -o "$driver" ./cmd/cipherd); then return 1; fi
 		binary_record "$driver" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","go test -p=1 -c","-tags","multiprocess"]' >"$out/driver/manifest.json" || return 1
@@ -369,12 +415,22 @@ build_mode() (
 				! (cd "$tree/packages/envoy" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then
 				printf 'audit-check: control %s did not build (not a caught control)\n' "$label" >&2; return 1
 			fi
+			if capacity_required "$declaration"; then
+				if ! (cd "$tree/packages/envoy" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -tags cipher_test_time_unit -o "$out/controls/$label/broker-capacity" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then
+					printf 'audit-check: control %s tagged variant did not build (not a caught control)\n' "$label" >&2; return 1
+				fi
+			fi
 			mv "$tree" "$out/controls/$label/source" || return 1
 			record="$(binary_record "$out/controls/$label/broker" "$out/controls/$label/source" "$head" "$flags")" || return 1
 			patch_hash="$(sha256sum "$patch_file")" || return 1
 			record="$(jq --arg patch_sha256 "${patch_hash%% *}" '. + {patch_sha256:$patch_sha256}' <<<"$record")" || return 1
-			jq --argjson binary "$record" --argjson declaration "$declaration" --arg label "$label" --arg patch "$patch_file" \
-				'. + [($declaration + {label:$label,patch:$patch,binary:$binary})]' "$controls" >"$work/controls.json" || return 1
+			local capacity_record=null
+			if capacity_required "$declaration"; then
+				capacity_record="$(binary_record "$out/controls/$label/broker-capacity" "$out/controls/$label/source" "$head" "$capacity_flags")" || return 1
+				capacity_record="$(jq --arg patch_sha256 "${patch_hash%% *}" '. + {patch_sha256:$patch_sha256}' <<<"$capacity_record")" || return 1
+			fi
+			jq --argjson binary "$record" --argjson capacity "$capacity_record" --argjson declaration "$declaration" --arg label "$label" --arg patch "$patch_file" \
+				'. + [($declaration + {label:$label,patch:$patch,binary:$binary} + (if $capacity == null then {} else {capacity_binary:$capacity} end))]' "$controls" >"$work/controls.json" || return 1
 			mv "$work/controls.json" "$controls" || return 1
 		done
 		local seed_file
@@ -383,8 +439,10 @@ build_mode() (
 			declaration="$(patch_headers "$seed_file" | jq -c '. + {kind:"seed"}')" || return 1
 			if ! declaration_valid "$declaration"; then printf 'audit-check: invalid seed header: %s\n' "$seed_file" >&2; return 1; fi
 			[[ -z "$checks" || ",$checks," == *",$(jq -r .check <<<"$declaration"),"* ]] || continue
-			jq --slurpfile binary "$work/broker.json" --argjson declaration "$declaration" --arg label "$label" --arg declaration_file "$seed_file" \
-				'. + [($declaration + {label:$label,declaration_file:$declaration_file,binary:$binary[0]})]' "$controls" >"$work/controls.json" || return 1
+			local seed_capacity=null
+			if capacity_required "$declaration"; then seed_capacity="$(cat "$work/capacity-broker.json")" || return 1; fi
+			jq --slurpfile binary "$work/broker.json" --argjson capacity "$seed_capacity" --argjson declaration "$declaration" --arg label "$label" --arg declaration_file "$seed_file" \
+				'. + [($declaration + {label:$label,declaration_file:$declaration_file,binary:$binary[0]} + (if $capacity == null then {} else {capacity_binary:$capacity} end))]' "$controls" >"$work/controls.json" || return 1
 			mv "$work/controls.json" "$controls" || return 1
 		done
 		jq -e 'group_by(.label) | all(.[]; length == 1)' "$controls" >/dev/null || { echo 'audit-check: duplicate control label' >&2; return 1; }
@@ -473,11 +531,12 @@ failure_sites() { # <test2json events>
 # old-boot runs for unrelated mutants. Head must judge every property of its mode.
 # Each child's hang guard is its mode's child_timeout (scenario_mode), 15 minutes unless
 # the mode's own work needs longer.
-run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous broker or ""> <source identity> [seed id]
-	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" source_id="${10}" seed="${11:-}" work status=0 start=$SECONDS
+run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous> <source identity> [seed] [capacity broker]
+	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" source_id="${10}" seed="${11:-}" capacity="${12:-}" work status=0 start=$SECONDS
 	mkdir -p "$out" || return 1
 	work="$(mktemp -d "${TMPDIR:-/tmp}/audit-child.XXXXXX")" || return 1
 	(cd "$SCRIPT_DIR/../cmd/cipherd" && AUDIT_CHILD=1 AUDIT_BROKER="$broker" AUDIT_AGENT_SECRETS="$client" \
+		AUDIT_CAPACITY_BROKER="$capacity" BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND= \
 		AUDIT_EVIDENCE_FILE="$out/evidence.jsonl" AUDIT_LABEL="$label" AUDIT_SCRIPTS="$SCRIPT_DIR" \
 		AUDIT_SOURCE_ROOT="$source" AUDIT_PROPERTIES="$properties" AUDIT_PREVIOUS_BROKER="$previous" \
 		AUDIT_SEED="$seed" AUDIT_ARCHITECTURE_MANIFEST="${architecture_manifest:-}" AUDIT_RELEASE_INVENTORY="${inventory_record:-}" \
@@ -609,7 +668,7 @@ scenario_mode() {
 	# `<name>=<properties>`; properties is then their union.
 	local -a groups=()
 	case "$mode" in
-	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal ;;
+	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal,test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
 	judged) check=c-judged-type; test=TestAuditRuntimeJudged; properties=judged-consumers,judged-applied-types ;;
@@ -670,7 +729,7 @@ scenario_mode() {
 	mkdir -p "$out" || return 1
 	out="$(cd "$out" && pwd -P)"
 	if [[ -n "${DEV_BROKER_POSTGRES_URL:-}" ]]; then export BROKER_TEST_DATABASE_URL="$DEV_BROKER_POSTGRES_URL"; fi
-	local property head broker client source verdict status failure=0 unknown=0 head_ok=true
+	local property head broker client source verdict status failure=0 unknown=0 head_ok=true capacity="" head_manifest
 	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" ]]; then echo 'UNKNOWN: manifest or driver missing'; return 3; fi
 	# architecture runs the checker and its coverage helper over note files alone.
 	if [[ "$mode" != architecture && -z "${BROKER_TEST_DATABASE_URL:-}" ]]; then echo 'UNKNOWN: database missing'; return 3; fi
@@ -679,6 +738,11 @@ scenario_mode() {
 	if ! binary_matches "$(jq -c .broker "$binaries/manifest.json")" || ! binary_matches "$(jq -c .agent_secrets "$binaries/manifest.json")" ||
 		! binary_matches "$(cat "$(dirname "$driver")/manifest.json")"; then echo 'UNKNOWN: tested binary differs from its manifest'; return 3; fi
 	if [[ "$(jq -er .path "$(dirname "$driver")/manifest.json")" != "$driver" ]]; then echo 'UNKNOWN: driver path differs from its manifest'; return 3; fi
+	head_manifest="$(cat "$binaries/manifest.json")" || return 3
+	if [[ "$mode" == maintenance || "$mode" == export || "$mode" == reader-resources ]]; then
+		capacity="$(capacity_broker "$(jq -c .broker <<<"$head_manifest")" "$(jq -c .capacity_broker <<<"$head_manifest")")" ||
+			{ echo 'UNKNOWN: exact-source head capacity binary missing or mismatched'; return 3; }
+	fi
 	if [[ -z "$capture" && ! -d "$source/packages/envoy" ]]; then echo 'UNKNOWN: tested source missing'; return 3; fi
 	# backfill's copied corpus expands the same real producer captures writer judges, from the
 	# same build's integration base and pinned previous image (TestAuditRuntimeBackfill).
@@ -710,7 +774,7 @@ scenario_mode() {
 	local -a required
 	IFS=, read -r -a required <<<"$properties"
 	if [[ ${#groups[@]} -eq 0 ]]; then
-		run_child "$broker" "$client" "$driver" head "$out/head" "$source" "$test" "$properties" "$previous" "$head" || return 3
+		run_child "$broker" "$client" "$driver" head "$out/head" "$source" "$test" "$properties" "$previous" "$head" "" "$capacity" || return 3
 		verdict="$CHILD_VERDICT"
 		for property in "${required[@]}"; do
 			status="$(head_property_status "$out/head/evidence.jsonl" "$verdict" "$property")"
@@ -726,7 +790,7 @@ scenario_mode() {
 		verdict=""
 		for group in "${groups[@]}"; do
 			name="${group%%=*}"
-			run_child "$broker" "$client" "$driver" head "$out/head/$name" "$source" "$test" "${group#*=}" "$previous" "$head" || return 3
+			run_child "$broker" "$client" "$driver" head "$out/head/$name" "$source" "$test" "${group#*=}" "$previous" "$head" "" "$capacity" || return 3
 			group_verdict[$name]="$CHILD_VERDICT"
 			verdict="${verdict:+$verdict,}$name=$CHILD_VERDICT"
 		done
@@ -758,7 +822,7 @@ scenario_mode() {
 	fi
 	if [[ -z "$controls" ]] || ! jq -e 'type == "array"' "$controls" >/dev/null 2>&1; then echo 'UNKNOWN: required control manifest missing'; unknown=1
 	else
-		local control label control_broker caught expectation control_status selected count=0
+		local control label control_broker control_capacity caught expectation control_status selected count=0
 		while IFS= read -r control; do
 			count=$((count+1))
 			label="$(jq -r .label <<<"$control")"
@@ -766,6 +830,8 @@ scenario_mode() {
 			source="$(jq -r .binary.source_root <<<"$control")"
 			selected="$(jq -r '(.must_fail + .must_pass | unique) | join(",")' <<<"$control")"
 			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || ! -d "$source/packages/envoy" || "$head_ok" != true ]] || ! binary_matches "$(jq -c .binary <<<"$control")"; then printf 'UNKNOWN: control %s (head unjudged or target missing)\n' "$label"; unknown=1; continue; fi
+			control_capacity="$(control_capacity_broker "$control" "$head_manifest")" ||
+				{ printf 'UNKNOWN: control %s capacity variant missing, inapplicable or mismatched\n' "$label"; unknown=1; continue; }
 			local source_id="$head" seed=""
 			case "$(jq -r .kind <<<"$control")" in
 			patch) source_id="$head+patch:$label" ;;
@@ -780,7 +846,7 @@ scenario_mode() {
 				fi ;;
 			*) printf 'UNKNOWN: control %s has no supported kind\n' "$label"; unknown=1; continue ;;
 			esac
-			run_child "$control_broker" "$client" "$driver" "control:$label" "$out/controls/$label" "$source" "$test" "$selected" "$previous" "$source_id" "$seed" || { unknown=1; continue; }
+			run_child "$control_broker" "$client" "$driver" "control:$label" "$out/controls/$label" "$source" "$test" "$selected" "$previous" "$source_id" "$seed" "$control_capacity" || { unknown=1; continue; }
 			status="$(control_verdict "$out/controls/$label/evidence.jsonl" "control:$label" "$CHILD_VERDICT" "$control")" || status=UNKNOWN
 			caught=false
 			case "$status" in PASS) caught=true ;; FAIL) failure=1 ;; *) unknown=1 ;; esac

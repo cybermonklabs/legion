@@ -593,6 +593,40 @@ func TestLoadReadsTheProjectAccessTestFailureTTL(t *testing.T) {
 	}
 }
 
+func TestLoadReadsTheAuditTestGrantLogPageBound(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 0},
+		{"1", 1},
+		{"2", 2},
+		{"3", 3},
+	} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = tc.raw
+		cfg, err := Load(env(e))
+		if err != nil || cfg.AuditTestGrantLogPageBound != tc.want {
+			t.Errorf("bound %q: got (%d, %v), want (%d, nil)", tc.raw, cfg.AuditTestGrantLogPageBound, err, tc.want)
+		}
+	}
+	for _, raw := range []string{" ", "\t", " 3 ", "three", "1.5", "0", "-1", "4"} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = raw
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") || !strings.Contains(err.Error(), "between 1 and 3") {
+			t.Errorf("bound %q: want the named integer-range refusal, got %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"1", "3"} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = raw
+		e["KUBERNETES_SERVICE_HOST"] = "192.0.2.1"
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("bound %q in Kubernetes: want the named cluster refusal, got %v", raw, err)
+		}
+	}
+}
+
 // TestLoadReadsTrustedProxyHeaderOptionally pins that BROKER_TRUSTED_PROXY_HEADER is optional
 // (unset means "" — the rate limiter keys on r.RemoteAddr) and, when set, passes through
 // verbatim as the header name to trust.

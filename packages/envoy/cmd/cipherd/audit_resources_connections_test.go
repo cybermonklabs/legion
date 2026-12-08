@@ -212,6 +212,7 @@ func TestResourceRoundRecoveryReusesReleasedPageConnection(t *testing.T) {
 // held page read's connection, so each hold is let go within resourceHoldBudget.
 func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, suite *resourceSuite) {
 	r := newResourceRig(t, in, e, suite)
+	r.binary, r.pageBound = in.capacity(t), capacityPageBound
 	r.start()
 	r.warm()
 	until := time.Now().Add(-2 * time.Hour)
@@ -245,16 +246,16 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	releaseNeeded := store.WorkPoolSize - 1
 	if selected["work-connection-release"] {
 		const expected = "every work connection but one held at Execute beside the round's held upload leaves the connection the upload released to a real lag sample, which completes"
-		observed := map[string]any{"bound": pageBound, "holders_needed": releaseNeeded, "holders_reached": pageBound, "upload_held": reached}
+		observed := map[string]any{"bound": r.pageBound, "holders_needed": releaseNeeded, "holders_reached": r.pageBound, "upload_held": reached}
 		switch {
-		case pageBound < releaseNeeded:
+		case r.pageBound < releaseNeeded:
 			resourceRecord(e, selected, "work-connection-release", "bound-pages-and-one-upload", auditUnknown, "the bound's pages are fewer than the holders the arm needs, and the lag sampler is its probe", expected, observed)
 		case !reached:
 			// The held upload is this assertion's precondition: without it nothing was observed.
 			resourceRecord(e, selected, "work-connection-release", "bound-pages-and-one-upload", auditUnknown, "no export upload reached its hold, so no work connection was observed held by one", expected, observed)
 		default:
 			start := time.Now()
-			held := holdPages(r.relays[0], pageBound)
+			held := holdPages(r.relays[0], r.pageBound)
 			held.send(read)
 			heldAll := held.await(20 * time.Second)
 			heldAt := time.Now()
@@ -268,7 +269,7 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 			})
 			heldFor := time.Since(start)
 			statuses := held.letGo(30 * time.Second)
-			completed := answered(statuses, pageBound)
+			completed := answered(statuses, r.pageBound)
 			observed["held_queries"], observed["further_lag_sample_finished"], observed["held_statuses"], observed["held_queries_completed"], observed["held_ms"], observed["open_sources"] = held.reached, free, statuses, completed, heldFor.Milliseconds(), resourceOpenSources(r.relays[0].Transactions())
 			if free {
 				observed["lag_sample_seconds"] = sample.End.Sub(sample.Begin).Seconds()
@@ -286,10 +287,10 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	}
 
 	const saturatedExpected = "saturated work waits without request-pool export fallback; ordinary CLI release continues"
-	saturated := map[string]any{"bound": pageBound, "holders_needed": store.WorkPoolSize, "holders_reached": pageBound + 1}
+	saturated := map[string]any{"bound": r.pageBound, "holders_needed": store.WorkPoolSize, "holders_reached": r.pageBound + 1}
 	saturated["round_first_statement_after_release"], saturated["round_first_statement_after_release_ms"], saturated["round_statements_in_span"] = nil, nil, []string{}
 	saturated["round_first_statement_after_release_conn"], saturated["round_first_statement_after_release_pid"] = nil, nil
-	if pageBound+1 < store.WorkPoolSize {
+	if r.pageBound+1 < store.WorkPoolSize {
 		resourceRecord(e, selected, "work-pool-no-fallback", "bound-pages-and-lag-sample", auditUnknown, "the bound's pages and the lag sampler are fewer than the work pool's connections", saturatedExpected, saturated)
 		return
 	}
@@ -302,7 +303,7 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	// held from then on, the sample's own context outlasting the saturated span.
 	sampler := holdLagSampler(r.relays[0])
 	defer sampler.stop()
-	held := holdPages(r.relays[0], pageBound)
+	held := holdPages(r.relays[0], r.pageBound)
 	held.send(read)
 	heldAll := held.await(20 * time.Second)
 	nextErrors := r.failedRounds(0)
@@ -331,7 +332,7 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	heldFor := time.Since(start)
 	letAt := time.Now()
 	statuses := held.letGo(30 * time.Second)
-	completed := answered(statuses, pageBound)
+	completed := answered(statuses, r.pageBound)
 	// Recovery may reuse a released page connection and resume at source reads, projections or CAS;
 	// only the still-held lag sample's connection is skipped, and ordinary page and release traffic
 	// is excluded by its SQL kind. It proves recovery only: the escape count above is the separate
@@ -391,6 +392,7 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 
 func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, suite *resourceSuite) {
 	r := newResourceRig(t, in, e, suite)
+	r.binary, r.pageBound = in.capacity(t), capacityPageBound
 	r.start()
 	r.warm()
 	r.start()
@@ -406,7 +408,7 @@ func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, se
 	refill := time.NewTimer(accountRefill())
 	<-refill.C
 	errorsBefore := r.failedRounds(0)
-	burst := startAuditBurst(t, r.ctx, r.admin, r.relays, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startAuditBurst(t, r.ctx, r.admin, r.relays, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return resourceHTTPPage(ctx, r, slot, since, until, 1)
 	})
 	observed := burst.AwaitActive()
@@ -436,5 +438,5 @@ func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, se
 	case waited == auditUnknown || within == auditUnknown || noXID == auditUnknown:
 		status, why = auditUnknown, "the reader's stop, the 100-ms sampler, or the end of a transaction without a confirmed end was not observed"
 	}
-	resourceRecord(e, selected, "admitted-burst", "two-brokers-four-active-work-backends-each", status, why, "two real exporters race under three admitted grant-log reads each, the bound's pages and the fill actually active (four work backends at a bound of 3), each page answered 200 or, past the bound, its broker's account-bucket refusal, live-source premise and successful releases", map[string]any{"active_backends": burst.Active, "active_wanted": burstActive, "http_statuses": statuses, "release_ok": releaseOK, "export": waited, "failed_round_classes": auditFailedRoundClasses(r.brokers[0].Log(), errorsBefore), "samples": len(samples), "sampler_error": mon.Err() != nil, "premise": premise, "queries_per_account_per_broker": burstPages, "admitted_burst": 20})
+	resourceRecord(e, selected, "admitted-burst", "two-brokers-four-active-work-backends-each", status, why, "two real exporters race under three admitted grant-log reads each, the three pages and the fill actually active as four work backends, each page answered 200 or, past the bound, its broker's account-bucket refusal, live-source premise and successful releases", map[string]any{"bound": r.pageBound, "active_backends": burst.Active, "active_wanted": burst.ActiveWanted, "http_statuses": statuses, "release_ok": releaseOK, "export": waited, "failed_round_classes": auditFailedRoundClasses(r.brokers[0].Log(), errorsBefore), "samples": len(samples), "sampler_error": mon.Err() != nil, "premise": premise, "queries_per_account_per_broker": burstPages, "admitted_burst": 20})
 }
