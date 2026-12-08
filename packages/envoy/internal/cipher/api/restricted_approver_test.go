@@ -51,9 +51,6 @@ import (
 // restricted member.
 const restrictedGuest = "guest@outside.example"
 
-// listedGrantIDs reads GET /v1/grants?approver=<person> through the route Dispatch's server relays
-// and answers the ids of the grants it lists, in its order, nil where it lists none. An answer other
-// than 200 fails the test.
 func (ts *testServer) listedGrantIDs(t *testing.T, person string) []string {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/grants?approver="+url.QueryEscape(person), nil)
@@ -69,12 +66,6 @@ func (ts *testServer) listedGrantIDs(t *testing.T, person string) []string {
 	return ids
 }
 
-// TestTheApproverRoutesGiveARestrictedMemberNothing: anyone-approved judged grants and an
-// expired shared request belong to PRIV. A restricted member cannot revoke or dismiss them,
-// while a full member can still do both by id. Separate grants naming each reader as approver
-// exercise the grant list: a restricted member lists none, and a full member lists only their
-// own approval. Anyone-approved grants of someone else's session stay off both lists.
-// An unknown member kind still refuses dismissal and revocation without changing rows.
 func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))

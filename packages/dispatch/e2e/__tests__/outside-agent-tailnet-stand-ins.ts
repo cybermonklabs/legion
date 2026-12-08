@@ -96,7 +96,6 @@ export const writeIds = {
   m2: "9e8d7c6b-5a49-4382-9716-05f4e3d2c1b0",
 } as const;
 
-/** The full member's person-facing list contains only their own grant, never the service probe. */
 function fullGrantsList(): string {
   return JSON.stringify({
     grants: [

@@ -893,8 +893,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           expect(each.seen).toEqual([]);
         }
       },
-      // The three runs, two at once and then the third (runStandIns), each a bounded child under
-      // the short bound.
       rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
@@ -947,8 +945,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
         expect(rowsOf(local.stdout).get("pins-end")?.got).toContain("OUTSIDE_PINS_REPO is unset");
       },
-      // The five runs, two at once, then two more at once, then the fifth (runStandIns), each a
-      // bounded child under the short bound.
       rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] }, "short")
     );
 
@@ -995,8 +991,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           "the sweep's fills hold no full member's answer that can fail for GET /api/v1/github/app-installation/{owner}/{repo}"
         );
       },
-      // The three runs, two at once and then the third (runStandIns), each a bounded child under
-      // the short bound.
       rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
@@ -1061,8 +1055,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           "the sweep exited 2: UNKNOWN: GET /api/v1/example is a route the deployment's own index lists and routes.txt lacks"
         );
       },
-      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
-      // child under the short bound.
       rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
@@ -1097,8 +1089,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           expect(rowsOf(run.stdout).get("sweep")?.got).toContain(said);
         });
       },
-      // The three runs, two at once and then the third (runStandIns), each a bounded child under
-      // the short bound.
       rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
@@ -1134,8 +1124,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           expect(rowsOf(run.stdout).get("sweep")?.got).toContain(bad);
         });
       },
-      // The five runs, two at once, then two more at once, then the fifth (runStandIns), each a
-      // bounded child under the short bound.
       rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] }, "short")
     );
 
@@ -1202,8 +1190,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           }))
         );
       },
-      // The three runs, two at once and then the third (runStandIns), each a bounded child under
-      // the short bound.
       rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
@@ -1239,8 +1225,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           "the sweep beside this leg wrote fills of another version than 4"
         );
       },
-      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
-      // child under the short bound.
       rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
@@ -1283,8 +1267,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
         expect(rowsOf(retried.stdout).get("T4")?.got).toContain("reads FAIL");
       },
-      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
-      // child under the short bound.
       rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
@@ -1385,8 +1367,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         }).toMatchObject({ verdicts: { P5: "FAIL" } });
         expect(rowsOf(duplicated.stdout).get("P5")?.got).toContain("what P5 read first");
       },
-      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
-      // child under the short bound.
       rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
@@ -1494,8 +1474,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(rowsOf(refused.stdout).get("T1")?.got).toContain("only the public leg approves");
       },
-      // The six runs, two at once, then two more at once, then the last two at once
-      // (runStandIns), each a bounded child under the short bound.
       rowLimit(
         { atOnce: ["short", "short"] },
         { atOnce: ["short", "short"] },
@@ -1610,16 +1588,10 @@ describe.skipIf(withoutTools)("the browser gate's refusals with no input", () =>
 describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
   "the browser gate against stand-ins",
   () => {
-    /** The probe grant the workflow got as its input `grants_probe_id`, undefined where none. */
     const probeOf = (run: StandInRun): unknown =>
       JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id;
-    /** What the stand-in holder records of its self reads (state/self-reads): the read before the
-     *  workflow alone, and the reads before and after it. */
     const holderReadBefore = "before\tkey-dir:existing-service-pod\n";
     const holderReadsAround = `${holderReadBefore}after\tkey-dir:existing-service-pod\n`;
-    /** The environment `outside-agent-grants.sh` runs alone in: the prepared run's PATH unless
-     *  `path` replaces it, its HOME and TMPDIR, no transpiler cache, and the holder command unless
-     *  `command` replaces it. It names no Dispatch origin and no full member's token. */
     const preflightEnvironment = (
       prepared: PreparedStandIn,
       {
@@ -1763,8 +1735,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(local.stdout).get("public")?.got).toContain("OUTSIDE_PUBLIC_COMMAND");
         expect(existsSync(join(local.state, "workflow-args"))).toBe(false);
       },
-      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
-      // child under the short bound.
       rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
@@ -1841,7 +1811,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           );
         }
       },
-      // The one run, a bounded child under the short bound.
       rowLimit("short")
     );
 
@@ -1858,7 +1827,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(probeOf(run)).toBeUndefined();
         expect(run.seen).not.toContain("GET /api/v1/credential-grants");
       },
-      // The one run, a bounded child under the short bound.
       rowLimit("short")
     );
 
@@ -1917,7 +1885,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           );
         }
       },
-      // The two runs at once, each a bounded child under the short bound.
       rowLimit({ atOnce: ["short", "short"] })
     );
 
@@ -1964,7 +1931,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(probeOf(run)).toBe(serviceGrant);
         expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
       },
-      // The one run, a bounded child under the short bound.
       rowLimit("short")
     );
 
@@ -2023,8 +1989,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(existsSync(join(neither.state, "workflow-args"))).toBe(false);
       },
-      // The three runs, two at once and then the third (runStandIns), each a bounded child under
-      // the short bound.
       rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
@@ -2100,7 +2064,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           prepared.dispatch.stop();
         }
       },
-      // The leg, a bounded child under the short bound.
       rowLimit("short")
     );
 
@@ -2131,7 +2094,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           prepared.dispatch.stop();
         }
       },
-      // The leg, a bounded child under the short bound.
       rowLimit("short")
     );
 
@@ -2187,8 +2149,6 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(verdictsOf(noLimit.stdout)).toMatchObject({ limits: "UNKNOWN" });
         expect(rowsOf(noLimit.stdout).get("limits")?.got).toContain("holds no limit row");
       },
-      // The six runs, two at once, then two more at once, then the last two at once
-      // (runStandIns), each a bounded child under the short bound.
       rowLimit(
         { atOnce: ["short", "short"] },
         { atOnce: ["short", "short"] },

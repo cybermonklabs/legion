@@ -88,7 +88,7 @@ func TestAListWhoseCallerWentAwayLogsNothingOfTheRowsItLeftOff(t *testing.T) {
 		{
 			name: "the grant list",
 			make: func(t *testing.T, m *Machine, i int) {
-				listsUnderTest[1].row(t, m, fmt.Sprintf("pod-gone-own-%02d-%s", i, t.Name()), "TEAM-7: deploy the broker")
+				grantList.row(t, m, fmt.Sprintf("pod-gone-own-%02d-%s", i, t.Name()), "TEAM-7: deploy the broker")
 			},
 			read: func(ctx context.Context, m *Machine) error { _, err := m.GrantsForApprover(ctx, insider); return err },
 		},

@@ -1682,8 +1682,6 @@ grants_row() {
   after_problem=''
   if [ -n "$grants_problem" ]; then
     control="no control: $grants_problem"
-  elif [ -z "$grants_probe" ] || [ -z "$grants_enrollment" ]; then
-    control='no control: no safe holder probe was given'
   else
     after_problem=$(grants_read after "$grants_enrollment" "$grants_probe")
     if [ -n "$after_problem" ]; then

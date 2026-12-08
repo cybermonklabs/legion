@@ -2928,6 +2928,9 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		// The statement selected this row by the enrollment's recorded operator alone where login
 		// neither approved it nor holds it through a group: a person's pod BROKER_POD_OPERATORS no
 		// longer maps to login, which acts for no one now, so the grant is not login's.
+		// The g.Enrollment.Operator == login test keeps this drop to that one row. Every other row
+		// is the statement's to answer, so a statement that selects too much fails the grant-list
+		// relationship test rather than this loop hiding it.
 		if s.notOwn && g.Enrollment.Operator == login && g.Approver != login && !slices.Contains(groups, g.Approver) {
 			continue
 		}

@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds writes each kind of grant
-// through the machine and compares two full members' exact grant-id sets. Personal and group
-// approvals, including the judge's personal approval, and current sessions establish a
-// relationship. Anyone-approved service grants and automatic grants of sessions that act for
-// nobody establish none. Former pod operators keep only grants they or their groups approved;
-// revoked and expired grants never appear. Empty and sentinel logins receive nothing.
 func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing.T) {
 	t.Parallel()
 	m, own, ownKey := newJudgeFixture(t)

@@ -504,8 +504,8 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	keyedGrant := listsUnderTest[1].row(t, m, "pod-g-keyed-"+t.Name(), "INFRA-13: deploy the broker")
-	plainGrant := listsUnderTest[1].row(t, m, "pod-g-plain-"+t.Name(), "no issue named")
+	keyedGrant := grantList.row(t, m, "pod-g-keyed-"+t.Name(), "INFRA-13: deploy the broker")
+	plainGrant := grantList.row(t, m, "pod-g-plain-"+t.Name(), "no issue named")
 	keyedPod, keyedKey := everyonesPod(t, m, "pod-o-keyed", "")
 	keyed, err := m.Create(t.Context(), keyedPod, signRequest(t, m, keyedKey, "INFRA-12: rotate the deploy key", "SHARED_KEY"), "")
 	if err != nil || keyed.RecordID == nil {

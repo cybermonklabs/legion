@@ -170,64 +170,67 @@ func (l listUnderTest) listed(t *testing.T, m *Machine) []string {
 	return ids
 }
 
-// listsUnderTest are the pending list, whose rows are requests of pods that name no person
-// (everyonesPod), and the grant list, whose rows name a group that lists outsider. A group
-// relationship selects each grant without bypassing its project-visibility read.
-var listsUnderTest = []listUnderTest{
-	{
-		name: "the pending list",
-		signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
-			t.Helper()
-			pod, key := everyonesPod(t, m, runtime, "")
-			return pod, signRequest(t, m, key, reason, "SHARED_KEY")
-		},
-		create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-			req, err := m.Create(ctx, pod, object, "")
-			if err != nil || req.RecordID == nil {
-				return "", fmt.Errorf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
-			}
-			return *req.RecordID, nil
-		},
-		read: func(ctx context.Context, m *Machine) ([]string, error) {
-			pending, err := m.PendingForApprover(ctx, outsider, PendingStates{})
-			ids := make([]string, 0, len(pending))
-			for _, p := range pending {
-				ids = append(ids, p.RecordID)
-			}
-			return ids, err
-		},
-		key: "record",
+// pendingList is the pending list, whose rows are requests of pods that name no person
+// (everyonesPod).
+var pendingList = listUnderTest{
+	name: "the pending list",
+	signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
+		t.Helper()
+		pod, key := everyonesPod(t, m, runtime, "")
+		return pod, signRequest(t, m, key, reason, "SHARED_KEY")
 	},
-	{
-		name: "the grant list",
-		signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
-			t.Helper()
-			if m.Groups == nil {
-				retag(t, m, policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"))
-				withGroupApprovers(t, m, fixtureOperator, outsider, insider)
-			}
-			pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
-			return pod, signRequest(t, m, key, reason, "LIST_KEY")
-		},
-		create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-			req, err := m.Create(ctx, pod, object, "")
-			if err != nil || req.RecordID == nil {
-				return "", fmt.Errorf("Create(LIST_KEY) = %+v, %v; want a pending group request", req, err)
-			}
-			decision, err := m.ApplyDecision(ctx, *req.RecordID, true, fixtureOperator)
-			return decision.GrantID, err
-		},
-		read: func(ctx context.Context, m *Machine) ([]string, error) {
-			grants, err := m.GrantsForApprover(ctx, outsider)
-			ids := make([]string, 0, len(grants))
-			for _, g := range grants {
-				ids = append(ids, g.GrantID)
-			}
-			return ids, err
-		},
-		key: "grant",
+	create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
+		req, err := m.Create(ctx, pod, object, "")
+		if err != nil || req.RecordID == nil {
+			return "", fmt.Errorf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
+		}
+		return *req.RecordID, nil
 	},
+	read: func(ctx context.Context, m *Machine) ([]string, error) {
+		pending, err := m.PendingForApprover(ctx, outsider, PendingStates{})
+		ids := make([]string, 0, len(pending))
+		for _, p := range pending {
+			ids = append(ids, p.RecordID)
+		}
+		return ids, err
+	},
+	key: "record",
 }
+
+// grantList is the grant list, whose rows name a group that lists outsider. A group
+// relationship selects each grant without bypassing its project-visibility read.
+var grantList = listUnderTest{
+	name: "the grant list",
+	signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
+		t.Helper()
+		if m.Groups == nil {
+			retag(t, m, policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"))
+			withGroupApprovers(t, m, fixtureOperator, outsider, insider)
+		}
+		pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
+		return pod, signRequest(t, m, key, reason, "LIST_KEY")
+	},
+	create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
+		req, err := m.Create(ctx, pod, object, "")
+		if err != nil || req.RecordID == nil {
+			return "", fmt.Errorf("Create(LIST_KEY) = %+v, %v; want a pending group request", req, err)
+		}
+		decision, err := m.ApplyDecision(ctx, *req.RecordID, true, fixtureOperator)
+		return decision.GrantID, err
+	},
+	read: func(ctx context.Context, m *Machine) ([]string, error) {
+		grants, err := m.GrantsForApprover(ctx, outsider)
+		ids := make([]string, 0, len(grants))
+		for _, g := range grants {
+			ids = append(ids, g.GrantID)
+		}
+		return ids, err
+	},
+	key: "grant",
+}
+
+// listsUnderTest are pendingList and grantList, for a test that holds both lists to one rule.
+var listsUnderTest = []listUnderTest{pendingList, grantList}
 
 // stalledRowsFirst makes, on list, one row whose reason names TEAM-1 and then stalled rows whose
 // reasons name SLOW-1, newer and so read first. The stalled rows' pods and request objects are
@@ -599,20 +602,19 @@ func TestTheQuestionsAListAsksAtOnceNeverExceedTheCap(t *testing.T) {
 	t.Parallel()
 	const rows, projectsEach = 24, 4
 	m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	pending := listsUnderTest[0]
 	var ids []string
 	for r := range rows {
 		keys := make([]string, projectsEach)
 		for k := range keys {
 			keys[k] = fmt.Sprintf("Q%c%c-1", 'A'+rune(r), 'A'+rune(k))
 		}
-		ids = append(ids, pending.row(t, m, fmt.Sprintf("rows-cap-%d", r), strings.Join(keys, " ")))
+		ids = append(ids, pendingList.row(t, m, fmt.Sprintf("rows-cap-%d", r), strings.Join(keys, " ")))
 	}
 	dispatch.SetStall(50 * time.Millisecond)
 	log := &fanOutLog{inner: projectaccess.New(dispatch.URL, dispatch.Account, nil)}
 	m.Projects = log
 
-	listed := pending.listed(t, m)
+	listed := pendingList.listed(t, m)
 	t.Logf("the list asked %d questions, at most %d at once", len(log.asked), log.most)
 
 	for _, id := range ids {
@@ -782,7 +784,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 
 	t.Run("a decision's question", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-		boom := listsUnderTest[0].row(t, m, "panic-decision", boomProject+"-1: rotate the boom key")
+		boom := pendingList.row(t, m, "panic-decision", boomProject+"-1: rotate the boom key")
 		m.Projects = panicsAbout{inner: m.Projects, project: boomProject}
 		capture := captureRecords(m)
 
