@@ -66,14 +66,14 @@ test("the Envoy guide and the Dispatch server README keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-});
+}, 120_000);
 
 test("the repository guides keep the layout", () => {
   const { exitCode, stdout, stderr } = run(guideFiles());
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-});
+}, 120_000);
 
 test("the rollback files keep the layout", () => {
   // The files are read from the directory, so a new one is checked with no edit here; a directory
@@ -84,7 +84,7 @@ test("the rollback files keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-});
+}, 120_000);
 
 interface MarkdownNode {
   type: string;
@@ -112,9 +112,8 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
     visit(tree, false);
   }
   expect(found).toEqual([]);
-  // Parsing the three guides took 5.6 s on an issue pod on 2026-11-16, past bun's default 5 s,
-  // and grows with them; the deadline is for a parse that hangs, not a measure of its speed.
-}, 60_000);
+  // The root package.json's "//" note gives each row's 120_000 with its readings and their runs.
+}, 120_000);
 
 test("--write changes none of the repository guides, which the checker accepts", () => {
   // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
@@ -143,4 +142,4 @@ test("--write changes none of the repository guides, which the checker accepts",
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-}, 60_000);
+}, 120_000);

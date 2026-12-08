@@ -52,6 +52,9 @@ The group task ci:lint depends on those eight and the moved checks above, and th
 The group task check:fast depends directly on every check task of every CI group, and a checkout runs it as `mise run check:fast` after the preparation in the root README.md's Development part.
 No workflow step holds a copy of a task's command.
 
+check:golangci-boundaries reports the statuses of `go run ./cmd/dispatch-modules check`, `go run ./cmd/dispatch-modules prove` and `golangci-lint` (`not run` if pattern lookup fails or is empty), then a final aggregate status of zero only if every required part succeeds.
+The first two are `go run` statuses, not necessarily the compiled program's exit codes.
+
 Locally, check:image-trigger-paths and check:ts-filters share gen:ci-filters, which writes `.cache/ci-filters/ci-filters.yaml` once per mise run when CI_FILTERS_FILE is unset or empty.
 Both checks read that file through CI_FILTERS_FILE; a nonempty supplied value takes precedence, so CI keeps the changes job's artifact and gen:ci-filters generates nothing.
 check:ci-filters keeps its own fresh computation because its check mode judges the filters themselves and reads no filters file.

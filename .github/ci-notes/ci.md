@@ -3214,6 +3214,9 @@ clock, and harness-pool.test.sh, which tests the pool itself, stay steps of thei
 before the pool queues any. Every harness step has its own gate, so a change can reach none of
 them; the wait passes `--allow-none` for that run.
 
+The row of the live proofs' libraries step that reads `scripts/e2e/lib/claude-backend-choices.test.ts#realMise` runs the real mise, which .github/actions/install-mise installs with its default `tools: none`: the checksum-pinned mise alone, put on PATH after every harness is queued, so no harness inherits it.
+The step `mise-bin` hands that mise's path to the libraries step as LEGION_TEST_MISE_BIN through a step output, since a $GITHUB_ENV write would make the CI filter check count the listener build held-port.test.ts starts as reading every Go file.
+
 The Go CPU record reader's harness reads captured CI records and follows Go imports in fixture modules, so changing the live Envoy module does not select `test` for this harness.
 
 ## Two jobs that call one file

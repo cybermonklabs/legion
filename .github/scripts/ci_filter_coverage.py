@@ -2235,6 +2235,13 @@ ENV_ALLOWED = frozenset({
     "LEGION_ENVOY_STACK_BIN",
     "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
+    # The real mise the test job's e2e-lib-tests step names to
+    # `scripts/e2e/lib/claude-backend-choices.test.ts#realMise`, which runs it as a process of its
+    # own. around_job reads the env of every step of the test job, since the listener build
+    # scripts/e2e/lib/held-port.test.ts starts is a script Run of that job, and the build, which
+    # that same step starts, inherits the name. go reads no such name (`go help environment`), so
+    # the listener compiles the same files with it set as without.
+    "LEGION_TEST_MISE_BIN",
     # The commit a bypass run's tree is compared with on a workflow_dispatch of main:
     # envoy-go-build's migration-base step (for its edited-migrations check and pmdoc differential)
     # and text-checks' origin/main step (for TestRegistryMoves) each set it for
