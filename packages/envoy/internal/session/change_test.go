@@ -43,6 +43,7 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 }
 
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	// No TTL: nothing expires, so a change is reported live however long the machine takes to
 	// deliver it.
@@ -105,6 +106,7 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 // OnChange is registered, however long the machine takes; the test then moves the clock past that
 // deadline, so PruneLapsed is what finds it.
 func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
+	t.Parallel()
 	moved := &heldClock{now: time.Now()}
 	r := newTestRegistry(5 * time.Minute)
 	r.now = moved.Now

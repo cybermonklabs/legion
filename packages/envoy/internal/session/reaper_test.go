@@ -85,6 +85,7 @@ func reapingRegistry(t *testing.T, client *bus.Client, now func() time.Time, opt
 // The two candidates are judged in one call, as a pass judges them, and only then is the race run,
 // so this pins the ordering the pass depends on and not a single conditional delete.
 func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now)
@@ -130,6 +131,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 // unresponsive session's record alone: the session that stopped answering keeps everything that
 // depends on its record standing, and nothing but the horizon takes it away.
 func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now)
@@ -168,6 +170,7 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 // session that registered again between the pass's decision and its delete is receiving through
 // it, and so are a live and an unresponsive session, whose records this pass never deletes.
 func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now)
@@ -220,6 +223,7 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 // what became of each consumer is the deleter's own to log
 // (cmd/listener sessionDelivery.deleteConsumer).
 func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	now := &clock{}
 	r := reapingRegistry(t, client, now.Now)
@@ -254,6 +258,7 @@ func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 // last registration, not every message it ever held for it: a session whose record reached the
 // horizon is reported by how much piled up while it was not answering.
 func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now)
@@ -287,6 +292,8 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
+	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
+	// milliseconds.
 	time.Sleep(10 * time.Millisecond)
 	publish("after-1")
 	publish("after-2")
@@ -310,6 +317,7 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 // record of. Deleting whatever that read answered took away the live registration of a session
 // that had just come back, which is the one thing this whole change exists to stop.
 func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now)
@@ -360,6 +368,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 // messages waiting - the worst case being the busiest session, which is the one an operator most
 // wants the number for.
 func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now)
@@ -393,6 +402,8 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
+	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
+	// milliseconds.
 	time.Sleep(10 * time.Millisecond)
 	publish("after-1")
 	publish("after-2")
@@ -414,6 +425,7 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 // that raises the age has to restart every listener before any of them stops reading a stalled
 // session as dead.
 func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
@@ -443,6 +455,7 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 // at the 5-minute default keeps a stalled session's record past the gone horizon from this
 // listener's first pass onwards, and the age it reports is the age the bucket really carries.
 func TestOpeningWithAMaximumAgeWritesItOnTheBucket(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	first, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {

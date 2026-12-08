@@ -20,7 +20,9 @@ import (
 // a run that ends first returns at once, so it holds no other hook of the run behind it. That
 // holds for a store whose watcher is open, whose move (repairOnce) answers the run's error, and for
 // one whose bucket never opened, which only wakes the retry and arms it (armRepairWithin) and
-// answers nil. The test holds repairMu as the retry's attempt would.
+// answers nil. The test holds repairMu as the retry's attempt would, until its cleanup, after
+// Rewatch has answered: a Rewatch that waits for the lock never answers, and the wait for its
+// answer fails naming it at the test binary's deadline.
 //
 // Each case runs twice. In the first the run is over before Rewatch is called: its context is
 // cancelled, so the move's answer is context.Canceled, which nothing but that run's end gives. A
@@ -29,9 +31,9 @@ import (
 // waits for the lock: the row cancels the run once Rewatch has asked its context for Done, which
 // it does only when it finds the lock held and waits for it (ctxlock.Mutex.LockContext), so a
 // Rewatch that checked the run once and then waited on the lock alone (Lock) never asks, and the
-// row ends at the test binary's deadline by name. The retry's lock is held until the row's
-// cleanup, after Rewatch has answered.
+// row ends at the test binary's deadline by name.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// open is the store and the connection its Rewatch is handed.
@@ -94,6 +96,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 			{name: "the run ending while Rewatch waits for the lock", whileWaiting: true},
 		} {
 			t.Run(tc.name+"/"+ending.name, func(t *testing.T) {
+				t.Parallel()
 				known, conn := tc.open(t)
 				known.repairMu.Lock()
 				var unlocked bool
@@ -122,7 +125,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 				// The test holds repairMu until its cleanup, so a Rewatch that waited for the lock the
 				// retry's attempt holds never answers: its answer, however late a loaded machine gives
 				// it, is the claim (testwait.Receive).
-				err := testwait.Receive(t, "Rewatch to return with the retry's lock held", rewatched)
+				err := testwait.Receive(t, "Rewatch to return once its run ended, with the retry's lock held", rewatched)
 				if !errors.Is(err, tc.returns) {
 					t.Fatalf("Rewatch returned %v after %s, want %v", err, time.Since(started), tc.returns)
 				}

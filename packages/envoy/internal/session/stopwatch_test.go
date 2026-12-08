@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // openWatchedRegistry opens a session registry on conn whose KV watcher has finished its initial
@@ -43,6 +44,7 @@ func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
 // row cannot see: a read whose goroutine has signalled but not yet asked for the status when
 // StopWatch returns.
 func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, uri)
 	// The first connection waits for JetStream to answer through the hold (testnats.Connect).
@@ -80,6 +82,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 // still running at shutdown, arms no watcher, so the drain that follows ends nothing the registry
 // still expects and logs no error.
 func TestStopWatchIsFinal(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures errors from every source, including internal/bus.
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
@@ -98,11 +101,15 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if err := conn.Drain(); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	waitFor(t, "the drain to close the connection", conn.IsClosed)
-	// No event marks the moment after which an ERROR could no longer come: under the claim no
-	// watcher exists to log one, and the watcher StopWatch retired, which the same drain ends,
-	// reports its end to nothing this package can read. So this settle stays a fixed span; a
-	// machine slower than it can only pass the checks below falsely, never fail them.
+	testwait.Until(t, "the NATS connection to close after drain", func() (bool, bool) {
+		closed := conn.IsClosed()
+		return closed, closed
+	})
+	// A span of time that is the test's subject: the window after the drain in which a watcher armed
+	// after the stop would log. No event marks the moment after which an ERROR could no longer come:
+	// under the claim no watcher exists to log one, and the watcher StopWatch retired, which the same
+	// drain ends, reports its end to nothing this package can read. So this settle stays a fixed
+	// span; a machine slower than it can only pass the checks below falsely, never fail them.
 	time.Sleep(500 * time.Millisecond)
 
 	if err := registry.WatchErr(); err != nil {

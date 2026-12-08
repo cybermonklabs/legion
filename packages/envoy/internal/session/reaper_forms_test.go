@@ -13,6 +13,7 @@ import (
 // session's log line is every message stored for it after its last registration, in either form,
 // since its consumer filters on both; a message for another session in either form is not counted.
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	// The registry's clock is held, so the pass's read budget (reapStoredReadBudget, measured on
 	// that clock) runs out only if the row moves it. The registration is stamped at the moment the
@@ -38,6 +39,8 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
+	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
+	// milliseconds.
 	time.Sleep(10 * time.Millisecond)
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))

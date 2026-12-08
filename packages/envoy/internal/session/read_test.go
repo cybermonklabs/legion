@@ -191,6 +191,7 @@ func putRaw(t *testing.T, kv natsgo.KeyValue, sessionID string, entry SessionEnt
 // delivered for the same session, wins: the older value is fenced out, and it still keeps the
 // session through the sweep.
 func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r, held := holdingRegistry(t, client)
 	putRaw(t, r.watcher.KV().Legacy(), "ses_beat", SessionEntry{Port: 1, MachineID: "m1", Title: "scanned", UpdatedAt: time.Now().UnixMilli()})
@@ -227,6 +228,7 @@ func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 // A session registered while the read is under way, after the read delivered every record, is in
 // the bucket: the sweep keeps it, before the watcher delivers its record.
 func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r, held := holdingRegistry(t, client)
 	if err := r.Put("ses_before", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
@@ -255,6 +257,7 @@ func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 // A session deleted while the read is under way, after the read delivered its record, is gone
 // once the read completes, and nothing brings it back.
 func TestASessionDeletedDuringTheReadStaysGone(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r, held := holdingRegistry(t, client)
 	for _, sessionID := range []string{"ses_gone", "ses_kept"} {
@@ -352,6 +355,7 @@ func (kv *delayingKV) Get(key string) (natsgo.KeyValueEntry, error) {
 // dropped. Applied, its revision would fence out the new bucket's revisions, which number from 1
 // again, and the copy would keep the old value past every later write to the new bucket.
 func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		delay func(t *testing.T, kv *delayingKV) *gate
@@ -374,6 +378,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			client := setupNATS(t)
 			// No TTL on the registry or on either bucket, and a clock held from the start: nothing
 			// the row reads expires or leaves the live listing, however long the machine takes.
@@ -443,6 +448,7 @@ type refreshed struct {
 // copy, which the new bucket's read has not yet given that session. Every Refresh caller is about
 // to take something away from a session that looks gone.
 func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	// No TTL on the registry or on either bucket: the session the refresh reads is live however
 	// long the machine takes between its write and the answer.
@@ -531,6 +537,7 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 // however long the machine takes, and the registry reads a clock the test holds: the record is
 // within its TTL until the test moves that clock one TTL past the Created the server stamped on it.
 func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
@@ -612,6 +619,7 @@ func (c *clock) advance(d time.Duration) {
 // live window and the row's deadline once the read has delivered every record, to a moment
 // computed from the record's own Created.
 func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r, held := holdingRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionLiveWindow(time.Minute))
@@ -703,6 +711,7 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 // a millisecond after it. That the server itself drops the record at that age is the server's own
 // behaviour, which this row never measured.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
+	t.Parallel()
 	const firstTTL = time.Minute
 	maxAge := 24 * time.Hour
 	if deadline, ok := t.Deadline(); ok {
@@ -761,6 +770,7 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 // long the machine takes, and its deadline is the registry's TTL past the record's Created,
 // measured on a clock the test holds: the record is past it only once the test moves that clock.
 func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}

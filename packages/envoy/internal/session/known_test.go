@@ -17,7 +17,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,6 +51,7 @@ func matchedIDs(known *KnownSessions, topic string) []string {
 // A record written to the bucket is answered from memory by id and by topic, with the topics it
 // was written with - a team topic among them.
 func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
+	t.Parallel()
 	known := openKnown(t, time.Now)
 	topics := []string{"notifications.agent.ses_known", "notifications.team.deploy-squad"}
 	if err := known.RecordWithin(context.Background(), KnownSession{
@@ -80,6 +83,7 @@ func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
 // TouchWithin moves a record's last_seen and keeps its content; a session the store knows nothing
 // of writes nothing.
 func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
+	t.Parallel()
 	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
 	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
 	// through knownClock's lock.
@@ -120,6 +124,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 // record, and a rewrite that dropped the newer build's field would take it from that build's
 // readers until its own next write.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
+	t.Parallel()
 	clock := time.Now()
 	known := openKnown(t, func() time.Time { return clock })
 	const sessionID = "ses_newer_build"
@@ -240,6 +245,7 @@ func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holding
 // record is past the retention here before the bucket's TTL removes it. Get and MatchEach answer no
 // such record, and it costs its memory until the next sweep.
 func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
+	t.Parallel()
 	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
 	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
 	// through knownClock's lock.
@@ -282,6 +288,7 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 // Every method is safe on a nil store, the listener that could not build a JetStream context: no
 // record, no match, not open, and writes that do nothing.
 func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
+	t.Parallel()
 	var known *KnownSessions
 	if known.Opened() {
 		t.Error("a nil store reports itself open")
@@ -333,6 +340,7 @@ func knownBucketGrant() []string {
 // (`nats: key-value requires at least server version 2.6.2`), since a reconnecting connection
 // reports no server version, and those words name no reconnect.
 func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
 	if err != nil {
@@ -378,6 +386,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // is still waiting when the open returns. A stall of this process before the open sends its
 // lookup counts on neither side.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 
@@ -481,12 +490,13 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	grant.Grant(t, knownBucketGrant()...)
 
-	waitFor(t, "the store to open the bucket once the grant arrived", known.Opened)
+	// The reading is the store's log, so a give-up prints what the store said of its bucket.
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*lockedWriter, bool) {
+		return logs, known.Opened()
+	})
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
-	waitFor(t, "the store to say its bucket is open", func() bool {
-		return strings.Contains(logged(), "the known-session bucket is open")
-	})
+	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
@@ -576,6 +586,7 @@ func (r *refusals) after(t *testing.T, conn *nats.Conn) int {
 // (cmd/listener/main.go); nothing waits on the attempt that opens the bucket later, so the store
 // itself must not answer before its cache is filled.
 func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
@@ -621,9 +632,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	// Opened is asked every millisecond, so the records are counted as close as the row can come to
-	// the moment the store first reports its bucket open.
-	testwait.UntilPolling(t, time.Millisecond, "the store to open the bucket once the grant arrived", func() (bool, bool) {
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (bool, bool) {
 		opened := known.Opened()
 		return opened, opened
 	})
@@ -690,6 +699,7 @@ func (w *forwardedKeyWatcher) Updates() <-chan jetstream.KeyValueEntry { return 
 // rather than counted against part of the bucket. The watcher reads the bucket again itself after
 // a timed-out scan, and the store reports its bucket open once that read completes.
 func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
@@ -708,18 +718,30 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
 
-	// The store's own watcher, over a handle whose first watch stalls after one entry, with a
-	// scan idle timeout short enough that the test meets the timed-out scan rather than waiting
-	// out the production one.
+	// The first watch stalls after one entry. Its 200 ms scan idle wait runs on the wall clock;
+	// the re-read it schedules runs only when the test advances the fake.
+	fake := clocktest.New(time.Now())
+	rereadAt := fake.Now().Add(5 * time.Second)
 	known := newKnownSessions(client.Conn, knownSessionsOpts{
-		now:   time.Now,
-		watch: []kvwatch.Option{kvwatch.WithScanIdleTimeout(200 * time.Millisecond)},
+		now: time.Now,
+		watch: []kvwatch.Option{
+			kvwatch.WithScanIdleTimeout(200 * time.Millisecond),
+			kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
+				return fake.AfterFunc(d, f)
+			}),
+			kvwatch.WithScanIdleAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
+				return time.AfterFunc(d, f)
+			}),
+		},
 	})
 	t.Cleanup(known.StopWatch)
 	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), after: 1}, raw.Streams()))
 	watcher := known.watch()
 
-	waitFor(t, "the cache to become ready over a first scan the idle timer ended", watcher.Ready)
+	testwait.Until(t, "the watcher to become ready after the scan times out (else this test says nothing about a scan the idle timer ended)", func() (bool, bool) {
+		ready := watcher.Ready()
+		return ready, ready
+	})
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open over a first scan the idle timer ended: a publish would count its recipients against the one record that scan delivered")
 	}
@@ -727,7 +749,12 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		t.Fatalf("the store answered %v over a first scan the idle timer ended, want nothing until a read completes", got)
 	}
 
-	waitFor(t, "the store to report its bucket open once a read completed after the idle timer ended the first", known.Opened)
+	fake.AwaitArmedAt(t, "the re-read after the first scan timed out", rereadAt)
+	fake.Advance(5 * time.Second)
+	testwait.Until(t, "the store to report its bucket open once a read completes after the idle timer ended the first", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	if got := matchedIDs(known, topic); !slices.Equal(got, ids) {
 		t.Fatalf("the store answered %v at the moment it reported its bucket open, want every record the bucket holds, %v", got, ids)
 	}
@@ -806,6 +833,7 @@ func awaitKnown(t *testing.T, what string, holds func() bool) {
 // listener has left, so every record written is lost and, past the stale bound, a publish's
 // recipient count is left out.
 func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
+	t.Parallel()
 	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second)
 	before := watchHandle(known)
 
@@ -848,12 +876,13 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 
 // The move the next connection event makes ends the retry, and the retry moves nothing after it:
 // the connection event's move is the newer one, and a retry that moved the watcher again would
-// put it on the handle of a connection the store has already left. The waits here are long
-// enough that the connection event lands between the retry being armed and its first attempt,
-// which is the window this guards. The connection event's move is the repair, so it is the one
+// put it on the handle of a connection the store has already left. The test fires the retry's
+// timer only after the move succeeds. The connection event's move is the repair, so it is the one
 // that says the store is back, and the retry that ends after it says nothing more.
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second)
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -863,6 +892,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
+	fake.AwaitArmed(t, "the retry after a move that failed", 1)
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
@@ -872,6 +902,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if moved == before {
 		t.Fatal("the move that succeeded left the watcher on the handle it had")
 	}
+	fake.Advance(5 * time.Second)
 	awaitKnown(t, "the retry to end after a move that succeeded", func() bool {
 		return !repairRunning(known)
 	})
@@ -889,7 +920,9 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 // move says nothing of the kind, and neither does the move of a connection event with no failure
 // before it, which is the ordinary path.
 func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second)
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
 
 	if err := known.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("the move of an ordinary connection event: %v", err)
@@ -905,11 +938,13 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	if strings.Contains(logged(), knownBackLine) {
 		t.Fatalf("a move that failed said the store is back:\n%s", logged())
 	}
+	fake.AwaitArmed(t, "the retry after a move that failed", 1)
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("the move of the next connection event, once the cluster took this listener back: %v", err)
 	}
+	moved := watchHandle(known)
 	var back []string
 	for line := range strings.Lines(logged()) {
 		if strings.Contains(line, knownBackLine) {
@@ -922,9 +957,13 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	if !strings.Contains(back[0], "level=INFO") || !strings.Contains(back[0], "bucket="+bus.KnownSessionBucket) {
 		t.Errorf("the line saying the store is back is %q, want an INFO line naming the bucket", back[0])
 	}
+	fake.Advance(5 * time.Second)
 	awaitKnown(t, "the retry to end after the connection event's repair", func() bool {
 		return !repairRunning(known)
 	})
+	if watchHandle(known) != moved {
+		t.Error("the retry moved the watcher again: the move the connection event made is the newer one")
+	}
 	if lines := strings.Count(logged(), knownBackLine); lines != 1 {
 		t.Errorf("the store logged %d lines saying it is back, want the connection event's one:\n%s", lines, logged())
 	}
@@ -939,6 +978,7 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 // when the test moves it, so the bound is passed without waiting it out, and a failed move that
 // takes minutes on a busy machine does not pass it before the test asks the store inside it.
 func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
+	t.Parallel()
 	watcherClock := &heldClock{now: time.Now()}
 	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, withKnownSessionWatch(kvwatch.WithNow(watcherClock.Now)))
 	const stale = "ses_stale_store"
@@ -1030,7 +1070,9 @@ func (c *heldClock) moveTo(when time.Time) {
 // A stop ends the retry wherever it is, and a store that stopped repairs nothing afterwards: its
 // watcher is retired for the drain, and a move it made would arm a watcher nothing ends.
 func TestAStopEndsTheStoresRetry(t *testing.T) {
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second)
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, withKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -1043,6 +1085,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
+	fake.AwaitArmed(t, "the retry after a move that failed", 1)
 
 	known.StopWatch()
 	awaitKnown(t, "the retry to end at the stop", func() bool {
@@ -1059,7 +1102,12 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	// show in. So this settle stays a fixed span: a machine slower than it can only pass the checks
 	// below falsely, never fail them.
 	grant.Grant(t, knownBucketGrant()...)
-	time.Sleep(2 * time.Second)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("armed retry deadlines after stop: %v, want none", armed)
+	}
+	for range 3 {
+		fake.Advance(known.retryMax + time.Second)
+	}
 	if repairRunning(known) {
 		t.Error("a repair was armed after the stop")
 	}
@@ -1079,6 +1127,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 // days away. Here no connection event follows the failed move, so the store's own retry is the
 // whole repair.
 func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
+	t.Parallel()
 	const openLine = "the known-session bucket is open"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
@@ -1199,6 +1248,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 // watch ends because the grant carries the bucket but not the consumer a watch of it creates, so
 // the bucket opens and the create request of its watcher's consumer is dropped.
 func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
@@ -1259,6 +1309,7 @@ const knownSessionMemoryBound = 128 << 20
 const knownSessionMemoryRecords = 100_000
 
 func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
+	// Not parallel: runtime.ReadMemStats reads the heap of the whole process.
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
