@@ -9,8 +9,9 @@
 #
 # It runs four steps, in this checkout, the candidate:
 #   1. go build of the supersede-fixture command into <out>/supersede-fixture;
-#   2. supersede-fixture select into <out>/manifest.json, which refuses a selection before anything
-#      is built: no --supersedes-version selects the synthetic pair, a given one that real N alone;
+#   2. supersede-fixture select into <out>/manifest.json, which refuses invalid selections before
+#      building old or application bundles: no --supersedes-version selects the synthetic pair,
+#      a given one that real N alone;
 #   3. build-dispatch-build.sh --commit <base> --out <assets>, the base's ordinary build, unchanged,
 #      which leaves a complete build of that commit as it is, such as one a cache restored;
 #   4. supersede-fixture build --assets <assets> into <out>/<variant> for each variant of the pair:
@@ -93,7 +94,7 @@ started=$SECONDS
 note "built the supersede-fixture command in $((SECONDS - started))s"
 
 (cd -- "$envoy" && "$out/supersede-fixture" select --base "$base" "${selection[@]}" --out "$out/manifest.json" >/dev/null) ||
-  fail "the selection of $base ${selection[*]} was refused, before any build. Its reason is above."
+  fail "the selection of $base ${selection[*]} was refused, before building old or application bundles. Its reason is above."
 
 sha=$(git -C "$envoy" rev-parse --verify --quiet "$base^{commit}") || fail "$base is not a commit of this repository."
 started=$SECONDS

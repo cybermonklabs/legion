@@ -285,7 +285,9 @@ jobs:
             args+=(--supersedes-version "$SUPERSEDES_VERSION")
           fi
           packages/envoy/scripts/build-dispatch-supersede-fixture.sh "${args[@]}"
-          "$out/supersede-fixture" stage --manifest "$out/manifest.json" --variant head --into packages/envoy/internal/dispatch/store/migrations
+          if [[ -z "$SUPERSEDES_VERSION" ]]; then
+            "$out/supersede-fixture" stage --manifest "$out/manifest.json" --variant head --into packages/envoy/internal/dispatch/store/migrations
+          fi
           echo "manifest=$out/manifest.json" >> "$GITHUB_OUTPUT"
           echo "builds=$out" >> "$GITHUB_OUTPUT"
           echo "history=$DISPATCH_SUPERSEDE_HISTORY" >> "$GITHUB_OUTPUT"
@@ -569,16 +571,8 @@ jobs:
       - name: Fetch the migration base for the two-build tests
         id: migration-base
         timeout-minutes: 3
-        env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
-          PREVIOUS_COMMIT: ${{ inputs.previous }}
         run: |
-          if [[ -n "$PREVIOUS_COMMIT" ]]; then
-            base=$(packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --resolve)
-          else
-            base=$(.github/scripts/edited-migrations-base.sh)
-          fi
-          base=$(git rev-parse --verify "$base^{commit}")
+          base=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

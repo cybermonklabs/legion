@@ -1747,10 +1747,10 @@ one ci-caches.yaml saved in main's scope when that release was tagged. The `if:`
 dispatch-two-builds-same admits no dispatch, so the run skips it.
 
 Both jobs that run the complete tagged Go step receive `DISPATCH_MIGRATION_BASE`.
-When `two-builds-previous` names a revision, its resolved commit wins, also at a release tag.
-Otherwise .github/scripts/edited-migrations-base.sh selects the base.
-The same-build job still pairs its suite with this tree's own build; its migration-base input
-does not replace that pairing.
+In the primary job, a revision named by `two-builds-previous` wins over `migration-base`,
+also at a release tag. Otherwise .github/scripts/edited-migrations-base.sh selects the base.
+The same-build job runs only on merge groups, approval runs and the daily schedule,
+so it always uses that selector and still pairs its suite with this tree's own build.
 
 An explicit fixture dispatch adds `-f two-builds-supersede-history=before-l` or `from-empty`
 on the candidate's branch or tag, with `two-builds-previous` naming the base where needed.
@@ -1764,7 +1764,7 @@ These produce the distinct check contexts
 An optional `-f two-builds-supersedes-version=<N>` selects a real superseding migration,
 and names that job `dispatch-two-builds-supersede-real-<N>-<history>`.
 Omitting the version selects the synthetic pair; a supplied `0` or invalid text is refused by
-the real selector, never treated as omission. The version selects a pair only with a fixture history.
+the real selector, never treated as omission. Supplying a version with `ordinary` history is refused.
 The concurrency key includes the base selection, pair, history, candidate ref and head,
 keeping fixture modes separate from one another and from ordinary runs without changing ordinary cancellation.
 
@@ -1793,7 +1793,7 @@ the actual dispatch route, exact GitHub contexts, suites and negative controls r
 
 Dispatch `ci.yaml` with `formal-models-deep=true` on a branch. Set `formal-models-models`
 to space-separated model IDs, or leave it empty for every model. The scope step refuses
-tags and combinations with `every-job` or `two-builds-previous`.
+tags and combinations with `every-job`, `two-builds-previous` or a supersede fixture history.
 A deep dispatch skips the base step, the paths filter and the slow-suite statement.
 It selects only `formal_models` among filtered jobs.
 The router's always-run jobs and final checks still run.
@@ -4388,25 +4388,28 @@ get a database of their own, since they truncate it. The called file's dispatch-
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why).
 
-Both jobs fetch the migration base for their tagged Go tests with
-`.github/scripts/edited-migrations-base.sh`, as envoy-go-race's apply-order test does.
-Each selector step writes its one SHA to `steps.migration-base.outputs.sha`; only the existing
-Go test step receives it as `DISPATCH_MIGRATION_BASE`, not through `$GITHUB_ENV`.
-In the ordinary job, the selector has the Go step's existing `dispatch_two_builds_go` gate,
-so a browser-only run fetches no migration base.
-The same-build job fetches it whenever that job runs; its job condition is unchanged.
-This base is independent of the previous release or same-build pairing and changes neither
-the tagged test selection nor either browser invocation.
+Both jobs write the migration base to `steps.migration-base.outputs.sha` and pass it
+directly to their tagged Go step as `DISPATCH_MIGRATION_BASE`, not through `$GITHUB_ENV`.
+The primary job uses the resolved `previous` commit when supplied, before consulting
+the optional `migration-base` input. Otherwise `.github/scripts/edited-migrations-base.sh`
+selects and fetches the base, as envoy-go-race's apply-order test does.
+An ordinary browser-only run fetches no migration base; an explicit supersede fixture
+dispatch fetches it for both its Go and browser preparation.
+The fixture step receives the base too, and the ordinary browser pair's fixture preparation
+gets that same base with its selected manifest.
+The same-build job fetches the base whenever its unchanged native condition admits it:
+on a merge group, approval run or schedule, never a dispatch. It uses the selector alone.
+Neither the tagged test selection nor either browser invocation changes.
 `.github/scripts/ci_job_reads.py#two_builds_go_reads` declares the selector and its
-`fetch-depth-if-shallow.sh` helper for both existing two-build filters.
+`fetch-depth-if-shallow.sh` helper for both existing two-build filters, and lists real-pair
+JSON case files individually when the checkout holds them, with no read of an absent directory.
 
-The selector keeps its existing event rules: the checked commit's first parent on a pull
-request, an approval run or a schedule, and its complete merge base with main on a merge group.
-On `workflow_dispatch`, ci.yaml forwards its existing optional `migration-base` input to the
-called workflow's input of the same name, which each selector step passes as `MIGRATION_BASE`.
-An explicit value is used as supplied; without one, a dispatch on main fails and a dispatch
-on another ref uses its merge base with main.
-No new caller or history mode is involved.
+The selector keeps its event rules: the checked commit's first parent on a pull request,
+approval run or schedule, and its complete merge base with main on a merge group.
+On `workflow_dispatch` without `previous`, the primary job passes `migration-base` as
+`MIGRATION_BASE`; with none, a dispatch on main fails and another ref uses its merge base with main.
+The existing dispatch caller also carries the explicit supersede histories described in
+[the dispatch mode section](#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 
 ## Why the two-builds jobs restore go-envoy-test
 

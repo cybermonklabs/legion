@@ -13,10 +13,9 @@ on:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
         description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations and
-          text-checks' move registry with the branch's merge base with main, and the clone gate
-          of dispatch-ui compares the head's clone baseline with the head's own.
+          Pre-push main commit for envoy-go-build's migrations and text-checks' move registry.
+          Required on main. Other refs default to their merge base with main; dispatch-ui then
+          compares the head's clone baseline with itself.
         type: string
         required: false
       every-job:
@@ -25,18 +24,16 @@ on:
         default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
-        description: >-
-          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
-          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        description: Commit/tag in this ref's history; two-build job only.
         type: string
         required: false
       two-builds-supersede-history:
-        description: Fixture history.
+        description: "Database: ordinary, before the skipped migration, or empty."
         type: choice
         options: [ordinary, before-l, from-empty]
         default: ordinary
       two-builds-supersedes-version:
-        description: Real N; unset selects synthetic.
+        description: Superseding migration version; blank uses the synthetic pair. Requires a fixture history.
         type: string
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       formal-models-deep:
@@ -195,32 +192,30 @@ jobs:
       # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       - name: Read whether this run selects every job
         id: scope
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
-          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-          DISPATCH_SUPERSEDE_HISTORY: ${{ inputs.two-builds-supersede-history }}
+          PREVIOUS: ${{ inputs.two-builds-previous }}
+          HISTORY: ${{ inputs.two-builds-supersede-history }}
+          VERSION: ${{ inputs.two-builds-supersedes-version }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
         run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ -n "$TWO_BUILDS_PREVIOUS" ] || [ "${DISPATCH_SUPERSEDE_HISTORY:-ordinary}" != ordinary ]; } && t=true || t=
-          if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
-            echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
-            exit 1
-          fi
+          refuse() { echo "::error::$*" >&2; exit 1; }
+          [[ $GITHUB_EVENT_NAME != workflow_dispatch || -z $VERSION || ${HISTORY:-ordinary} != ordinary ]] || refuse "two-builds-supersedes-version requires before-l or from-empty"
+          [[ $GITHUB_EVENT_NAME == workflow_dispatch && ( -n $PREVIOUS || ${HISTORY:-ordinary} != ordinary ) ]] && t=true || t=
+          [ -z "$t" ] || [[ $IS_MAIN != true && $EVERY_JOB != true ]] || refuse "Previous build or fixture history: use a tag/non-main branch without every-job"
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
-          if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
-            echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
-            exit 1
-          fi
+          [ -z "$d" ] || [[ $EVERY_JOB != true && -z $t && $GITHUB_REF == refs/heads/* ]] || refuse "formal-models-deep requires a branch without every-job, two-builds-previous or a fixture history"
           [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
           [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
           echo "every_job=$v" >> "$GITHUB_OUTPUT"
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
-          [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
+          [ -z "$t" ] || echo "two-build job alone: previous=${PREVIOUS:-latest}, history=${HISTORY:-ordinary}"
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores

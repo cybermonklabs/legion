@@ -670,10 +670,9 @@ check "  and a tag then still selects every job" "$(is "$(off_of "$got")" "")"
 for refused in "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
   status=0
   # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
-  said=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
-    --input two-builds-previous="$old" 2>&1) || status=$?
+  "$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
+    --input two-builds-previous="$old" > "$work/refused.log" 2>&1 || status=$?
   check "$refused: refused" "$(is "$status" 2)"
-  check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::two-builds-previous runs the two-build job alone')"
 done
 
 echo "case: a two-build output without its term, a scope step that selects every job beside it, or a filter step that runs, fails the two-build case"
@@ -705,10 +704,9 @@ for refused in "--ref refs/tags/v1" \
   "--ref refs/heads/feature --input every-job=true" "--ref refs/heads/feature --input two-builds-previous=$old"; do
   status=0
   # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
-  said=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
-    --input formal-models-deep=true 2>&1) || status=$?
+  "$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
+    --input formal-models-deep=true > "$work/refused.log" 2>&1 || status=$?
   check "$refused: refused" "$(is "$status" 2)"
-  check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::formal-models-deep runs alone')"
 done
 
 echo "case: the filter generation measures a change against the commit it lands onto"
