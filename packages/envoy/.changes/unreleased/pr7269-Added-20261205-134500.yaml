@@ -26,6 +26,9 @@ body: |-
   changed with `issue_key` equal to the issue's key; an issue the write names itself stays unmarked.
   The web app then refreshes that issue's count and references but not its own Referenced by panel,
   which lists only the edges into the issue itself.
+
+  Editing a project document's comment refreshes its comments and ask list, not the unchanged
+  document, text, blocks or combined text-and-blocks read.
 time: 2026-12-05T13:45:00Z
 custom:
     Issue: pr7269
