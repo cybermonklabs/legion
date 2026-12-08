@@ -6,9 +6,11 @@ body: |-
   `excerpt_version` null on every mention row of the document, and the pass that recorded the
   version wrote every row again. Now that pass writes a mention row only where its excerpt changed
   or it is owed. Migration `20261205112557_reference_excerpt_owed` adds the table
-  `reference_excerpt_owed`, one row per document owed whole, and the column
-  `server_processes.excerpts_owed_by_document`. Its census answers `0`. The references routes
-  still show the document's name for each mention of an owed document until its pass records it.
+  `reference_excerpt_owed`, one row per document owed whole. It also adds the key-only table
+  `server_process_excerpts_owed_by_document`, one row per server process of this release.
+  The migration takes no lock on `server_processes`. Its census answers `0`.
+  The references routes still show the document's name for each mention of an owed document
+  until its pass records it.
   While a server process of the release before is live, such a version also sets each mention row
   null, as that release does, so both releases answer the routes alike during a roll. A rollback
   needs no step: the release before owes those rows in the first pass each of its processes makes.
