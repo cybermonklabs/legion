@@ -255,7 +255,8 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		})
 		// Deny an otherwise served source by its current requester rule, not by a fake audit row.
 		r.retag("writer-auto", "requesters", ada)
-		r.step("request-created/denied", "real agent-secrets request refused by requester policy", writerSites("request.created", writerInsertSite), func() {
+		// grant.revoked ends cli-auto's live grant when the CLI's release recheck sees the retag.
+		r.step("request-created/denied", "real agent-secrets request refused by requester policy", writerSites("request.created", writerInsertSite, "grant.revoked", "requests.Machine.endGrant"), func() {
 			a := r.askCLI(cli, "cli-denied", "WRITER_AUTO")
 			if a.State != "denied" {
 				r.fatalf("requester policy did not deny")

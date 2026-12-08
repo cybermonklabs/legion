@@ -54,7 +54,7 @@ const resourceSaturatedSpan = 15 * time.Second
 const resourceHoldBudget = wire.RequestDeadline - 10*time.Second
 
 // resourceRoundWaited is how soon after the saturating holds are let go a round that waited on
-// the work pool lists the source generations; the next tick is most of an export interval off.
+// the work pool sends its next export statement; the next tick is most of an export interval off.
 const resourceRoundWaited = 5 * time.Second
 
 // resourceRoundStarts answers when each export round the relay saw began, earliest first: a
@@ -62,7 +62,7 @@ const resourceRoundWaited = 5 * time.Second
 func resourceRoundStarts(relay *pgrelay.Relay) []time.Time {
 	var starts []time.Time
 	for _, s := range relay.Statements() {
-		if strings.HasPrefix(sourceSQL(s.SQL), "select id from audit_generations order by ") {
+		if resourceExportStatementKind(sourceSQL(s.SQL)) == "listing" {
 			starts = append(starts, s.Start)
 		}
 	}
@@ -89,13 +89,108 @@ func awaitResourceRound(t *testing.T, relay *pgrelay.Relay) time.Time {
 	return tick
 }
 
-// resourceRoundOrDiscovery reports whether a statement is an export round's listing of the source
-// generations or a discovery's read of a generation's state: the first work a round that waited
-// on the work pool sends once a connection is let go, whether it was waiting at its listing or,
-// its listing done before the pool filled, at its discovery.
-func resourceRoundOrDiscovery(sql string) bool {
+// resourceExportStatementKind names the source work in q, a statement's sourceSQL text, that the
+// saturation escape check counts, or answers "" for other statements. A source transaction's READ
+// ONLY BEGIN counts, but an ordinary release's read-write BEGIN does not. Projection work includes
+// both per-row fills and runs.
+func resourceExportStatementKind(q string) string {
+	switch {
+	case strings.HasPrefix(q, "begin isolation level") && strings.Contains(q, " read only"):
+		return "source-begin"
+	case auditProjectionSQL(q):
+		return "projection"
+	case strings.Contains(q, "from audit_generations "):
+		switch {
+		case strings.HasPrefix(q, "select id from audit_generations order by "):
+			return "listing"
+		case strings.Contains(q, "from audit_generations g join audit_export_cursor"):
+			return "discovery"
+		default:
+			return "generation-read"
+		}
+	default:
+		return ""
+	}
+}
+
+// resourceRoundRecoveryKind recognizes source reads, projections and store.AdvanceAuditExport's
+// exact cursor CAS. A bare READ ONLY BEGIN is ambiguous: a lag sample sends it too.
+// The saturation escape classifier still counts that BEGIN as source work.
+func resourceRoundRecoveryKind(sql string) string {
+	const cursorCAS = "update audit_export_cursor set phase = $2, xact_id = $3::text::xid8, last_id = $4, confirmed_object = $5, confirmed_object_generation = $6 where source_generation = $1 and phase = $7 and xact_id is not distinct from $8::text::xid8 and last_id = $9"
 	q := sourceSQL(sql)
-	return strings.HasPrefix(q, "select id from audit_generations order by ") || strings.Contains(q, "from audit_generations g join audit_export_cursor")
+	if q == cursorCAS {
+		return "cursor-cas"
+	}
+	kind := resourceExportStatementKind(q)
+	if kind == "source-begin" {
+		return ""
+	}
+	return kind
+}
+
+// resourceFirstRoundStatementAfterRelease includes export work on released page connections:
+// the exporter can acquire those same pooled connections. Only the sampler's gate stays closed.
+func resourceFirstRoundStatementAfterRelease(statements []pgrelay.Statement, letAt time.Time, samplerConn int) (pgrelay.Statement, string) {
+	var first pgrelay.Statement
+	firstKind := ""
+	for _, s := range statements {
+		if s.Conn == samplerConn || s.Start.Before(letAt) {
+			continue
+		}
+		if kind := resourceRoundRecoveryKind(s.SQL); kind != "" && (firstKind == "" || s.Start.Before(first.Start)) {
+			first, firstKind = s, kind
+		}
+	}
+	return first, firstKind
+}
+
+func TestResourceRoundRecoveryReusesReleasedPageConnection(t *testing.T) {
+	t.Parallel()
+	letAt := time.Unix(100, 0)
+	const pageConn, samplerConn = 3, 4
+	const readCommittedBegin = "begin isolation level read committed read only"
+	const repeatableReadBegin = "begin isolation level repeatable read read only"
+	for _, sql := range []string{readCommittedBegin, repeatableReadBegin} {
+		if kind := resourceExportStatementKind(sourceSQL(sql)); kind != "source-begin" {
+			t.Fatalf("READ ONLY BEGIN escape classification = %q; want source-begin", kind)
+		}
+	}
+	for _, c := range []struct{ kind, sql string }{
+		{"listing", "select id from audit_generations order by state = 'active'"},
+		{"discovery", "select g.state from audit_generations g join audit_export_cursor c on c.source_generation = g.id"},
+		{"generation-read", "select predecessor from audit_generations where id = $1"},
+		{"projection", "fetch forward 16 from audit_projection_v1"},
+		{"cursor-cas", `UPDATE audit_export_cursor
+			SET phase = $2, xact_id = $3::text::xid8, last_id = $4, confirmed_object = $5, confirmed_object_generation = $6
+			WHERE source_generation = $1 and phase = $7 and xact_id is not distinct from $8::text::xid8 and last_id = $9`},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			nonRecovery := []pgrelay.Statement{
+				{Conn: pageConn, SQL: c.sql, Start: letAt.Add(-time.Millisecond)},
+				{Conn: samplerConn, SQL: c.sql, Start: letAt},
+				{Conn: pageConn, SQL: "select a.id from audit a left join enrollments e on e.id = a.enrollment_id", Start: letAt.Add(time.Millisecond)},
+				{Conn: pageConn, SQL: "begin isolation level read committed", Start: letAt.Add(2 * time.Millisecond)},
+				{Conn: pageConn, SQL: "update grants set ended_at = now() where id = $1", Start: letAt.Add(3 * time.Millisecond)},
+				{Conn: pageConn, SQL: "update audit_export_cursor set last_id = $1", Start: letAt.Add(4 * time.Millisecond)},
+				{Conn: pageConn, SQL: readCommittedBegin, Start: letAt.Add(5 * time.Millisecond)},
+				{Conn: pageConn, SQL: repeatableReadBegin, Start: letAt.Add(6 * time.Millisecond)},
+			}
+			if first, kind := resourceFirstRoundStatementAfterRelease(nonRecovery, letAt, samplerConn); kind != "" || !first.Start.IsZero() {
+				t.Fatalf("non-recovery traffic claimed recovery kind %q", kind)
+			}
+			later := pgrelay.Statement{Conn: pageConn, SQL: c.sql, Start: letAt.Add(time.Second)}
+			recovered := pgrelay.Statement{Conn: pageConn, PID: 123, SQL: c.sql, Start: letAt.Add(125 * time.Millisecond)}
+			statements := slices.Concat(nonRecovery, []pgrelay.Statement{later, recovered})
+			first, kind := resourceFirstRoundStatementAfterRelease(statements, letAt, samplerConn)
+			if kind != c.kind || first.Conn != recovered.Conn || first.PID != recovered.PID || !first.Start.Equal(recovered.Start) {
+				t.Fatalf("first recovery = %s on conn %d PID %d at %v; want %s on released page conn %d PID %d at %v", kind, first.Conn, first.PID, first.Start, c.kind, recovered.Conn, recovered.PID, recovered.Start)
+			}
+			if c.kind == "cursor-cas" && resourceExportStatementKind(sourceSQL(c.sql)) != "" {
+				t.Fatal("cursor CAS recovery must not extend the saturation escape classifier")
+			}
+		})
+	}
 }
 
 // runResourceWorkConnections holds broker 0's work connections at their wire Execute, without
@@ -104,11 +199,17 @@ func resourceRoundOrDiscovery(sql string) bool {
 // sample, the further work acquisition, must acquire the connection the upload released and
 // complete; it needs every work connection but one held, the bound's pages alone since the lag
 // sampler is its probe. work-pool-no-fallback: the bound's page reads and the real lag sampler held
-// at its Execute hold every work connection across the round's tick, and the round waits without a
-// request-pool fallback. An arm whose holders the harness cannot reach is UNKNOWN, naming the
-// bound, the holders needed and the holders reached. The broker ends a request at its request
-// deadline, which would free a held page read's connection, so each hold is let go within
-// resourceHoldBudget.
+// at its Execute hold every work connection across the round's tick. While saturated, no source
+// statement may escape onto a connection neither holds (a request-pool fallback). Separately, the
+// round's recovery must be observed within resourceRoundWaited after release: its first source
+// read, projection statement or cursor CAS on any connection but the held lag sample's, a released
+// page read's included. Without that observation the arm is UNKNOWN unless an observed failure
+// already decided it. The first statement's kind, connection, PID and delay are recorded, along
+// with every connection's source-statement kinds from resourceRoundLead before the tick through
+// release. No SQL text is recorded.
+// An arm whose holders the harness cannot reach is UNKNOWN, naming the bound, the holders needed
+// and the holders reached. The broker ends a request at its request deadline, which would free a
+// held page read's connection, so each hold is let go within resourceHoldBudget.
 func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, suite *resourceSuite) {
 	r := newResourceRig(t, in, e, suite)
 	r.start()
@@ -186,6 +287,8 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 
 	const saturatedExpected = "saturated work waits without request-pool export fallback; ordinary CLI release continues"
 	saturated := map[string]any{"bound": pageBound, "holders_needed": store.WorkPoolSize, "holders_reached": pageBound + 1}
+	saturated["round_first_statement_after_release"], saturated["round_first_statement_after_release_ms"], saturated["round_statements_in_span"] = nil, nil, []string{}
+	saturated["round_first_statement_after_release_conn"], saturated["round_first_statement_after_release_pid"] = nil, nil
 	if pageBound+1 < store.WorkPoolSize {
 		resourceRecord(e, selected, "work-pool-no-fallback", "bound-pages-and-lag-sample", auditUnknown, "the bound's pages and the lag sampler are fewer than the work pool's connections", saturatedExpected, saturated)
 		return
@@ -220,11 +323,7 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 		if !sampled || !s.Start.After(sampler.At) || held.Conns[s.Conn] || s.Conn == sampler.Conn {
 			continue
 		}
-		q := sourceSQL(s.SQL)
-		// Every export source transaction is READ ONLY; the ordinary release's own read-write
-		// BEGIN on the request pool is no fallback. A per-row fill's or a run's statement is export
-		// projection work.
-		if strings.HasPrefix(q, "begin isolation level") && strings.Contains(q, " read only") || auditProjectionSQL(q) || strings.Contains(q, "from audit_generations ") {
+		if resourceExportStatementKind(sourceSQL(s.SQL)) != "" {
 			escaped++
 		}
 	}
@@ -233,16 +332,45 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	letAt := time.Now()
 	statuses := held.letGo(30 * time.Second)
 	completed := answered(statuses, pageBound)
-	// A round that waited on the saturated pool sends its listing, or its discovery when its
-	// listing came before the pool filled, as soon as a connection is let go. With the tick inside
-	// the held span, such a statement that soon is that round's.
-	waited := false
-	for _, s := range r.relays[0].Statements() {
-		waited = waited || resourceRoundOrDiscovery(s.SQL) && !s.Start.Before(letAt) && s.Start.Sub(letAt) < resourceRoundWaited
+	// Recovery may reuse a released page connection and resume at source reads, projections or CAS;
+	// only the still-held lag sample's connection is skipped, and ordinary page and release traffic
+	// is excluded by its SQL kind. It proves recovery only: the escape count above is the separate
+	// check that saturated work did not fall back to request capacity.
+	observeRound := func(statements []pgrelay.Statement) (pgrelay.Statement, string, bool) {
+		first, kind := resourceFirstRoundStatementAfterRelease(statements, letAt, sampler.Conn)
+		return first, kind, kind != "" && first.Start.Sub(letAt) < resourceRoundWaited
 	}
+	// Poll through the window instead of reading one snapshot when letGo returns: a recovery
+	// statement may reach the relay after the page answers. The recomputation after awaitRow keeps
+	// a later first statement in the diagnostics; waited still requires the five-second window.
+	testwait.Holds(max(0, time.Until(letAt.Add(resourceRoundWaited))), 100*time.Millisecond, func() bool {
+		_, _, waited := observeRound(r.relays[0].Statements())
+		return waited
+	})
 	// The pool filled at the tick: the sample that ticks with the round took its hold then.
 	covered := tick.Before(end) && sampled && sampler.At.Sub(tick) < 2*time.Second
 	_, _, exported := r.awaitRow(0, next, nextErrors)
+	// Refresh after the export so a first statement beyond the wait window still has diagnostics.
+	statements := r.relays[0].Statements()
+	first, firstKind, waited := observeRound(statements)
+	if firstKind != "" {
+		saturated["round_first_statement_after_release"], saturated["round_first_statement_after_release_ms"] = firstKind, first.Start.Sub(letAt).Milliseconds()
+		saturated["round_first_statement_after_release_conn"], saturated["round_first_statement_after_release_pid"] = first.Conn, first.PID
+	}
+	// Every source statement from resourceRoundLead before the tick through release, in relay
+	// order and on any connection: a connection may have run export work before it became a holder.
+	// The list can hold the lag sample's own BEGIN and does not prove a statement was the round's.
+	inSpan := []string{}
+	spanStart := tick.Add(-resourceRoundLead)
+	for _, s := range statements {
+		if s.Start.Before(spanStart) || s.Start.After(letAt) {
+			continue
+		}
+		if kind := resourceExportStatementKind(sourceSQL(s.SQL)); kind != "" {
+			inSpan = append(inSpan, kind)
+		}
+	}
+	saturated["round_statements_in_span"] = inSpan
 	// Observed failures decide first; holders not in place, a round not observed waiting on the
 	// saturated pool, or a reader whose stop the daemon could not confirm, leave the property
 	// unjudged.

@@ -322,7 +322,35 @@ A cancel during the first span FETCH reaches the server; the fill reports the ca
 Orphans whose client is lost end within their bound plus 100 ms, the idle one by the transaction's own 30-second setting with the URL's timeout off; they hold no transaction ID and delay no export eligibility, and their RssAnon, RssShmem and lifetimes are recorded.
 The idle-loss fixture uses the measured unfinished-header scalar to force a real backward MOVE after a full span batch, and loses only that argument-free, simple-protocol MOVE before it is sent.
 Losing a binary FETCH at its Execute is not the idle fixture: its earlier Parse/Bind traffic can leave the backend active, so its lifetime does not measure the idle-in-transaction bound.
-A real lag sample acquires the work connection the round's held upload released beside the bound's held page reads (`work-connection-release`, which needs every work connection but one held, so a bound below 3 leaves it UNKNOWN); saturated work, the bound's page reads and the lag sample that ticks with the round held at their Execute, waits without a request-pool fallback (`work-pool-no-fallback`, UNKNOWN where the bound and the lag sampler are fewer than the four connections); two exporters keep the bound's pages and their fill active in each broker under admitted pages, a burst page past the bound answering only its broker's account-bucket refusal; archive v1 keeps its own NULL facts after a backfill, the verifier runs under the same limit, and the live-source premise holds as in `export`.
+In `work-connection-release`, a real lag sample acquires the connection released by the round's held upload, alongside the held page reads.
+This needs all but one work connection held.
+A page bound below 3 leaves this arm UNKNOWN.
+
+In `work-pool-no-fallback`, held page reads and a held lag sample saturate the work pool across the round's tick.
+An ordinary CLI release must still succeed during saturation.
+Source work on a connection outside those holders is a request-capacity escape and fails the property.
+If the page bound and sampler cannot hold all four work connections, the arm is UNKNOWN.
+
+After release, the first source statement or exact cursor CAS must show recovery within five seconds.
+A bare READ ONLY BEGIN does not count because a lag sample sends the same statement.
+The exporter can reuse a released page connection.
+The held sampler connection does not count.
+A missing recovery observation leaves UNKNOWN unless an observed failure already determines FAIL.
+Recovery does not prove absence of earlier fallback.
+Evidence identifies the first statement by kind, relay connection, backend PID and delay.
+Late recovery still records these values.
+The pre-release trace lists source statement kinds, in relay order, on every connection.
+It covers ten seconds before the tick through release.
+It includes connections that later became holders and can include the sampler's own statements.
+These kinds do not prove that a statement belongs to the round.
+The evidence contains no SQL text.
+
+Two exporters keep the bound's pages and their fill active in each broker under admitted pages.
+Ordinary releases still succeed.
+A burst page beyond the bound answers only with its broker's account-bucket refusal.
+Archive v1 preserves NULL facts after backfill.
+The verifier runs under the same limit.
+The live-source premise holds as in `export`.
 Unsupported kernel metrics, such as a missing VmHWM, are UNKNOWN.
 Its mutants must fail `native-piece-bound` (a whole 128-MiB native piece; a 256-KiB bytea in text/hex, which must pass `rss-delta`), `rss-delta` (the whole projection accumulated, and a run that decides eligibility by stored size, each of which must pass `native-piece-bound`), `source-error-no-progress`, `rewind-same-portal` (NO SCROLL), `one-selection-per-row` (a reselect on replay; a portal closed at each early Window return; a run that selects its current row again on a replay), `continuity-check` (an off-by-one MOVE ABSOLUTE), `no-source-during-output` (a portal kept across output), `uncertain-connection-discarded` (an uncertain connection returned; reuse without a confirmed ROLLBACK), `idle-orphan-bounded` (the 30-second bound omitted) and `archive-v1-immutable` (a backfill join, in the per-row source and the run's).
 Its seeds rewrite a header count, which must fail `continuity-check`, and replayed bytes, which must fail `replay-reference-bytes`, and supply deep malformed variants, which must pass `deep-malformed-refused`.

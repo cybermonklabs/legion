@@ -818,16 +818,18 @@ func (w *writerRun) claim(c *writerCaptureCase, i int, site string, d map[string
 	}
 }
 
+// writerVariant matches a catalog variant against a row's detail and actor. "With/without X/Y"
+// names whether either optional key is present: each key is omitted independently when empty.
 func writerVariant(v string, d map[string]any, actor string) bool {
 	has := func(k string) bool { _, ok := d[k]; return ok }
 	empty := len(d) == 0
 	switch v {
 	case "with pod_uid/operator":
-		return has("pod_uid") && has("operator")
+		return has("pod_uid") || has("operator")
 	case "without pod_uid/operator":
 		return !has("pod_uid") && !has("operator")
 	case "with slot/claim":
-		return has("slot") && has("claim")
+		return has("slot") || has("claim")
 	case "without slot/claim":
 		return !has("slot") && !has("claim")
 	case "{from,to}":
@@ -911,6 +913,49 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return len(d) == 2 && has("withheld") && has("withheld_on")
 	default:
 		return false
+	}
+}
+
+func TestAuditWriterOptionalKeyPairsPartitionPresence(t *testing.T) {
+	t.Parallel()
+	for _, pair := range []struct {
+		name          string
+		first, second string
+		detail        map[string]any
+	}{
+		{"slot/claim", "slot", "claim", map[string]any{"kind": "session", "runtime_id": "pod", "thumbprint": "key"}},
+		{"pod_uid/operator", "pod_uid", "operator", map[string]any{"credential_id": "credential", "key_thumbprint": "key", "service": "service", "subject": "subject", "expires_at": "2026-12-08 01:00:00+00", "token_expires_at": "2026-12-08 02:00:00+00"}},
+	} {
+		t.Run(pair.name, func(t *testing.T) {
+			for _, form := range []struct {
+				name          string
+				first, second bool
+			}{
+				{"neither", false, false},
+				{"first-only", true, false},
+				{"second-only", false, true},
+				{"both", true, true},
+			} {
+				t.Run(form.name, func(t *testing.T) {
+					delete(pair.detail, pair.first)
+					delete(pair.detail, pair.second)
+					if form.first {
+						pair.detail[pair.first] = "first"
+					}
+					if form.second {
+						pair.detail[pair.second] = "second"
+					}
+					with := writerVariant("with "+pair.name, pair.detail, "broker")
+					without := writerVariant("without "+pair.name, pair.detail, "broker")
+					if with == without {
+						t.Fatalf("presence claims with=%t, without=%t; want exactly one variant", with, without)
+					}
+					if want := form.first || form.second; with != want {
+						t.Fatalf("with variant = %t; want %t for presence of either optional key", with, want)
+					}
+				})
+			}
+		})
 	}
 }
 
