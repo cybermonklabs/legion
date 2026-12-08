@@ -876,3 +876,30 @@ func TestCensusRefusesAFiringTupleInAQualifiedInsertBesideASafeInsert(t *testing
 		})
 	}
 }
+
+// A safe insert beside one other statement whose parse tree names graph_tuples, and which the
+// census's reader of touched tables does not read as a touch of the table, is refused beside the
+// question triggers, and the refusal names that statement, the migration's second, and its
+// spelling of the table: a select of graph_tuples; a writable WITH inside a select that inserts a
+// copied_from tuple to an ask into public . graph_tuples; and an insert of the safe row into
+// graph_tuples of another schema, which the proof refuses too, since it compares names and
+// resolves none. None of them admits graph_tuples.
+func TestCensusRefusesASafeTupleInsertBesideAnotherStatementThatNamesGraphTuples(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	for _, row := range []struct{ name, sql, spelling string }{
+		{"a select of graph_tuples", "select count(*) from graph_tuples", `"graph_tuples"`},
+		{"a writable WITH that inserts a copied_from tuple to an ask into public . graph_tuples",
+			"with t as (" + strings.Replace(graphTupleInsert, "graph_tuples", "public . graph_tuples", 1) + copiedFromAskRow + " returning 1) select count(*) from t",
+			`"public"."graph_tuples"`},
+		{"an insert of the safe row into graph_tuples of another schema",
+			strings.Replace(safeTupleInsert, "graph_tuples", "other.graph_tuples", 1), `"other"."graph_tuples"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			beside := caseMigration("graph_tuples_named_beside", safeTupleInsert+";\n"+row.sql+";")
+			refusedTuples(t, store.census(t, ctx, beside), boundedWritesRule, unreviewedQuestionTriggers(),
+				cannotProve("statement 2 of the migration names graph_tuples as "+row.spelling+", which the census's reader of touched tables does not read as a touch of the table, so the census judges nothing that statement does to the table"))
+		})
+	}
+}

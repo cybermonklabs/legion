@@ -11,6 +11,9 @@ body: |-
   where a trigger's definition differs from the one `20261203165025` creates or another trigger off
   the list stands on the table. Where the census tries that proof and it fails, the refusal says
   why after the reviewed list's own words.
+  Beside those triggers the census reads every statement's parse tree for `graph_tuples`, in any
+  schema and spelling (`public . graph_tuples`, `public."graph_tuples"`), and refuses a statement
+  that names it unless it is one of the checked inserts.
   An insert value that is not a literal is now refused naming its row and column.
 time: 2026-12-08T03:12:07Z
 custom:

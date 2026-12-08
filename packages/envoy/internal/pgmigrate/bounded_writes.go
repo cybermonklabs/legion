@@ -120,7 +120,9 @@ type boundedVerdict struct {
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
 // so it is not judged here: it holds the writes' row locks for as long as it reads, as it holds
-// the locks of any table a migration the census admits touches.
+// the locks of any table a migration the census admits touches. Beside the question triggers,
+// though, the proof refuses every statement that names graph_tuples and is no touch, such a read
+// among them (questionTriggersUnfired).
 //
 // why is "" where no statement that touches the table is an insert or an update: a migration that
 // writes none of the table's rows took no bounded route, and its refusal is on the size alone.
@@ -198,7 +200,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		if table != "graph_tuples" {
 			return boundedVerdict{why: unreviewedRefusal(table, unreviewed)}, nil
 		}
-		unfired, err := w.questionTriggersUnfired(oid, unreviewed, touching)
+		unfired, err := w.questionTriggersUnfired(table, oid, unreviewed, touching)
 		if err != nil {
 			return boundedVerdict{}, err
 		}
@@ -336,10 +338,11 @@ const questionTuplesQuery = `with defined as (
 			where a.attrelid = $1::oid and a.attname in ('kind', 'to_kind') and not a.attisdropped), false)`
 
 // questionTriggersUnfired says why the census cannot prove that none of unreviewed, the enabled
-// triggers of graph_tuples (found by oid) that are not on reviewedTriggers, runs for a row the
-// migration writes, in words that follow a colon; "" where it proves it. touching holds the
-// indexes in w.statements of the statements that touch the table, each a bounded insert or a
-// bounded update (boundedWrites). The proof holds only where:
+// triggers of table, graph_tuples (found by oid), that are not on reviewedTriggers, runs for a row
+// the migration writes, in words that follow a colon; "" where it proves it. touching holds the
+// indexes in w.statements of the statements that touch the table, as the census reads touches
+// (CensusTables, over each statement's own text), each a bounded insert or a bounded update
+// (boundedWrites). The proof holds only where:
 //
 //   - each of unreviewed is one of questionTupleTriggers, defined exactly as that map holds it, as
 //     Catalog read 10 reads the definitions before any pending migration applies;
@@ -347,11 +350,21 @@ const questionTuplesQuery = `with defined as (
 //     only where their bytes are, as Go compares them: under a nondeterministic one, 'Copied_From'
 //     can equal 'copied_from'. Postgres alters the type of no column a trigger's when clause reads,
 //     so a column's collation can change only where the triggers were made again after it did;
+//   - the census reads the relation names of every statement of the migration (treeNamesOf), and
+//     no statement outside touching names a relation table, in any schema or none, quoted or not.
+//     The reader of touched tables matches a name by its text, so a spelling it does not read as
+//     the table (public . graph_tuples, public."graph_tuples") would leave a write of the table
+//     unjudged, while the parse tree names every relation however the statement spells it, in a
+//     WITH, a subquery or as the table a write writes. The proof compares names and resolves none,
+//     so it refuses table in another schema too, which only refuses more. A write that reaches
+//     the table through another relation (a view, a rule), a function or another table's trigger
+//     does not name it, and the census reads no function's or trigger's body, as for every
+//     bounded-write admission;
 //   - every statement of touching is an insert: graph_tuples_question_revisions_changed runs for an
 //     update by the rows it meets, whose old values the census does not read;
 //   - and no row of an insert is one graph_tuples_question_revisions_inserted runs for
 //     (questionRowsUnfired).
-func (w *writeReading) questionTriggersUnfired(oid uint32, unreviewed []string, touching []int) (string, error) {
+func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unreviewed []string, touching []int) (string, error) {
 	var names, definitions []string
 	var deterministic bool
 	found, err := w.c.read(w.c.census, questionTuplesQuery, oid, &names, &definitions, &deterministic)
@@ -376,6 +389,19 @@ func (w *writeReading) questionTriggersUnfired(oid uint32, unreviewed []string, 
 	}
 	if !deterministic {
 		return "kind or to_kind compares by a nondeterministic collation", nil
+	}
+	// The statements of touching are judged below. Any other whose parse tree names table is one
+	// the reader of touched tables left out, whose writes of the table nothing would judge.
+	for i, s := range w.statements {
+		if !s.namesOK {
+			return fmt.Sprintf("statement %d of the migration names relations the census cannot read", i+1), nil
+		}
+		if slices.Contains(touching, i) {
+			continue
+		}
+		if j := slices.IndexFunc(s.names.relations, func(r rangeVar) bool { return r.Relname == table }); j >= 0 {
+			return fmt.Sprintf("statement %d of the migration names %s as %s, which the census's reader of touched tables does not read as a touch of the table, so the census judges nothing that statement does to the table", i+1, table, s.names.relations[j].sanitized()), nil
+		}
 	}
 	for _, i := range touching {
 		s := w.statements[i]

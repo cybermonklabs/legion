@@ -5566,6 +5566,8 @@ It refuses:
       Each trigger must be defined exactly as that migration creates it, as `pg_get_triggerdef` prints it in the census's transaction.
       The columns `kind` and `to_kind` must compare by deterministic collations.
 
+      The census reads every statement's parse tree for `graph_tuples`, in any schema and spelling.
+      A statement that names it is refused unless it is one of the inserts checked below.
       Every statement that touches the table must be an `insert` that names `kind` and `to_kind` in its column list.
       Every row must give each as a bare string constant.
       No row may be a `copied_from` tuple to an `ask`.
