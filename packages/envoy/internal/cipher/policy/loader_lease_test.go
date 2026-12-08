@@ -1663,7 +1663,7 @@ func TestAScheduledListHoldsNoLockAcrossTheStoreCall(t *testing.T) {
 	if err := r.st.Pool.QueryRow(t.Context(), `select
 		(select count(*) from pg_stat_activity where datname=current_database() and backend_type='client backend' and pid <> pg_backend_pid() and xact_start is not null),
 		(select count(*) from pg_locks l join pg_database d on d.oid=l.database where d.datname=current_database() and l.locktype='advisory'),
-		(select count(*) from pg_locks where relation='policy_head'::regclass and pid <> pg_backend_pid())`).Scan(&open, &advisories, &headLocks); err != nil {
+		(select count(*) from pg_locks l join pg_database d on d.oid=l.database where d.datname=current_database() and l.relation='policy_head'::regclass and l.pid <> pg_backend_pid())`).Scan(&open, &advisories, &headLocks); err != nil {
 		t.Fatal(err)
 	}
 	if open != 0 || advisories != 0 || headLocks != 0 {
