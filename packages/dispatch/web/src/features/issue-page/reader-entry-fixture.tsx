@@ -85,6 +85,7 @@ export function drawReaderNavigation(
       ? new DOMRect(0, document.activeElement === document.body ? 250 : 332, 600, 100)
       : original.call(this);
   });
+  // A unit test's stand-in for the reader's own hand on the scrollbar before the press it reads.
   window.scrollTo(0, 100);
   act(() => row.focus());
   return {
@@ -93,6 +94,7 @@ export function drawReaderNavigation(
     restore(): void {
       view.unmount();
       boxes.mockRestore();
+      // A unit test's teardown: puts happy-dom's window back at the top for the next case.
       window.scrollTo(0, 0);
     },
   };
@@ -134,6 +136,7 @@ export function readerColumn(selector: string, grown: { readonly by: number }): 
   ) {
     if (!this.matches(selector)) return original.call(this);
     const rows = [...document.querySelectorAll(selector)];
+    // A unit test's layout: happy-dom draws no rows, so the page's own offset moves their tops.
     return new DOMRect(0, 1000 + rows.indexOf(this) * 100 + grown.by - window.scrollY, 600, 80);
   });
   return () => boxes.mockRestore();
@@ -148,6 +151,7 @@ export async function returnToReader(
 ): Promise<void> {
   await act(async () => {
     await entry.navigate?.(-1);
+    // A unit test's stand-in for the browser restoring its saved offset as Back draws the entry.
     window.scrollTo(0, offset);
   });
   await waitFor(() => expect(row()).toHaveFocus());
