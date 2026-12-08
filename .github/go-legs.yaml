@@ -357,6 +357,7 @@ packages/envoy:
       - internal/dispatch/rank
       - internal/dispatch/text
       - dispatchbody
+      - dispatchwire/live
       - internal/dispatch/config
       - internal/dispatch/githubreads
       - internal/dispatch/cipher
