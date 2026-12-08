@@ -1046,12 +1046,12 @@ func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
 	}{
 		{name: "create", key: "session.ses-context"},
 		{name: "update", key: "session.ses-context", rewrite: true},
-		{name: "role index", key: "role.legion-infra-infra-448-tester.ses-context"},
-		{name: "issue index", key: "issue.INFRA-448.ses-context"},
+		{name: "role index", key: "role.legion-acme-acme-448-tester.ses-context"},
+		{name: "issue index", key: "issue.ACME-448.ses-context"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := openRegistry(t)
-			entry := agent("infra", "INFRA-448", "tester", "ses-context", "2026-10-26T03:15:00Z")
+			entry := agent("acme", "ACME-448", "tester", "ses-context", "2026-10-26T03:15:00Z")
 			if row.rewrite {
 				if _, err := r.store.Put(ctx(t), entry); err != nil {
 					t.Fatalf("seed the entry: %v", err)
