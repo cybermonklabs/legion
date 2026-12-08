@@ -4,7 +4,13 @@ parent: dispatch-deploys
 depends_on: [contracts, envoy-listener, dispatch-github, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
 paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow, packages/envoy/internal/dispatch/prclose]
 ---
-The Delivery page's record of pull requests, workflow runs and deploys, kept from GitHub two ways. The intakes consume GitHub notifications from NATS on durable consumers (one binder per durable, the other process standing by): `Intake` checks each message's subject before decoding anything, and runs pull requests and workflow runs at once up to the consumer's `MaxAckPending`, in delivery order per pull request or run; `StopDelivering` hands its queued messages back to NATS for the next holder. `Intake` also hands each push of a branch to the architecture importer, while delivery settings are saved (it runs only then) and as no delivery fact, so a component source is imported when its branch moves; it reaches the importer through `PushImports`, an interface this package declares, so the package imports no `architecture` package (`cmd/dispatch` passes the importer to `StartIntakes`). Both intakes route by one `SettingsCache`, read at start and again when `delivery_settings_changed` notifies `dispatch_delivery_settings` (migration 0156). The reconcile (`Reconcile.Run`) is a five-minute timer loop (`duty.RunJittered`, lease `delivery-reconcile`) that catches up what no webhook delivered, since GitHub has no feed of what was missed; `measures` computes the DORA and pipeline figures from the stored rows. The unowned P0 measure and the open P0 set (`ListUnownedP0`, `CountUnownedP0`, `OpenP0Keys`) count an issue that inherits P0 beside one whose own priority is 0, live at each read: each statement starts with `openP0Descent` (`unowned.go`), which takes the issues whose own priority is 0 through `issues_open_p0` and `issues_done_p0` and descends through `issues_parent_key` to each issue under them that takes that P0. It reaches NATS through the listener's bus client (`envoy-listener`), GitHub through the App client (`dispatch-auth`), and decodes envelopes with the generated Go contracts (`contracts`).
+The Delivery page's record of pull requests, workflow runs and deploys, kept from GitHub two ways.
+The intakes consume GitHub notifications from NATS on durable consumers (one binder per durable, the other process standing by): `Intake` checks each message's subject before decoding anything, and runs pull requests and workflow runs at once up to the consumer's `MaxAckPending`, in delivery order per pull request or run; `StopDelivering` hands its queued messages back to NATS for the next holder.
+`Intake` also hands each push of a branch to the architecture importer, while delivery settings are saved (it runs only then) and as no delivery fact, so a component source is imported when its branch moves; it reaches the importer through `PushImports`, an interface this package declares, so the package imports no `architecture` package (`cmd/dispatch` passes the importer to `StartIntakes`).
+Both intakes route by one `SettingsCache`, read at start and again when `delivery_settings_changed` notifies `dispatch_delivery_settings` (migration 0156).
+The reconcile (`Reconcile.Run`) is a five-minute timer loop (`duty.RunJittered`, lease `delivery-reconcile`) that catches up what no webhook delivered, since GitHub has no feed of what was missed; `measures` computes the DORA and pipeline figures from the stored rows.
+The unowned P0 measure and the open P0 set (`ListUnownedP0`, `CountUnownedP0`, `OpenP0Keys`) count an issue that inherits P0 beside one whose own priority is 0, live at each read: each statement starts with `openP0Descent` (`unowned.go`), which takes the issues whose own priority is 0 through `issues_open_p0` and `issues_done_p0` and descends through `issues_parent_key` to each issue under them that takes that P0.
+It reaches NATS through the listener's bus client (`envoy-listener`), GitHub through the App client (`dispatch-auth`), and decodes envelopes with the generated Go contracts (`contracts`).
 
 With `DISPATCH_CLOSE_PULL_REQUESTS=on`, `prclose` runs after the head refresh even without delivery settings.
 It considers attributed pull requests from branches in the same repository: those whose own issue is `done` or has been in `backlog` for at least an hour and has no unfinished Legion phase, and those of other issues that advance a live priority, have no running Legion tree or live or unresponsive session claim, and have not changed on GitHub for more than seven days.
@@ -36,14 +42,25 @@ Once Dispatch knows the grant is missing, only a stored closed head or an attemp
 An attempt whose sent close did not apply costs one fresh read and one issue-events lookup before Dispatch clears the sent marker and skips later reads once it knows the grant is missing.
 The step is off when the setting is unset.
 
-The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`). The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.
+The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`).
+The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.
 
 `Intake` records merge window facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, check settlements, queue moves, draft flags, stack membership and merge groups.
 It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`.
 Each table notifies `dispatch_merge_window` only when a statement changes a row.
 `Intake` does not decode these events for other repositories.
 The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
-An approval counts only once a writers-only GitHub read returns it. A review event is not proof of write access.
+The same file derives from the head's one reduced view which checks failed, which passed and which still run (`windowCheckResults`), and the window reads all three from that view; the stored `failed_checks` column is written beside it and read by no window code.
+A standing approval counts only once a writers-only GitHub read returns it.
+A review event is not proof of write access.
+The reconcile separately imports historical `APPROVED` and `DISMISSED` reviews, with each review's `authorCanPushToRepository` authority.
+It stores complete history and the first-approved boundary in `pull_request_window_facts.approval_history`.
+The history is current only while `approval_history_at` equals the facts row's `updated_at`.
+
+A dismissal revokes its named independent read, but a later `CHANGES_REQUESTED` changes standing readiness without erasing earlier reads.
+The first-approved boundary remains historical after dismissal.
+`ReviewDismissedEvent.previousReviewState` reconstructs that boundary on a cold read.
+History and dismissal reads stop at `windowReviewPages` pages, as opinion reads do, and leave incomplete evidence unread rather than truncating it.
 
 `ReadWindow` keeps a pull request's reviews unread while an event's approval awaits a recorded writers-only read.
 This prevents new successes for a shared head and lower-ranked conflicting pull requests.
@@ -51,21 +68,22 @@ Confirmed queue stays and the existing stale-read rule keep their usual preceden
 GitHub's `CONFLICTING` answer at the current head and base also takes precedence.
 Outside the queue, `Ready` refuses such a pull request before it reads its reviews, so it holds no other pull request, and a lower-ranked conflicting pull request can get a success.
 `ReadWindow` reads the head rows and the reviews in two queries.
-`LoadWindowSnapshot` and `ReadWindowTail` run both queries in one read-only REPEATABLE READ transaction, so both queries read one snapshot.
+`Attributor.LoadWindowSnapshot` and `ReadWindowTail` run both queries in one read-only REPEATABLE READ transaction, so both queries read one snapshot.
 The review query identifies unconfirmed approvals in the same snapshot as confirmed reviews.
 For a reader outside that transaction, a replacement between the queries remains a confirmed approval or makes the reviews unread for each returned head.
 A recorded writers-only read ends the state whether it returns or omits the approval, including a non-writer's approval.
 
 A queue move does not establish queue membership.
-A queue move, a submitted approval or a review read interrupted by a newer event wakes `WindowReconcile` on `dispatch_merge_window_refresh`.
-The refresh reads repositories with a queue move due and pull requests with reviews that need confirmation.
+A queue move, a submitted approval or request for changes, a dismissal, or a review read interrupted by a newer event wakes `WindowReconcile` on `dispatch_merge_window_refresh`.
+The refresh reads repositories with a queue move due, each open pull request with an approval no writers-only read has returned, and each open pull request with an approval whose approval history is out of date (`approval_history_at` differs from `updated_at`).
 The same loop attempts a complete read every five minutes to recover missed events.
 Each complete read lists GitHub's open pull requests, 100 a page, with their writers-only reviews instead of using the approval search index.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
 `readPull` reads further review pages, subject to the existing ten-page bound.
-A pull request past that bound, or whose further review page answers null, fails or does not advance, is still recorded from the list read, with its head and facts, and its reviews marked unread; its review rows stay as they were.
+A pull request past that bound, or whose further review page answers null, fails or does not advance, or whose approval history is incomplete or cannot be read, is still recorded from the list read, with its head and facts, and its reviews marked unread; its review rows and approval history stay as they were.
 That write has a bound of its own, so a page that the pass's deadline or a cancellation cut short still records the pull request; after either, or after a rate limit, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
 A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails, unless a rate limit, the deadline or a cancellation stops the list at once.
+Of the reads that leave reviews unread, only a review or history query that fails fails the pass: a page past the bound, a null page, a cursor that does not advance and a history that every read of it meets in the same form leave that one pull request's reviews unread and fail nothing.
 It reads retained approvals, queued pull requests and unread reviews directly when the list did not record them.
 The pass logs the number of list pages as `open_pages`.
 A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.
@@ -78,6 +96,19 @@ They write it with the other facts under the same event fence.
 `MERGEABLE` clears that pair.
 `UNKNOWN` or no answer retains the last pair.
 `ReadWindow` reads that answer only at the head row's head and base.
+With an approval check configured (`WindowReconcile.WithApprovalCheck`, `Attributor.WithApprovalCheck`), the list and direct read also request GitHub's check run of it at the head: the configured App's check suites at the head branch's last commit, each with its own App and commit, and each suite's latest run of the check's name.
+A run counts only where the answer itself names that App, the head and the check's name; an answer GitHub refused a part of, or whose last commit is not the head, marks the check unread rather than answering no run.
+The read is stored in `pull_request_window_facts` (`approval_check_*`) under the same event fence, and `Attributor.LoadWindowSnapshot` reads it only at the head row's head and only in a repository whose rules require the check.
+There a pull request with a run of the check read at its head, or with the check unread, is read into the snapshot as an approved one is in review mode.
+In such a repository a checks settlement at the head of a pull request's facts that names a run of the check asks the refresh for one direct read (`approval_check_asked`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed.
+A complete read also reads directly each pull request whose head's checks name a run of the check that the stored read at that head does not hold, since the list records a pull request by its approving reviews alone and the listener's CI record names no App.
+The snapshot takes the check as unread, not as the stored read, while the head's checks name a run of it that no read has answered: one whose id is greater than the stored run's and every id a read has answered (`approval_check_answered`), or the stored run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while the listener's CI record still holds it running (`windowApprovalCheckOvertaken`).
+A settlement asks no read of a changed conclusion of the stored run once the read holds that run completed, nor of any run id asked for before, so the next complete read reads the change.
+A read answers each run the head's checks named before it began only where the head's checks did not change during the read, so a run of another App's is unread until one such read.
+The listener's CI record keeps only the newest run id of each check name, so where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no settlement asks a read of a later change of that run, and the snapshot takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
+The bound is that pass, which reaches `readRetained`: a complete pass starts every `WindowReconcileInterval` (5 minutes) and ends within `windowPassTimeout` (4 minutes), and a pass that a rate limit, its deadline or a failed read stops does not read the repository whole.
+Where no pass reads it whole, the window gives way `mergewindow.GitHubReadBound` (15 minutes) after the last complete read began, and then holds no head (`BuildSnapshot`).
+Where a refresh's read of an asked pull request answers nothing of it, as the read failed or found the pull request missing or closed, the refresh ends the ask and marks the check unread (`answerApprovalCheckAsks`), which the complete pass reads.
 A failed list or rules read does not advance the repository's last complete read time.
 A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
@@ -85,24 +116,61 @@ Retries, attribution reads, installation lookups and token mints count too.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
 `ReadWindow` also returns a pull request whose queue place no read has answered, approved or not, where it lands on the default branch, directly or as its stack's trunk, where its stack is not known at its head and base, or before the first complete read gives the default branch, so the evaluator asks about it at any rank.
 It reads `pull_request_heads` without writing to it.
-`LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
+`Attributor.LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
+The same head-row statement reads the issue whose external link names the pull request's own URL.
+That issue supplies the rank only when a completed attribution read named no issue and no link read is owed.
+An attributed issue always wins, and unread attribution stays unread.
+The URL lookup ignores case and accepts either name of a renamed repository.
+If several issues link the pull request, the first issue key in byte order supplies the rank (`windowLinkedFrom`, `windowIssueKey`).
 
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
-Outside the queue, `Ready` refuses a pull request that GitHub answers `CONFLICTING` at its current head and base.
-The refused pull request holds no other pull request.
+A confirmed queue entry remains ready regardless of approval evidence.
+Outside the queue, a head GitHub answered `CONFLICTING` at its current head and base is not ready and holds nothing.
 The check summary includes the refusal reason.
-A queued pull request stays ready while its read queue place matches its head.
+In review mode approval readiness otherwise needs a standing approval at the head or carried there through clean base merges alone.
+The worker proves a clean carry by re-merging each two-parent base merge and comparing its tree.
+In check mode it needs a run of the approval check by its App at the current head, concluded `success`, and the basis says `approval check <name> passed at <sha7>`; an approving review alone, a run of another App, a run at an older head and a carry across a merge of the base supply none.
+A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and an approval check that was not read leaves readiness unread.
+With such an approval, the pull request is ready only once each check the repository requires, other than the window's own check run and, in check mode, the approval check, has passed at its current head.
+A required check that failed, still runs or has no run there leaves it not ready, and the verdict names the check; a check the repository does not require holds nothing.
+A view of an older head's checks says nothing of the current head, whose checks stay unread until a settlement or a read of its CI record reaches it.
+
+Historical coverage is separate from standing eligibility.
+In review mode, each conflict-resolving base merge strictly after the first approved commit needs an approval at that merge or a later commit; in check mode the window reads no merge.
+Its reviewer must differ from both linked accounts of that merge's author and committer.
+A missing account link on a required merge makes the pull request not ready, with the merge named.
+Merges at or before the first approved commit need no such proof.
+With complete history, a first approval at the current head needs no worker or account read.
+Stale approvals can record independent reads, and different reviewers can cover different merges, including each other's merges.
+
+A base merge, in the carry and in historical coverage alike, is a merge of the pull request's own base branch.
+For a layer of a stack, that branch is the head branch of the one open, in-repository pull request below it (`baseHeads`, which pairs the layers by `layersByHeadRef`, as `newWindow` does).
+The evaluator asks the worker about the layer's merges at that pull request's head, so a merge of the lower layer into the layer is judged as a merge of the default branch is.
+Where no open pull request has that head branch, the head of the base is not known, and each approval that needs the merges since an earlier commit is not ready, its verdict naming the branch (`proveBaseUnknown`).
+That is a refusal rather than an unread fact, since it holds until the pull request is retargeted or such a pull request opens.
+
+`Evaluator.carry` obtains immutable Git proofs from the worker memo and current commit-account links for each changed input, including a new review ID.
+It sends one forward-merge request for each base it asks at, and the memo (`workerMemo`) keys each answer by its pair and that base, so the answers at a lower layer's head live beside those at the default branch's head, and the memo resets only when the default branch's head moves.
+GitHub's account links are mutable and have no indefinite cross-input cache.
+An unchanged completed input repeats no proof work.
+Failed reads and unsupported worker evidence remain unread.
+A confirmed missing account link or absence of an independent read instead makes the pull request not ready and names the required merge.
+A clean base merge needs no new review.
+After a conflict merge, the independent read is the review when behavior and check inputs are unchanged, without another testing or review round.
+
 `Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until the entry leaves the queue.
 `Needed` lists the conflict questions the evaluator (`Evaluator.ask`) asks of the conflict worker for each queue entry and each pull request whose queue place was not read, at any rank, where that pull request may land on the default branch, including both the pull request's head and the last-read queue head where they differ and the queued head is not the head of the asking pull request or of the layer asked about.
 A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
-It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
+It loads a snapshot through `Attributor.LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
 Each pass first reads every project's delivery-rank setting (`deliveryrank.SettingColumn`), and while one holds a value `deliveryrank.ParseSetting` refuses (a value a later release stored), or the read fails, the pass stands down: it judges no repository, posts nothing, writes none of the window's tables, and logs the project and the value, or the error.
 The lease is freed after it as after any pass, so a process of the release that stores the value takes it for its own pass, and only that release posts verdicts.
 The conflict worker (`conflicts`) lands each `(base, below, head)` once per base and keeps that landing in memory alongside each step-2 `(parent, protected)` base-merge result and the raw tree-diff summaries kept per `(parent, change)` and per `(parent, protected)`, never reusing an answer across bases.
-It keeps them, and the loose objects they name, for as long as the repository's base stays, through any maintenance pass; the first request at a base that the recorded base does not descend from (a newer base, the first base, or a base after a force-push) clears them and moves the loose objects aside, since none of them serves another base, and a request at an older base keeps the newer base's results.
+It keeps them, and the loose objects they name, for as long as the repository's base stays, through any maintenance pass; the first comparison request (`POST /v1/conflicts`) at a base that the recorded base does not descend from (a newer base, the first base, or a base after a force-push) clears them and moves the loose objects aside, since none of them serves another base, and a request at an older base keeps the newer base's results.
+A forward-merge request moves no base (`forwardAll`): its answer reads only the base it names, so a request at a lower layer's head, which need not descend from the recorded base, leaves the comparisons' results in place.
+The re-merge verdict of each merge a forward-merge answer reads (`conflictMerges`, at most `conflictMergeCacheSize` a repository) is kept by merge SHA across base moves, since it depends only on the merge commit and names no loose object; the loose objects a re-merge writes go aside at the next base move a comparison request makes.
 It reuses bare comparison directories per concurrency slot.
 It lands a request's distinct heads first, as many at once as it has slots, then splits the request into as many sub-batches as slots, which share the slots with every other request in flight.
 It answers `clean` without the change's own step-1 merge or step 3 only when `(parent, protected)` has a single merge base, four raw diffs (merge base to parent, merge base to protected, parent to the step-2 result, and parent to the change) hold no deletion or rename (`A`/`M`/`T` only), the change adds or edits only regular files with no mode or type change and no `.gitattributes`/`.gitmodules`, and the change's paths and directories are disjoint from those of protected and the step-2 result.

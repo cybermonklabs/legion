@@ -176,8 +176,9 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 
 // TestEveryLineTheRouterWritesIsCharged is the inventory of the places that write an access-log
 // line behind routes.New: an API route of the table, the document socket's upgrade, the live
-// socket, each /auth route, the GitHub proxy, the dev sign-in, an unmatched path, a path under an
-// ended /api/v1 and a request refused for its X-Forwarded-For. Each writes one line and charges it
+// socket, each /auth route, CSP reports, the RUM forward, the GitHub proxy, the dev sign-in, an
+// unmatched path, a path under an ended /api/v1 and a request refused for its X-Forwarded-For. Each
+// writes one line and charges it
 // once, on the ledger the router was built with (AppContextOptions.Shares), to its caller, keyed
 // as the line names it: a signed-in person by the login, and a request whose
 // credential names no caller by the line's address, which behind a trusted proxy is the client its
@@ -214,6 +215,8 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 		{"/auth/callback", nil, anonymous(http.MethodGet, "http://dispatch.test/auth/callback?code=c&state=s"), "/auth/callback", "address", "192.0.2.1"},
 		{"/auth/logout", nil, anonymous(http.MethodPost, "http://dispatch.test/auth/logout"), "/auth/logout", "address", "192.0.2.1"},
 		{"/auth/whoami", nil, asPerson(http.MethodGet, "http://dispatch.test/auth/whoami"), "/auth/whoami", "person", person},
+		{"CSP reports", nil, anonymous(http.MethodPost, "http://dispatch.test"+cspReportsRoute), cspReportsRoute, "address", "192.0.2.1"},
+		{"the RUM forward", nil, anonymous(http.MethodPost, "http://dispatch.test"+rumForwardPath), rumForwardPath, "address", "192.0.2.1"},
 		{"the GitHub proxy", nil, asPerson(http.MethodGet, "http://dispatch.test/api/github/rest/repos/acme/web/pulls/1"), "/api/github/rest/", "person", person},
 		{"the dev sign-in", func(options *AppContextOptions) {
 			sessions := &memorySessionStore{generations: map[string]int64{}}
