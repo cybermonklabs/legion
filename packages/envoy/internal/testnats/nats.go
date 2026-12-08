@@ -347,8 +347,14 @@ func deleteStreams(t testing.TB, uri string) {
 		t.Errorf("list the test's streams to delete them: %v", unanswered(err))
 		return
 	}
+	// Control base: deletes use nats.go's default five-second wait.
+	legacy, err := conn.JetStream()
+	if err != nil {
+		t.Errorf("open JetStream to delete the test's streams: %v", err)
+		return
+	}
 	for _, name := range streams {
-		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		if err := legacy.DeleteStream(name); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
 			t.Errorf("delete the test's stream %s: %v", name, unanswered(err))
 		}
 	}
