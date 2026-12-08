@@ -4371,6 +4371,11 @@ A name no agent can take collides with no slot and gets no warning: `gh-cache` w
 `register_plan` refuses, with `409 PLAN_REFUSED`, each plan that defines a role whose agent, named for the role, would hold a volume of such a name in its slot, such as a role `cache` beside a volume `gh-cache` (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.`).
 Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
 
+A slot's name must also end in a letter or a digit, since it ends the slot's volume names and annotation keys, and Kubernetes refuses a volume name or an annotation key that ends in a hyphen.
+The role grammar takes such a name, so the daemon refuses at boot, and `legion config check` refuses too, a role of `roles` whose name ends in a hyphen: `runtime.kubernetes role <role> cannot name a physical slot: its volume names and annotation keys must end in a letter or digit` (`CheckPod`).
+`register_plan` refuses, with `409 PLAN_REFUSED`, each plan that gives a role an agent of such a name (`the role <role> has the agent <agent>, whose name Kubernetes cannot use for a physical slot: its volume names and annotation keys must end in a letter or digit.`).
+The tmux runtime takes both names.
+
 A `secret` or `config_map` volume may set `default_mode`, the mode of every file it projects, in octal digits after a leading `0` or `0o`, from 0 to 0777:
 `secret: {name: <Secret>, items: [{key: <key>, path: key}], default_mode: 0440}`.
 `0o440` reads the same, and so does the string `"0440"`, the one spelling a pod block written as JSON can carry.
