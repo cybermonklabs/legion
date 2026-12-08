@@ -441,13 +441,7 @@ func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error
 // with (pmdoc.TypedContent), which are no part of its question, are left out.
 func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 	content, _ := pmdoc.TypedContent(block)
-	paragraphs := []*pmdoc.Node{}
-	for _, child := range content {
-		if child.Type != "bullet_list" {
-			paragraphs = append(paragraphs, child)
-		}
-	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: paragraphs})
+	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: askBlockParagraphs(content)})
 	if err != nil {
 		return "", err
 	}

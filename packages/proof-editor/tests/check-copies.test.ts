@@ -34,7 +34,7 @@ const packageDir = join(import.meta.dir, "..");
 const copiesDir = join(packageDir, "copies");
 const repoRoot = join(packageDir, "..", "..");
 
-/** The 21 copies of `sjawhar/proof-sdk`'s files and the 2 of micromark's (docs/copied-files.md). */
+/** The 22 copies of `sjawhar/proof-sdk`'s files and the 2 of micromark's (docs/copied-files.md). */
 const COPIES = [
   "src/block-schema.ts",
   "src/directive-factories.ts",
