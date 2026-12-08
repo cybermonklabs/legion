@@ -21,6 +21,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -169,7 +171,8 @@ func (l listUnderTest) listed(t *testing.T, m *Machine) []string {
 }
 
 // listsUnderTest are the pending list, whose rows are requests of pods that name no person
-// (everyonesPod), and the grant list, whose rows are grants of a service's pods.
+// (everyonesPod), and the grant list, whose rows name a group that lists outsider. A group
+// relationship selects each grant without bypassing its project-visibility read.
 var listsUnderTest = []listUnderTest{
 	{
 		name: "the pending list",
@@ -199,15 +202,20 @@ var listsUnderTest = []listUnderTest{
 		name: "the grant list",
 		signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
 			t.Helper()
+			if m.Groups == nil {
+				retag(t, m, policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"))
+				withGroupApprovers(t, m, fixtureOperator, outsider, insider)
+			}
 			pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
-			return pod, signRequest(t, m, key, reason, "SERVICE_KEY")
+			return pod, signRequest(t, m, key, reason, "LIST_KEY")
 		},
 		create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
 			req, err := m.Create(ctx, pod, object, "")
-			if err != nil || req.GrantID == nil {
-				return "", fmt.Errorf("Create(SERVICE_KEY) = %+v, %v; want it granted at once", req, err)
+			if err != nil || req.RecordID == nil {
+				return "", fmt.Errorf("Create(LIST_KEY) = %+v, %v; want a pending group request", req, err)
 			}
-			return *req.GrantID, nil
+			decision, err := m.ApplyDecision(ctx, *req.RecordID, true, fixtureOperator)
+			return decision.GrantID, err
 		},
 		read: func(ctx context.Context, m *Machine) ([]string, error) {
 			grants, err := m.GrantsForApprover(ctx, outsider)
@@ -750,27 +758,22 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 	t.Run("a row's own read on the grant list", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, key := privatePod(t, m)
-		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the service key", "SERVICE_KEY"), "")
-		if err != nil || plain.GrantID == nil {
-			t.Fatalf("PRIV's pod: Create(SERVICE_KEY) = %+v, %v; want it granted at once", plain, err)
-		}
-		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_KEY"), "")
-		if err != nil || tagged.GrantID == nil {
-			t.Fatalf("PRIV's pod: Create(PRIV_KEY) = %+v, %v; want it granted at once", tagged, err)
-		}
-		if listed := approverGrants(t, m, fixtureOperator); !slices.Contains(listed, *tagged.GrantID) || !slices.Contains(listed, *plain.GrantID) {
-			t.Fatalf("GrantsForApprover(%s) before any panic = %v; want both of PRIV's pod's grants: the test is blind", fixtureOperator, listed)
+		retag(t, m,
+			policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"),
+			taggedSecret("PRIV_LIST_KEY", approversForm, policy.TierHuman, privProject, "priv-list-v1"))
+		withGroupApprovers(t, m, fixtureOperator)
+		_, plain := approvedGrant(t, m, testAudience, pod, key, fixtureOperator, "LIST_KEY")
+		_, tagged := approvedGrant(t, m, testAudience, pod, key, fixtureOperator, "PRIV_LIST_KEY")
+		if listed := approverGrants(t, m, fixtureOperator); !slices.Equal(listed, []string{tagged, plain}) {
+			t.Fatalf("GrantsForApprover(%s) before any panic = %v; want both of PRIV's group grants: %s and %s", fixtureOperator, listed, tagged, plain)
 		}
 		m.Projects = panicsAbout{inner: m.Projects, states: true}
 		capture := captureRecords(m)
 
 		listed := approverGrants(t, m, fixtureOperator)
 
-		if !slices.Contains(listed, *plain.GrantID) {
-			t.Errorf("the list leaves off the untagged grant %s; want it listed: the list goes on", *plain.GrantID)
-		}
-		if slices.Contains(listed, *tagged.GrantID) {
-			t.Errorf("the list holds the PRIV_KEY grant %s, whose read panicked; want it left off, failing closed", *tagged.GrantID)
+		if !slices.Equal(listed, []string{plain}) {
+			t.Errorf("the list = %v; want only untagged group grant %s, not PRIV_LIST_KEY grant %s whose read panicked", listed, plain, tagged)
 		}
 		if !panicLogged(capture) {
 			t.Errorf("the log holds %v; want an ERROR line of %q with its stack", linesOf(capture, readPanickedMessage), readPanickedMessage)
