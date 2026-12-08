@@ -1,9 +1,9 @@
-// Command dispatch-seed fills an empty, migrated Dispatch database with the large, deterministic
-// data set INFRA-325's measurements are taken on: ten times production's row counts at --scale 1,
-// and that shape times --scale at any other. Every key, uuid and timestamp comes from one fixed
-// base time and one fixed random seed, and the block ids from a counter each version's render
-// holds (renderVersion), so two runs at one scale write the same rows: a measurement taken
-// before a change and one taken after it read the same data.
+// Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
+// By default it writes ten times production's row counts at --scale 1, and that shape times
+// --scale at any other. The expert-press profile uses a recent production census for six route
+// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
+// base time and one fixed random seed. The block ids come from a counter each version's render
+// holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
@@ -33,7 +33,7 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--scale <f> | --counts <file> [--subjects <file>]] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [[--profile expert-press] [--scale <f>] | --counts <file> [--subjects <file>]] [--no-migrate]
 package main
 
 import (
@@ -72,8 +72,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
-	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is about 200 issues")
-	counts := flags.String("counts", "", "path to a resolved shape counts JSON file (cannot be used with --scale)")
+	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus (cannot be used with --counts)")
+	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
+	counts := flags.String("counts", "", "path to a resolved shape counts JSON file (cannot be used with --scale or --profile)")
 	subjects := flags.String("subjects", "", "path to write the seeded shape's subjects JSON file (requires --counts)")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
@@ -110,6 +111,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --counts cannot be used with --scale")
 		return 2
 	}
+	if *counts != "" && visited["profile"] {
+		fmt.Fprintln(stderr, "dispatch-seed: --counts cannot be used with --profile")
+		return 2
+	}
 	if *subjects != "" && *counts == "" {
 		fmt.Fprintln(stderr, "dispatch-seed: --subjects requires --counts")
 		return 2
@@ -118,8 +123,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
 		return 2
 	}
+	if !validProfile(*profile) {
+		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
+		return 2
+	}
 	if err := Seed(ctx, Options{
 		DatabaseURL:  *databaseURL,
+		Profile:      *profile,
 		Scale:        *scale,
 		CountsPath:   *counts,
 		SubjectsPath: *subjects,
@@ -174,12 +184,14 @@ func flagRefusal(err error) string {
 // flagNameShape is the shape of a flag's name: a letter, then letters, digits and "-".
 var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
-// Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), or the resolved counts file of the named shape it writes in its place (CountsPath, which
-// takes no Scale) and the file it writes that shape's subjects to (SubjectsPath, empty for none),
-// whether it brings the database to the current schema itself, and where it reports.
+// Options are one run of the seed: the database it fills, the corpus it writes (Profile, empty for
+// the default one) and how much of it (Scale), or the resolved counts file of the named shape it
+// writes in their place (CountsPath, which takes no Profile and no Scale) and the file it writes
+// that shape's subjects to (SubjectsPath, empty for none), whether it brings the database to the
+// current schema itself, and where it reports.
 type Options struct {
 	DatabaseURL  string
+	Profile      string
 	Scale        float64
 	CountsPath   string
 	SubjectsPath string
@@ -201,6 +213,18 @@ type Options struct {
 // which no release has run yet - to somebody else's database, and a refusal afterwards does not
 // take that back.
 func Seed(ctx context.Context, options Options) error {
+	if !validProfile(options.Profile) {
+		return errors.New("profile must be empty or expert-press")
+	}
+	if options.CountsPath != "" && options.Profile != "" {
+		return errors.New("a shape (CountsPath) takes no profile")
+	}
+	var s sizes
+	if options.Profile == expertPressProfile {
+		s = newExpertPressSizes(options.Scale)
+	} else {
+		s = newSizes(options.Scale)
+	}
 	out := options.Out
 	if out == nil {
 		out = io.Discard
@@ -229,15 +253,17 @@ func Seed(ctx context.Context, options Options) error {
 	if options.CountsPath != "" {
 		return seedCounts(ctx, database, shapeCounts, options.SubjectsPath, out)
 	}
-	_, err = seed(ctx, database, options.Scale, out)
+	_, err = seed(ctx, database, s, out)
 	return err
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the
 // report printed. The tests seed the database storetest gave them through it, which is the same
 // path Seed takes once it has opened and migrated one.
-func seed(ctx context.Context, database *store.Store, scale float64, out io.Writer) (*seedRun, error) {
-	sizes := newSizes(scale)
+func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
+	if sizes.expertPress {
+		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
+	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
 	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}
