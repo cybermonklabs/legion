@@ -179,7 +179,7 @@ func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *test
 
 	registerFollowedSession(t, rig, sessionID, "process-2", contracts.LegacyAgentSubject(sessionID))
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the resumed session's consumer: %v", err)
 	}
