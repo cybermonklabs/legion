@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The keyed write's claim, settlement and release bookkeeping deadlines in
+  `internal/dispatch/api` now run on the server's clock (`Deps.Clock`), as the keyed run bound
+  already does, so a server whose clock is held no longer has a call give up on the process's
+  wall clock. With no `Deps.Clock` the server uses the real clock and the deadline is what it was.
+  A client that goes away still does not end the bookkeeping. The renewal, drained-repeat and
+  unjudged in-flight timeouts are unchanged.
