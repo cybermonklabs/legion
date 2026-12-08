@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The v2 merge-bot shadow contract includes each attempt's start, its preceding bot group and
+  members, the bot's verdict, and explained comparison differences. Recorded causes expose a
+  verdict, named member numbers, failed targets and sibling cancellation independently of
+  pull-request head outcomes.
+time: 2026-12-08T02:01:34Z
+custom:
+  Issue: merge-bot-shadow

@@ -50,6 +50,7 @@ function runLines(run: MergeBotShadowRunV2): string[] {
   const state = run.conclusion ?? run.status;
   const lines = [
     `- run ${run.id} at ${run.created_at}, ${state}, merge group ${run.head_sha.slice(0, 12)}: ${run.url}`,
+    `  attempt: ${run.attempt ?? "unknown"}, started at ${run.started_at}`,
   ];
   if (run.members === null) {
     lines.push("  members unknown: no queue read holds its merge group");
@@ -63,16 +64,30 @@ function runLines(run: MergeBotShadowRunV2): string[] {
   lines.push(
     run.bot_group === null
       ? "  beside no group of the bot's"
-      : `  beside the bot's group ${run.bot_group}`
+      : `  beside the bot's group ${run.bot_group} at ${run.bot_group_at}: ` +
+          `${run.bot_members?.map((number) => `#${number}`).join(", ") || "no member"}`
   );
+  lines.push(`  bot verdict: ${run.bot_verdict}`);
   if (run.cause !== null) {
-    lines.push(
-      !run.cause.known
-        ? "  cause unknown: no outcome names this run"
-        : run.cause.named.length === 0
-          ? "  cause: names no member of the group"
-          : `  cause: ${run.cause.named.map((named) => `#${named.number} ${named.test}`).join(", ")}`
-    );
+    if (!run.cause.known) {
+      lines.push("  cause unknown: no known cause recorded for this run and attempt");
+    } else {
+      const named = run.cause.named.map((number) => `#${number}`).join(", ") || "no member";
+      const tests =
+        run.cause.tests.length === 0 ? "" : `; failed tests: ${run.cause.tests.join(", ")}`;
+      lines.push(`  cause: ${run.cause.verdict}; names ${named}${tests}`);
+    }
+    if (run.cause.cancelled) lines.push("  a sibling job was cancelled");
+  }
+  if (run.differences.length === 0) {
+    lines.push("  comparison: no differences");
+  } else {
+    for (const difference of run.differences) {
+      const member = difference.number === 0 ? "" : ` #${difference.number}`;
+      lines.push(
+        `  ${difference.kind}${member}: GitHub ${difference.github}; bot ${difference.bot}; reason: ${difference.reason}`
+      );
+    }
   }
   return lines;
 }

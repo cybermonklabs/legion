@@ -16,10 +16,15 @@ const rank = {
 };
 const run = {
   attempt: 1,
+  started_at: "2026-12-07T01:00:00Z",
   head_branch: "gh-readonly-queue/main/pr-12-base",
   status: "completed",
   members_read_at: null,
   bot_group: null,
+  bot_group_at: null,
+  bot_members: null,
+  bot_verdict: "unknown" as const,
+  differences: [],
 };
 
 /** A day of one group and three runs: one with its members and a named cause, one whose failure
@@ -85,24 +90,35 @@ const report: MergeBotShadowV2 = {
       ],
       members_read_at: "2026-12-07T00:59:00Z",
       bot_group: "0193f0aa-0000-7000-8000-000000000001",
-      cause: { known: true, named: [{ number: 11, test: "//packages/envoy:api_test" }] },
+      bot_group_at: "2026-12-07T00:30:00Z",
+      bot_members: [11, 12],
+      bot_verdict: "leaves",
+      cause: {
+        known: true,
+        verdict: "leaves",
+        named: [11],
+        tests: ["//packages/envoy:api_test"],
+        cancelled: false,
+      },
     },
     {
       ...run,
       id: 102,
       head_sha: "2".repeat(40),
       created_at: "2026-12-07T02:00:00Z",
+      started_at: "2026-12-07T02:00:00Z",
       conclusion: "failure",
       url: "https://github.com/cybermonklabs/legion/actions/runs/102",
       members: [],
       members_read_at: "2026-12-07T02:01:00Z",
-      cause: { known: true, named: [] },
+      cause: { known: true, verdict: "lands", named: [], tests: [], cancelled: false },
     },
     {
       ...run,
       id: 103,
       head_sha: "3".repeat(40),
       created_at: "2026-12-07T03:00:00Z",
+      started_at: "2026-12-07T03:00:00Z",
       conclusion: "cancelled",
       url: "https://github.com/cybermonklabs/legion/actions/runs/103",
       members: null,
@@ -174,8 +190,8 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
     "- run 101 at 2026-12-07T01:00:00Z, failure, merge group 111111111111",
     "members, read at 2026-12-07T00:59:00Z: #11 (left_own_failure), #12 (not ended)",
     "beside the bot's group 0193f0aa-0000-7000-8000-000000000001",
-    "cause: #11 //packages/envoy:api_test",
-    "cause: names no member of the group",
+    "cause: leaves; names #11; failed tests: //packages/envoy:api_test",
+    "cause: lands; names no member",
     "members unknown: no queue read holds its merge group",
     "The day stands as a print-only day.",
   ])
@@ -226,4 +242,57 @@ test("dispatch merge-bot-shadow refuses a day that is no UTC date", async () => 
   );
   expect(result.code).not.toBe(0);
   expect(result.output + result.requests.join("")).not.toContain("/api/v2/merge-bot/shadow");
+});
+
+test("dispatch merge-bot-shadow prints each comparison difference with its reason", async () => {
+  const comparison = structuredClone(report);
+  comparison.runs[0].differences = [
+    {
+      kind: "github_only",
+      number: 13,
+      github: "member",
+      bot: "left_out",
+      reason: "check_not_passed",
+    },
+    {
+      kind: "bot_only",
+      number: 12,
+      github: "absent",
+      bot: "member",
+      reason: "not_in_github_group",
+    },
+    { kind: "order", number: 0, github: "#11, #14", bot: "#14, #11", reason: "admission_order" },
+    {
+      kind: "outcome",
+      number: 11,
+      github: "landed",
+      bot: "remove",
+      reason: "bot_cause_names_member",
+    },
+  ];
+  comparison.runs[1].cause = {
+    known: false,
+    verdict: "unknown",
+    named: [],
+    tests: [],
+    cancelled: false,
+  };
+  comparison.runs[1].differences = [
+    { kind: "unknown", number: 0, github: "known members", bot: "unknown", reason: "no_bot_group" },
+  ];
+  const result = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+    comparison
+  );
+  expect(result.code, result.output).toBe(0);
+  for (const line of [
+    "github_only #13: GitHub member; bot left_out; reason: check_not_passed",
+    "bot_only #12: GitHub absent; bot member; reason: not_in_github_group",
+    "order: GitHub #11, #14; bot #14, #11; reason: admission_order",
+    "outcome #11: GitHub landed; bot remove; reason: bot_cause_names_member",
+    "unknown: GitHub known members; bot unknown; reason: no_bot_group",
+    "cause unknown: no known cause recorded for this run and attempt",
+  ])
+    expect(result.output).toContain(line);
+  expect(result.output).not.toContain("e2e private-name");
 });
