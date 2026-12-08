@@ -137,7 +137,7 @@ func (c *NewsClaims) stepWorker(ctx context.Context, tx pgx.Tx, records Store, m
 // whose task is task, the plan task the start names. That task is the step's own task, or the
 // task of the row the claim was read from, which a news-only start names (OwedHolder.PlanTask:
 // none for a cleared row and for a run with no plan rows). So where two tasks each stand at a
-// step of one role, the start of each claim reads its own step's row and never the other's, a
+// step of one role, each start reads its own step's row while its claim runs a step of that task. A
 // later step of a join reads the row of its own place, and a stored claim that overrides the
 // plan's is matched as its row names it. A later entry of that same step's row still refuses an
 // earlier start of it.

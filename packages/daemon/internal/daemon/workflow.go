@@ -1782,9 +1782,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
 // it the operator's resume would send the run that is over's task into the new run, ahead of the
 // new run's own. A task of no run (generation 0) is held to its phase alone. A task that carries a
-// phase entry (Delivery.Entry) is held to it as well: one of an entry below the one its role's
-// phases row stands at now is work a later entry has superseded, so it is dropped, which closes the
-// window between the outbox's start fence and the delivery.
+// phase entry (Delivery.Entry) is held to the entry of its claim's own step's phases row
+// (record.StepRowOfClaim): a task of an entry below that row's is work a later entry of that step
+// has superseded, so it is dropped, which closes the window between the outbox's start fence and
+// the delivery.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the phase its issue is in: the operator asked for

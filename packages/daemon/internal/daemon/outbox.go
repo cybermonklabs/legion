@@ -3629,10 +3629,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
 		// phases row of its own step names the entry that step is on now (record.PhaseRow.Entry):
 		// the running step of its role that its claim works on the plan task it names (phaseRow,
-		// record.StepRowOfClaim), so a start of one task's step is never held to the entry of
-		// another task's step of the same role. A row below that number carries work a later entry
-		// of the same step has superseded, and that entry's own start carries that entry's task, so
-		// running this one would hand the worker work the record has moved past. Finishing it here
+		// record.StepRowOfClaim), so while its claim runs a step of that task, a start is held to
+		// the entry of its own step, not another task's step of the same role. A row below that
+		// number carries work a later entry of the same step has superseded, and that entry's own
+		// start carries that entry's task, so running this one would hand the worker work the record
+		// has moved past. Finishing it here
 		// is what lets a start row be a message with no state of its own: a row that outlives its
 		// entry is harmless rather than something to rewrite.
 		//
@@ -6784,8 +6785,8 @@ func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt tim
 // row the executor fences a start's entry on, whose move firstPhaseStart reads as well, and the
 // row a news-only start weighs its claim's entry against (startNewsOf). The transition writes the
 // step's entry in its own transaction before the start it queues can run (workflow.Engine.enter),
-// so a start reading a number above its own is reading a later entry of its own step, never an
-// entry of another task's step of the same role.
+// so while its claim runs a step of that task, a start reading a number above its own is reading
+// a later entry of its own step.
 func (r *outbox) phaseRow(ctx context.Context, issue record.Issue, role claim.Role, task string, token claim.Token) (record.PhaseRow, error) {
 	var row record.PhaseRow
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

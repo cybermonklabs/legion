@@ -73,7 +73,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// to its entry at the send (StepRowOfClaim, the daemon's phaseHolds).
 	{file: "internal/record/news_holders.go", fn: "StepRowOfClaim"}: {calls: 1, tests: []string{
 		"TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask", "TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry",
-		"TestPhaseHoldsAnswersFromTheIssuesCurrentPhase"}},
+		"TestPhaseHoldsAnswersFromTheIssuesCurrentPhase", "TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},

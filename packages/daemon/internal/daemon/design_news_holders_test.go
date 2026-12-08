@@ -474,6 +474,9 @@ func agentToken(t *testing.T, agent claim.Agent) claim.Token {
 // and its phase is the join's. Each plan has a step of the later step's role before the join, and
 // that step's row names the role's own claim: it is outside the join and holds nothing of it. The
 // send tells the later step's record only to the later step's holder (record.NewsClaims.HoldsRecord).
+// A start reads its claim's entry from that row again (record.StepRowOfClaim), including a
+// news-only start of a cleared row, whose task is empty. A start whose step has reported reads
+// its role's row now.
 // After the join takes the report of one step, that step holds no news, and the other step still
 // holds its own.
 //
@@ -535,15 +538,28 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 				told := []record.DesignTold{{Issue: reconcileRoot, Audience: record.AudienceHolder, Agent: leadAgent},
 					{Issue: reconcileRoot, Audience: record.AudienceHolder, Agent: laterAgent}}
 				var leadHolds, laterHolds bool
+				var leadRow, laterRow record.PhaseRow
 				r.inTx(func(tx pgx.Tx) error {
 					claims := record.NewNewsClaims(root, nil)
 					var err error
 					if leadHolds, err = claims.HoldsRecord(r.ctx, tx, r.records, *member, told, laterAgent, lead); err != nil {
 						return err
 					}
-					laterHolds, err = claims.HoldsRecord(r.ctx, tx, r.records, *member, told, laterAgent, wantToken)
+					if laterHolds, err = claims.HoldsRecord(r.ctx, tx, r.records, *member, told, laterAgent, wantToken); err != nil {
+						return err
+					}
+					if laterRow, err = record.StepRowOfClaim(r.ctx, tx, r.records, "legion", *member, join.later, wantTask, wantToken); err != nil {
+						return err
+					}
+					leadRow, err = record.StepRowOfClaim(r.ctx, tx, r.records, "legion", *member, join.lead, "a", lead)
 					return err
 				})
+				if laterRow.Entry != wantEntry {
+					t.Fatalf("at the join, the later step's start reads entry %d of task %q, want %d", laterRow.Entry, wantTask, wantEntry)
+				}
+				if leadRow.Entry != 2 {
+					t.Fatalf("at the join, the first step's start reads entry %d, want 2", leadRow.Entry)
+				}
 				if leadHolds || !laterHolds {
 					t.Fatalf("the record of %s is held by the first step's claim %s %t and by %s %t, want by %s alone",
 						laterAgent, lead, leadHolds, wantToken, laterHolds, wantToken)
@@ -559,6 +575,15 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 				}
 				laterHolder, laterHeld = holders[laterAgent]
 				holdsAt("after the first step's report", laterHolder, laterHeld, join.later, override, 3, "a")
+				member = readIssue(t, r.pool, reconcileRoot)
+				r.inTx(func(tx pgx.Tx) error {
+					var err error
+					leadRow, err = record.StepRowOfClaim(r.ctx, tx, r.records, "legion", *member, join.lead, "a", lead)
+					return err
+				})
+				if leadRow.Entry != 2 {
+					t.Fatalf("after the first step's report, its start reads entry %d, want the role's row now at entry 2", leadRow.Entry)
+				}
 
 				r.inTx(func(tx pgx.Tx) error {
 					if err := r.records.RetractJoinedReport(r.ctx, tx, reconcileRoot, 1, "a", 3, 0); err != nil {

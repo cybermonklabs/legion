@@ -142,10 +142,10 @@ func workflowStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !afterCloseStart(payload)
 }
 
-// entryHolds is whether a task of taskEntry still holds against roleEntry, the entry the role's
-// phases row stands at now (record.PhaseRow.Entry): a task of an entry below the row's is work a
-// later entry of the same phase and run has superseded. Its callers read it under a task of an
-// entry (taskEntry > 0), where roleEntry is the row's.
-func entryHolds(taskEntry, roleEntry int64) bool {
-	return taskEntry >= roleEntry
+// entryHolds is whether a task of taskEntry still holds against stepEntry, the entry of the
+// start's own step's phases row (record.StepRowOfClaim): a task of an entry below the row's is work
+// a later entry of the same step has superseded. Its callers read it under a task of an entry
+// (taskEntry > 0), where stepEntry is the row's.
+func entryHolds(taskEntry, stepEntry int64) bool {
+	return taskEntry >= stepEntry
 }
