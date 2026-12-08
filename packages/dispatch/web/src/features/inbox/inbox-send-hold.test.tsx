@@ -3,11 +3,11 @@
  * under the writes `Inbox` provides (`InboxAskWrites`, `useOutstandingAnswerWrites`) and under its
  * own Send's hold on the row the reader is on (`useInboxOwnSend`), and its Answer or Reply reads
  * them (`useInboxSendHold`). An Inbox Send holds its form from the press through the read of the
- * Inbox after it - its threads read again, and the frame of the Inbox's view that moves the ask's
- * row from the one the read held at the press (`readInboxAfterSend`) - and that read's bound ends
- * the hold with its reason; the busy word shows only while the write is out, on a form drawn
- * again meanwhile too, and no commit after the landing draws it. The Inbox's view is the one
- * `serveListViews` serves, held and projected into the Inbox's read as the Inbox page holds it.
+ * Inbox after it - its threads read again, and the ask's removal or closure, or its own reply in
+ * the ask's thread (`readInboxAfterSend`) - and that read's bound ends the hold with its reason;
+ * the busy word shows only while the write is out, on a form drawn again meanwhile too, and no
+ * commit after the landing draws it. The Inbox's view is served by `serveListViews`, held and
+ * projected into the Inbox's read as the Inbox page holds it.
  */
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -148,8 +148,8 @@ function InboxRead() {
 
 /** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, picks or types
  *  an answer, and presses Answer with Enter. With `listed`, the Inbox's read is drawn beside the
- *  card, and the Inbox's view lists `open`'s row (`row`), which the read holds at the press, until
- *  the test sends a frame of it (`views`). */
+ *  card, and the Inbox's view lists `open`'s row (`row`) until the test sends another frame
+ *  (`views`). */
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
@@ -281,6 +281,38 @@ test("a press on the held Send sends nothing once its answer has landed", async 
     view.unmount();
   }
 });
+
+test.each(["before", "after"] as const)(
+  "an Inbox Answer stays held through a priority-only frame %s its response",
+  async (frameAt) => {
+    const out = Promise.withResolvers<Ask>();
+    const { queryClient, row, send, view, views } = await answerWithEnter(
+      () => out.promise,
+      userEvent.setup(),
+      true
+    );
+    const reprioritized: InboxRow = { ...row, resolved_priority: 1 };
+    try {
+      await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(true));
+      if (frameAt === "before") await views.inbox.send([reprioritized]);
+      await act(async () => out.resolve(null as unknown as Ask));
+      await waitFor(() => expect(send.textContent).toBe("Answer"));
+      if (frameAt === "after") await views.inbox.send([reprioritized]);
+      await afterFrameAndTasks();
+      expect(queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey)).toEqual([reprioritized]);
+      expect(views.inbox.frames()).toBe(2);
+      expect(heldNotDisabled(send, "Answer")).toBe(true);
+      expect(send).toHaveFocus();
+
+      await views.inbox.send([]);
+      await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+      expect(views.inbox.frames()).toBe(3);
+      expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("the answer's read hold, after the write lands, ends at the write deadline", async () => {
   jest.useFakeTimers();
@@ -831,10 +863,11 @@ test("the Inbox Reply waits for an offline read and its queued follow-up", async
 const openAsk = issueAsk({ id: "ask-open", question: "Ship it?" });
 const replyOnOpen: Comment = { ...ownReply, ask_id: openAsk.id };
 
-/** `openAsk`'s row as Dispatch's frame for a reply on it sends it: its last reply moved. */
+/** `openAsk`'s row after the reader's reply: the thread contains it and it is the last reply. */
 const repliedTo: InboxRow = {
   ...openAsk,
   last_reply: { author: { id: "alice", kind: "user" }, created_at: replyOnOpen.created_at },
+  thread: { ...openAsk.thread, replies: [replyOnOpen] },
 };
 
 /** Types a reply in the open ask's thread and presses Reply, its write out, the Inbox's threads
@@ -853,9 +886,8 @@ async function replyOnOpenAsk(user: UserEvent, post: Promise<Comment>) {
   return { ...drawn, field, send };
 }
 
-// A reply moves an open ask's row in the Inbox's view - its last reply - and Dispatch's frame of
-// that comes after the write commits, which can be after its answer: the Reply stays held past the
-// landing until that frame, and the Inbox's threads read, have come.
+// A reply's ID in the open ask's thread proves that the Inbox includes it. Its frame can come
+// after the write's answer, so Reply stays held until that frame and the Inbox's threads read.
 test("an Inbox Reply on an open ask stays held after its landing until the frame that moves the ask's row", async () => {
   const user = userEvent.setup();
   const post = Promise.withResolvers<Comment>();
@@ -879,9 +911,117 @@ test("an Inbox Reply on an open ask stays held after its landing until the frame
   }
 });
 
-// The frame can come before the write's answer, too: the row the Inbox's read held at the press
-// has gone by the landing, so the Reply is held no longer than its write and the threads read -
-// not until the read's bound, which would say the Inbox has not refreshed.
+test.each(["before", "after"] as const)(
+  "an Inbox Reply stays held through a priority-only frame %s its response",
+  async (frameAt) => {
+    const post = Promise.withResolvers<Comment>();
+    const { field, queryClient, reads, replied, send, view, views } = await replyOnOpenAsk(
+      userEvent.setup(),
+      post.promise
+    );
+    const reprioritized: InboxRow = { ...openAsk, resolved_priority: 1 };
+    try {
+      if (frameAt === "before") await views.inbox.send([reprioritized]);
+      await act(async () => post.resolve(replyOnOpen));
+      await waitFor(() => expect(replied).toEqual([openAsk.id]));
+      await waitFor(() => expect(send.textContent).toBe("Reply"));
+      if (frameAt === "after") await views.inbox.send([reprioritized]);
+      await afterFrameAndTasks();
+      expect(queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey)).toEqual([reprioritized]);
+      expect(reads()).toEqual([2, 2]);
+      expect(field.readOnly).toBe(true);
+      expect(send).toHaveFocus();
+
+      await views.inbox.send([{ ...repliedTo, resolved_priority: 1 }]);
+      await waitFor(() => expect(field.readOnly).toBe(false));
+      expect(reads()).toEqual([3, 2]);
+      expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
+      expect(send).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("an Inbox Reply ignores another person's reply and finds its own even when it is not newest", async () => {
+  const post = Promise.withResolvers<Comment>();
+  const { field, queryClient, reads, send, view, views } = await replyOnOpenAsk(
+    userEvent.setup(),
+    post.promise
+  );
+  const other: Comment = {
+    ...replyOnOpen,
+    author: { id: "bob", kind: "user" },
+    body: "I will check it too.",
+    created_at: "2026-10-08T02:01:00Z",
+    id: "reply-other",
+  };
+  const withOtherReply: InboxRow = {
+    ...openAsk,
+    last_reply: { author: other.author, created_at: other.created_at },
+    thread: { ...openAsk.thread, replies: [other] },
+  };
+  try {
+    await act(async () => post.resolve(replyOnOpen));
+    await waitFor(() => expect(reads()).toEqual([1, 2]));
+    await views.inbox.send([withOtherReply]);
+    await afterFrameAndTasks();
+    expect(queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey)).toEqual([withOtherReply]);
+    expect(send.textContent).toBe("Reply");
+    expect(field.readOnly).toBe(true);
+    expect(send).toHaveFocus();
+
+    await views.inbox.send([
+      {
+        ...withOtherReply,
+        thread: { ...withOtherReply.thread, replies: [replyOnOpen, other] },
+      },
+    ]);
+    await waitFor(() => expect(field.readOnly).toBe(false));
+    expect(reads()).toEqual([3, 2]);
+    expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
+    expect(send).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([false, true])(
+  "a bodyless Inbox Reply success stays held through reply frames until its ask leaves (recovered: %s)",
+  async (recovered) => {
+    const post = Promise.withResolvers<Comment>();
+    const { field, reads, replied, send, view, views } = await replyOnOpenAsk(
+      userEvent.setup(),
+      post.promise
+    );
+    try {
+      await act(async () => {
+        if (recovered) {
+          post.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "Already posted" }));
+        } else {
+          post.resolve(null as unknown as Comment);
+        }
+      });
+      await waitFor(() => expect(replied).toEqual([openAsk.id]));
+      await waitFor(() => expect(reads()).toEqual([1, 2]));
+      await views.inbox.send([repliedTo]);
+      await afterFrameAndTasks();
+      expect(send.textContent).toBe("Reply");
+      expect(field.readOnly).toBe(true);
+      expect(send).toHaveFocus();
+
+      await views.inbox.send([]);
+      await waitFor(() => expect(field.readOnly).toBe(false));
+      expect(reads()).toEqual([3, 2]);
+      expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+// A frame containing the own reply can precede the HTTP response. The response supplies its ID,
+// which the Inbox's current thread already contains, so no second frame is needed.
 test("an Inbox Reply on an open ask whose frame comes before the write's answer is held no longer than its landing", async () => {
   const user = userEvent.setup();
   const post = Promise.withResolvers<Comment>();

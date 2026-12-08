@@ -48,7 +48,7 @@ import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
-import { INBOX_NOT_REFRESHED, noteInboxSendPress, readInboxAfterSend } from "./inbox-read-back";
+import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import {
   AskReplyWritesContext,
   type OutstandingAnswerWrite,
@@ -346,11 +346,10 @@ export function AskReplyComposer({
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
-  // host draws this composer for by then. A reply leaves the ask's row in the Inbox's read: an
-  // Inbox Send notes that row at its press, and its landing waits for the Inbox's threads read
-  // and for the frame of the Inbox's view that moves the row of an open ask, its last reply
-  // (`readInboxAfterSend`); an answered ask has no row there to wait on. The Inbox keeps the
-  // ask's rows until then (`useInboxOwnSend`).
+  // host draws this composer for by then. A reply leaves the ask's row in the Inbox's read. Its
+  // landing waits for the Inbox's threads read and for its returned comment ID in the open ask's
+  // thread (`readInboxAfterSend`); an absent or closed ask has no outcome left to wait on. The
+  // Inbox keeps the ask's rows until then (`useInboxOwnSend`).
   const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
     // The question goes in as its plain-text projection, the words the card draws: the reading
     // list's `write-label` (`DISPATCH_READING_SURFACES`) says why. Each press carries the line as
@@ -363,19 +362,18 @@ export function AskReplyComposer({
     write: (press, bounds) => postAskComment(press.ask, press.text, bounds, reply),
     onPress: (press) => {
       if (!press.inboxSend) return;
-      noteInboxSendPress(queryClient, press);
       inboxHost?.onAskSendStart(press);
     },
     onError: (_error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
-    onSuccess: (_comment, press, focus) => {
+    onSuccess: (comment, press, focus) => {
       landReply(press);
       if (!press.inboxSend) return;
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey("reply", press.ask.id),
-        readInboxAfterSend(queryClient, press),
+        readInboxAfterSend(queryClient, press, comment?.id),
         focus
       );
       inboxHost?.onAskSendLanded(press, readBack);

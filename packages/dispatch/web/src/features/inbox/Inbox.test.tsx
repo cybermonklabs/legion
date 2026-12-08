@@ -2242,9 +2242,10 @@ type OwnSendSize = "one row" | "two rows";
  *  or the reading view a pick of X opens in the list's place below that width (`view`). The case
  *  serves the Inbox's view and puts up its own `listMyReplies` from what Dispatch lists at first
  *  (`asks`, `threads`) before `render`, which draws the Inbox, inside the page's `main` where
- *  `main` says (`renderInbox`); `withoutX` is what Dispatch lists once X has left. `pickAndSend`
- *  waits for the rows in the list, picks X and sends from its column or view, and answers the rows
- *  listed before that pick. `restore` unmounts the Inbox first. */
+ *  `main` says (`renderInbox`); `withoutX` is what Dispatch lists once X has left, and `answered`
+ *  is X as the own Answer leaves it, which `land` answers the write with. `pickAndSend` waits for
+ *  the rows in the list, picks X and sends from its column or view, and answers the rows listed
+ *  before that pick. `restore` unmounts the Inbox first. */
 function heldOwnSend(
   send: "Answer" | "Reply",
   layout: "column" | "view" = "column",
@@ -2255,6 +2256,11 @@ function heldOwnSend(
   const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
     options: [{ label: "Ship" }],
   });
+  const answered: InboxRow = {
+    ...asked,
+    answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    state: "answered",
+  };
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
   const settled = issueAsk({
     answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
@@ -2280,14 +2286,11 @@ function heldOwnSend(
   let unmount = () => {};
   const withoutX = size === "two rows" ? [next] : [];
   return {
+    answered,
     asks: send === "Answer" ? [asked, ...withoutX] : withoutX,
     land: async () => {
       if (send === "Answer") {
-        answer.resolve({
-          ...asked,
-          answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
-          state: "answered",
-        });
+        answer.resolve(answered);
         await answer.promise;
       } else {
         reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
@@ -2801,15 +2804,13 @@ async function ownSendThrough(
       } else {
         // The server leaves X out from a live read on, and from the answer of a write it
         // dismissed X at: the reads after it read it so. A write's answer at which it drops
-        // nothing still changes X's row while the view lists it - here a field the page does not
-        // draw - so Dispatch sends a frame for the write that keeps X listed.
+        // nothing still changes X's row while the view lists it, so Dispatch sends a frame for
+        // the write that keeps X listed with that write's own result: an own Answer's X answered.
         if (readDropsX(step)) {
           served = own.withoutX;
           threadRows = [];
         } else if (step === "land") {
-          served = served.map((row) =>
-            row.id === sent ? { ...row, opened_event_id: (row.opened_event_id ?? 0) + 1 } : row
-          );
+          served = served.map((row) => (row.id === sent ? own.answered : row));
         }
         // A read adopted later: the pointer travels over the list from before the read answers
         // until it has settled, and then leaves the list. A read adopted after a press: the

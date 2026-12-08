@@ -117,9 +117,9 @@ function ownerAskLists(ask: Ask): QueryKey[] {
  * ends on the event rather than wait out an answer that is late. Either way the row stays as the
  * write left it until a frame carries it (`api/live-list-projection.ts`). A write that leaves the
  * row alone - a change to a recorded answer, a question back, a reply, and an Inbox Send, whose
- * row leaves with the frame of the Inbox's view that its read-back waits for
- * (`readInboxAfterSend`) - takes nothing out and holds no read. Every write of these reads the
- * reader's ask counts again once it settles (`myAsksKey`): an answer, a decline or a question back
+ * own read-back waits for its outcome in the Inbox (`readInboxAfterSend`) - takes nothing out
+ * and holds no read. Every write of these reads the reader's ask counts again once it settles
+ * (`myAsksKey`): an answer, a decline or a question back
  * moves whose turn the ask is, which the Inbox number counts, and the
  * counts hold no row to take out at once. The write is inline: the surface shows a refusal
  * itself, over what the reader wrote, so the shell's indicator carries the write only while it is

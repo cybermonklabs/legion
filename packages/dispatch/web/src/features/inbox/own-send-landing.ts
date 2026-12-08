@@ -168,10 +168,10 @@ function askOfRow(id: string): string {
 /** Keeps the Inbox's own writes by the row they can remove, even when their controls unmount. An
  *  Answer's or a Reply's rows are kept from the press (`onAskSendStart`) through the read of the
  *  Inbox after its landing (`onAskSendLanded`'s `readBack`, `readInboxAfterSend`): the Inbox's
- *  threads read again, and the frame of the Inbox's view that moves the ask's row from the one the
- *  read held at the press - at once where that frame came before the write's answer, or the read
- *  held no row for the ask, or the view is refused - bounded by `holdReadThrough`. A composer's
- *  Send on a thread is kept through the threads read alone. */
+ *  threads read again, and the ask is absent or closed, or the reply's returned comment ID is in
+ *  its thread. A frame before the write's answer already counts. A missing or refused read also
+ *  ends the wait, which `holdReadThrough` bounds. A composer's Send on a thread is kept through
+ *  the threads read alone. */
 export function useInboxOwnSend({
   inInbox,
   presented,
@@ -226,10 +226,10 @@ export function useInboxOwnSend({
     });
   /** Whether `mark`, the reader's own Send on row `id`, still keeps its Send: an Answer's or a
    *  Reply's form (`settling`), or a composer Send's press (`composerHold`). It keeps it while the
-   *  read of the Inbox its write's answer began is out (`readInboxAfterSend`: for an Answer or a
-   *  Reply, until the frame that moves the ask's row too), while a newer press of the ask has
-   *  overtaken it, for that press's own refusal (a composer's mark has no ask, so no press
-   *  overtakes it), and while the row is in the Inbox read the list draws, whatever its filters
+   *  read of the Inbox its write's answer began is out (`readInboxAfterSend`, including the ask's
+   *  own outcome for an Answer or Reply), while a newer press of the ask has overtaken it, for
+   *  that press's own refusal (a composer's mark has no ask, so no press overtakes it), and while
+   *  the row is in the Inbox read the list draws, whatever its filters
    *  narrow it to (`inInbox`), and the list does not draw the newest read yet (`readsAdopted`). A
    *  read can settle while a pointer's travel or press over the list still draws the older one
    *  (`useMotionHold`), with the row in it: so the form or the composer's box goes in the commit
