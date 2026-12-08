@@ -4,7 +4,7 @@ Installs one of this checkout's two plugins, `@sjawhar/pi-envoy` or `@sjawhar/pi
 A Legion pane needs both — the daemon's boot gate refuses `pi-legion` without `pi-envoy` — so every stage calls it twice, with a `--dest` of its own each time.
 
 ```sh
-bun install --frozen-lockfile     # once, at the workspace root: the bundle resolves @legion/* there
+bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
 . scripts/e2e/lib/omp-home.sh && make_omp_home "$work/omp-home"
 envoy_manifest=$(scripts/e2e/lib/install-plugin-profile.sh --package pi-envoy --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/pi-envoy")
 manifest=$(scripts/e2e/lib/install-plugin-profile.sh --package pi-legion --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/pi-legion")
