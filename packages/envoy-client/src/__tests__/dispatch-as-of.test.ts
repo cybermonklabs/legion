@@ -733,11 +733,7 @@ describe("the words of the Left out at line", () => {
     );
   });
 
-  // An answer names each element it leaves a member out of by the element's index, as
-  // documentsAtTheCut names `/artifacts/2/versions/0/token` and leaveOutAskParts
-  // `/open_asks/0/options/1/id` (packages/envoy/internal/dispatch/api), where AbsentFields
-  // writes `*`.
-  test("name a field an answer names by its array indexes as they name its pointer with `*`", () => {
+  test("word each pointer of the table the same with an array index in place of each `*`", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
     );
