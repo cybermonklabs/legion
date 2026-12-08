@@ -20,18 +20,12 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order),
--- including the project-specific conditions for the done-by-checks blocks.
--- Which ways back run depends on the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc).
--- A release that holds 20261201223437_done_by_checks need not hold 20261201090000_run_retro_beside_merge.
--- This way back deletes only this migration's schema_version row, so the roll forward applies
--- this file again: a cleared
--- snapshot is not restored, and that loses nothing, because the release before reads a stacked
--- merge as the issue's merge, and that read is the fault this change removes. Each statement runs
--- again with no error.
+-- Select required ways back with docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order, including the project-specific conditions for the
+-- done-by-checks blocks. This way back deletes only this migration's schema_version row, so the
+-- roll forward applies this file again. A cleared snapshot is not restored, and that loses
+-- nothing, because the release before reads a stacked merge as the issue's merge, and that read
+-- is the fault this change removes. Each statement runs again with no error.
 --
 -- begin;
 -- delete from schema_version where version = 20261204000500;

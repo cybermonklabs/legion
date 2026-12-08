@@ -47,7 +47,7 @@
 -- release decodes no such row and the check written again without the kind refuses it. It then
 -- writes the check again as 20261201223438 wrote it, which keeps every other kind admitted, drops
 -- the two columns where plan_tasks still stands and the table, and deletes this migration's row.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- Use docs/rollbacks/README.md#rollback-order.
 -- The ways back of 20261201223438_merged_new_work and 20261201223437_done_by_checks
 -- write the check again without task_branch.
 --

@@ -67,7 +67,7 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped. Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- stopped. Use docs/rollbacks/README.md#rollback-order.
 -- It is the way back of this migration, of 20261113181500_architect_stalled_notices,
 -- of 20261114020537_claim_entry_handshake and of 20261114061900_phase_entry_verbatim,
 -- whose headers carry the same block. docs/kubernetes.md carries it too.
@@ -94,7 +94,7 @@
 -- claims columns that it does not exist with the same four ALTER TABLEs, DELETE 0, DELETE 0,
 -- DELETE 0, a NOTICE that the table does not exist, DROP TABLE, DELETE 0 and COMMIT, and changes
 -- nothing. The phase entry's block drops the phase entry's columns. Use the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order) for these blocks.
+-- order in docs/rollbacks/README.md#rollback-order for these blocks.
 -- The store reports the highest row they leave standing, a migration of main's that neither
 -- block touches (20261114031356_merge_queue_removal at the forward merge of 2026-11-14).
 -- A rollback below contract 144 takes the steps of each release it crosses as well

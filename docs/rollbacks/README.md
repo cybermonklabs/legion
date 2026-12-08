@@ -30,7 +30,8 @@ The tests in `packages/daemon/internal/textcheck` read the guide's list and thes
 
 The numbered list below is the one place that gives the order in which a rollback across releases runs the ways back of its migrations.
 Each other page that holds a way back links here for its place, and gives no order of its own.
-`TestRollbackOrderList` in `packages/daemon/internal/textcheck` holds the list to the rules of this section.
+`TestRollbackOrderList` in `packages/daemon/internal/textcheck` checks membership, links, source marks, group structure and required order marks.
+Review the linked sources for optional conditions and the base provenance of order exceptions.
 
 ### Which ways back a rollback runs
 
@@ -102,14 +103,18 @@ Versions identify migration files, not the releases that carry them, so the orde
 ### The list
 
 1. [`20261203182606_release_suspends_claims`](20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens)
-   Out of version order: its page runs this way back first among the ways back that a rollback runs.
-   The line of `20261129041016_drop_merge_holds` in the migration list of [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) also runs it first.
+   Out of version order: at the base, **Rolling back the release that marks a release's claims by their tokens** on its linked page ran this way back first.
+   The base catalog entry for `20261129041016_drop_merge_holds` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) stated the same order.
+   These claim-token releases reached `main` later despite their lower migration stamps.
+   This list retains that stated exception, not a general merge-date rule.
 
 2. [`20261203182604_pod_resume_claim`](20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim)
-   Out of version order: its page and that line of `20261129041016_drop_merge_holds` run it right after `20261203182606_release_suspends_claims`.
+   Out of version order: at the base, **Rolling back the release that keys a pod resume by its claim** on its linked page ran this way back right after `20261203182606_release_suspends_claims`.
+   The base catalog entry for `20261129041016_drop_merge_holds` in **Pinning a release that drops what a running pod still uses** stated the same order.
 
 3. [`20261203131223_step_suspension_and_delivery_agent`](20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent)
-   Out of version order: its page and that line of `20261129041016_drop_merge_holds` run it right after `20261203182604_pod_resume_claim` and before `20261207001429_production_check_of_each_merge`.
+   Out of version order: at the base, **Rolling back the release that marks a claim's step suspension and records a delivery's agent** on its linked page ran this way back right after `20261203182604_pod_resume_claim` and before `20261207001429_production_check_of_each_merge`.
+   The base catalog entry for `20261129041016_drop_merge_holds` in **Pinning a release that drops what a running pod still uses** stated the same order.
 
 4. [`20261207001429_production_check_of_each_merge`](20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge)
 
@@ -169,17 +174,18 @@ Versions identify migration files, not the releases that carry them, so the orde
     Keep the other steps of **Rolling back or recovering controller publication**, which stop the publishers and clear the project's binding in Dispatch.
 
 30. [`20261129041016_drop_merge_holds`](../kubernetes.md#rolling-back-the-release-that-removes-the-project-merge-holds)
-    Out of version order: the migration list's line for a store that the release of `20261126164240_run_retros` migrated runs this way back after the delete of the pending controller publications and right before `20261125171320_launch_model_totals`, which must stand above `20261130141605_deployment_roles`.
+    Out of version order: at the base, the run-retros rollback paragraph in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this way back after the pending-controller-publications delete and right before `20261125171320_launch_model_totals`.
+    That migration must stand above `20261130141605_deployment_roles` for the reason its entry gives.
 
 31. [`20261125171320_launch_model_totals`](../kubernetes.md#rolling-back-the-release-that-counts-each-steps-models)
-    Out of version order: the steps of a rollback to contract 144 in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run this way back before every other block there, the steps of `20261130141605_deployment_roles` among them.
-    The migration list's line for a store that the release of `20261126164240_run_retros` migrated runs it right before `20261126164240_run_retros`.
+    Out of version order: at the base, the contract-144 rollback steps in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this way back before every other block there, including `20261130141605_deployment_roles`.
+    The base run-retros rollback paragraph in that section ran it right before `20261126164240_run_retros`.
 
 32. [`20261126164240_run_retros`](../kubernetes.md#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close)
-    Out of version order: that line of the migration list runs this way back right after `20261125171320_launch_model_totals` and right before `20261127193428_claim_left`.
+    Out of version order: at the base, the run-retros rollback paragraph in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this way back right after `20261125171320_launch_model_totals` and right before `20261127193428_claim_left`.
 
 33. [`20261127193428_claim_left`](../kubernetes.md#rolling-back-the-release-that-releases-a-left-sessions-claim)
-    Out of version order: that line of the migration list runs this way back right after `20261126164240_run_retros`, and the ways back of `20261125163328_message_wake_pacing` and of the saved-workspace group after it.
+    Out of version order: at the base, the run-retros rollback paragraph in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this way back right after `20261126164240_run_retros`, with `20261125163328_message_wake_pacing` and the saved-workspace group after it.
 
 34. [`20261130141611_observed_step_role`](../../packages/daemon/internal/store/migrations/20261130141611_observed_step_role.up.sql)
 
@@ -192,39 +198,51 @@ Versions identify migration files, not the releases that carry them, so the orde
 37. [`20261130100000_stacked_check_waits`](../../packages/daemon/internal/store/migrations/20261130100000_stacked_check_waits.up.sql)
 
 38. [`20261127171352_production_check_look_id`](../kubernetes.md#rolling-back-the-release-whose-look-report-gives-its-look-id)
-    Out of version order: the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run the kept-look reset of the release whose check report names its check first, and the section linked here runs this way back before that reset.
-    Where the rollback also crosses [the release whose check report names its check](../kubernetes.md#rolling-back-the-release-whose-check-report-names-its-check), run that section's kept-look reset right after this way back.
+    Out of version order: at the base, the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran the kept-look reset first.
+    At the base, **Rolling back the release whose look report gives its look id**, linked here, placed this way back before that reset.
+    Whenever the rollback crosses [the release whose check report names its check](../kubernetes.md#rolling-back-the-release-whose-check-report-names-its-check), run its kept-look reset at this list position.
+    If this way back is selected, run the reset right after it.
+    Otherwise, the reset still runs here, even if the look-id migration was never recorded.
+    Keep the reset's per-project scope and stopped-daemon requirement.
 
 39. [`20261125163328_message_wake_pacing`](../../packages/daemon/internal/store/migrations/20261125163328_message_wake_pacing.up.sql)
-    Out of version order: the steps of daemon API contract entry `20261125181104` run this way back first.
-    The migration list's line for a store that the release of `20261125023100_pod_replacements` migrated runs it before the ways back of that release's two migrations.
+    Out of version order: at the base, the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this way back first.
+    The base pod-replacements rollback paragraph in that section placed it before that release's two migrations.
     Where the rollback crosses the release of `20261120210000_issue_release_committed`, run that release's strip of `wakeDetail`, [Rolling back idle release](../kubernetes.md#rolling-back-idle-release), right before this way back.
 
 40. [`20261120055717_dispatch_issue_value_sequences`](../kubernetes.md#rolling-back-the-release-that-fences-each-value-of-the-copy-of-dispatchs-issues)
-    Out of version order: the steps of a rollback to contract 144 and to contract 87 in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run this statement before the four statements of `20261119203047_design_news`.
+    Out of version order: at the base, the contract-144 and contract-87 rollback steps in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this statement before the four statements of `20261119203047_design_news`.
 
 41. [`20261120042902_claim_agent_resume_generation`](../../packages/daemon/internal/store/migrations/20261120042902_claim_agent_resume_generation.up.sql)
-    Out of version order: those steps run this way back before the four statements of `20261119203047_design_news`.
+    Out of version order: at the base, the contract-144 and contract-87 rollback steps in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this way back before the four statements of `20261119203047_design_news`.
 
 42. [`20261120012547_set_back_observed_seq`](../kubernetes.md#rolling-back-the-release-that-lets-the-owning-architects-status-stand)
-    Out of version order: those steps run this statement before the four statements of `20261119203047_design_news`.
+    Out of version order: at the base, the contract-144 and contract-87 rollback steps in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran this statement before the four statements of `20261119203047_design_news`.
 
 43. [`20261119203047_design_news`](../kubernetes.md#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version)
     Not returned by `migrations.WayBack`: the four statements of its section.
-    Out of version order: the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run these four statements before that release's own statements, the next three entries.
+    Out of version order: at the base, the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran these four statements before that release's own statements, the next three entries.
 
 44. [`20261118073048_phase_entry_awaiting`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
     Not returned by `migrations.WayBack`: the block of the steps of daemon API contract entry `20261125181104`.
     Run that section's update of the controller's relays of design decisions with it, which undoes no migration.
-    Out of version order: those steps run the statements of that release after the four statements of `20261119203047_design_news`, and before the ways back that the section runs after them, the saved-workspace group and `20261126110259_merge_holds_changed` among them.
+    Out of version order: at the base, the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) ran that release's statements after `20261119203047_design_news`.
+    Those base steps placed the saved-workspace group and `20261126110259_merge_holds_changed` after that release's statements.
 
 45. [`20261112215432_delivery_resume`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
     Not returned by `migrations.WayBack`: the update of `parked_decisions` in the steps of daemon API contract entry `20261125181104`.
-    Out of version order: it is one of the statements of that release, which those steps run before the ways back that the section runs after them.
+    Out of version order: at the base, the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) included this update among that release's own statements, before the saved-workspace group and `20261126110259_merge_holds_changed`.
 
 46. [`20261122212816_readmitted_approval_artifact`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
     Not returned by `migrations.WayBack`: the update of `readmitted_approvals` in the steps of daemon API contract entry `20261125181104`.
-    Out of version order: it is one of the statements of that release, which those steps run before the ways back that the section runs after them.
+    Out of version order: at the base, the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) included this update among that release's own statements, before the saved-workspace group and `20261126110259_merge_holds_changed`.
+    For a rollback below contract 217, run [the controller-memory-guard cleanup](../kubernetes.md#rolling-back-below-the-release-that-guards-the-controllers-pods-memory) after this release's whole set of statements.
+    That set includes `20261118073048_phase_entry_awaiting`, its controller-relay update, `20261112215432_delivery_resume` and this update of `readmitted_approvals`.
+    First finish the four-read drain of contract entry `20261125181104`, leaving its daemon stopped.
+    Then run that whole set before removing `controller_pod` from `legion.yaml` and deleting unsent `memory-guard-kill` notices.
+    The drain's loop can restart the daemon and queue those notices again.
+    Complete the cleanup before pinning the earlier image.
+    This cleanup undoes no migration and has no entry of its own.
 
 47. Group: [the saved-workspace block](../kubernetes.md#rolling-back-the-release-that-keeps-no-saved-workspace)
     Its section runs the block where the rollback crosses all four members, in one transaction.
@@ -255,8 +273,7 @@ Versions identify migration files, not the releases that carry them, so the orde
 
 53. [`20261115060739_claim_suspended_by_controller`](../kubernetes.md#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold)
     Not returned by `migrations.WayBack`: its section's move of each suspension that the controller holds to the operator.
-    Out of version order: the steps of daemon API contract entry `20261125181104` place #4065's statements after the contract entry's own statements.
-    They run before the way back of `20261123224717_members_owed`.
+    Out of version order: at the base, the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) placed #4065's statements after that release's own statements and before `20261123224717_members_owed`.
 
 54. [`20261125000600_production_check_failed_looks`](../../packages/daemon/internal/store/migrations/20261125000600_production_check_failed_looks.up.sql)
 
@@ -268,7 +285,7 @@ Versions identify migration files, not the releases that carry them, so the orde
 
 57. [`20261114232555_awaiting_children`](../kubernetes.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)
     Not returned by `migrations.WayBack`: the blocks of its section, each under the condition that the section gives, but for the delete of the `pending_basis_seed` and `reparent_seed` rows, which belongs to `20261122154643_outbox_kinds_with_the_basis_seeds`.
-    Out of version order: the move out of `awaiting_children` in its section reads `plan_tasks` and `plan_steps`, which the block of the next group drops.
+    Out of version order: at the base, the move out of `awaiting_children` in [Rolling back the release that holds a parent's start while a child of it is open](../kubernetes.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open) reads `plan_tasks` and `plan_steps`, which the next group's block drops.
 
 58. Group: [the issue-plans block](../kubernetes.md#rolling-back-the-release-whose-owners-plan-picks-the-steps)
     The block is the way back of `20261117034837_issue_plans`, and it also deletes the version row of `20261124022547_plan_tasks_parent_ref`, whose column goes with `plan_tasks`.

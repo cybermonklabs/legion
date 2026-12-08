@@ -9,11 +9,9 @@ A snapshot whose base is the default branch, a base of the project's own (no pul
 Where a clear already deleted the base issue's `pull_requests` row, the store no longer holds that branch, so the snapshot stays.
 
 Run the way back below in a rollback to a release that does not hold this migration, with every project's daemon on that database stopped.
-Which ways back a rollback runs depends on the release it goes to: `git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` that release's tag, lists the migrations that release holds, and `select version from schema_version order by version desc` lists the versions the store recorded.
-A rollback runs the way back of each migration that the store recorded and the destination release does not hold.
+Select required ways back with [Which ways back a rollback runs](README.md#which-ways-back-a-rollback-runs).
 Use the [rollback order](README.md#rollback-order), including the project-specific conditions for the done-by-checks blocks.
-A release that holds `20261201223437_done_by_checks` need not hold `20261201090000_run_retro_beside_merge`.
-Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+Run this way back with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is one transaction, and each of its statements runs again with no error.
 
 ```sql

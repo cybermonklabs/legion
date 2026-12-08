@@ -127,10 +127,10 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		values ('legion', 'LEGION-1', 1, 18, 20, 22, 3, 'implementer', now(), now() - interval '1 hour')`)
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
-	// A rollback past this release also runs the header way back of each other member of the
-	// saved-workspace group, in the order of docs/rollbacks/README.md#rollback-order, which the
-	// calls below keep. Each drops what its migration adds and deletes its version row, so the roll
-	// forward makes the table and adds the columns again.
+	// These calls exercise the individual headers used by partial saved-workspace crossings,
+	// in the order of docs/rollbacks/README.md#rollback-order. A full crossing uses the combined
+	// group block in docs/kubernetes.md. Each header drops what its migration adds and deletes
+	// its version row, so the roll forward makes the table and adds the columns again.
 	exec(wayBackOf(t, podReplacementHoldVersion, "the pause hold of a pod replacement's record"))
 	if holdColumn() {
 		t.Fatal("after its way back pod_replacements.pause_hold_id exists, want it dropped")

@@ -12,15 +12,12 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped and before the earlier image is pinned, in a rollback to a release that does
--- not hold this migration. Which ways back run depends on the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). Run each required way back using the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order),
--- including the project-specific conditions for the done-by-checks blocks.
--- This way back needs outbox_kinds, which the way back of 20261203030347_outbox_kinds drops.
--- It deletes the queued cap_prompt rows first, since the
--- foreign key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
+-- not hold this migration. Select required ways back with
+-- docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order, including the project-specific conditions for the
+-- done-by-checks blocks. This way back needs outbox_kinds, which the way back of
+-- 20261203030347_outbox_kinds drops. It deletes the queued cap_prompt rows first, since the foreign
+-- key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
 -- row of outbox_kinds, and this migration's schema_version row, so the roll forward inserts the
 -- kind again. A prompt deleted so reaches no agent; the cap's message on the issue names each
 -- agent it was for. Each statement runs again with no error.

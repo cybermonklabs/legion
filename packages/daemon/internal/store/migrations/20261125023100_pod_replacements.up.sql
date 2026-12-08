@@ -31,7 +31,7 @@
 -- rows it holds, and each of them is a notice the architect is not sent: run the way back below,
 -- the last paragraph of this header (migrations.WayBack), with every daemon of the database
 -- stopped, before the earlier image is pinned. Use the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order), including a rollback
+-- order in docs/rollbacks/README.md#rollback-order, including a rollback
 -- past 20261123050533 (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 -- It drops the table and deletes this migration's version row, so a roll forward runs this file again.
 --

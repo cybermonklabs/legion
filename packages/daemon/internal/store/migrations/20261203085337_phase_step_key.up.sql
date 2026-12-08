@@ -35,7 +35,7 @@
 -- before reads, since that release keeps one implementer row, which the retro's completion writes
 -- over (docs/rollbacks/20261203085337_phase_step_key.md, "Rolling back the release that keys a
 -- phases row by its step"). Use the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- order in docs/rollbacks/README.md#rollback-order.
 -- This way back needs step_task and step_place, which 20261117034837_issue_plans's way back drops.
 -- The step_run_witness of 20261117004117_step_starts needs one phases row of each role.
 --

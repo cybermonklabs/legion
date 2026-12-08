@@ -56,7 +56,7 @@
 --
 -- What the way back costs is the wait on each entry a resume raised before it: the roll-forward
 -- gives each such entry the empty wait, as it gives an entry of the release before this one.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order) for a rollback
+-- Use docs/rollbacks/README.md#rollback-order for a rollback
 -- that crosses contract 146, whose block drops entry_verbatim.
 alter table phases add column entry_awaiting jsonb;
 update phases set entry_awaiting = '{}'::jsonb where entry_verbatim;

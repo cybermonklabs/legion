@@ -70,20 +70,21 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Use the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order)
--- for each migration the store recorded that the destination release does not hold.
--- It touches only these seven columns, the key `readmission` of each queued supervise row,
--- the keys paced_due, paced_passed_by,
--- paced_left_ahead and paced_late of each queued notice and this migration's schema_version row,
--- which no other way back reads or writes (each that strips a key of a queued row strips its own),
--- so it changes nothing any other way back depends on. The first update takes `readmission` off
--- each queued supervise row that holds it, and the second the four keys of a wait's account off
--- each queued notice that holds any of them; each leaves every other key, and the release before
--- then starts the claim as it did, a re-admission's start leaving the hour of the claim's failed
--- launches as its every other start does, and publishes each catch-up as it did. The drops and the
--- delete go together: the delete is what makes the version the store reports that release's own
--- again, and the roll forward then runs this file again, which adds the columns at their defaults.
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Select required ways back with
+-- docs/rollbacks/README.md#which-ways-back-a-rollback-runs and use
+-- docs/rollbacks/README.md#rollback-order.
+-- This migration's way back touches only the seven columns described above, the key `readmission`
+-- of each queued supervise row, the keys paced_due, paced_passed_by, paced_left_ahead and paced_late
+-- of each queued notice and this migration's schema_version row. No other way back reads or writes
+-- these fields or this version row. Each way back that strips a key of a queued row strips its own,
+-- so this way back changes nothing any other way back depends on. The first update takes
+-- `readmission` off each queued supervise row that holds it. The second takes the four keys of a
+-- wait's account off each queued notice that holds any of them. Each update leaves every other
+-- key. The release before then starts the claim as it did, a re-admission's start leaving the hour
+-- of the claim's failed launches as its every other start does, and publishes each catch-up as it
+-- did. The drops and the delete go together: the delete is what makes the version the store
+-- reports that release's own again, and the roll forward then runs this file again, which adds the
+-- columns at their defaults.
 -- What the drops cost is the hour of each claim's failed launches and the re-admissions on record:
 -- after the roll forward a claim held for its failed launches counts none, so a claim that keeps
 -- failing to start launches up to launch_failure_limit more times before the hold meets it again,

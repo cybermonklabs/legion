@@ -12,8 +12,8 @@
 -- so a claim starting at the upgrade reads with no time until its next move into a start. It
 -- changes no outbox kind and no queued row.
 --
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order)
--- for each migration the store recorded that the destination release does not hold.
+-- Select required ways back with docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run

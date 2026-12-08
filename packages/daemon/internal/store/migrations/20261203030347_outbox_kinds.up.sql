@@ -24,7 +24,7 @@
 -- through dynamic SQL, so the check admits exactly the kinds the table holds, one a later
 -- migration inserted among them, drops the table, and deletes this migration's schema_version
 -- row, so the roll forward applies this file again. Use the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- order in docs/rollbacks/README.md#rollback-order.
 -- The ways back of 20261202072600_task_copies, 20261201223438_merged_new_work,
 -- 20261201223437_done_by_checks and 20261129041016_drop_merge_holds write outbox_kind_check.
 -- The check and the foreign key must not remain together on the rolled-back database.

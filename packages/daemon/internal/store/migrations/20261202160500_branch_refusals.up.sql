@@ -15,7 +15,7 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped. Use the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order). It
+-- order in docs/rollbacks/README.md#rollback-order. It
 -- deletes the unsent branch-refused notices, which the release before does not decode, drops the
 -- table, and deletes this migration's schema_version row, so the roll forward applies this file
 -- again. Each statement runs again with no error.

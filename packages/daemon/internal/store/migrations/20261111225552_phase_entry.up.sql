@@ -104,7 +104,7 @@
 -- need is that no migration recorded after this one builds on the six columns it drops. Such a
 -- migration keeps its own row through the delete, so it never runs again, while the six drops take
 -- with them whatever it built on those columns, an index or a constraint on phases.entry, say.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order) for every
+-- Use docs/rollbacks/README.md#rollback-order for every
 -- required way back. The one migration recorded above this one at this release,
 -- 20261112180548_claim_leak_check_cause, adds claims.leak_check_cause and touches none of the
 -- six, so the block holds over it and leaves it and its column standing.

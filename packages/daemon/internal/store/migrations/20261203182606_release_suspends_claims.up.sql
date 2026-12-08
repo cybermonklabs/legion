@@ -28,8 +28,8 @@
 -- the tokens of its own mark, and would append roles to it, which this release then reads as no
 -- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
 --
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order)
--- for each migration the store recorded that the destination release does not hold.
+-- Select required ways back with docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

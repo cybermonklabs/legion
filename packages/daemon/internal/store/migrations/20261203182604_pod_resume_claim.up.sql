@@ -27,8 +27,8 @@
 -- takes no default. Every daemon on the database moves together, and the way back below drops the
 -- column before that release starts.
 --
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order)
--- for each migration the store recorded that the destination release does not hold.
+-- Select required ways back with docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

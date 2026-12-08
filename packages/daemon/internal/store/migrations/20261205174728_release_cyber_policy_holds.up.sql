@@ -42,8 +42,8 @@
 -- on a start someone decided, which this release's decoder would refuse
 -- (docs/rollbacks/20261205174728_release_cyber_policy_holds.md).
 --
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order)
--- for each migration the store recorded that the destination release does not hold.
+-- Select required ways back with docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order.
 --
 -- begin;
 -- delete from schema_version where version = 20261205174728;

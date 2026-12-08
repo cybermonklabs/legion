@@ -68,7 +68,7 @@
 -- version held back: the end of a basis that the version rule ends at once (R3, "A version").
 -- Its writes leave the verdict, the told standing and the root version as this release last wrote
 -- them. Run this way back for the project that rolls back, with its daemon stopped, using the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- order in docs/rollbacks/README.md#rollback-order.
 -- Each boot of this release with the workflow, before it applies
 -- any fact, records itself in daemon_boot and in design_gate_verdict_boots in one transaction (the
 -- store's RecordWorkflowBoot); where the project's newest earlier daemon_boot row has no row of

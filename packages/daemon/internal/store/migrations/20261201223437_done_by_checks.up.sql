@@ -59,11 +59,9 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the two transactions that end
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
--- database stopped, before the earlier image is pinned. Which blocks run depends on the destination:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). Run each required way back using the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- database stopped, before the earlier image is pinned. Select required ways back with
+-- docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order.
 -- A release that holds this migration need not hold 20261201090000_run_retro_beside_merge.
 -- Block A runs once for each project, with <PROJECT> its key, in any project order.
 -- Block B runs once, after block A ran for every project, only where the destination does not

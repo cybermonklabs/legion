@@ -19,11 +19,12 @@ The release before knows none of these keys either, so a catch-up let out and st
 The migration writes no queued row, so the way back takes these keys off.
 
 Run the way back below in a rollback to a release that does not hold this migration, with every project's daemon on that database stopped.
-Which ways back a rollback runs depends on the release it goes to: `git ls-tree --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` that release's tag, lists the migrations that release holds, and `select version from schema_version order by version desc` lists the versions the store recorded.
-A rollback runs the way back of each migration that the store recorded and the destination release does not hold.
+Select required ways back with [Which ways back a rollback runs](README.md#which-ways-back-a-rollback-runs).
 Use the [rollback order](README.md#rollback-order), including the project-specific conditions for the done-by-checks blocks.
-A release that holds `20261201223437_done_by_checks` need not hold `20261201090000_run_retro_beside_merge`.
-It touches only `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission`, `plan_tasks.start_readmission`, the key `readmission` of each queued `supervise` row, the keys `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` of each queued `notice` row and this migration's version row, which no other way back reads or writes (each way back that strips a key of a queued row strips its own), so it changes nothing another way back depends on.
+This migration's way back touches only `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission`, `plan_tasks.start_readmission`, the key `readmission` of each queued `supervise` row, the keys `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` of each queued `notice` row and this migration's version row.
+No other way back reads or writes these fields or this version row.
+Each way back that strips a key of a queued row strips its own.
+This way back therefore changes nothing another way back depends on.
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is one transaction, and each of its statements runs again with no error.
 

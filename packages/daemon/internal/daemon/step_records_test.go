@@ -257,7 +257,7 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the test runs the operator's
-// ways back that this rollback needs, each through the helper named for it below, in the order of
+// ways back that this rollback needs, in the order of
 // docs/rollbacks/README.md#rollback-order, which the calls keep. The roll forward's way back is
 // the one its header carries (internal/textcheck holds it to docs/kubernetes.md). The test runs no
 // way back of the cap prompt. The step key's way back and the step records' each leave every
@@ -265,7 +265,7 @@ var stepRecordsSeven = []stepWant{
 // as it stood before the first way back.
 // The earlier release came before the owner's plan and outbox kinds too, so the rollback also
 // takes the outbox kinds' way back, which writes the outbox's kind check again in place of its
-// foreign key, the ways back of the other later migrations of the plan's tables
+// foreign key, the other related rollbacks
 // (rollBackOutboxKindsAndLaterPlanMigrations), and the way back of the plan's migration
 // (rollBackOwnersPlans), which drops the issue's plan rows: kept, the place of its task would
 // stand at implementing while the earlier release moves the issue to testing. The earlier
@@ -656,10 +656,9 @@ func (r *stepRecordsRig) rollBackOutboxKindsAndLaterPlanMigrations() {
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps",
 // docs/rollbacks/README.md#rollback-order), which drops the plan's tables and columns, so the roll
 // forward creates them again empty. It drops step_task and step_place, and the key by step with
-// them, which the way back of that key (rollBackStepKey) needs. The ways back of the later
-// migrations of those tables run too, through rollBackClaimLaunchFailureTimes,
-// rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask and
-// rollBackOutboxKindsAndLaterPlanMigrations.
+// them, which the way back of that key (rollBackStepKey) needs. The related rollbacks run too,
+// through rollBackClaimLaunchFailureTimes, rollBackDeliveryBranch, rollBackStepWaits,
+// rollBackHeldTask and rollBackOutboxKindsAndLaterPlanMigrations.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
 	r.exec(strings.ReplaceAll(r.wayBackEnding(inFlightPlanMigration), "<PROJECT>", r.cfg.Project))

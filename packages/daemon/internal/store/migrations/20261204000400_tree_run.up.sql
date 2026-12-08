@@ -29,23 +29,18 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order),
--- including the project-specific conditions for the done-by-checks blocks.
--- Which ways back run depends on the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc).
--- A release that holds 20261201223437_done_by_checks need not hold 20261201090000_run_retro_beside_merge.
--- Block B of done_by_checks drops tree_generation, which the functions this migration writes read.
--- This way back gives each
--- issue_bundle, issue_release and issue_suspend row the outbox still holds the tree generation the
--- release before reads, its root's generation: after the way back a member of a tree whose root
--- ran a next change can be told one item of design news again, since its credits name the old tree
--- generation. It puts back design_news_current with three arguments as 20261119203047_design_news
--- wrote it, design_news_credits and design_news_openings as 20261201070351_design_news_agents
--- wrote them, and step_run_witness as 20261117004117_step_starts wrote it, drops the four-argument
--- design_news_current, and deletes this migration's schema_version row, so the roll forward
--- applies this file again. Each statement runs again with no error.
+-- Select required ways back with docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order, including the project-specific conditions for the
+-- done-by-checks blocks. Block B of done_by_checks drops tree_generation, which the functions this
+-- migration writes read. This way back gives each issue_bundle, issue_release and issue_suspend row
+-- the outbox still holds the tree generation the release before reads, its root's generation:
+-- after the way back a member of a tree whose root ran a next change can be told one item of design
+-- news again, since its credits name the old tree generation. The way back puts design_news_current
+-- back with three arguments as 20261119203047_design_news wrote it, design_news_credits and
+-- design_news_openings as 20261201070351_design_news_agents wrote them, and step_run_witness as
+-- 20261117004117_step_starts wrote it. It drops the four-argument design_news_current and deletes
+-- this migration's schema_version row, so the roll forward applies this file again. Each statement
+-- runs again with no error.
 --
 -- begin;
 -- update outbox o set payload = jsonb_set(o.payload, '{treeGeneration}', to_jsonb(root.generation)) from issues i join issues root on root.key = i.tree where i.key = o.issue and o.kind in ('issue_bundle', 'issue_release', 'issue_suspend');

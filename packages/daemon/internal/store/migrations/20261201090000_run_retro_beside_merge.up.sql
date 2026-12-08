@@ -24,18 +24,14 @@
 -- which release added a migration: this one ships with 20261204085751_cap_prompt, and migrations
 -- above it ship before it, such as 20261201223437_done_by_checks, 20261204000400_tree_run and
 -- 20261204000500_stacked_merge_snapshots, so a release that holds those need not hold this one.
--- Which ways back run depends on the release the rollback goes to: git ls-tree -r --name-only <tag>
--- packages/daemon/internal/store/migrations, with <tag> that release's tag, lists the migrations
--- it holds, to compare with the versions the store recorded (select version from schema_version
--- order by version desc). Run each required way back using the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
--- The release before names each column of run_retros it reads and writes
--- (record's runRetroColumns and its inserts), so it fails on no
--- row, but each row it inserted under the default true would read, after the roll-forward, as a
--- run of the retro beside the merge that walked the other line. The drop takes the column, and the
--- delete of this migration's row makes store.Migrate read it as missing at the roll-forward, which
--- applies each migration the store does not record, so this file runs again and adds the column
--- false on every row.
+-- Select required ways back with docs/rollbacks/README.md#which-ways-back-a-rollback-runs.
+-- Use docs/rollbacks/README.md#rollback-order.
+-- The release before names each column of run_retros it reads and writes (record's runRetroColumns
+-- and its inserts), so it fails on no row. But each row it inserted under the default true would
+-- read, after the roll-forward, as a run of the retro beside the merge that walked the other line.
+-- The drop takes the column. The delete of this migration's row makes store.Migrate read it as
+-- missing at the roll-forward, which applies each migration the store does not record. This file
+-- then runs again and adds the column false on every row.
 --
 -- The release before walks one line, its steps then the retro and the merge, and holds a parent
 -- for its children (record.HoldForChildren) before its retro alone: held from retro, its task at
@@ -52,7 +48,7 @@
 -- and then the issue is held from retro. The move writes neither the state nor the hold's reason,
 -- so it meets plan_tasks_hold_reason_held_check, which holds a task's hold reason to the state held,
 -- as the task stood. Where the rollback also crosses 20261204000100_task_held, use the
--- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order) for both ways back.
+-- order in docs/rollbacks/README.md#rollback-order for both ways back.
 -- The held-task way back writes each held task running with no hold reason, which this move
 -- preserves too. A hold from merging for another reason, escalated, task-stopped or a failed
 -- worker's, which names no reason, is one the release before writes itself, and keeps its place.

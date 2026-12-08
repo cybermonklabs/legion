@@ -88,7 +88,7 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- Use docs/rollbacks/README.md#rollback-order.
 -- The drop and the delete of this migration's row go together:
 -- the delete is what makes the version the store reports that
 -- release's own again, and both are owed to the roll-forward, which then runs this file again: it

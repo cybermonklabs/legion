@@ -11,5 +11,6 @@ The release before this one reads `issue_releases.suspended` as roles and neithe
 The update below rewrites the mark of every project's release, so a daemon of the release before left running on the same database would match no claim by the tokens of its own mark; every daemon on the database upgrades, and rolls back, together.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it writes each mark in flight back as the role each of its tokens names, the token's last part, each once, in the order the stops recorded them; drops `pod_releases.claims`; and deletes the migration's version row, so the roll-forward's `Migrate` runs this file again.
-Use the [rollback order](README.md#rollback-order) for each migration the store recorded that the destination release does not hold.
+Select required ways back with [Which ways back a rollback runs](README.md#which-ways-back-a-rollback-runs).
+Use the [rollback order](README.md#rollback-order).
 What the way back costs is the claims each record named, which the roles it keeps stand for.

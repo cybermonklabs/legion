@@ -19,7 +19,7 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it at the rollback, with every
 -- project's daemon on that database stopped and before the earlier image is pinned.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- Use docs/rollbacks/README.md#rollback-order.
 -- The guarded statements also tolerate a missing defects table and schema_version row of
 -- 20261201223437_done_by_checks.
 -- It first prints three lists that a person keeps, as notices: each open request, each issue whose

@@ -17,5 +17,6 @@ This release also writes a new key of a supervise start, `releaseResume`, the ma
 An earlier release refuses a queued row that carries it.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes `releaseResume` off each queued supervise row, drops both columns and deletes the migration's version row, so the roll-forward's `Migrate` adds the columns again at their defaults.
-Use the [rollback order](README.md#rollback-order) for each migration the store recorded that the destination release does not hold.
+Select required ways back with [Which ways back a rollback runs](README.md#which-ways-back-a-rollback-runs).
+Use the [rollback order](README.md#rollback-order).
 What the way back costs is the record of each claim's step suspension and each delivery's agent: after the roll-forward a claim records no step suspension, so a start that names no agent resumes one the step preparation had suspended, and a delivery records no agent, so a running claim that records none takes the next named start's agent, each as the release before had it.

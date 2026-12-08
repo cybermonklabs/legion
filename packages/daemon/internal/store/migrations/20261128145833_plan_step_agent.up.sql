@@ -30,9 +30,10 @@
 -- agent. The drop and the delete below are owed to the roll forward: with the column dropped and
 -- the row deleted, store.apply finds no row of this version and runs this file again, which adds the
 -- column again and names every row again, as above. The way back of 20261117034837_issue_plans
--- drops plan_steps whole. Without this way back, its row would stand after the table is gone,
--- and the roll forward would create plan_steps again with no agent column, which every plan read names.
--- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- drops plan_steps whole. Without the plan-step-agent way back, this migration's version row would
+-- stand after the table is gone. The roll forward would create plan_steps again with no agent
+-- column, which every plan read of this release names.
+-- Use docs/rollbacks/README.md#rollback-order.
 --
 -- There is no down file. This directory keeps none, so the way back is the one transaction that
 -- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
