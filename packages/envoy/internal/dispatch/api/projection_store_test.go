@@ -255,7 +255,7 @@ func (s *projectionSources) read(fset *token.FileSet, file *ast.File, name strin
 		key := pkg + "." + function.Name.Name
 		index := "func:" + key
 		if function.Recv != nil {
-			key = pkg + "." + receiverName(function.Recv) + "." + function.Name.Name
+			key = pkg + "." + graphstoretest.ReceiverName(function.Recv) + "." + function.Name.Name
 			index = "method:" + pkg + "." + function.Name.Name
 		}
 		for suffix := 2; s.functions[key] != nil; suffix++ {
@@ -269,7 +269,7 @@ func (s *projectionSources) read(fset *token.FileSet, file *ast.File, name strin
 		ast.Inspect(function.Body, func(node ast.Node) bool {
 			switch found := node.(type) {
 			case *ast.CallExpr:
-				call := callKey(pkg, imports, found.Fun)
+				call := graphstoretest.CallKey(pkg, imports, found.Fun)
 				if call != "" {
 					held.calls = append(held.calls, call)
 				}
@@ -808,42 +808,6 @@ func closingQuote(text string, open int) int {
 		return index
 	}
 	return len(text)
-}
-
-// callKey is the name a call resolves to: a package-qualified function, a function of the
-// caller's own package, or a method of it by name.
-func callKey(pkg string, imports map[string]string, fun ast.Expr) string {
-	switch called := fun.(type) {
-	case *ast.Ident:
-		return "func:" + pkg + "." + called.Name
-	case *ast.SelectorExpr:
-		if receiver, ok := called.X.(*ast.Ident); ok {
-			if imported, isPackage := imports[receiver.Name]; isPackage {
-				return "func:" + imported + "." + called.Sel.Name
-			}
-		}
-		return "method:" + pkg + "." + called.Sel.Name
-	}
-	return ""
-}
-
-func receiverName(fields *ast.FieldList) string {
-	if len(fields.List) == 0 {
-		return "?"
-	}
-	switch receiver := fields.List[0].Type.(type) {
-	case *ast.Ident:
-		return receiver.Name
-	case *ast.StarExpr:
-		if named, ok := receiver.X.(*ast.Ident); ok {
-			return "*" + named.Name
-		}
-	case *ast.IndexExpr:
-		if named, ok := receiver.X.(*ast.Ident); ok {
-			return named.Name
-		}
-	}
-	return "?"
 }
 
 // requireEveryWriteIsOnTheStorePath reports every write of a projected table the sources hold,

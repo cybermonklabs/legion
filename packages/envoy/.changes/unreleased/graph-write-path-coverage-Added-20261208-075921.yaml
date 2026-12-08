@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A source-scan test requires every graph writer and graph-writing queue mutation to have a
+  current write-path map citation. It also rejects stale index entries and quotes from another row.
+  The scanner uses a typed SSA/VTA call graph for compiled packages and source declarations
+  for other repository Go files, including child modules. Untyped lookup caches unbound
+  target, type and field facts while SQL values retain their per-call bindings.
+  Callback attribution follows invocation evidence rather than every use of a function value.
+time: 2026-12-08T07:59:21Z
+custom:
+  Issue: graph-write-path-coverage

@@ -310,7 +310,10 @@ type removalScan struct {
 	constants map[constantRef]*readValue
 	locals    map[*ast.Object]*readValue
 	found     map[storeRemoval]bool
-	tested    int
+	// resolve extends the shared string evaluator for scans that can follow imports,
+	// function arguments and struct fields. The removal guard leaves it nil.
+	resolve func(*scannedFile, ast.Expr) ([]built, bool)
+	tested  int
 }
 
 // readValue is what one name may hold, and whether the scan is still reading it.
@@ -752,6 +755,11 @@ type evaluation struct {
 // variable may (named); a call of a formatting function of fmt holds its format with its
 // arguments in it (formatted). Anything else is a placeholder.
 func (e evaluation) value(expression ast.Expr) []built {
+	if e.scan.resolve != nil {
+		if values, ok := e.scan.resolve(e.file, expression); ok {
+			return values
+		}
+	}
 	switch x := expression.(type) {
 	case *ast.BasicLit:
 		e.consume(x)

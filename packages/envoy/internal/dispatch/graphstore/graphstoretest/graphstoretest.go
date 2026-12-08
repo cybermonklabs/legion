@@ -38,8 +38,9 @@ func BaseAttributes() []string { return []string{"visibility", "state", "project
 // and FillScopes, the backfill's fill of the project of a node stored with none. Each is a
 // function of the package, never a method, so a call of one is named by the package wherever it
 // is made. It is the one list the source scans that hold the store's writers read: graphstore's
-// register of their call sites (TestEveryStoreWriteCallSiteIsListed) and api's scan of the writers
-// of the projected tables (TestNoProjectionRowIsWrittenWithoutTheStore).
+// register of their call sites (TestEveryStoreWriteCallSiteIsListed), the write-path map's
+// source coverage (TestEveryGraphWriteHasAWritePathMapRow), and api's scan of the writers of the
+// projected tables (TestNoProjectionRowIsWrittenWithoutTheStore).
 func WriteFunctions() []string {
 	return []string{"Write", "WriteState", "WriteArms", "WriteArmsUncaused", "Caused",
 		"QueueWrite", "QueueNodes", "QueueCaused",
