@@ -89,6 +89,16 @@ A function's `SET search_path` option restores local path changes when the funct
 It does not stop an ordinary `SET` or `set_config(..., false)` from changing the caller's path.
 The check propagates those non-local effects to the caller.
 
+Beside the calls a statement's text makes, the check reads from the catalog, before the statement, what PostgreSQL may run for each relation the statement reads or writes, as PostgreSQL deparses it under the statement's `search_path`.
+For a view or a materialized view it reads, that is its query, and the query of each view that query reads in turn; for a table it reads, each row-level security policy.
+For a table it writes, and each child and partition the write reaches, it is also each column default and generated column, each check constraint, each check constraint and default of its columns' domains, each index expression and predicate, each rule's condition and action, and each trigger's `WHEN` condition.
+The check judges a view's query, a rule's action, a policy and each expression by the migration's rules, so each call they make is a call of the statement, and the body rules above read those calls as the command's.
+So a block that reads a view whose query calls `set_config`, or fills a default that calls it, and then runs another command is refused.
+A relation of `pg_catalog`, of `information_schema` or of an extension keeps the rules of a built-in: the check reads nothing it runs.
+The function of a trigger of a written table that another owner owns runs as that owner, and passes when everything its body changes belongs to the function's owner.
+So `events_session_title`, which `agents` owns and which writes `session_titles`, passes when `platform` writes `events`.
+The check refuses, by its name, a schema function it reaches this way whose body is in a language other than SQL and PL/pgSQL.
+
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.
 Add the rule of a new statement kind or subtype, or the reason of a write-free volatile built-in, in the change that first needs it; the first line of `builtins.txt` is the command that writes it again from a migrated database.
 

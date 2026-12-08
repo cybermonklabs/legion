@@ -96,6 +96,10 @@ type catalog interface {
 	// triggerFunctions reads the functions that owner owns of each enabled trigger that PostgreSQL
 	// did not make for a constraint, on any table.
 	triggerFunctions(owner string) ([]routine, error)
+	// stored reads what PostgreSQL may run for a statement that reads the relation o or, where
+	// written is set, writes it (storedRelation), as PostgreSQL deparses it under the session's
+	// search_path. A relation of pg_catalog, of information_schema or of an extension has none.
+	stored(o object, written bool) (storedRelation, error)
 	// under runs read with the session's search_path at searchPath.
 	under(searchPath string, read func() error) error
 }
@@ -122,13 +126,19 @@ type writeReader struct {
 	mode       sqlMode
 	attributed map[string]bool
 	// read holds each body a call of the statement has read, by the search_path its names resolve
-	// under (readKey).
+	// under and the owner whose changes the rules admit in it (readKey).
 	read map[readKey]bool
 	// readPath is the search_path that the innermost read under one (under) set: "" for the
 	// session's own, which stays as it is while the check reads one statement.
 	readPath string
 	// triggers is what the statement being judged has read of the triggers a write fires.
 	triggers triggerReads
+	// acting is the owner of another owner's trigger function whose body the check is reading, whose
+	// changes the rules admit there (asOwner), or "" for the file's owner.
+	acting string
+	// fetched is what the check has read of the catalog for the statement being judged, which
+	// answers each read alike until the statement runs (statementReads).
+	fetched statementReads
 	// wrote is set once the file has a statement that writes rows: its triggers run at the end of
 	// the file too, for a constraint trigger that fires at commit (end).
 	wrote  bool
@@ -264,11 +274,12 @@ func (w *writeReader) checkHeld(action string, name relation, held object) error
 }
 
 func (w *writeReader) checkOwner(action, kind string, object relation, owner string) error {
-	if owner == "" || owner == unowned || object.name == "" {
+	admitted := w.admitted()
+	if owner == "" || owner == unowned || object.name == "" || admitted == unowned {
 		return fmt.Errorf("cannot attribute %s %s %q to one owner", action, kind, object)
 	}
-	if owner != w.owner {
-		return fmt.Errorf("owner %q cannot %s %s %q, owned by %q; put it in a migration of its own whose `-- owner:` line names %s", w.owner, action, kind, object, owner, owner)
+	if owner != admitted {
+		return fmt.Errorf("owner %q cannot %s %s %q, owned by %q; put it in a migration of its own whose `-- owner:` line names %s", admitted, action, kind, object, owner, owner)
 	}
 	return nil
 }
@@ -447,7 +458,8 @@ func (m sqlMode) body() bool { return m == storedBody || m == calledBody }
 
 // statement judges one statement of the file before it runs, and answers what its rules attributed.
 func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, error) {
-	w.attributed, w.read, w.triggers = nil, nil, triggerReads{}
+	w.attributed = nil
+	w.forget()
 	err := w.judgeStatement(stmt, sql)
 	return w.attributed, err
 }
@@ -459,7 +471,7 @@ func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, 
 // every statement was judged, so the end of a file that wrote rows reads the triggers again, as the
 // file left them.
 func (w *writeReader) end() error {
-	w.read, w.triggers = nil, triggerReads{}
+	w.forget()
 	if err := w.checkDeferred(); err != nil {
 		return fmt.Errorf("cannot read SQL body: %w", err)
 	}
@@ -471,9 +483,15 @@ func (w *writeReader) end() error {
 	return nil
 }
 
+// forget drops what the check read for the statement it judged last: the next reads the catalog as
+// the statements before it left it.
+func (w *writeReader) forget() {
+	w.read, w.triggers, w.fetched = nil, triggerReads{}, statementReads{}
+}
+
 // judgeStatement judges one statement of an added file, before it runs. A statement other than a
-// CREATE FUNCTION or a DO is one command, whose calls are read as a command of a body is
-// (resolveCalls).
+// CREATE FUNCTION or a DO is one command, whose calls, with those of what the relations it reads
+// and writes run (command), are read as a command of a body is (resolveCalls).
 func (w *writeReader) judgeStatement(stmt *pg.RawStmt, sql string) error {
 	root := stmt.Stmt.ProtoReflect()
 	if root.WhichOneof(root.Descriptor().Oneofs().Get(0)) == nil {
@@ -488,7 +506,10 @@ func (w *writeReader) judgeStatement(stmt *pg.RawStmt, sql string) error {
 	case *pg.Node_DoStmt:
 		return w.readBody(stmt.Stmt, statementSource(stmt, sql), migrationBlock, "")
 	}
-	command := readCommand(root)
+	command, err := w.command(root)
+	if err != nil {
+		return err
+	}
 	if err := w.resolveCalls(&command, nil); err != nil {
 		return err
 	}
@@ -565,10 +586,19 @@ func (w *writeReader) visit(node protoreflect.ProtoMessage, mode sqlMode) error 
 	return w.report(node, w.checkNode(node, mode))
 }
 
+// checkNode judges node in mode by its rule (nodeRule), then what the relations it reads run
+// (readRelations).
 func (w *writeReader) checkNode(node protoreflect.ProtoMessage, mode sqlMode) error {
 	prev := w.mode
 	w.mode = mode
 	defer func() { w.mode = prev }()
+	if err := w.nodeRule(node, mode); err != nil {
+		return err
+	}
+	return w.readRelations(node)
+}
+
+func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) error {
 	switch n := node.(type) {
 	case *pg.DropOwnedStmt, *pg.ReassignOwnedStmt:
 		return fmt.Errorf("DROP OWNED and REASSIGN OWNED have no statically readable targets")
@@ -695,7 +725,7 @@ func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	if targetKind := sqltree.ObjectCall(name); targetKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 		return w.changeRelationArgument(name.Name, targetKind, fn)
 	}
-	routines, err := w.catalog.functions(name)
+	routines, err := w.readFunctions(name)
 	if err != nil {
 		return err
 	}

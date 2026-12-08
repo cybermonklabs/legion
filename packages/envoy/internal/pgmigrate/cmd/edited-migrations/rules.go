@@ -226,9 +226,10 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 // writeTargets checks each table a write names and each table its rows reach: an UPDATE, a DELETE,
 // and a MERGE that updates or deletes reach each inheritance child and partition of a table they
 // name without ONLY, and an INSERT, a COPY FROM and a MERGE that inserts reach each partition of a
-// partitioned table, where PostgreSQL routes their rows. A write also fires the triggers of the
-// tables it reaches, and of the tables their foreign keys cascade to, which run as PostgreSQL
-// resolves their names when each one runs: firedTriggers reads them.
+// partitioned table, where PostgreSQL routes their rows. Each table it reaches runs what its catalog
+// holds for a write (judgeStored). A write also fires the triggers of the tables it reaches, and of
+// the tables their foreign keys cascade to, which run as PostgreSQL resolves their names when each
+// one runs: firedTriggers reads them.
 func (w *writeReader) writeTargets(node proto.Message) error {
 	targets, readable := sqltree.WriteTargets(node)
 	if !readable {
@@ -245,6 +246,15 @@ func (w *writeReader) writeTargets(node proto.Message) error {
 	if len(targets) == 0 {
 		return nil
 	}
+	tables, err := w.writtenTables(node, targets)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if err := w.judgeStored(table, true); err != nil {
+			return err
+		}
+	}
 	return w.firedTriggers()
 }
 
@@ -254,22 +264,7 @@ func (w *writeReader) checkReached(node proto.Message, targets []*pg.RangeVar) e
 	if len(targets) != 1 || targets[0] == nil {
 		return nil
 	}
-	inherited, routed := false, false
-	switch n := node.(type) {
-	case *pg.UpdateStmt, *pg.DeleteStmt:
-		inherited = true
-	case *pg.InsertStmt, *pg.CopyStmt:
-		routed = true
-	case *pg.MergeStmt:
-		for _, clause := range n.MergeWhenClauses {
-			switch clause.GetMergeWhenClause().GetCommandType() {
-			case pg.CmdType_CMD_UPDATE, pg.CmdType_CMD_DELETE:
-				inherited = true
-			case pg.CmdType_CMD_INSERT:
-				routed = true
-			}
-		}
-	}
+	inherited, routed := writeReach(node)
 	table := relationOf(targets[0])
 	if inherited && targets[0].GetInh() {
 		return w.checkChildren("write", "table", table, table, false)

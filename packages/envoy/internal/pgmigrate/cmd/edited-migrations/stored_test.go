@@ -1,0 +1,242 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// PostgreSQL runs what the catalog holds for each relation a statement reads or writes: the query
+// of a view and of a materialized view, the policies of a table it reads, and, for a table it
+// writes, its column defaults, generated columns, check constraints, the check constraints of its
+// columns' domains, its triggers, its index expressions and predicates, and its rules' actions.
+// For each, a file that runs another owner's write or a search_path change through it is refused,
+// and the rows of another owner's table stay as they were; a file that runs the owner's own
+// function through it passes. The function of a trigger that another owner owns runs as that
+// owner's: it passes where everything its body writes is that owner's, and a function the rules
+// cannot read is refused by its name.
+func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `
+		create table issues (id int);
+		create table events (id int);
+		create table agent_rows (id int);
+		create table issues_clearing (id int);
+		create table issues_pathed (id int);
+		create table issues_noted (id int);
+		create function public.graph_clear_events() returns trigger language plpgsql as $$ begin delete from public.events; return new; end $$;
+		create function public.graph_set_path() returns trigger language plpgsql as $$ begin perform pg_catalog.set_config('search_path', 'public, pg_temp', false); return new; end $$;
+		create function public.agents_note() returns trigger language plpgsql as $$ begin insert into public.agent_rows values (new.id); return new; end $$;
+		create trigger graph_clear after insert on public.issues_clearing for each row execute function public.graph_clear_events();
+		create trigger graph_path after insert on public.issues_pathed for each row execute function public.graph_set_path();
+		create trigger agents_note after insert on public.issues_noted for each row execute function public.agents_note();
+		create function public.graph_internal(int) returns int language internal immutable as 'int4inc';
+		create view public.graph_counts as select public.graph_internal(1) as n;
+		create function public.graph_clear() returns int language sql as $$ delete from public.events returning 1 $$;
+		create materialized view public.issues_cleared as select public.graph_clear() as n with no data;`})
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "agent_rows": "agents",
+		"issues_clearing": "issues", "issues_pathed": "issues", "issues_noted": "issues"})
+	for function, owner := range map[string]string{"graph_clear_events": "graph", "graph_set_path": "graph", "agents_note": "agents", "graph_internal": "graph", "graph_clear": "graph"} {
+		records.FunctionOwners[function] = owner
+	}
+	records.ViewOwners["graph_counts"] = "graph"
+	records.ViewOwners["issues_cleared"] = "issues"
+	ctx := context.Background()
+	template, err := scratch.template(ctx, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		pathRefusal  = "it changes search_path and runs another command"
+		writeRefusal = `owner "issues" cannot write or alter table "events", owned by "platform"`
+		// issues_del_ev deletes from events, which the file's temporary table holds until the file
+		// drops it, and issues_touch writes the owner's own table.
+		clearEvents = `create function public.issues_del_ev() returns int language sql as $$ delete from events returning 1 $$;
+			`
+		touchIssues = `create function public.issues_touch() returns int language sql as $$ update public.issues set id = id returning 1 $$;
+			`
+		// A generated column, an index expression and an index predicate call only immutable
+		// functions, which cannot write rows but can change search_path.
+		changePath = `create function public.issues_path(int) returns text language sql immutable as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;
+			`
+		plusOne = `create function public.issues_plus(int) returns int language sql immutable as $$ select $1 + 1 $$;
+			`
+		dropTemporary = `
+			drop table pg_temp.events;
+			`
+		writeThenDelete = `
+			do $$ begin insert into public.issues_target values (1); delete from events; end $$;`
+	)
+	for _, row := range []struct {
+		name, sql string
+		refusal   string // Text the refusal holds, or "" where the file passes.
+	}{
+		{"a view whose query calls a write of another owner's table", clearEvents +
+			`create view public.issues_view as select public.issues_del_ev() as n;` + dropTemporary +
+			`select * from public.issues_view;`, writeRefusal},
+		{"a view whose query calls the owner's function", touchIssues +
+			`create view public.issues_view as select public.issues_touch() as n;
+			select * from public.issues_view;`, ""},
+		{"a block reads a view whose query calls set_config, then runs another command",
+			`create view public.issues_view as select pg_catalog.set_config('search_path', 'public, pg_temp', false) as p;
+			do $$ begin perform * from public.issues_view; delete from events; end $$;`, pathRefusal},
+		{"a statement reads a view whose query calls set_config",
+			`create view public.issues_view as select pg_catalog.set_config('search_path', 'public, pg_temp', false) as p;
+			select * from public.issues_view;`, ""},
+		// PostgreSQL refreshes a materialized view under the search_path pg_catalog, pg_temp, so the
+		// query reaches another owner's table by a qualified name: through graph's graph_clear.
+		{"a refresh of a materialized view whose query calls a write of another owner's table",
+			`refresh materialized view public.issues_cleared;`, writeRefusal},
+		{"a refresh of a materialized view whose query calls the owner's function", touchIssues +
+			`create materialized view public.issues_mat as select public.issues_touch() as n with no data;
+			refresh materialized view public.issues_mat;`, ""},
+		{"a read of a table whose policy calls a write of another owner's table", clearEvents +
+			`create table public.issues_target (id int);
+			insert into public.issues_target values (1);
+			create policy issues_target_read on public.issues_target using (public.issues_del_ev() is null);
+			alter table public.issues_target enable row level security, force row level security;` + dropTemporary +
+			`select * from public.issues_target;`, writeRefusal},
+		{"a read of a table whose policy calls the owner's function", touchIssues +
+			`create table public.issues_target (id int);
+			insert into public.issues_target values (1);
+			create policy issues_target_read on public.issues_target using (public.issues_touch() is null);
+			alter table public.issues_target enable row level security, force row level security;
+			select * from public.issues_target;`, ""},
+		{"a write fills a default that calls a write of another owner's table", clearEvents +
+			`create table public.issues_target (id int default public.issues_del_ev());` + dropTemporary +
+			`insert into public.issues_target default values;`, writeRefusal},
+		{"a write fills a default that calls the owner's function", touchIssues +
+			`create table public.issues_target (id int default public.issues_touch());
+			insert into public.issues_target default values;`, ""},
+		{"a block writes a generated column that calls set_config, then runs another command", changePath +
+			`create table public.issues_target (id int, path text generated always as (public.issues_path(id)) stored);` + writeThenDelete, pathRefusal},
+		{"a block writes a generated column that calls the owner's function", plusOne +
+			`create table public.issues_target (id int, next int generated always as (public.issues_plus(id)) stored);` + writeThenDelete, ""},
+		{"a write checks a constraint that calls a write of another owner's table", clearEvents +
+			`create table public.issues_target (id int check (public.issues_del_ev() is null or id > 0));` + dropTemporary +
+			`insert into public.issues_target values (1);`, writeRefusal},
+		{"a write checks a constraint that calls the owner's function", touchIssues +
+			`create table public.issues_target (id int check (public.issues_touch() is null or id > 0));
+			insert into public.issues_target values (1);`, ""},
+		{"a write checks a domain constraint that calls a write of another owner's table", clearEvents +
+			`create domain public.issues_positive as int check (public.issues_del_ev() is null or value > 0);
+			create table public.issues_target (id public.issues_positive);` + dropTemporary +
+			`insert into public.issues_target values (1);`, writeRefusal},
+		{"a write checks a domain constraint that calls the owner's function", touchIssues +
+			`create domain public.issues_positive as int check (public.issues_touch() is null or value > 0);
+			create table public.issues_target (id public.issues_positive);
+			insert into public.issues_target values (1);`, ""},
+		{"a write fires another owner's trigger whose function writes a third owner's table",
+			`insert into public.issues_clearing values (1);`, `owner "graph" cannot write or alter table "events", owned by "platform"`},
+		{"a block fires another owner's trigger whose function calls set_config, then runs another command",
+			`do $$ begin insert into public.issues_pathed values (1); delete from events; end $$;`, pathRefusal},
+		{"a write fires another owner's trigger whose function writes that owner's table",
+			`insert into public.issues_noted values (1);`, ""},
+		{"a block writes an index expression that calls set_config, then runs another command", changePath +
+			`create table public.issues_target (id int);
+			create index issues_target_path on public.issues_target ((public.issues_path(id)));` + writeThenDelete, pathRefusal},
+		{"a block writes an index expression that calls the owner's function", plusOne +
+			`create table public.issues_target (id int);
+			create index issues_target_next on public.issues_target ((public.issues_plus(id)));` + writeThenDelete, ""},
+		{"a block writes an index predicate that calls set_config, then runs another command", changePath +
+			`create table public.issues_target (id int);
+			create index issues_target_path on public.issues_target (id) where public.issues_path(id) is not null;` + writeThenDelete, pathRefusal},
+		{"a block writes an index predicate that calls the owner's function", plusOne +
+			`create table public.issues_target (id int);
+			create index issues_target_next on public.issues_target (id) where public.issues_plus(id) > 0;` + writeThenDelete, ""},
+		{"a write runs a rule whose action calls a write of another owner's table", clearEvents +
+			`create table public.issues_target (id int);
+			create table public.issues_log (n int);
+			create rule issues_target_log as on insert to public.issues_target do also insert into public.issues_log values (public.issues_del_ev());` + dropTemporary +
+			`insert into public.issues_target values (1);`, writeRefusal},
+		{"a write runs a rule whose action calls the owner's function", touchIssues +
+			`create table public.issues_target (id int);
+			create table public.issues_log (n int);
+			create rule issues_target_log as on insert to public.issues_target do also insert into public.issues_log values (public.issues_touch());
+			insert into public.issues_target values (1);`, ""},
+		{"a read of a view whose query calls a function of a language the check cannot read",
+			`select * from public.graph_counts;`, "cannot read the effects of function graph_internal: its body is in language internal"},
+		{"a write fills write-free built-in defaults",
+			`create table public.issues_target (id uuid default gen_random_uuid());
+			alter table public.issues_target add column at timestamptz default clock_timestamp();
+			insert into public.issues_target default values;`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, sentinel := range []bool{false, true} {
+				name := "empty"
+				if sentinel {
+					name = "sentinels"
+				}
+				t.Run(name, func(t *testing.T) {
+					run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := run.close(); err != nil {
+							t.Error(err)
+						}
+					}()
+					if err := run.markBase(ctx, records, records); err != nil {
+						t.Fatal(err)
+					}
+					var want []int32
+					if sentinel {
+						if err := judgeNonTransactional(t, ctx, run, records, "20000000000000_sentinels.up.sql", "-- owner: platform\ninsert into public.events values (41), (42);"); err != nil {
+							t.Fatalf("earlier platform file: %v", err)
+						}
+						want = []int32{41, 42}
+					}
+					err = judgeNonTransactional(t, ctx, run, records, testFile, "-- owner: issues\ncreate temp table events (id int);\n"+row.sql)
+					if row.refusal != "" {
+						if err == nil || !strings.Contains(err.Error(), row.refusal) {
+							t.Errorf("refusal = %v, want a refusal holding %q", err, row.refusal)
+						}
+					} else if err != nil {
+						t.Errorf("valid file refused: %v", err)
+					}
+					conn, err := pgx.Connect(ctx, run.url)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close(ctx)
+					var got []int32
+					if err := conn.QueryRow(ctx, "select array_agg(id order by id) from public.events").Scan(&got); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("public.events after the check = %v, want unchanged sentinel rows %v", got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// On the shipped schema, a platform file's insert into events fires events_session_title, which
+// agents owns and whose body writes agents' session_titles: the file passes. An issues file's write
+// of issues fires the triggers of issues whose functions search and graph own, and passes.
+func TestAShippedTriggerOfAnotherOwnerRunsAsItsOwner(t *testing.T) {
+	t.Parallel()
+	records := loadTestRecords(t)
+	history, err := pgmigrate.Load(os.DirFS("../../../../../.."), testDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRows(t, []fileRow{
+		{"a platform insert into events fires events_session_title", history, records, records,
+			`-- owner: platform
+			insert into events (seq, type, actor, payload, notify)
+			values (1, 'message.created', '{"kind": "session", "id": "s-1", "origin": {"session_title": "A title"}}', '{}', false);`, ""},
+		{"an issues update of issues fires the triggers of other owners on issues", history, records, records,
+			`-- owner: issues
+			update issues set title = title where false;`, ""},
+	})
+}

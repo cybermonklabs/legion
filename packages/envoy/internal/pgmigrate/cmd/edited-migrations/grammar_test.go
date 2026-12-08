@@ -177,4 +177,6 @@ func (grammarCatalog) trigger(object, string) (object, bool, error) { return obj
 
 func (grammarCatalog) triggerFunctions(string) ([]routine, error) { return nil, nil }
 
+func (grammarCatalog) stored(object, bool) (storedRelation, error) { return storedRelation{}, nil }
+
 func (grammarCatalog) under(_ string, read func() error) error { return read() }

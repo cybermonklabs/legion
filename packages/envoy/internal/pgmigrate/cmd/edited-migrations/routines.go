@@ -113,11 +113,13 @@ func addDefinedFunctions(defined map[string]bool, parsed *pg.ParseResult, sql st
 
 // deferredCall is a call of a body the file stores, which the end of the file reads (checkDeferred):
 // under the search_path the body's function sets, where it sets one. With triggers set it is the
-// triggers that a write of the body fires, not a call.
+// triggers that a write of the body fires, not a call, and with fired set the triggers of another
+// owner on that table, which a write of the body reaches (readFired).
 type deferredCall struct {
 	name       sqltree.FunctionName
 	searchPath string
 	triggers   bool
+	fired      object
 }
 
 func (w *writeReader) deferCall(name sqltree.FunctionName) {
@@ -129,14 +131,17 @@ func (w *writeReader) deferCall(name sqltree.FunctionName) {
 // body runs, the call may reach that later body, which the check cannot read here.
 func (w *writeReader) checkDeferred() error {
 	for _, call := range w.deferredCalls {
-		if !call.triggers && call.name.MayBePublic() && w.later[call.name.Name] {
+		if !call.triggers && !call.fired.found() && call.name.MayBePublic() && w.later[call.name.Name] {
 			return fmt.Errorf("cannot read the effects of function %s: an added migration of this pull request defines it", call.name)
 		}
 		read := func() error {
-			if call.triggers {
+			switch {
+			case call.triggers:
 				return w.readTriggers()
+			case call.fired.found():
+				return w.readFired(call.fired)
 			}
-			routines, err := w.catalog.functions(call.name)
+			routines, err := w.readFunctions(call.name)
 			if err != nil {
 				return err
 			}
@@ -190,7 +195,9 @@ func (r routine) callName() sqltree.FunctionName {
 // partitions it reaches, and of the tables that its foreign keys cascade to, and PostgreSQL
 // resolves the names of each trigger's body when the trigger runs. Reading every such function
 // covers each of them without modelling which events fire which trigger. A function of another
-// owner acts for that owner, so only the file owner's functions write under the owner's name.
+// owner acts for that owner, so only the file owner's functions write under the owner's name:
+// another owner's function of a trigger on a table the write reaches is read as that owner's
+// (readFired).
 func (w *writeReader) triggerFunctions() ([]routine, error) {
 	if !w.triggers.listed {
 		functions, err := w.catalog.triggerFunctions(w.owner)
@@ -224,8 +231,12 @@ func (w *writeReader) firedTriggers() error {
 // own search_path where it sets one, and once for each search_path in a statement (readKey), so a
 // trigger function whose body writes a table with triggers ends the read. A write in the body of a
 // trigger function read under the same search_path reads them no further (triggerReads), so a
-// refusal of one trigger function's body names that function.
+// refusal of one trigger function's body names that function. A write in the body of another
+// owner's trigger function fires the file owner's too, which act for the file's owner (asOwner).
 func (w *writeReader) readTriggers() error {
+	if w.acting != "" {
+		return w.asOwner("", w.readTriggers)
+	}
 	if w.triggers.reading[w.readPath] {
 		return nil
 	}
@@ -282,11 +293,13 @@ func (w *writeReader) triggerCalls() ([]bodyCall, error) {
 	return calls, nil
 }
 
-// readKey is a body a call of the statement has read: its function's OID, and the search_path its
-// names resolve under, the function's own or else the caller's (readPath).
+// readKey is a body a call of the statement has read: its function's OID, the search_path its names
+// resolve under, the function's own or else the caller's (readPath), and the owner whose changes the
+// rules admit in it (admitted).
 type readKey struct {
-	oid  uint32
-	path string
+	oid   uint32
+	path  string
+	owner string
 }
 
 // readRoutines judges the body of each function a call of name reaches, by the rules a statement of
@@ -298,7 +311,7 @@ type readKey struct {
 // file calls where wrap is set, as it is for every call but one a body the check reads makes.
 func (w *writeReader) readRoutines(name sqltree.FunctionName, routines []routine, wrap bool) error {
 	for _, r := range routines {
-		key := readKey{r.oid, r.searchPath}
+		key := readKey{r.oid, r.searchPath, w.admitted()}
 		if key.path == "" {
 			key.path = w.readPath
 		}
@@ -331,24 +344,18 @@ func (w *writeReader) under(searchPath string, read func() error) error {
 	return w.catalog.under(searchPath, read)
 }
 
-// readRoutineBody shares the resolved identity, definition and function-local settings between
-// the owner rules and the body-order analysis. The caller's settings are restored on return.
+// readRoutineBody shares the resolved identity, definition (read once in a statement) and
+// function-local settings between the owner rules and the body-order analysis. The caller's
+// settings are restored on return.
 func (w *writeReader) readRoutineBody(r routine, read func(*pg.Node, string) error) error {
 	if r.language != "sql" && r.language != "plpgsql" {
 		return fmt.Errorf("cannot read the effects of function %s: its body is in language %s", r.name, r.language)
 	}
-	definition, err := w.catalog.definition(r)
+	definition, err := w.definition(r)
 	if err != nil {
 		return err
 	}
-	parsed, err := pgquery.Parse(definition)
-	if err != nil {
-		return err
-	}
-	if len(parsed.Stmts) != 1 || parsed.Stmts[0].Stmt.GetCreateFunctionStmt() == nil {
-		return fmt.Errorf("expected one CREATE FUNCTION")
-	}
-	body := func() error { return read(parsed.Stmts[0].Stmt, definition) }
+	body := func() error { return read(definition.stmt, definition.text) }
 	if r.searchPath != "" {
 		return w.under(r.searchPath, body)
 	}
@@ -430,6 +437,8 @@ type bodyCommand struct {
 	names    []string   // Relations it names.
 	writes   bool       // Whether it writes rows, which fires triggers.
 	calls    []bodyCall
+	// fired are the functions of the triggers of other owners on the tables it writes (addStored).
+	fired []routine
 }
 
 // bodyCall is a call a command makes: the function it names, and what the call does (callReach):
@@ -469,8 +478,8 @@ func readCommand(tree protoreflect.Message) bodyCommand {
 			name, _ := sqltree.CallName(n)
 			call := bodyCall{name: name}
 			if name.Name == "set_config" {
-				if len(n.Args) == 0 || n.Args[0].GetAConst().GetSval() == nil || strings.EqualFold(n.Args[0].GetAConst().GetSval().GetSval(), "search_path") {
-					call.path = pathChange(len(n.Args) == 3 && n.Args[2].GetAConst().GetBoolval().GetBoolval())
+				if setting := constantArgument(n, 0).GetSval(); setting == nil || strings.EqualFold(setting.GetSval(), "search_path") {
+					call.path = pathChange(len(n.Args) == 3 && constantArgument(n, 2).GetBoolval().GetBoolval())
 				}
 			}
 			c.calls = append(c.calls, call)
@@ -499,6 +508,19 @@ func readCommand(tree protoreflect.Message) bodyCommand {
 		return nil
 	})
 	return c
+}
+
+// constantArgument is the constant that argument i of fn holds, through a cast, as PostgreSQL
+// deparses a stored call's ('search_path'::text), or nil.
+func constantArgument(fn *pg.FuncCall, i int) *pg.A_Const {
+	if i >= len(fn.Args) {
+		return nil
+	}
+	arg := fn.Args[i]
+	if cast := arg.GetTypeCast(); cast != nil {
+		arg = cast.Arg
+	}
+	return arg.GetAConst()
 }
 
 // routineChanges names each function and each trigger whose body, owner or firing node changes: a
@@ -573,13 +595,14 @@ func (c *bodyCommand) path() pathEffect {
 }
 
 // resolveCalls reads what the bodies each call of c reaches do (calledPathEffect), and, for a
-// command that writes rows, what the bodies of the trigger functions do (triggerCalls), as calls of
-// c. It refuses a command that changes search_path and also calls a function whose body resolves
-// its names under the caller's search_path: PostgreSQL resolves that body's names when the body
-// runs, which can be after the change, and the check resolves them before the command runs. The
-// change is a SET or a RESET, a set_config, or a call other than that one whose bodies change the
-// path, so a command whose one change of search_path is that call itself passes, as does a call of
-// a function that sets its own search_path.
+// command that writes rows, what the bodies of the trigger functions do (triggerCalls), and those
+// of the functions of other owners' triggers on the tables it writes (fired), as calls of c. It
+// refuses a command that changes search_path and also calls a function whose body resolves its
+// names under the caller's search_path: PostgreSQL resolves that body's names when the body runs,
+// which can be after the change, and the check resolves them before the command runs. The change is
+// a SET or a RESET, a set_config, or a call other than that one whose bodies change the path, so a
+// command whose one change of search_path is that call itself passes, as does a call of a function
+// that sets its own search_path.
 func (w *writeReader) resolveCalls(c *bodyCommand, visiting map[uint32]bool) error {
 	for i := range c.calls {
 		reach, err := w.calledPathEffect(c.calls[i].name, visiting)
@@ -597,6 +620,13 @@ func (w *writeReader) resolveCalls(c *bodyCommand, visiting map[uint32]bool) err
 			return err
 		}
 		c.calls = append(c.calls, triggers...)
+	}
+	for _, r := range c.fired {
+		reach, err := w.reachRoutines(r.callName(), []routine{r}, visiting)
+		if err != nil {
+			return err
+		}
+		c.calls = append(c.calls, bodyCall{name: r.callName(), callReach: reach})
 	}
 	for i, call := range c.calls {
 		changed := c.setPath != 0
@@ -624,38 +654,22 @@ func relationOrder(name string) error {
 // (routineChanges) and another command that writes rows or calls a function whose body the catalog
 // holds. It answers the change of search_path the body leaves to its caller, which includes called
 // bodies, not just object-changing calls (set_config's builtin object rule is immaterial), and the
-// relations the body names, itself and through every call chain it makes. visiting holds only this
+// relations the body names, itself and through every call chain it makes. Each command's calls
+// include those of what the relations it reads and writes run (command). visiting holds only this
 // call chain's resolved OIDs, so recursion terminates without caching an incomplete effect or
 // reusing one under another caller's search_path.
 func (w *writeReader) checkBodyOrder(stmt *pg.Node, source string, visiting map[uint32]bool) (pathEffect, []string, error) {
-	var commands []bodyCommand
-	err := catalogstore.WalkBody(stmt, source, func(body string) error {
-		parsed, err := pgquery.Parse(body)
-		if err != nil {
-			return nil // The walk that reads the body refuses it.
-		}
-		for _, raw := range parsed.Stmts {
-			commands = append(commands, readCommand(raw.Stmt.ProtoReflect()))
-		}
-		return nil
-	}, func(tree protoreflect.Message) error {
-		// A function's parameters, return type and options are not commands of its body.
-		if node, ok := tree.Interface().(*pg.Node); ok {
-			switch node.Node.(type) {
-			case *pg.Node_DefElem, *pg.Node_FunctionParameter, *pg.Node_String_, *pg.Node_TypeName:
-				return nil
-			}
-		}
-		if _, ok := tree.Interface().(*pg.TypeName); ok {
-			return nil
-		}
-		for _, item := range bodyStatements(tree) {
-			commands = append(commands, readCommand(item))
-		}
-		return nil
-	})
-	if err != nil {
+	trees, readable := w.bodyCommands(stmt, source)
+	if !readable {
 		return 0, nil, nil // The walk that reads the body refuses it.
+	}
+	commands := make([]bodyCommand, 0, len(trees))
+	for _, tree := range trees {
+		c, err := w.command(tree)
+		if err != nil {
+			return 0, nil, err
+		}
+		commands = append(commands, c)
 	}
 	// Check local name changes before resolving calls: a function defined by this body does not
 	// exist in the catalog yet.
@@ -732,7 +746,7 @@ func (w *writeReader) checkBodyOrder(stmt *pg.Node, source string, visiting map[
 // chain they make. visiting holds the OIDs of the chain's bodies, which it does not read again, so a
 // recursive or cyclic call graph ends.
 func (w *writeReader) calledPathEffect(name sqltree.FunctionName, visiting map[uint32]bool) (callReach, error) {
-	routines, err := w.catalog.functions(name)
+	routines, err := w.readFunctions(name)
 	if err != nil {
 		return callReach{}, err
 	}
@@ -794,4 +808,50 @@ func bodyStatements(tree protoreflect.Message) []protoreflect.Message {
 		statements = append(statements, item.ProtoReflect())
 	}
 	return statements
+}
+
+// bodyTrees is the tree of each command of a body (bodyCommands), and whether the body is readable.
+type bodyTrees struct {
+	trees    []protoreflect.Message
+	readable bool
+}
+
+// bodyCommands parses the commands of the body of stmt, whose text is source: each statement of each
+// fragment of SQL it holds, and each statement of a SQL-standard body. A body the check reads once
+// for each call chain that reaches it is parsed once in a statement, by its text. It is unreadable
+// where the walk that reads the body refuses it.
+func (w *writeReader) bodyCommands(stmt *pg.Node, source string) ([]protoreflect.Message, bool) {
+	if body, ok := w.fetched.bodies[source]; ok {
+		return body.trees, body.readable
+	}
+	var trees []protoreflect.Message
+	err := catalogstore.WalkBody(stmt, source, func(body string) error {
+		parsed, err := pgquery.Parse(body)
+		if err != nil {
+			return nil // The walk that reads the body refuses it.
+		}
+		for _, raw := range parsed.Stmts {
+			trees = append(trees, raw.Stmt.ProtoReflect())
+		}
+		return nil
+	}, func(tree protoreflect.Message) error {
+		// A function's parameters, return type and options are not commands of its body.
+		if node, ok := tree.Interface().(*pg.Node); ok {
+			switch node.Node.(type) {
+			case *pg.Node_DefElem, *pg.Node_FunctionParameter, *pg.Node_String_, *pg.Node_TypeName:
+				return nil
+			}
+		}
+		if _, ok := tree.Interface().(*pg.TypeName); ok {
+			return nil
+		}
+		trees = append(trees, bodyStatements(tree)...)
+		return nil
+	})
+	body := bodyTrees{trees, err == nil}
+	if w.fetched.bodies == nil {
+		w.fetched.bodies = map[string]bodyTrees{}
+	}
+	w.fetched.bodies[source] = body
+	return body.trees, body.readable
 }
