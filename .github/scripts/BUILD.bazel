@@ -809,6 +809,7 @@ harness_test(
     src = "ci-find-base.test.sh",
     data = [
         "ci-find-base.sh",
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",

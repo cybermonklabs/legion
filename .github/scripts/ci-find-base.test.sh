@@ -43,8 +43,8 @@ checkout() {
   dir=$(mktemp -d "$work/checkout.XXXXXX")
   git -C "$work" clone -q --depth=1 --no-tags --single-branch --branch "$1" "file://$origin" "$dir"
   mkdir -p "$dir/.github/scripts"
-  cp "$script_dir/ci-find-base.sh" "$script_dir/edited-migrations-base.sh" \
-    "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
+  cp "$script_dir/ci-find-base.sh" "$script_dir/ci-log-guard.sh" \
+    "$script_dir/edited-migrations-base.sh" "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
   echo "$dir"
 }
 
