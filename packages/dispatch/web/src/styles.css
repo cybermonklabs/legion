@@ -25,7 +25,7 @@
   }
 }
 
-/* INFRA-6938, “No cap for text, either”: prose uses the width its container gives it. */
+/* Prose uses the width its container gives it. */
 .prose {
   max-width: none;
 }

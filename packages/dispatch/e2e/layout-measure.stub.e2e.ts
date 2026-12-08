@@ -903,7 +903,7 @@ test("a layout reading reports each breach once and fails where it must @pr", as
   expect(failures, "steps that failed").toEqual([]);
 });
 
-// SLOW(>=2s): five self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+// SLOW(>=2s): six self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
 test("the width rule finds what R1 forbids @pr", async ({ context }) => {
   const failures: string[] = [];
   const step = layoutStepRunner(context, failures);
@@ -1065,6 +1065,151 @@ test("the width rule finds what R1 forbids @pr", async ({ context }) => {
       'width-fixture in plain load at 3840 px: [id="grid-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
       'width-fixture in plain load at 3840 px: [id="nested-max-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
       'width-fixture in plain load at 3840 px: [id="nested-width-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    ]);
+  });
+
+  // A growing flex item's width is where it starts, not its cap, once the item has grown past
+  // the border box that width gives it: a truncating title with `width: 0` beside a key that does
+  // not shrink takes all the room the key and the gap leave, and so does a padded title with a
+  // nonzero width in either box model. Each grower stays in the readings and gains what its parent
+  // gains, including reverse directions, inline flex and vertical-writing columns. A width still
+  // caps a flex item that does not grow, one that grows to its `max-width`, one whose sibling
+  // leaves it no room past the border box of its width (with that width smaller than its padding
+  // in the border-box case, or the box scaled after layout), one that `min-width` holds wider than
+  // its width where it does not grow physically horizontally, and a box outside flex layout.
+  await step("the width rule caps no flex item that grows past its width", async (page) => {
+    await page.setViewportSize({ height: 900, width: 2560 });
+    await page.setContent(`
+    <style>
+      body { margin: 0; }
+      main { padding: 24px; font: 16px monospace; }
+      .row { display: flex; gap: 8px; }
+      .key { flex-shrink: 0; font-weight: 600; }
+      .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .padded { flex-grow: 1; width: 600px; padding: 0 40px; border: 4px solid; }
+      .held { display: flex; }
+      .held > :last-child { flex: none; width: calc(100% - 600px); }
+    </style>
+    <main data-page-column>
+      <a id="title-row" class="row" href="#">
+        <span class="key">ABC-123</span>
+        <span id="title" class="truncate" style="width: 0; flex-grow: 1">${LONG.repeat(6)}</span>
+      </a>
+      <div id="padded-row" class="row">
+        <span class="key">ABC-124</span>
+        <div id="padded-title" class="padded">A padded title</div>
+      </div>
+      <div id="border-box-row" class="row">
+        <span class="key">ABC-125</span>
+        <div id="border-box-title" class="padded" style="box-sizing: border-box">A border-box title</div>
+      </div>
+      <div id="reverse-row" class="row" style="flex-direction: row-reverse">
+        <span class="key">ABC-128</span>
+        <div id="reverse-title" class="truncate" style="width: 0; flex-grow: 1">${LONG.repeat(6)}</div>
+      </div>
+      <div id="inline-row" class="row" style="display: inline-flex; width: 100%">
+        <span class="key">ABC-129</span>
+        <div id="inline-title" class="truncate" style="width: 0; flex-grow: 1">${LONG.repeat(6)}</div>
+      </div>
+      <div id="vertical-column" class="row" style="flex-direction: column; writing-mode: vertical-rl; width: 100%; height: 80px">
+        <span class="key">ABC-130</span>
+        <div id="vertical-column-title" style="width: 0; flex-grow: 1">Vertical</div>
+      </div>
+      <div id="vertical-reverse-column" class="row" style="flex-direction: column-reverse; writing-mode: vertical-lr; width: 100%; height: 80px">
+        <span class="key">ABC-131</span>
+        <div id="vertical-reverse-title" style="width: 0; flex-grow: 1">Vertical</div>
+      </div>
+      <div class="row">
+        <span class="key">ABC-126</span>
+        <div id="fixed-flex" style="width: 600px">A fixed flex item</div>
+      </div>
+      <div class="row">
+        <span class="key">ABC-127</span>
+        <div id="capped-grow" style="width: 0; flex-grow: 1; max-width: 1000px">Grows to its cap</div>
+      </div>
+      <div class="held">
+        <div id="held-content-box" style="flex-grow: 1; width: 500px; padding: 0 50px">Held</div>
+        <div>Takes the rest</div>
+      </div>
+      <div class="held">
+        <div id="held-border-box" style="flex-grow: 1; box-sizing: border-box; width: 10px; padding: 0 300px">Held</div>
+        <div>Takes the rest</div>
+      </div>
+      <div class="held">
+        <div id="scaled-held" style="flex-grow: 1; width: 600px; transform: scaleX(1.5); transform-origin: left">Held despite scaling</div>
+        <div>Takes the rest</div>
+      </div>
+      <div class="row">
+        <div id="min-held-row" style="width: 100px; min-width: 600px">Held by min-width</div>
+      </div>
+      <div style="display: flex; flex-direction: column">
+        <div id="min-held-column" style="flex-grow: 1; width: 100px; min-width: 600px">Grows down</div>
+      </div>
+      <div style="display: flex; flex-direction: row; writing-mode: vertical-rl; width: 100%; height: 80px">
+        <div id="min-held-vertical-row" style="flex-grow: 1; width: 100px; min-width: 600px">Vertical</div>
+      </div>
+      <div>
+        <div id="min-held-non-flex" style="flex-grow: 1; width: 100px; min-width: 600px">Not a flex item</div>
+      </div>
+    </main>
+  `);
+    const narrow = await page.evaluate(measureWidths, {});
+    await page.setViewportSize({ height: 900, width: 3840 });
+    const wide = await page.evaluate(measureWidths, {
+      grownFrom: Object.fromEntries(narrow.blocks.map(({ key, width }) => [key, width])),
+    });
+    for (const [reading, parentWidth] of [
+      [narrow, 2512],
+      [wide, 3792],
+    ] as const) {
+      expect(reading.caps, `caps in ${parentWidth} px of content`).toEqual([
+        { parentWidth, selector: '[id="fixed-flex"]', width: 600 },
+        { parentWidth, selector: '[id="capped-grow"]', width: 1000 },
+        { parentWidth, selector: '[id="held-content-box"]', width: 600 },
+        { parentWidth, selector: '[id="held-border-box"]', width: 600 },
+        { parentWidth, selector: '[id="scaled-held"]', width: 900 },
+        { parentWidth, selector: '[id="min-held-row"]', width: 600 },
+        { parentWidth, selector: '[id="min-held-column"]', width: 600 },
+        { parentWidth, selector: '[id="min-held-vertical-row"]', width: 600 },
+        { parentWidth, selector: '[id="min-held-non-flex"]', width: 600 },
+      ]);
+    }
+    expect(
+      await page.locator("#scaled-held").evaluate((el) => ({
+        layoutWidth: getComputedStyle(el).width,
+        renderedWidth: el.getBoundingClientRect().width,
+      }))
+    ).toEqual({ layoutWidth: "600px", renderedWidth: 900 });
+    // A block missing from either reading reads as NaN, which fails both comparisons.
+    const widthOf = (reading: typeof narrow, id: string): number =>
+      reading.blocks.find((block) => block.selector === `[id="${id}"]`)?.width ?? Number.NaN;
+    for (const [item, parent] of [
+      ["title", "title-row"],
+      ["padded-title", "padded-row"],
+      ["border-box-title", "border-box-row"],
+      ["reverse-title", "reverse-row"],
+      ["inline-title", "inline-row"],
+      ["vertical-column-title", "vertical-column"],
+      ["vertical-reverse-title", "vertical-reverse-column"],
+    ] as const) {
+      const parentGain = widthOf(wide, parent) - widthOf(narrow, parent);
+      expect(parentGain, `${parent} grows with the column`).toBe(1280);
+      expect(
+        widthOf(wide, item) - widthOf(narrow, item),
+        `${item} takes all the room its parent gains`
+      ).toBeCloseTo(parentGain, 0);
+    }
+    const place = { route: "width-fixture", width: 3840 };
+    expect(judgeGrowth(place, narrow, wide).map((failure) => failure.message)).toEqual([
+      'width-fixture in plain load at 3840 px: [id="fixed-flex"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="capped-grow"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="held-content-box"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="held-border-box"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="scaled-held"] is 900 px wide at 2560 px and 900 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="min-held-row"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="min-held-column"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="min-held-vertical-row"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="min-held-non-flex"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
     ]);
   });
 

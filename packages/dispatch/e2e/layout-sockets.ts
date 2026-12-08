@@ -12,7 +12,12 @@
  *    its awareness) change no frame the server answered with that the page reads.
  *  - `/ws/live`: each subscription's frames, keyed by its view. A subscription carries an id the
  *    page picks (`sub`), so a replayed frame takes the id of the page's own subscription to that
- *    view, and a heartbeat is answered as the server answers it.
+ *    view, and a heartbeat is answered as the server answers it. The recording run keeps every
+ *    subscription it made to a view in one list, each load's opening frame (`events_start` or
+ *    `snapshot`) among them. A new subscription receives that list in order, with each run of
+ *    consecutive openings that differ only in their id sent once; every other frame is sent as
+ *    recorded, the same opening again after another frame among them (`subscriptionFrames`,
+ *    held by `e2e/__tests__/layout-sockets.test.ts`).
  *
  *  Registered on the page before its first load and after the stub fixture's own `/ws/live`
  *  answer, which it replaces for these rows: Playwright reads the last route registered first
@@ -53,6 +58,44 @@ function messageOf(frame: Frame): string | Buffer {
 
 function viewKey(view: unknown): string {
   return JSON.stringify(view ?? null);
+}
+
+/** A frame the server sent on `/ws/live`, parsed whole: every field it carried, a field no type
+ *  here names among them. */
+type ServerFrame = Readonly<Record<string, unknown>>;
+
+/** One recorded `/ws/live` frame as the page's subscription `sub` receives it: the frame the server
+ *  sent, every field of it, under the id the page picked rather than the recording run's. */
+export function asSubscribed(frame: ServerFrame, sub: string): string {
+  return JSON.stringify({ ...frame, sub });
+}
+
+/** What one new subscription to a view is answered with, from the frames the recording run kept
+ *  for that view, parsed once for the row. The run kept the frames of every subscription it made
+ *  to the view in one list, in order, and the server opens each subscription with one frame of
+ *  the view's whole state: an events view's `events_start`, a delivery or Legion view's
+ *  `snapshot` (`packages/contracts/src/dispatch-api-live.ts`). So each load of the page in that
+ *  run left one more opening, and a run of openings that the page would receive byte for byte
+ *  alike (`asSubscribed`) is kept once. Every other frame is kept, in its place: an opening that
+ *  differs from the one before it, the same opening again after another frame, and every frame
+ *  of another type, an `event`, a `delta` or an `error` among them, however often it repeats. */
+export function subscriptionFrames(recorded: readonly string[]): readonly ServerFrame[] {
+  const frames: ServerFrame[] = [];
+  let opening: string | undefined;
+  for (const text of recorded) {
+    const frame = JSON.parse(text) as ServerFrame;
+    if (frame.type !== "events_start" && frame.type !== "snapshot") {
+      frames.push(frame);
+      opening = undefined;
+      continue;
+    }
+    // Read under one id for every frame: two openings alike under it are alike under the page's
+    // own id too, which stands in the same place in each.
+    const state = asSubscribed(frame, "");
+    if (state !== opening) frames.push(frame);
+    opening = state;
+  }
+  return frames;
 }
 
 async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
@@ -125,6 +168,10 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
       }
     });
   });
+  const live = new Map<string, readonly ServerFrame[]>();
+  for (const [view, frames] of Object.entries(recorded.live)) {
+    live.set(view, subscriptionFrames(frames));
+  }
   await page.routeWebSocket(LIVE, (socket: WebSocketRoute) => {
     socket.onMessage((message) => {
       if (typeof message !== "string") return;
@@ -134,8 +181,8 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
         return;
       }
       if (sent.type !== "subscribe" || sent.sub === undefined) return;
-      for (const frame of recorded.live[viewKey(sent.view)] ?? []) {
-        socket.send(JSON.stringify({ ...(JSON.parse(frame) as LiveClientFrame), sub: sent.sub }));
+      for (const frame of live.get(viewKey(sent.view)) ?? []) {
+        socket.send(asSubscribed(frame, sent.sub));
       }
     });
   });
@@ -155,16 +202,10 @@ export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promis
  *  never served (`e2e/__tests__/stub-recordings.test.ts` reads this to leave it out). */
 export const ISSUE_READ_MARK_PATH = /\/api\/v1\/me\/issues\/[^/]+\/state$/;
 
-/** Answers, on replay, one write the recording does not hold: the reader's read mark on an issue
- *  (`PUT /api/v1/me/issues/{key}/state`), with the server's `UserIssueState` - the fields the
- *  mark wrote over what a new reader holds. A replayed issue page sends it and the HAR holds no
- *  answer, so the stub aborted it. A read mark is a kept write
- *  (`features/writes/write-storage.ts`): the page sent it again on each load and each retry - six
- *  times in one replayed `issue-conversation` row - and each is a request under `/api/v1/me/`,
- *  which the settle wait counts as moving the Inbox number (`e2e/review-routes.ts`). One of the
- *  six, sent as the row moved to its next load, was never answered, and the wait timed out on it.
- *  Answered here, the mark lands once and nothing is sent again. A recording run reaches the
- *  server, which answers it, so this does nothing there. */
+/** Answers replayed issue read marks with the server's `UserIssueState` shape: the fields written
+ *  over a new reader's defaults. The HAR's answer is not used, because a recording need not hold
+ *  every read mark that a replayed page sends. Other methods fall through to the recording.
+ *  Recording runs send the write to the real server instead. */
 export async function answerIssueReadMarks(page: Page): Promise<void> {
   if (stubRecording()) return;
   await page.route(ISSUE_READ_MARK_PATH, async (route) => {

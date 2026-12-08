@@ -169,14 +169,49 @@ export function measureWidths({
   };
   // getComputedStyle().width returns used pixels even for auto and percentages. Typed OM
   // preserves the computed value, and conversion accepts only a pure length, not a percentage.
-  const hasLength = (el: Element, property: "width" | "max-width"): boolean => {
+  const pureLength = (el: Element, property: "width" | "max-width"): number | undefined => {
     const value = el.computedStyleMap?.().get(property);
-    if (value === undefined || !(value instanceof CSSNumericValue)) return false;
+    if (value === undefined || !(value instanceof CSSNumericValue)) return undefined;
     try {
-      return value.to("px").unit === "px";
+      const length = value.to("px");
+      return length.unit === "px" ? length.value : undefined;
     } catch {
-      return false;
+      return undefined;
     }
+  };
+  // A pure-length width holds a box at that width, except as the starting size of an item that
+  // grows along a physically horizontal flex main axis: `width: 0; flex-grow: 1` beside a key
+  // takes all the room the key leaves. Such an item's layout width can exceed the border box
+  // its width gives it, so the width is not its upper bound. Its max-width is read on its own.
+  const widthCaps = (
+    el: Element,
+    style: CSSStyleDeclaration,
+    holderStyle: CSSStyleDeclaration
+  ): boolean => {
+    const width = pureLength(el, "width");
+    if (width === undefined) return false;
+    // Rows follow the writing mode's inline axis; columns follow its block axis.
+    const horizontalMainAxis =
+      holderStyle.writingMode === "horizontal-tb"
+        ? holderStyle.flexDirection === "row" || holderStyle.flexDirection === "row-reverse"
+        : holderStyle.flexDirection === "column" || holderStyle.flexDirection === "column-reverse";
+    const growsHorizontally =
+      (holderStyle.display === "flex" || holderStyle.display === "inline-flex") &&
+      horizontalMainAxis &&
+      Number.parseFloat(style.flexGrow) > 0;
+    if (!growsHorizontally) return true;
+    const edges =
+      pixels(style.paddingLeft) +
+      pixels(style.paddingRight) +
+      pixels(style.borderLeftWidth) +
+      pixels(style.borderRightWidth);
+    // A border-box width smaller than the padding and borders still draws them whole.
+    const borderBox = style.boxSizing === "border-box";
+    const declared = borderBox ? Math.max(width, edges) : width + edges;
+    // Resolved width excludes transforms: scaling a fixed box is not flex growth.
+    const used = pixels(style.width);
+    const laidOut = borderBox ? Math.max(used, edges) : used + edges;
+    return laidOut - declared <= 1;
   };
   const selectorOf = (el: Element): string => {
     for (const name of ["data-testid", "id", "aria-label", "data-control", "role"]) {
@@ -358,7 +393,12 @@ export function measureWidths({
       }
     }
     blocks.push({ contentWidth, fillingParent, key, selector, width: box.width });
-    if (parentWidth - box.width > 1 && (hasLength(el, "max-width") || hasLength(el, "width"))) {
+    // Absolute, fixed and floated boxes are left out above, so this box is in flow, and the
+    // holder is its flex container when it is a flex item.
+    if (
+      parentWidth - box.width > 1 &&
+      (pureLength(el, "max-width") !== undefined || widthCaps(el, style, holderStyle))
+    ) {
       caps.push({ parentWidth, selector, width: box.width });
     }
   }
