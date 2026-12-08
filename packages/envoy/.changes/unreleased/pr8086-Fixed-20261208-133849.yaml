@@ -1,0 +1,5 @@
+kind: Fixed
+body: Wait for burst messages to enter the local intake runner before releasing the cursor.
+time: 2026-12-08T13:38:49.668566778Z
+custom:
+    Issue: pr8086
