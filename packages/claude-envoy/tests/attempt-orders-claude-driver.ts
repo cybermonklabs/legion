@@ -63,6 +63,7 @@ import {
   type HostDriver,
 } from "@legion/pi-shared/test/attempt-orders"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import type {
   ModCallArguments,
   ModCallName,
@@ -109,7 +110,7 @@ const KEY = handledAttemptKey(MESSAGE, 1)
 const DIRECT = `notifications.agent.${SESSION}`
 const DISPATCH_URL = "http://dispatch.test"
 /** The fixture's token, never a credential; the real client builds its header. */
-const fixtureToken = "attempt-order-fixture"
+const fixtureToken = fixtureSecret("ord")
 /** The turn Claude Code runs when the person's Stop comes. */
 const TURN = "turn-running"
 const PLAIN_BODY = "A person's Send"

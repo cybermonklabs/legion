@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   ATTEMPT_HOSTS,
   ATTEMPT_KINDS,
@@ -690,7 +691,7 @@ test("a Claude Code restart answers a command whose result it never saved as int
   }
 });
 
-const fixtureToken = "attempt-order-fixture";
+const fixtureToken = fixtureSecret("ord");
 /** Raw HTTP leaves dead-generation awaits inert, without a real client's deadline timer. */
 function post(
   dispatch: FakeDispatch,
