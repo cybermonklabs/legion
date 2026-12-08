@@ -43,7 +43,9 @@ test("tester probe withdrawing a focused Dashboard answer leaves focus on the bo
     const destination = await answer.evaluate((field) => {
       const form = field.closest("form");
       if (form === null) throw new Error("the answer field has no form");
-      const stop = form.parentElement?.closest("[tabindex]");
+      // The hand-off looks past the ask body, which takes the card-in-hand focus itself.
+      const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
+      const stop = card.parentElement?.closest("[tabindex]");
       return { tag: stop?.tagName, id: stop?.id };
     });
     expect(destination, "the probe did not reach Dashboard's main-element handoff").toEqual({

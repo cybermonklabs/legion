@@ -116,8 +116,9 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	}
 }
 
-// No subscriber, a subscriber that stays silent, and a subscriber that sends an empty reply
-// have distinct answers. The relay retries the first two and accepts the last as empty history.
+// No subscriber, a subscriber that stays silent, and a subscriber that sends an empty reply have
+// distinct answers on Replay's own reply subject. The relay retries the first two and accepts the
+// last as empty history.
 func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 	uri, dispatch, seeds := agentstreamtest.Hub(t, "ses_silent", "ses_empty")
 	silent, err := testnats.ConnectSeed(t, uri, seeds["ses_silent"])
@@ -136,14 +137,14 @@ func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if replay, err := source.Replay(ctx, "ses_nobody"); !errors.Is(err, agentstream.ErrNoResponder) || replay != nil {
-		t.Fatalf("a replay nobody listens for answered %q, %v; want ErrNoResponder", replay, err)
+	if replay, err := source.Replay(ctx, "ses_nobody"); !errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded) || replay != nil {
+		t.Fatalf("a replay nobody listens for answered %q, %v; want ErrNoResponder and not the deadline", replay, err)
 	}
 
 	silentCtx, silentCancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer silentCancel()
-	if replay, err := source.Replay(silentCtx, "ses_silent"); !errors.Is(err, context.DeadlineExceeded) || len(replay) != 0 {
-		t.Fatalf("a replay a silent session holds answered %q, %v; want the deadline error", replay, err)
+	if replay, err := source.Replay(silentCtx, "ses_silent"); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, agentstream.ErrNoResponder) || len(replay) != 0 {
+		t.Fatalf("a replay a silent session holds answered %q, %v; want no history and the deadline error, not ErrNoResponder", replay, err)
 	}
 
 	if replay, err := source.Replay(ctx, "ses_empty"); err != nil || len(replay) != 0 {
@@ -279,5 +280,51 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	}
 	if _, ok := agentstream.ParseInterruptAnswer(agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop","extension":null}`)); !ok {
 		t.Fatal("an unrelated extension made the answer invalid")
+	}
+}
+
+// A NATS source closes the channel Disconnected handed out once its connection is lost: from then
+// until nats.go has subscribed again on a new connection, a frame a session publishes reaches no
+// subscription. A later call gets a fresh channel, which that loss leaves open. A close is a loss
+// too, also one that comes straight from connected, as nats.go closes a connection for a server
+// error it does not know; and a connection closed for good has no life left, so every later call
+// gets a closed channel rather than one that a following of the closed connection would hold open.
+//
+// The cut ends the connection's read, after which nats.go waits a whole ReconnectWait before it
+// redials (doReconnect, nats.go v1.55.0): an hour, so no failed redial reports a second loss while
+// the row reads the fresh channel.
+func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	conn, err := natsgo.Connect(proxy.URL(), natsgo.ReconnectWait(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	source := agentstream.NewNATS(conn)
+	lost := source.Disconnected()
+	select {
+	case <-lost:
+		t.Fatal("the loss signal closed while the connection was up")
+	default:
+	}
+
+	proxy.Cut()
+	testwait.Receive(t, "the loss signal to close once the connection was cut", lost)
+	fresh := source.Disconnected()
+	select {
+	case <-fresh:
+		t.Fatal("the loss signal handed out after the loss is closed, want a fresh one the loss leaves open")
+	default:
+	}
+
+	direct := testnats.Connect(t, url)
+	closing := agentstream.NewNATS(direct).Disconnected()
+	direct.Close()
+	testwait.Receive(t, "the loss signal to close once the connection closed while it was up", closing)
+	select {
+	case <-agentstream.NewNATS(direct).Disconnected():
+	default:
+		t.Fatal("the loss signal of a source over a closed connection is open, want it closed: the connection has no life left")
 	}
 }
