@@ -31,9 +31,10 @@ const (
 
 // outcomeState is what one repository's outcome step has walked: the last queue read (read, its
 // ReadAt the moment the next walk goes on from), whether it has walked one yet (walked), the heads
-// that left the queue whose outcome is not decided yet, oldest first (ended), and each
-// recorded head with when it was recorded (decided). A cancelled run records no outcome
-// and cannot suppress a later outcome after that head enters the queue again.
+// that left or could have left the queue whose outcome is not decided yet (ended),
+// and each recorded head with when it was recorded (decided). An incomplete read
+// never proves absence. Cancellation and an unobserved end past the recovery
+// reach record no outcome and cannot suppress a later observed end at that head.
 type outcomeState struct {
 	read       QueueRead
 	walked     bool
@@ -64,16 +65,16 @@ type groupRunRead struct {
 	listed bool
 }
 
-// endedHead is a pull-request head that a queue read held and the next read did not: its entry,
-// the head commit of the merge group the read held it in ("" for none), the entries whose changes
-// that group's commit holds (members: every entry of the read up to and including that group,
-// since GitHub builds each merge group on those ahead of it), and the start of the first read that
-// did not hold it (gone).
+// endedHead is a named head missing from a later queue read, with its last known
+// tested membership. An incomplete read sets unobserved: gone is then only when
+// uncertainty began. A complete read proves absence and replaces gone with its
+// read time; independent merge evidence can also decide the pending head.
 type endedHead struct {
-	entry   QueueEntry
-	group   string
-	members []QueueEntry
-	gone    time.Time
+	entry      QueueEntry
+	group      string
+	members    []QueueEntry
+	gone       time.Time
+	unobserved bool
 }
 
 // recordOutcomes walks repo's queue reads since the last one its state walked, at most
@@ -188,16 +189,30 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 	}
 }
 
-// walk keeps each named head the state's last read held and next does not, with the merge group
-// it was held in and that group's members, and drops each kept head next holds again.
+// walk keeps named heads no longer identified by the next read. Only a read that
+// names every entry proves absence; exact presence still proves a return even
+// in an otherwise incomplete read.
 func (s *outcomeState) walk(next QueueRead) {
 	held := map[headKey]bool{}
+	complete := true
 	for _, g := range next.Groups {
 		for _, e := range g.Entries {
+			if e.Number == 0 || e.Head == "" {
+				complete = false
+				continue
+			}
 			held[headKey{e.Number, e.Head}] = true
 		}
 	}
 	s.ended = slices.DeleteFunc(s.ended, func(h endedHead) bool { return held[headKey{h.entry.Number, h.entry.Head}] })
+	if complete {
+		for i := range s.ended {
+			if s.ended[i].unobserved {
+				s.ended[i].unobserved = false
+				s.ended[i].gone = next.ReadAt
+			}
+		}
+	}
 	cumulative := CumulativeMembers(s.read.Groups)
 	for i, g := range s.read.Groups {
 		// Unknown entries cannot get their own outcome, but their unread changes
@@ -211,7 +226,7 @@ func (s *outcomeState) walk(next QueueRead) {
 			if _, done := s.decided[key]; done || slices.ContainsFunc(s.ended, func(h endedHead) bool { return h.entry.Number == e.Number && h.entry.Head == e.Head }) {
 				continue
 			}
-			s.ended = append(s.ended, endedHead{entry: e, group: g.GroupSHA, members: ahead, gone: next.ReadAt})
+			s.ended = append(s.ended, endedHead{entry: e, group: g.GroupSHA, members: ahead, gone: next.ReadAt, unobserved: !complete})
 		}
 	}
 }
@@ -232,6 +247,24 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *ou
 	pr, err := readOutcome(ctx, state, func(readCtx context.Context) (PullRequestState, error) {
 		return b.GitHub.PullRequest(readCtx, repo, h.entry.Number)
 	})
+	if h.unobserved {
+		if err == nil && pr.Merged && pr.Head == h.entry.Head {
+			// The merge is proved, but no queue read identifies the group or run
+			// it ended in. Do not attach the last observed group's evidence.
+			outcome.Kind, outcome.GroupSHA = OutcomeLanded, ""
+			outcome.At = pr.MergedAt.UTC()
+			if pr.MergedAt.IsZero() {
+				outcome.At = b.now()
+			}
+			return outcome, endRecords, nil
+		}
+		if waited := b.now().Sub(h.gone); waited >= OutcomeReach {
+			b.log().Warn("dispatch: merge bot: unobserved queue end expired",
+				"repo", repo, "number", h.entry.Number, "head", h.entry.Head, "waited", waited)
+			return Outcome{}, endRecordsNone, nil
+		}
+		return Outcome{}, endWaits, err
+	}
 	if err != nil {
 		return Outcome{}, endWaits, err
 	}
