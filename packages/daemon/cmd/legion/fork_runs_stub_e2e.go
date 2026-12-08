@@ -52,7 +52,10 @@ type ghJournalTransport struct {
 }
 
 func (t ghJournalTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	journaled := t.journal.start("gh", request.Method, request.URL)
+	journaled, err := t.journal.start(request.Context(), "gh", request.Method, request.URL)
+	if err != nil {
+		return nil, err
+	}
 	response, err := t.next.RoundTrip(request)
 	if err == nil {
 		journaled.answered(time.Now(), response.StatusCode, response.Header)
