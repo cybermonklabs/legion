@@ -6712,13 +6712,13 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue reads a created issue's 2xx without its project as a landing", async () => {
     const failure = await executeDispatchTool({
       tool: "dispatch_issue",
-      args: { project: "LEGION", title: "Architecture work" },
+      args: { project: "ACME", title: "Architecture work" },
       cwd: "/workspace",
       host: "omp",
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl: answering({ key: "LEGION-216", title: "Architecture work" }) as typeof fetch,
+      fetchImpl: answering({ key: "ACME-216", title: "Architecture work" }) as typeof fetch,
       sleep: async () => {},
     }).then(
       () => undefined,
@@ -9739,22 +9739,23 @@ describe("executeDispatchTool", () => {
     };
     const line = `\n\nPull request body line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.`;
 
+    // The answer names the stored result's id after the recorder (`Result <id>.`).
     expect(await record({ role: "tester", session: "ses-tester" })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as tester.${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as tester. Result res-1.${line}`
     );
     const daemon =
       "Session ses-none is not among the role holders of DSP-42 that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.";
     expect(await record({ role: "", session: "ses-none", notice: daemon })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, with no role of DSP-42.\n\n${daemon}${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, with no role of DSP-42. Result res-1.\n\n${daemon}${line}`
     );
     // A person holds no role, and no session recorded the result: the actor is named.
     expect(await record({ role: "", session: "" })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as user alice, with no role of DSP-42.${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as user alice, with no role of DSP-42. Result res-1.${line}`
     );
     const notTaken =
       "Dispatch did not take the role tester that this call named. It recorded the role that the session holds on DSP-42: implementer. A later release refuses a result that names a role.";
     expect(await record({ role: "implementer", session: "ses-impl", notice: notTaken })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as implementer.\n\n${notTaken}${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as implementer. Result res-1.\n\n${notTaken}${line}`
     );
   });
 
@@ -10499,9 +10500,7 @@ describe("executeDispatchTool", () => {
         "- k5 (before_merge): pass at 1111111111111111111111111111111111111111 by ci (CI run contracts, success), that commit is the head of pull request #3530. The contracts job passes at the head.",
         "  A pass stands: yes, from ci.",
         "  Pull request line: - Check k5 (before_merge): pass at 1111111111111111111111111111111111111111, from CI run contracts. The contracts job passes at the head.",
-        "  Reading: conclusion: success\\n" +
-          "All checks passed\\n" +
-          "https://github.com/owner/repo/actions/runs/7/job/9001",
+        "  Reading: conclusion: success\\nAll checks passed\\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
         "",
         "- k6 (before_merge): no result: CI run e2e is in_progress at 1111111111111111111111111111111111111111, the head of owner/repo#3530, and has not concluded. The e2e job passes at the head.",
         "  A pass stands: no.",
@@ -10513,6 +10512,136 @@ describe("executeDispatchTool", () => {
       ].join("\n")
     );
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 4, results: 2 });
+  });
+
+  /** A check CI proves, k5, with `ci` and `results` as the route serves them. */
+  function ciCheckRead(ci: Record<string, unknown>, results: readonly Record<string, unknown>[]) {
+    return {
+      issue: "DSP-42",
+      verification_artifact_id: "artifact-9",
+      checks: [
+        {
+          ...threeResults.checks[0],
+          block_id: "k5",
+          ref: "dispatch://DSP-42/artifact/verification-md#b-k5",
+          text: "The contracts job passes at the head.",
+          run: "",
+          ci_check: "contracts",
+          pass_stands: { answer: "yes", roles: ["ci"] },
+          ci,
+          results: [...results],
+        },
+      ],
+    };
+  }
+
+  async function readCICheck(read: unknown, args: Record<string, unknown> = {}) {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(read);
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+    return await executeDispatchTool({
+      tool: "dispatch_results",
+      args: { issue: "DSP-42", ...args },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+  }
+
+  // A reader who keeps every field reads the route's answer whole, as the project form's json
+  // prints the stored results.
+  test("dispatch_results with issue and json prints the route's answer whole", async () => {
+    const served = ciCheckRead(
+      {
+        run: "contracts",
+        state: "pass",
+        case: "success",
+        detail: `CI run contracts concluded success at ${headCommit}, the head of owner/repo#3530.`,
+        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run contracts. The contracts job passes at the head.`,
+        commit: headCommit,
+        repo: "owner/repo",
+        result: "ci-run:91",
+      },
+      [
+        {
+          id: "ci-run:91",
+          issue_key: "DSP-42",
+          check_issue_key: "DSP-42",
+          check_artifact_id: "artifact-9",
+          check_block_id: "k5",
+          check_version: 4,
+          check_sha256: "d4",
+          check_words_moved: false,
+          role: "ci",
+          verdict: "pass",
+          commit_sha: headCommit,
+          commit_stands: {
+            answer: "at_basis",
+            basis: { kind: "pull_request", commit: headCommit, pull_request: 3530 },
+          },
+          surface: "",
+          run: "contracts",
+          observed: "conclusion: success",
+          negative_control: "Break one case and see the run fail.",
+          failed: 0,
+          skipped: 0,
+          excluded: 0,
+          screenshots: [],
+          session: "",
+          actor: { kind: "github_app", id: "legion-ci" },
+          created_at: "2026-11-10T10:00:00Z",
+        },
+      ]
+    );
+
+    const read = await readCICheck(served, { json: true });
+    expect(JSON.parse(read.text)).toEqual(served);
+  });
+
+  // Where no pass of a check stands, the pass line counts the heads that read yes, and the line of
+  // each head names its state and the results that decide it: the merge gate reads the line of the
+  // head it reviews.
+  test("dispatch_results names each head where no pass of a CI check stands, and why", async () => {
+    const head = "4444444444444444444444444444444444444444";
+    const served = ciCheckRead(
+      {
+        run: "contracts",
+        state: "fail",
+        case: "failure",
+        detail: `CI run contracts concluded failure at ${head}, the head of owner/repo#70.`,
+        line: `- Check k5 (before_merge): fail at ${head}, from CI run contracts. The contracts job passes at the head.`,
+      },
+      []
+    );
+    const withStands = (pass_stands: Record<string, unknown>) => ({
+      ...served,
+      checks: [{ ...served.checks[0], pass_stands }],
+    });
+
+    const failed = await readCICheck(
+      withStands({
+        answer: "no",
+        subjects: [
+          {
+            basis: { kind: "pull_request", commit: head, pull_request: 70 },
+            answer: "no",
+            reason: "fail",
+            results: ["ci-run:91"],
+          },
+        ],
+      })
+    );
+    expect(failed.text).toContain(
+      [
+        "  A pass stands: no, as 0 of 1 heads read yes.",
+        `  - #70 at ${head}: no, as fail ci-run:91 counts there.`,
+      ].join("\n")
+    );
   });
 
   test("dispatch_result --retract records the retraction and prints what it holds", async () => {
@@ -13104,6 +13233,176 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  // An edit under a block guard whose replace rewrote a typed block in place under its own id,
+  // which the guard did not name, says so, with the block's token to compare with the one the
+  // caller read, under the Applied line, and its details carry them for the session's ledger.
+  test("prints a Block guard line naming the typed blocks a guarded edit rewrote in place that its guard did not name", async () => {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          primary_artifact_id: "artifact-42",
+          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+        });
+      }
+      if (path === "/api/v1/artifacts/artifact-42/edits") {
+        return response({
+          applied: 1,
+          version: { number: 3 },
+          changed: true,
+          unchanged_ops: [],
+          lost_ops: [],
+          token: "sha256:after-edit",
+          written: "",
+          unguarded_blocks: [{ id: "c1", token: "sha256:callout" }],
+        });
+      }
+      throw new Error(`unexpected request: ${path}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_doc_edit",
+      args: {
+        issue: "DSP-42",
+        artifact: "spec",
+        ops: [
+          {
+            op: "replace",
+            find: "Alpha.",
+            with: ':::callout{#c1 kind="warning" title="T"}\nNew.\n:::',
+          },
+        ],
+        precondition: { blocks: [{ id: "alpha-1", token: "sha256:alpha" }] },
+      },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(result.text).toBe(
+      "Applied 1 ops (version 3)\n" +
+        "Block guard: this edit rewrote in place a typed block the guard did not name: c1 (token sha256:callout); compare its token with the one you read.\n" +
+        "Document token: sha256:after-edit"
+    );
+    expect(result.details).toEqual({
+      issue: "DSP-42",
+      applied: 1,
+      version: 3,
+      lost_ops: [],
+      unguarded_blocks: [{ id: "c1", token: "sha256:callout" }],
+      token: "sha256:after-edit",
+    });
+  });
+
+  // An edit under a block guard that would remove blocks the guard leaves out - the nested list of
+  // an item a marker delete selects - is refused 409 PRECONDITION_FAILED, and the refusal carries
+  // them in unguarded_blocks, each at the token it carries now. The command keeps Dispatch's words
+  // and every field of the refusal, and adds a line naming each block with that token and saying
+  // how a guard names a block and at which token: the one the caller's own read listed. Dispatch's
+  // words say how to answer the refusal (unguardedReason in packages/envoy/internal/dispatch/
+  // docs/edits.go), and the message gives that advice once: the line adds only which token a guard
+  // names. A refusal naming no such block reads as Dispatch wrote it.
+  test("prints a Block guard line naming each block a refused guarded edit would remove with its token, the advice once in Dispatch's words", async () => {
+    const refusal = (body: Record<string, unknown>) => async (url: RequestInfo | URL) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          primary_artifact_id: "artifact-42",
+          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+        });
+      }
+      if (path === "/api/v1/artifacts/artifact-42/edits") {
+        return response(body, 409);
+      }
+      throw new Error(`unexpected request: ${path}`);
+    };
+    const edit = (body: Record<string, unknown>) =>
+      executeDispatchTool({
+        tool: "dispatch_doc_edit",
+        args: {
+          issue: "DSP-42",
+          artifact: "spec",
+          ops: [{ op: "delete", find: "- Parent" }],
+          precondition: { blocks: [{ id: "parent-1", token: "sha256:parent" }] },
+        },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-42",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: refusal(body) as typeof fetch,
+      });
+    const current = { document: "sha256:live", blocks: [] };
+
+    const one = [{ id: "nested-1", token: "sha256:nested" }];
+    await expect(
+      edit({
+        code: "PRECONDITION_FAILED",
+        error:
+          'document edit precondition failed: the edit removes block "nested-1", which the block guard does not cover; compare the token this refusal gives it with the token your own read listed for it: if they match, name it in the guard at the token you read and send the edit again; if they differ, or your read listed no token for it, another writer changed or added it since your read, so read the document again before you remove it',
+        current,
+        mismatches: [],
+        unguarded_blocks: one,
+      })
+    ).rejects.toEqual(
+      expect.objectContaining({
+        name: "DispatchServiceError",
+        code: "PRECONDITION_FAILED",
+        status: 409,
+        message:
+          'document edit precondition failed: the edit removes block "nested-1", which the block guard does not cover; compare the token this refusal gives it with the token your own read listed for it: if they match, name it in the guard at the token you read and send the edit again; if they differ, or your read listed no token for it, another writer changed or added it since your read, so read the document again before you remove it\n' +
+          "Block guard: this edit would remove a block the guard did not name: nested-1 (token sha256:nested). A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.",
+        current,
+        mismatches: [],
+        unguardedBlocks: one,
+      })
+    );
+
+    const two = [
+      { id: "nested-1", token: "sha256:nested" },
+      { id: "nested-2", token: "sha256:deeper" },
+    ];
+    const plural =
+      'document edit precondition failed: the edit removes blocks "nested-1", "nested-2", which the block guard does not cover; compare the token this refusal gives each with the token your own read listed for it: if all match, name them in the guard at the tokens you read and send the edit again; if one differs, or your read listed no token for one, another writer changed or added that block since your read, so read the document again before you remove it';
+    await expect(
+      edit({
+        code: "PRECONDITION_FAILED",
+        error: plural,
+        current,
+        mismatches: [],
+        unguarded_blocks: two,
+      })
+    ).rejects.toEqual(
+      expect.objectContaining({
+        code: "PRECONDITION_FAILED",
+        message: `${plural}\nBlock guard: this edit would remove 2 blocks the guard did not name: nested-1 (token sha256:nested), nested-2 (token sha256:deeper). A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.`,
+        unguardedBlocks: two,
+      })
+    );
+
+    const stale = await edit({
+      code: "PRECONDITION_FAILED",
+      error: 'document edit precondition failed: block "parent-1" changed',
+      current: { document: "sha256:live", blocks: [{ id: "parent-1", token: "sha256:now" }] },
+      mismatches: [
+        { scope: "block", block_id: "parent-1", expected: "sha256:parent", current: "sha256:now" },
+      ],
+    }).catch((error: unknown) => error);
+    expect(stale).toEqual(
+      expect.objectContaining({
+        code: "PRECONDITION_FAILED",
+        message: 'document edit precondition failed: block "parent-1" changed',
+      })
+    );
+  });
+
   // A concurrent browser deletion that lands after the version is written is past undoing, so the
   // edit reports it: the version records text the live document no longer has (LEGION-269). An
   // edit that survives reads exactly as it always did.
@@ -14255,6 +14554,8 @@ describe("executeDispatchTool", () => {
         const preflight = uploadPreflight(url, init);
         if (preflight !== undefined) return preflight;
         requests.push(init ?? {});
+        // The route's whole answer, as its neighbours give it: the client reads a write's
+        // 2xx into the route's row (`WRITE_ROWS`), which an answer with no `slug` does not fill.
         return response(
           routeAnswer("POST /api/v1/issues/{key}/artifacts", {
             artifact: { id: "artifact-42", issue_key: "DSP-42", name: "spec.md", slug: "spec-md" },
@@ -17607,6 +17908,8 @@ describe("executeDispatchTool", () => {
       changed_at: null,
       parent: null,
       parent_version: null,
+      state: "live",
+      visibility: "project",
     });
     const edge = (
       kind: GraphEdgeKind,
@@ -18077,7 +18380,7 @@ describe("executeDispatchTool", () => {
   // `linked_from`, under `Referenced by:`, in the words of its kinds from the issue's side, and a
   // row of `links`, under `References:`, the issue's own link, in its kinds as written.
   describe("each end of an edge reads it from its own side", () => {
-    const nodes: Record<string, { kind: string; id: string; ref: string }> = {
+    const nodes: Record<string, FixtureNode> = {
       "dispatch://DSP-1": { kind: "issue", id: "DSP-1", ref: "dispatch://DSP-1" },
       "dispatch://DSP-2": { kind: "issue", id: "DSP-2", ref: "dispatch://DSP-2" },
       "dispatch://DSP-3": { kind: "issue", id: "DSP-3", ref: "dispatch://DSP-3" },
@@ -18222,7 +18525,7 @@ describe("executeDispatchTool", () => {
     // inverse and the others as written, then `from` once where one has no inverse; a row of
     // `links`, under `References:`, the issue's own link, reads its kinds as written. DSP-42 is in
     // no edge, so each section holds the one row the case gives, or says none.
-    const notes = {
+    const notes: FixtureNode = {
       kind: "artifact",
       id: "artifact-notes",
       ref: "dispatch://OPS/artifact/design-notes",

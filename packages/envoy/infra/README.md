@@ -935,8 +935,8 @@ no `<hostname>-tailnet-auth-key` or `<hostname>-tailnet-tls` Secret, neither the
 RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two Deployments
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
-`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_AGENT_TOKEN` and `DISPATCH_SIGNING_KEY`
-alone, since the mode takes no sign-in input.
+`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and, unless `sharedAgentToken`
+is `false`, `DISPATCH_AGENT_TOKEN`, and nothing else, since the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
@@ -1403,6 +1403,14 @@ Each refusal names `trustedProxyRanges` and the entry's index, and `clusterOnly`
 Unset, it renders nothing, and Dispatch trusts no proxy.
 An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
+`conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
+It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
+That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_CONVERSATION_FRAME_ORIGINS`).
+Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
+Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
+Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, and sends no frame protection on any page.
+
 `loadBalancerSourceRanges` and `networkEndpointGroupName`, unset by default, describe the entrance that serves `publicOrigin` without the tailnet group, and each needs `publicOrigin`.
 Beside the tailnet group or in the sandbox each is refused,
 naming it. `loadBalancerSourceRanges` is the CIDRs the entrance reaches the app's pods from, which
@@ -1492,7 +1500,7 @@ with the clause naming each sign-in input still unset.
 Without the tailnet group the outside origin's host is not `publicOrigin`'s, as beside the front door it is not the front door's.
 An `envoyImage` whose `envoy-dispatch` predates the two
 settings ignores both, as it ignores every variable its settings table
-(`packages/envoy/cmd/dispatch/settings.go`) does not list.
+(`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
 
 `signInPasskey`, unset by default, renders `DISPATCH_SIGNIN_PASSKEY=1` on the app's container,
 right after `DISPATCH_OUTSIDE_ORIGIN`, which turns on Dispatch's passkey sign-in at `outsideOrigin`
@@ -1728,6 +1736,22 @@ server refuses at its boot; each refusal is a `core.InputError` naming `signingK
 and the position and generation it refuses. Rotating the key is three applies of this input,
 under [The pods](#the-pods).
 
+`sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
+`<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,
+the app's `envoy-dispatch` container reads and the `agentToken` output carries. `false` declares
+no random password `<hostname>-agent-token`, puts no `DISPATCH_AGENT_TOKEN` in the Secret
+`<hostname>-dispatch` or in any container, and makes the output `agentToken` the empty string, so
+Dispatch accepts no shared agent token and every caller presents a credential of its own: a
+personal token, a service-account token, a broker-issued token or a signed-in person's cookie.
+Unset or `true`, the component renders exactly what it rendered before the input existed. On a
+stack that has applied, turning it `false` deletes `<hostname>-agent-token` and rolls the app's
+pods, and an agent that still sends the former token gets `401`, as any unknown bearer does;
+turning it back generates a new token rather than the former one. An `envoyImage` whose
+`envoy-dispatch` still requires `DISPATCH_AGENT_TOKEN`, one built before the Dispatch release that
+makes the setting optional (its `envoy-dispatch settings` marks the setting required), refuses to
+start with the input `false`, so the app's pods never start: set it `false` only with an
+`envoyImage` that carries that release. `clusterOnly` refuses the input by name.
+
 `appCpu` and `appMemory` size the app Deployment's `envoy-dispatch` container, and `proxyCpu` and
 `proxyMemory` its `cloud-sql-proxy` sidecar: plain Kubernetes quantities (`2`, `1500m`; `8Gi`,
 `6144Mi`), each rendered as both its request and its limit. `appCpu` and `appMemory` are 1 CPU and
@@ -1790,9 +1814,9 @@ rendered and `/api/v1` has no end. Arming the end needs an `envoy-infra` release
 input and no Dispatch release, but it takes effect only on an `envoyImage` whose `envoy-dispatch`
 reads the setting, the first `legion-envoy` release that carries pull request #4274 or a later
 one, the release that first serves `/api/v2`: an older one ignores it, as it ignores every
-variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Whatever
-this input says, a `/api/v1` route's answer of such a release, and an unknown `/api/v1` path's,
-carries a `Deprecation` header and a
+variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
+Whatever this input says, a `/api/v1` route's answer of such a release, and an unknown
+`/api/v1` path's, carries a `Deprecation` header and a
 `Link` header: a route's own answer names the `/api/v2` route that answers for it, or
 `GET /api/v2`, and an unknown path's answer, the cookie-origin guard's refusal and, once the end
 has passed, the `410` name
@@ -1807,7 +1831,7 @@ template does.
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
 `DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
 Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
-`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges`.
+`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges` and `DISPATCH_CONVERSATION_FRAME_ORIGINS` with `conversationFrameOrigins`.
 With it Dispatch refuses a write that leaves a parent's status out of line with
 its children's, and at boot it runs the one-time fix of the parents and children that break the
 rule. The fix runs once per database, so turning the input off and on again runs nothing: a
@@ -1822,8 +1846,8 @@ rule refuses that `backlog` while an issue under the root is in work. Set it wit
 of the earlier setting serving beside the new one ([The pods](#the-pods)). Unset, nothing is
 rendered, so a deployment that leaves it unset renders the pod it always had. An `envoyImage`
 whose `envoy-dispatch` predates the setting ignores it, as it ignores every variable its
-settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Setting or unsetting
-it replaces the app's pods as any change to its pod template does.
+settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Setting or
+unsetting it replaces the app's pods as any change to its pod template does.
 
 `legionStatusScope`, `false` by default, turns on Dispatch's refusal of three writes of a Legion
 issue: `true` renders `DISPATCH_LEGION_STATUS_SCOPE=on` on the `envoy-dispatch` container alone,
@@ -1834,14 +1858,15 @@ them to a credential that holds neither the `person` scope nor `legion-status`, 
 status write of the architect of an issue above, of the issue's own project. A Legion issue
 carries the `legion` label, in any letter case, or is under an issue of its own project that
 carries it. The setting's row in
-`packages/envoy/cmd/dispatch/settings.go`, which `envoy-dispatch settings` prints, is the one
+`packages/envoy/cmd/dispatch/settings_legion.go`, which `envoy-dispatch settings` prints, is the one
 place of the procedure: which releases to deploy first, and the four conditions on each project's
 Legion daemon and controller under which an operator sets the input. The refusal needs no
 one-time step and no crossing: a pod with the setting off beside one with it on takes those writes
 until the roll ends. Unset, nothing is rendered, so a deployment that leaves it unset renders the
 pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, as it
-ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not
-list. Setting or unsetting it replaces the app's pods as any change to its pod template does.
+ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`)
+does not list. Setting or unsetting it replaces the app's pods as any change to its pod
+template does.
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
@@ -1979,7 +2004,22 @@ App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `ve
 given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
 reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
 
-The Azure embedder's inputs are a third optional group, which takes no secret value either, and
+`mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
+Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
+The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
+The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
+As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
+The cancel App's three variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
+The four cancel App inputs are set all four or none, and a list needs them.
+The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
+The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
+Two refusals of the list are the component's own, since each element of Pulumi's list is one entry: a lone blank element, which the boot reads as no list (it refuses a blank entry beside others), and an element holding a comma, which the boot splits at its commas.
+The cancel App's key is never parsed here; Dispatch parses it at boot whenever the cancel App's three variables are set, with or without a list.
+So after the cancel is turned off by unsetting only `mergeGroupCancels`, the Secret must still exist and its key must still parse, or Dispatch does not start.
+The component renders these inputs whether or not the App above is set, but the cancel runs only where the Dispatch process also has its primary GitHub App, from the App's inputs or the data dir's `app.json`: that App's delivery intake records the `merge_group` events the cancel acts on, and without it the process logs `dispatch: merge group cancel off` and starts no cancel.
+`clusterOnly` refuses each of the five.
+
+The Azure embedder's inputs are another optional group, which takes no secret value either, and
 which reaches the app's `envoy-dispatch` container alone. `azureEmbedEndpoint` turns meaning search
 onto Azure AI Foundry: `DISPATCH_EMBEDDER=azure` and `DISPATCH_AZURE_EMBED_ENDPOINT`, the base URL
 the embeddings route is appended to (`https://<resource>.services.ai.azure.com/models`). It comes
@@ -2082,6 +2122,7 @@ tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
+a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
@@ -2091,10 +2132,14 @@ service's, a `signInOutside` without the sign-in inputs, a `signInPasskey` witho
 or the sign-in inputs or beside `signInOutside`, a `signInWorkspaceDomains` without the sign-in
 inputs or with an entry Dispatch would refuse, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
-others (each missing input named), an `appId` that is not digits or is 0, an
+others (each missing input named), an `appId` that is not digits or is outside 1 to
+9223372036854775807 (Dispatch reads it as an int64), an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
 Secret's key (as `seedSecretKey`'s rule above), a `verdictAppId` without the App, blank, or not a
-GitHub App id (a whole number above 0 with no leading zero), and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
+GitHub App id (a whole number above 0 with no leading zero),
+a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
+a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
+and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
@@ -2418,7 +2463,9 @@ an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` 
 `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update, and until both have, a call from the app to a
 listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
-output, so a consumer that hands it to its agents passes them the new value too.
+output, so a consumer that hands it to its agents passes them the new value too. With
+`sharedAgentToken: false` there is no such value: no Secret and no container carries
+`DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
 `<hostname>-tailnet-tls` carries no checksum: a renewed certificate rolls no pod.
 
 `DISPATCH_SIGNING_KEY` rotates by a roll too, but the variable holds a key set rather than one
@@ -4543,7 +4590,7 @@ Three clients ping the server every 1 s: the Legion daemon, on every connection 
 (`packages/daemon/internal/natsauth/natsauth.go`, `detectSilentCuts`), and Dispatch's server and the
 session listener's stream connection, through `bus.WithSilentCutDetection`
 (`packages/envoy/internal/bus/nats.go`), which Dispatch sets in `serverBus`
-(`packages/envoy/cmd/dispatch/main.go`) and the listener in `listenerStreamOptions`
+(`packages/envoy/cmd/dispatch/startup_message_bus.go`) and the listener in `listenerStreamOptions`
 (`packages/envoy/cmd/listener/main.go`). The TypeScript plugins ping every 10 s
 (`packages/envoy-client/src/nats-connection.ts`, `NATS_PING_INTERVAL_MS`). Each client PING sets
 the server's `lastIn`, so while these connections are up the server skips the 20 s PING. The 1 s
@@ -5157,9 +5204,11 @@ daemon code that writes the bucket brings the daemon's grant.
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; and subscription to every session's
-agent-stream frames. A `gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the
-user, so it holds none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+publication of every session's agent-stream control subject; subscription to every session's
+agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
+messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
+publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
 denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to

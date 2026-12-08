@@ -405,8 +405,7 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 	headings := map[string]*pmdoc.Node{}
 	for _, child := range doc.Children {
 		if child.Type == "heading" {
-			id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-			headings[id] = child
+			headings[child.ID()] = child
 		}
 	}
 	var units []cutUnit
@@ -433,7 +432,8 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 		if !top {
 			continue
 		}
-		level, _ := node.Attrs["level"].(int)
+		heading, _ := node.Attrs.Core.(pmdoc.HeadingAttrs)
+		level := pmdoc.IntOr(heading.Level, 0)
 		if level < 1 || level > 2 {
 			continue
 		}
@@ -479,7 +479,7 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string) []cutBlock {
 		if written == nil {
 			written = writtenIDsIn(stored)
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); written.names(id) {
+		if id := node.ID(); written.names(id) {
 			blocks = append(blocks, cutBlock{id: id, node: node})
 		}
 		return true
@@ -577,10 +577,9 @@ func compareWritten(a, b string) int {
 // writtenIDReads, while a test sets it, is told how many bytes each step of a typed-block cut
 // reads at most: each step of the scan of the stored text (writtenIDsIn), each comparison of two
 // texts (compareWritten), and each look up of a written id (writtenIDs.names). A test bounds that
-// work by the size of the text by counting what the cut does rather than timing it on a machine
-// another process may load, as pmdoc's growsLinearly (pmdoc/linear_test.go) bounds most of its
-// parses and renders by counting; the rows whose walk no counter sees are timed there. The server
-// leaves it nil.
+// work by the size of the text, as pmdoc's counted growth rows (countedVerdict, in
+// pmdoc/counted_verdict_test.go) bound a parse's and a render's: by counting what the cut does
+// rather than timing it on a machine another process may load. The server leaves it nil.
 var writtenIDReads func(bytes int)
 
 // readOf tells writtenIDReads, when a test has set it, of a read of bytes bytes.

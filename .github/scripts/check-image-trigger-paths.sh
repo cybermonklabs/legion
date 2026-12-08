@@ -757,6 +757,7 @@ NON_BUILDING_ACTIONS = {
     "actions/setup-node",
     "actions/upload-artifact",
     "actions/upload-pages-artifact",
+    "aws-actions/configure-aws-credentials",
     "docker/login-action",
     "docker/metadata-action",
     "docker/setup-buildx-action",
