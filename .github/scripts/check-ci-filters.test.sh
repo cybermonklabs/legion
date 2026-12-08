@@ -6628,6 +6628,7 @@ SOURCE = "packages/cipher-client/src/token-client.ts"
 # imports (brokerTokenClient from its /environment module) and whose exports map every entry to
 # ./src/<module>.ts.
 COMPILERS = (
+    ("attempt-orders", "attempt_orders"),
     ("claude-envoy", "claude_envoy"),
     ("dispatch-ui", "dispatch_ui"),
     ("envoy-client", "envoy_client"),

@@ -144,7 +144,11 @@
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
         // tests/envoy-client.test.ts runs it as a process.
-        "bin/envoy-send.ts"
+        "bin/envoy-send.ts",
+        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs each, through
+        // package.json's test:orders:claude and test:orders:codex.
+        "tests/attempt-orders-claude-transitions.ts",
+        "tests/attempt-orders-codex-transitions.ts"
       ]
     },
     "packages/pi-envoy": {
@@ -163,7 +167,10 @@
         // extensions/stopping-session.test.ts.
         "test/relay-session-process.ts",
         "test/session-pod-process.ts",
-        "test/stopping-session.ts"
+        "test/stopping-session.ts",
+        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs it, through
+        // package.json's test:orders:pi.
+        "test/attempt-orders-pi-transitions.ts"
       ]
     },
     "packages/pi-legion": {

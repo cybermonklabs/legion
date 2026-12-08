@@ -1,0 +1,70 @@
+/**
+ * CI's attempt-orders job runs this file explicitly; its name keeps it out of normal Bun discovery.
+ * One test runs the shard's transition cover and seeded full orders through the existing driver.
+ * Every failure names the model order and the call that rebuilds it.
+ */
+import { afterEach, test } from "bun:test"
+import { messageFor } from "@legion/envoy-client/errors"
+import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import {
+  orderCover,
+  orderSeed,
+  orderShard,
+  shardPlan,
+} from "@legion/pi-shared/test/attempt-order-shards"
+import {
+  type AttemptKind,
+  formatSelectedOrder,
+  ordersFor,
+  runOrder,
+} from "@legion/pi-shared/test/attempt-orders"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import {
+  CLAUDE_ORDER_VARIANTS,
+  ClaudeOrderDriver,
+  type ClaudeOrderVariant,
+} from "./attempt-orders-claude-driver"
+
+/**
+ * Each variant's count of seeded random orders: 8% of its transition cover's orders at the model
+ * of b122697d (13 880, 24 827, 13 938 and 13 938), rounded down to hundreds. A random order is a
+ * full one, on average 1.09, 1.00, 1.09 and 1.09 times as long as the variant's cover orders
+ * there, so the seeded orders add about 8.2% to the cover's steps, under the tenth of its time
+ * they may add.
+ */
+const RANDOM_ORDERS: Readonly<
+  Record<ClaudeOrderVariant["mode"], Readonly<Record<AttemptKind, number>>>
+> = {
+  bridge: { plain: 1100, command: 1100 },
+  "mod-prompt": { plain: 1900, command: 1100 },
+}
+
+// The attempt owner's records are this process's, and `bun test` runs every row in one process.
+afterEach(resetUserTurnAcceptsForTests)
+
+const shard = orderShard()
+const seed = orderSeed()
+const cover = orderCover()
+const stateDirectories = temporaryDirectories("claude-attempt-transitions-")
+
+test("Claude Code attempt-order transition cover and seeded orders", async () => {
+  for (const variant of CLAUDE_ORDER_VARIANTS) {
+    const plan = shardPlan(
+      ordersFor("claude", variant.kind, variant.mode),
+      shard,
+      { seed, count: RANDOM_ORDERS[variant.mode][variant.kind] },
+      cover,
+    )
+    console.log(plan.summary)
+    for (const held of plan.orders) {
+      try {
+        await runOrder(held.order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+      } catch (error) {
+        throw new Error(`${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}`, {
+          cause: error,
+        })
+      }
+    }
+    console.log(`Completed ${plan.orders.length} orders for claude/${variant.kind}/${variant.mode}`)
+  }
+})

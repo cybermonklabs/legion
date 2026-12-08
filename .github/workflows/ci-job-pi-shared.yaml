@@ -1,18 +1,30 @@
 name: CI job pi-shared
 
-# The steps of `.github/workflows/ci.yaml#pi-shared` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of two jobs, `.github/workflows/ci.yaml#pi-shared` and
+# `.github/workflows/ci.yaml#attempt-orders`, in a file of their own.
+# ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
+# file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
+# whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
+# that is. The two share a file because ci.yaml already calls as many reusable workflows as
+# .github/scripts/check-workflow-files.sh allows it
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and attempt-orders runs the transition
+# cover of the model packages/pi-shared/test/attempt-orders.ts holds.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
+# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
+      job:
+        description: >-
+          The id of ci.yaml's job that calls this file, `pi-shared` or `attempt-orders`: the job
+          of this file of that id runs, and the other is skipped.
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -22,6 +34,7 @@ on:
 
 jobs:
   pi-shared:
+    if: inputs.job == 'pi-shared'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 11
     env:
@@ -67,5 +80,76 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: pi-shared
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # One shard of a host's attempt-order transition cover and of its seeded random orders a leg,
+  # each leg's test refusing a run with no shard; the shard counts and the timeout are
+  # .github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each.
+  attempt-orders:
+    if: inputs.job == 'attempt-orders'
+    name: attempt-orders (${{ matrix.host }} ${{ matrix.shard }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      # One leg's failure leaves the others running, so each reports its own orders.
+      fail-fast: false
+      matrix:
+        include:
+          - { host: claude, package: claude-envoy, shard: 0/6 }
+          - { host: claude, package: claude-envoy, shard: 1/6 }
+          - { host: claude, package: claude-envoy, shard: 2/6 }
+          - { host: claude, package: claude-envoy, shard: 3/6 }
+          - { host: claude, package: claude-envoy, shard: 4/6 }
+          - { host: claude, package: claude-envoy, shard: 5/6 }
+          - { host: codex, package: claude-envoy, shard: 0/1 }
+          - { host: pi, package: pi-envoy, shard: 0/9 }
+          - { host: pi, package: pi-envoy, shard: 1/9 }
+          - { host: pi, package: pi-envoy, shard: 2/9 }
+          - { host: pi, package: pi-envoy, shard: 3/9 }
+          - { host: pi, package: pi-envoy, shard: 4/9 }
+          - { host: pi, package: pi-envoy, shard: 5/9 }
+          - { host: pi, package: pi-envoy, shard: 6/9 }
+          - { host: pi, package: pi-envoy, shard: 7/9 }
+          - { host: pi, package: pi-envoy, shard: 8/9 }
+    timeout-minutes: 10
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      # The package's test:orders:<host> script runs its host's transition-cover file with the
+      # script's one guard; the file holds the leg's shard of the orders and prints its seed.
+      - name: Test one shard of the attempt-order transition cover and seeded orders
+        run: ../../.github/scripts/bun_test_run.py orders bun run test:orders:${{ matrix.host }}
+        working-directory: packages/${{ matrix.package }}
+        env:
+          ATTEMPT_ORDERS_SHARD: ${{ matrix.shard }}
+          # One fixed seed, so a shard always holds the same seeded orders on every run.
+          ATTEMPT_ORDERS_SEED: "2471"
+
+      # The daily run also draws a new seed, printed, for the seeded orders alone: the cover is
+      # the same on every run, and the fixed seed's orders ran in the step above, failed or not.
+      - name: Test one shard's seeded orders under a new seed on the daily run
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        run: ../../.github/scripts/bun_test_run.py orders-new-seed bun run test:orders:${{ matrix.host }}
+        working-directory: packages/${{ matrix.package }}
+        env:
+          ATTEMPT_ORDERS_SHARD: ${{ matrix.shard }}
+          ATTEMPT_ORDERS_SELECTION: random
+
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: attempt-orders
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

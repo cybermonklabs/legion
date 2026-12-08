@@ -129,6 +129,10 @@
       "types": "./test/attempt-orders.ts",
       "bun": "./test/attempt-orders.ts"
     },
+    "./test/attempt-order-shards": {
+      "types": "./test/attempt-order-shards.ts",
+      "bun": "./test/attempt-order-shards.ts"
+    },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
       "bun": "./test/daemon-state.ts"

@@ -2464,9 +2464,9 @@ cache, at the version the root package.json and bun.lock give.
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
-sixteen outputs the lane terms gate. The label turns that
-output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_browser`,
-`dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
+seventeen outputs the lane terms gate. The label turns that
+output on where its paths matched. The seventeen are `attempt_orders`, `daemon_go_tests`,
+`dispatch_browser`, `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
 `test`. The label is for a pull request that needs one slow suite's result at its head, without
@@ -3306,7 +3306,9 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+pi-shared and attempt-orders, which runs the transition covers of the model that
+packages/pi-shared/test/attempt-orders.ts holds, call ci-job-pi-shared.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
@@ -3317,7 +3319,7 @@ ci.yaml jobs call holds a job named for any of its callers, each caller must hav
 named for itself, which must carry that `if:`, and must pass its own id, since a job that ran
 under a second caller would read files that caller's filter is never held to, and a caller with
 no job of its own there runs nothing its filter is held to.
-Each new half, envoy-refill and step-models-chain names the file it shares in its own `uses:`,
+Each new job, envoy-refill, step-models-chain and attempt-orders, names the file it shares in its own `uses:`,
 and `.github/scripts/ci_job_reads.py#job_file` reads it there, so its gates find their steps
 there. Each job keeps a filter of its own, and both name the shared file, so a change to it
 selects both.
@@ -3524,6 +3526,65 @@ The session message-wait suite, which creates a session-store database of its ow
 refuses without one. It was a step of the test job until dispatch://INFRA-1413: the one step
 of that job that needs a database, which is why it has one here instead of a Postgres
 service on a job whose other steps would start it for nothing.
+
+## The attempt-order covers: each host's shards, one leg each
+
+attempt-orders runs, for each host of the attempt-order model (Claude Code, Codex and Oh My Pi),
+the model's transition cover, full orders that together take every transition of each variant's
+reference graph (`packages/pi-shared/test/attempt-orders.ts#transitionCover`), and a fixed number
+of random full orders of a seed (`packages/pi-shared/test/attempt-orders.ts#randomOrders`), each
+order executed inside one named test for that host. The tests are those of
+packages/claude-envoy/tests/attempt-orders-claude-transitions.ts,
+packages/claude-envoy/tests/attempt-orders-codex-transitions.ts and
+packages/pi-envoy/test/attempt-orders-pi-transitions.ts, which their packages' scripts
+`test:orders:claude`, `test:orders:codex` and `test:orders:pi` run. No name of theirs is a test
+file's, so neither a package's `bun run test` nor the claude-envoy and pi-envoy jobs run them:
+those jobs keep the cell cover, the fast test, on every change they select.
+
+Each leg runs one shard of one host. The partition is fixed and part of the tests
+(`packages/pi-shared/test/attempt-order-shards.ts#shardPlan`): the leg's `ATTEMPT_ORDERS_SHARD`,
+`<index>/<count>`, holds each order of the cover and of the seed's orders whose index leaves
+`<index>` when divided by `<count>`, so a shard always holds the same orders, and the shards of a
+count hold each order once. A file started without that variable does not load, and its error
+names it and `ATTEMPT_ORDERS_SEED`. The merge group, a train's group and a labelled pull request
+run the fixed seed 2471 alone, so a shard holds the same seeded orders on every run there as well
+as the same cover orders. The daily run runs it too, then, in a second step that runs even when
+the first failed, the shard's seeded orders alone (`ATTEMPT_ORDERS_SELECTION=random`) under a new
+seed the test draws and prints, which reaches orders the fixed seed never does; the cover is the
+same on every run, so that step leaves it out and adds about a tenth to the leg. A local run draws
+a seed unless `ATTEMPT_ORDERS_SEED` names one. A failure names
+its order, its seed and the call that rebuilds the order
+(`packages/pi-shared/test/attempt-orders.ts#formatSelectedOrder`), and
+`ATTEMPT_ORDERS_SHARD=<index>/<count> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>`, in
+the host's package, runs that leg's orders again.
+
+The job's filter is every file of packages/claude-envoy, packages/pi-envoy, packages/pi-shared
+and packages/envoy-client, whose code the rows run, with what else they read: the contracts'
+and the test fixtures' sources, @legion/cipher-client, the dispatch-first skill the Oh My Pi
+extension reads when it loads, and the Bun install. Its output carries a `lane:attempt_orders`
+term (#how-a-slow-suite-is-held-back-on-a-pull-request): a pull request runs it only under that
+label, and where its paths select it; a merge group runs it under the filter; so does a
+dispatched run of a branch, which is how the merge train of INFRA-8297 ran its combined groups
+(ci.yaml dispatched on `force-march/g<N>`, event `workflow_dispatch`, selecting by the branch's
+diff with its merge base as a merge group does,
+#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job); and the daily run
+runs it with every other job. The suites a merge must pass are where its result counts, and at
+16 legs a run it is too dear for every pull request its paths select. It shares
+ci-job-pi-shared.yaml (#two-jobs-that-call-one-file) and runs on ubuntu-24.04-arm: no leg
+installs Oh My Pi or Claude Code, since the drivers stand in for each host process.
+
+A leg's `timeout-minutes` is 10, the most any leg may take. The shard counts, 6 for Claude Code,
+1 for Codex and 9 for Oh My Pi, are the matrix rows' denominators, sized on an agent pod's
+readings (gVisor, two shared CPUs) until a CI run's leg times replace them: at the model of
+b122697d the transition covers were 66,583 orders for Claude Code, 25.6 minutes there, 6,569 for
+Codex, 4.9 minutes, and 39,386 for Oh My Pi, 42.8 minutes; the seeded orders add about 8% of each
+cover's orders, and about 8% of its steps on that model, so the counts put each leg's rows at 4.6,
+5.3 and 5.1 minutes at that rate. Shards of 97b9e6e9 run later in such a pod (0/100 of Claude
+Code, 0/20 of Codex, 0/100 of Oh My Pi) took 63, 101 and 54 ms a row where those readings took
+23, 45 and 65, at which a Claude Code or Codex leg's rows take about 12 minutes, so the first CI
+run's leg times are what the counts are set from. In those shards the seeded rows took 7.1%,
+5.9% and 7.4% of the cover orders' time in the preliminary per-order-row runs. Each script's one
+guard, 8 minutes for its host's named test, leaves 2 minutes of the job for setup and reporting.
 
 ## The pi-legion plugin's suite and its build
 
