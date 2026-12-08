@@ -3251,8 +3251,9 @@ async function nextFrames(count: number): Promise<void> {
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
  * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
- * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
- * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
+ * the page names what is drawn there (`elementFromPoint` and `elementsFromPoint`). The drawer is
+ * fixed, so a placing in view scrolls the box and stops there, never the page
+ * (`readers-place.ts`'s `placeInView`).
  * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
  * `grow` sets a row's height, by its `data-testid` or its `data-details-row`, or an entry's by
  * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
@@ -3385,6 +3386,18 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       top += height;
     }
     return box;
+  });
+  // The foot's float pass reads the content under each point from the same clipped row geometry.
+  const hitStack = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: (x: number, y: number): Element[] => {
+      const elements: Element[] = [];
+      for (let hit = document.elementFromPoint(x, y); hit !== null; hit = hit.parentElement) {
+        elements.push(hit);
+      }
+      return elements;
+    },
   });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
@@ -3522,6 +3535,8 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
+      if (hitStack === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
+      else Object.defineProperty(document, "elementsFromPoint", hitStack);
       heldNow?.mockRestore();
       for (const read of reads) read.mockRestore();
     },
