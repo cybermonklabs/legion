@@ -2649,8 +2649,8 @@ def race_impossible_script(packages, preloaded=None, pool=None) -> str:
 # (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the walks of the list of terms
 # (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
 # judgment (spec_form_bound_plain_test.go), and the documents package's memory bounds, render
-# storms, upload past the decode cap and settlement past ygo's default queue. The priorities
-# tests use the Postgres that PG_STAT_STATEMENTS_STEP starts.
+# storms, uploads and decisions-step writes past the decode cap, and settlement past ygo's default
+# queue. The priorities tests use the Postgres that PG_STAT_STATEMENTS_STEP starts.
 # The 1 MB bound compares two judgments by the ratios of its own thread's CPU time and its own
 # process's heap allocation. The heap ratio reads only this process's allocations. The CPU ratio,
 # which load on the cores can move, read 1.1 times the work against the bound of 3 while the step's
