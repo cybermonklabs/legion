@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -470,10 +471,14 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		writeError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
 		return
 	}
+	// The reason is markdown every reader of the review is shown as the tree the server reads it
+	// into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is: the
+	// review's row and the answer of the approval request it answers hold the one text.
 	var reason *string
-	if input.Reason != nil && strings.TrimSpace(*input.Reason) != "" {
-		trimmed := strings.TrimSpace(*input.Reason)
-		reason = &trimmed
+	if input.Reason != nil {
+		if trimmed := strings.TrimSpace(pmdoc.LineFeeds(*input.Reason)); trimmed != "" {
+			reason = &trimmed
+		}
 	}
 	if state == "changes_requested" && reason == nil {
 		writeError(w, r, apicode.ReasonRequired, "requesting changes requires a reason")
@@ -703,10 +708,12 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
-	// A summary is trimmed and must hold text, so "" below means the request named none.
+	// A summary is trimmed and must hold text, so "" below means the request named none. It
+	// becomes part of the request's question, which every reader is shown as the tree the server
+	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
 	var summary string
 	if input.Summary != nil {
-		summary = strings.TrimSpace(*input.Summary)
+		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
 		if summary == "" {
 			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
 			return
@@ -1128,6 +1135,10 @@ func (s *server) renewApprovalAsk(
 	if err != nil {
 		return nil, err
 	}
+	// Read with line feeds alone, as requestApproval reads the request's summary: a question
+	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
+	// and the same summary sent again over it is still a retry.
+	openSummary = pmdoc.LineFeeds(openSummary)
 	if summary == "" {
 		summary = openSummary
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -133,6 +134,11 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The standard, or the measurement where it names none, is the constraint's text, which a
+	// reference to it shows as the tree the server reads it into (refs' standing text), so each is
+	// read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	input.Standard = pmdoc.LineFeeds(input.Standard)
+	input.Measurement = pmdoc.LineFeeds(input.Measurement)
 	if refusal := input.constraintShape(); refusal != "" {
 		writeError(w, r, apicode.ConstraintInput, refusal)
 		return

@@ -372,6 +372,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
+	// The reading is markdown every reader of the result is shown as the tree the server reads it
+	// into, so it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is, and the
+	// dry run's line reads the same text the record's does.
+	input.Observed = pmdoc.LineFeeds(input.Observed)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false

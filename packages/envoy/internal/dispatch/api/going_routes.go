@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -129,7 +130,10 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 // stream, where every other failure of a run is reported, rather than from a status of the
 // route's own.
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createGoingRequestInput) {
-	words := strings.TrimSpace(input.Words)
+	// The words are the run's text, which a person's page shows the first line of, so they are read
+	// with line feeds alone (pmdoc.LineFeeds), as a comment's body is, before they are trimmed and
+	// counted.
+	words := strings.TrimSpace(pmdoc.LineFeeds(input.Words))
 	if words == "" {
 		writeError(w, r, apicode.GoingInput, "words is required: the question to answer")
 		return

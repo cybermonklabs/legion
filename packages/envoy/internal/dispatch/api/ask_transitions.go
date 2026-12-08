@@ -72,15 +72,11 @@ type answerOptions struct {
 // the document's latest settled version, since every version write moves the open request to it
 // (docs.MoveApprovalAsk) and stamps edited_at, so the revision, which the answer route requires,
 // refuses an answer to a version the human was not shown (ASK_EDITED). Questions accept their
-// configured options.
+// configured options. text comes with line feeds alone, as each caller reads it (recordAnswer,
+// recordReview): a block ask's answer is written into its document, where text reaches the parser
+// with line feeds alone (pmdoc.LineFeeds), and the ask's row takes the same text, so settlement,
+// which writes the row's answer onto the block, agrees with it.
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
-	// A block ask's answer is written into its document, where text reaches the parser with line
-	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text, so settlement, which writes
-	// the row's answer onto the block, agrees with it.
-	if text != nil {
-		lined := pmdoc.LineFeeds(*text)
-		text = &lined
-	}
 	var previousAnswer *model.AskAnswer
 	return askTransition{
 		EventType:      "ask.answered",
@@ -246,10 +242,15 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if !ok {
 		return model.Ask{}, false
 	}
-	// Before the transition opens its own transaction: an answer's text rides the ask.answered
-	// event beside the ask's wording, so it takes the same bound.
+	// The answer's text with line feeds alone (pmdoc.LineFeeds), read once: the ask's row, a block
+	// ask's document, the parties it names and an approval's review all take this one text, and
+	// every reader is shown it as the tree the server reads it into. It is bounded so, before the
+	// transition opens its own transaction: it rides the ask.answered event beside the ask's
+	// wording, so it takes the same bound.
 	if input.Text != nil {
-		if length := itemblocks.Units16(*input.Text); length > contracts.DispatchEventBodyMax {
+		lined := pmdoc.LineFeeds(*input.Text)
+		input.Text = &lined
+		if length := itemblocks.Units16(lined); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
@@ -269,14 +270,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		return model.Ask{}, false
 	}
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
-	// beside whoever asked and each follower, read from the text as the ask stores it
-	// (answerTransition's line feeds). Nothing they name refuses the answer. An approve-only
-	// token's answer names nobody: Dispatch serves that token no comment and no message
-	// (approveList), so its text reaches whoever asked and the followers alone.
+	// beside whoever asked and each follower, read from the text as the ask stores it, with its
+	// line feeds. Nothing they name refuses the answer. An approve-only token's answer names
+	// nobody: Dispatch serves that token no comment and no message (approveList), so its text
+	// reaches whoever asked and the followers alone.
 	approveOnly := approveOnlyRequest(r)
 	var named []string
 	if input.Text != nil && !approveOnly {
-		named = answerPartiesOf(pmdoc.LineFeeds(*input.Text), s.deps.Origins)
+		named = answerPartiesOf(*input.Text, s.deps.Origins)
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
@@ -429,7 +430,10 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 // (readBack). It writes a refusal itself and answers false.
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
-	reason = strings.TrimSpace(reason)
+	// The reason is markdown every reader of the resolution is shown as the tree the server reads
+	// it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is,
+	// before any rule below reads it.
+	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
 	if kind != "retracted" && kind != "resolved" {
 		writeError(w, r, apicode.InvalidResolution,
 			`resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
@@ -545,9 +549,10 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
+	// Read with line feeds alone, as recordResolution reads a reason (pmdoc.LineFeeds).
 	note := ""
 	if input.Note != nil {
-		note = strings.TrimSpace(*input.Note)
+		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.

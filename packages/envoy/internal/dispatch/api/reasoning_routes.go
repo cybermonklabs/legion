@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -398,6 +399,16 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The verdict and each finding are the lens's text and its findings', which a reference to
+	// one shows as the tree the server reads it into (refs' standing text), so each is read with
+	// line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	if input.Verdict != nil {
+		verdict := pmdoc.LineFeeds(*input.Verdict)
+		input.Verdict = &verdict
+	}
+	for index, text := range input.Findings {
+		input.Findings[index] = pmdoc.LineFeeds(text)
+	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
 			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead)
@@ -532,6 +543,8 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Read with line feeds alone, as a lens's own findings are (invokeLens).
+	input.Text = pmdoc.LineFeeds(input.Text)
 	if blankText(input.Text) {
 		writeError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
@@ -642,6 +655,10 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The heading is the risk's text, which a reference to it shows as the tree the server reads
+	// it into (refs' standing text), so it is read with line feeds alone (pmdoc.LineFeeds), as a
+	// comment's body is.
+	input.Heading = pmdoc.LineFeeds(input.Heading)
 	for _, required := range []struct{ name, value string }{
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},

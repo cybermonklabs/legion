@@ -9,8 +9,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -203,6 +207,340 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 			}), "the session's reply")
 			requireLineFeeds(t, "the reply's body", storedBody(t, `select body from comments where id = $1`, id), body)
 		})
+	}
+}
+
+// A text a caller writes with a lone carriage return into a field that a reader of stored text
+// reads as markdown is stored with a line feed there, as a body is (TestBodyWritesStoreLineFeeds):
+// a priority's description, written and edited, the description an edit names in expected read
+// the same way; a result's reading; a review's reason, in the review's row and in the answer of
+// the approval request it answers; the reason of the review an approval request's answer writes;
+// an approval request's summary, in the request's question, the same summary sent again still a
+// retry; a resolution's reason and a decline's note, the same state written again through /api/v2
+// changing nothing, over a reason an earlier write stored with its carriage returns too; the
+// reason an issue is not architectural, written and edited; a lens's verdict and findings, a
+// finding added to a lens, a risk's heading and a constraint's standard and measurement; and a
+// question's words. Each is written through /api/v1, and through /api/v2 where both serve it, whose
+// routes hand the text to one handler body.
+func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	handler, database := rig.handler, rig.database
+	const sent, again = "One\rtwo.", "Three\rfour."
+	projects := 0
+	issue := func(t *testing.T) (key, artifactID string) {
+		t.Helper()
+		projects++
+		created := createInteractionIssue(t, handler, fmt.Sprintf("CR%c%c", 'A'+projects/26, 'A'+projects%26), "Line feeds of a field", "A spec\n")
+		return created.Key, created.PrimaryArtifactID
+	}
+	answered := func(t *testing.T, response *httptest.ResponseRecorder, status int, what string) *httptest.ResponseRecorder {
+		t.Helper()
+		if response.Code != status {
+			t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
+		}
+		return response
+	}
+	post := func(t *testing.T, path string, body map[string]any, what string) *httptest.ResponseRecorder {
+		t.Helper()
+		return answered(t, dispatchRequest(t, handler, http.MethodPost, path, body, "alice"), http.StatusCreated, what)
+	}
+	idOf := func(t *testing.T, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, response).ID
+	}
+	stored := func(t *testing.T, what, query string, args ...any) string {
+		t.Helper()
+		var text string
+		if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&text); err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		return text
+	}
+	attribute := func(t *testing.T, kind, id, name string) string {
+		t.Helper()
+		node, held, err := graphstore.ReadNode(t.Context(), database.Pool, kind, id)
+		if err != nil || !held {
+			t.Fatalf("read the %s %s: held %t, %v", kind, id, held, err)
+		}
+		text, _ := node.Attributes[name].(string)
+		return text
+	}
+	lens := func(t *testing.T, body map[string]any) lensInvoked {
+		t.Helper()
+		body["on"] = rig.spec
+		return decodeBody[lensInvoked](t, post(t, "/api/v1/issues/"+rig.issue+"/lenses", body, "invoke a lens"))
+	}
+	findingText := func(t *testing.T, id string) string {
+		t.Helper()
+		return stored(t, "the finding's text", `
+			select to_id from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4
+			order by seq desc limit 1`, refs.BlockNodeKind, id, graphstore.AttributeText, graphstore.KindValue)
+	}
+
+	writePriority := func(t *testing.T, prefix string) {
+		id := idOf(t, post(t, prefix+"/priorities", map[string]any{
+			"title": "Line feeds of a description, " + strings.TrimPrefix(prefix, "/api/"), "description": sent,
+		}, "create the priority"))
+		requireLineFeeds(t, "the written description", readTestPriority(t, handler, id).Description, sent)
+		answered(t, dispatchRequest(t, handler, http.MethodPatch, prefix+"/priorities/"+id, map[string]any{
+			"description": again,
+		}, "alice"), http.StatusOK, "edit the description")
+		requireLineFeeds(t, "the edited description", readTestPriority(t, handler, id).Description, again)
+		// The writer's own write, named as the writer sent it, is the description an edit goes over.
+		answered(t, dispatchRequest(t, handler, http.MethodPatch, prefix+"/priorities/"+id, map[string]any{
+			"description": sent, "expected": map[string]any{"description": again},
+		}, "alice"), http.StatusOK, "edit the description over the writer's own")
+		requireLineFeeds(t, "the description edited over the writer's own", readTestPriority(t, handler, id).Description, sent)
+	}
+	recordReading := func(t *testing.T, prefix string) {
+		key, _ := issue(t)
+		uploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
+		body := resultBody("k1", "pass", headCommit, map[string]any{"observed": sent})
+		delete(body, "role")
+		recorded := decodeBody[recordedResult](t, post(t, prefix+"/issues/"+key+"/results", body, "record the result"))
+		requireLineFeeds(t, "the result's reading", stored(t, "the result's reading",
+			`select observed from check_results where id = $1::uuid`, recorded.Result.ID), sent)
+	}
+	reviewReason := func(t *testing.T, prefix string) {
+		_, artifactID := issue(t)
+		askID := openApprovalAsk(t, handler, artifactID)
+		review := idOf(t, post(t, prefix+"/artifacts/"+artifactID+"/reviews", map[string]any{
+			"state": "changes_requested", "reason": sent,
+		}, "review the spec"))
+		requireLineFeeds(t, "the review's reason", stored(t, "the review's reason",
+			`select reason from artifact_reviews where id = $1::uuid`, review), sent)
+		answer := readBlockAsk(t, handler, askID).Answer
+		if answer == nil || answer.Text == nil {
+			t.Fatalf("the approval request the review answers holds the answer %+v, want the review's reason", answer)
+		}
+		requireLineFeeds(t, "the approval request's answer", *answer.Text, sent)
+	}
+	answerApproval := func(t *testing.T, prefix string) {
+		_, artifactID := issue(t)
+		askID := openApprovalAsk(t, handler, artifactID)
+		body := map[string]any{
+			"selected": []string{docs.ApprovalOptionRequestChanges}, "text": sent,
+			"expected_edited_at": readBlockAsk(t, handler, askID).EditedAt,
+		}
+		method, path := http.MethodPost, prefix+"/asks/"+askID+"/answer"
+		if prefix == "/api/v2" {
+			method, path, body["state"] = http.MethodPut, prefix+"/asks/"+askID+"/state", "answered"
+		}
+		answered(t, dispatchRequest(t, handler, method, path, body, "alice"), http.StatusOK, "answer the approval request")
+		requireLineFeeds(t, "the reason of the review the answer wrote", stored(t, "the review's reason",
+			`select reason from artifact_reviews where ask_id = $1::uuid`, askID), sent)
+	}
+	requestSummary := func(t *testing.T, prefix string) {
+		_, artifactID := issue(t)
+		request := func(status int, what string) *httptest.ResponseRecorder {
+			t.Helper()
+			return answered(t, sessionRequest(t, handler, http.MethodPost, prefix+"/artifacts/"+artifactID+"/approval-requests", map[string]any{
+				"actor": sessionActor(), "summary": sent,
+			}), status, what)
+		}
+		askID := decodeBody[struct {
+			Ask struct {
+				ID string `json:"id"`
+			} `json:"ask"`
+		}](t, request(http.StatusCreated, "request approval")).Ask.ID
+		summary, err := docs.ApprovalAskSummary(readBlockAsk(t, handler, askID))
+		if err != nil {
+			t.Fatalf("read the summary of approval request %s: %v", askID, err)
+		}
+		requireLineFeeds(t, "the approval request's summary", summary, sent)
+		// The same summary sent again over the open request is a retry, which changes it in nothing.
+		request(http.StatusOK, "request approval again with the same summary")
+	}
+	resolveReason := func(t *testing.T, prefix string) {
+		key, _ := issue(t)
+		askID := openAskAs(t, handler, key, "session-asking", "Which transport ships first?")
+		resolve := func() *httptest.ResponseRecorder {
+			if prefix == "/api/v2" {
+				return dispatchRequest(t, handler, http.MethodPut, prefix+"/asks/"+askID+"/state", map[string]any{
+					"state": "resolved", "reason": sent,
+				}, "alice")
+			}
+			return dispatchRequest(t, handler, http.MethodPost, prefix+"/asks/"+askID+"/resolve", map[string]any{
+				"kind": "resolved", "reason": sent,
+			}, "alice")
+		}
+		answered(t, resolve(), http.StatusOK, "resolve the ask")
+		requireLineFeeds(t, "the resolution's reason", storedAskResolution(t, database, askID).Reason, sent)
+		if prefix == "/api/v2" {
+			// The same state from the writer who set it changes nothing: the reason is compared
+			// as it is stored.
+			answered(t, resolve(), http.StatusOK, "resolve the ask again with the same reason")
+		}
+	}
+	declineNote := func(t *testing.T, prefix string) {
+		key, _ := issue(t)
+		askID := openAskAs(t, handler, key, "session-asking", "Which transport ships last?")
+		decline := func() *httptest.ResponseRecorder {
+			if prefix == "/api/v2" {
+				return dispatchRequest(t, handler, http.MethodPut, prefix+"/asks/"+askID+"/state", map[string]any{
+					"state": "declined", "reason": sent,
+				}, "alice")
+			}
+			return dispatchRequest(t, handler, http.MethodPost, prefix+"/asks/"+askID+"/decline", map[string]any{
+				"note": sent,
+			}, "alice")
+		}
+		answered(t, decline(), http.StatusOK, "decline the ask")
+		requireLineFeeds(t, "the decline's note", storedAskResolution(t, database, askID).Reason, sent)
+		if prefix == "/api/v2" {
+			// The same state from the writer who set it changes nothing: the note is compared as
+			// it is stored.
+			answered(t, decline(), http.StatusOK, "decline the ask again with the same note")
+		}
+	}
+	// Seed the row and its authoritative node with the reason as an older write stored it.
+	// An identical retry must return 200 without another resolution event or a reason rewrite.
+	storedRawReason := func(t *testing.T, state string) {
+		key, _ := issue(t)
+		askID := openAskAs(t, handler, key, "session-asking", "Which transport ships next?")
+		put := func(what string) {
+			t.Helper()
+			answered(t, dispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+				"state": state, "reason": sent,
+			}, "alice"), http.StatusOK, what)
+		}
+		resolutions := func() int {
+			t.Helper()
+			var count int
+			if err := database.Pool.QueryRow(t.Context(),
+				`select count(*) from events where issue_key = $1 and type = 'ask.resolved'`, key).Scan(&count); err != nil {
+				t.Fatalf("count the ask.resolved events of %s: %v", key, err)
+			}
+			return count
+		}
+		reasonRead := func() string {
+			t.Helper()
+			var reason string
+			if err := database.Pool.QueryRow(t.Context(),
+				`select (`+asks.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID).Scan(&reason); err != nil {
+				t.Fatalf("read the reason of ask %s's resolution: %v", askID, err)
+			}
+			return reason
+		}
+		put("close the ask " + state)
+		resolution := storedAskResolution(t, database, askID)
+		resolution.Reason = sent
+		value, err := asks.ResolutionValue(resolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedExec(t, database, "the ask's row with a raw CR in its resolution's reason",
+			`update asks set resolution = $2::jsonb where id = $1`, askID, value)
+		seedExec(t, database, "the ask's node with a raw CR in its resolution's reason", `
+			update graph_tuples set to_id = $2
+			where seq = (
+				select max(seq) from graph_tuples
+				where from_kind = $3 and from_id = $1 and kind = $4 and to_kind = $5)`,
+			askID, value, graphstore.KindAsk, graphstore.TupleResolution, graphstore.KindValue)
+		if reason := reasonRead(); reason != sent {
+			t.Fatalf("the ask's resolution reads the reason %q, want the raw %q the seed stored", reason, sent)
+		}
+		if count := resolutions(); count != 1 {
+			t.Fatalf("the issue holds %d ask.resolved events once the ask is %s, want 1", count, state)
+		}
+		put("close the ask " + state + " again with the same reason, over the one stored with a raw CR")
+		if count := resolutions(); count != 1 {
+			t.Errorf("the same state sent again left %d ask.resolved events, want the 1 that closed the ask", count)
+		}
+		if reason := reasonRead(); reason != sent {
+			t.Errorf("the same state sent again left the reason %q, want the stored %q as it stood", reason, sent)
+		}
+	}
+	componentsReason := func(t *testing.T, prefix string) {
+		key, _ := issue(t)
+		notArchitectural := func(reason string) map[string]any {
+			return map[string]any{"mode": "none", "reason": reason}
+		}
+		reasonOf := func(key string) string {
+			return stored(t, "the reason "+key+" is not architectural", `select reason from issue_components where issue_key = $1`, key)
+		}
+		created := decodeBody[model.Issue](t, post(t, prefix+"/issues", map[string]any{
+			"project": strings.Split(key, "-")[0], "title": "Not architectural", "force": true, "components": notArchitectural(sent),
+		}, "create the issue"))
+		requireLineFeeds(t, "the written reason", reasonOf(created.Key), sent)
+		answered(t, dispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+key, map[string]any{
+			"components": notArchitectural(again),
+		}, "alice"), http.StatusOK, "edit the issue's components")
+		requireLineFeeds(t, "the edited reason", reasonOf(key), again)
+	}
+	lensTexts := func(t *testing.T, _ string) {
+		invoked := lens(t, map[string]any{"kind": "trade-off", "verdict": sent, "findings": []string{again}})
+		requireLineFeeds(t, "the lens's verdict", attribute(t, graphstore.KindLens, invoked.ID, graphstore.AttributeVerdict), sent)
+		if len(invoked.Findings) != 1 {
+			t.Fatalf("the lens answers the findings %+v, want the one written", invoked.Findings)
+		}
+		requireLineFeeds(t, "the lens's finding", findingText(t, invoked.Findings[0].ID), again)
+	}
+	addFinding := func(t *testing.T, _ string) {
+		invoked := lens(t, map[string]any{"kind": "trade-off"})
+		added := decodeBody[lensFinding](t, post(t, "/api/v1/issues/"+rig.issue+nodePath("lens/"+invoked.ID, "findings"),
+			map[string]any{"text": sent}, "add a finding"))
+		requireLineFeeds(t, "the added finding", findingText(t, added.ID), sent)
+	}
+	riskHeading := func(t *testing.T, _ string) {
+		premortem := lens(t, map[string]any{"kind": graphstore.LensKindPreMortem})
+		risk := decodeBody[riskWritten](t, post(t, "/api/v1/issues/"+rig.issue+"/risks", map[string]any{
+			"lens": premortem.Address, "heading": sent, "early_warning": "Writes queue.", "prevention": "Build it concurrently.",
+		}, "write the risk"))
+		requireLineFeeds(t, "the risk's heading", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributeHeading), sent)
+	}
+	constraintStandard := func(t *testing.T, _ string) {
+		constraint := decodeBody[constraintRead](t, post(t, "/api/v1/issues/"+rig.issue+"/constraints", map[string]any{
+			"standard": sent, "reference": "section 1",
+		}, "write the standard"))
+		requireLineFeeds(t, "the constraint's standard", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeStandard), sent)
+	}
+	constraintMeasurement := func(t *testing.T, _ string) {
+		constraint := decodeBody[constraintRead](t, post(t, "/api/v1/issues/"+rig.issue+"/constraints", map[string]any{
+			"measurement": sent, "value": "41 ms", "taken_where": "the staging pod",
+		}, "write the measurement"))
+		requireLineFeeds(t, "the constraint's measurement", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeMeasurement), sent)
+	}
+	goingWords := func(t *testing.T, path string) {
+		asked := post(t, path, map[string]any{"words": sent}, "ask the question")
+		requireLineFeeds(t, "the question's words", stored(t, "the question's words",
+			`select words from going_requests where id = $1::uuid`, idOf(t, asked)), sent)
+	}
+
+	for _, entry := range []struct {
+		name, at string
+		write    func(t *testing.T, at string)
+	}{
+		{"POST /api/v1/priorities and PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
+		{"POST /api/v2/priorities and PATCH /api/v2/priorities/{id}: description and expected.description", "/api/v2", writePriority},
+		{"POST /api/v1/issues/{key}/results: observed", "/api/v1", recordReading},
+		{"POST /api/v2/issues/{key}/results: observed", "/api/v2", recordReading},
+		{"POST /api/v1/artifacts/{id}/reviews: reason, in the review and the approval request's answer", "/api/v1", reviewReason},
+		{"POST /api/v2/artifacts/{id}/reviews: reason, in the review and the approval request's answer", "/api/v2", reviewReason},
+		{"POST /api/v1/asks/{id}/answer on an approval request: the review's reason", "/api/v1", answerApproval},
+		{"PUT /api/v2/asks/{id}/state answered on an approval request: the review's reason", "/api/v2", answerApproval},
+		{"POST /api/v1/artifacts/{id}/approval-requests: summary", "/api/v1", requestSummary},
+		{"POST /api/v2/artifacts/{id}/approval-requests: summary", "/api/v2", requestSummary},
+		{"POST /api/v1/asks/{id}/resolve: reason", "/api/v1", resolveReason},
+		{"PUT /api/v2/asks/{id}/state resolved: reason", "/api/v2", resolveReason},
+		{"POST /api/v1/asks/{id}/decline: note", "/api/v1", declineNote},
+		{"PUT /api/v2/asks/{id}/state declined: reason", "/api/v2", declineNote},
+		{"PUT /api/v2/asks/{id}/state resolved again over a reason stored with a raw CR: no change", "resolved", storedRawReason},
+		{"PUT /api/v2/asks/{id}/state declined again over a note stored with a raw CR: no change", "declined", storedRawReason},
+		{"POST /api/v1/issues and PATCH /api/v1/issues/{key}: components.reason", "/api/v1", componentsReason},
+		{"POST /api/v2/issues and PATCH /api/v2/issues/{key}: components.reason", "/api/v2", componentsReason},
+		{"POST /api/v1/issues/{key}/lenses: verdict and findings", "/api/v1", lensTexts},
+		{"POST /api/v1/issues/{key}/nodes/{id}/findings: text", "/api/v1", addFinding},
+		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},
+		{"POST /api/v1/issues/{key}/constraints: standard", "/api/v1", constraintStandard},
+		{"POST /api/v1/issues/{key}/constraints: measurement", "/api/v1", constraintMeasurement},
+		{"POST /api/v1/going/requests: words", "/api/v1/going/requests", goingWords},
+		{"POST /api/v2/going-requests: words", "/api/v2/going-requests", goingWords},
+	} {
+		t.Run(entry.name, func(t *testing.T) { entry.write(t, entry.at) })
 	}
 }
 
