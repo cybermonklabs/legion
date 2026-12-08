@@ -78,3 +78,24 @@ test("an unfocused rewrite badge does not take its row's forced-colours focus in
     expect(outline.style === "none" || outline.width === 0).toBe(true);
   });
 });
+
+// SLOW(>=2s): seed and open the real Define popover and the card's menu by keyboard.
+test("Tab closes the More actions menu when it is reopened beside Define", async ({ browser }) => {
+  const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+  await withAlice(browser, async (page) => {
+    await openRouteState(page, reviewedState("inbox/define-open"), seed);
+    await expect(page.locator("[data-define-popover]")).toBeVisible();
+    const trigger = page
+      .getByTestId("inbox-pane")
+      .locator("article[data-ask-card]")
+      .first()
+      .locator("button[data-ask-menu-button]");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    const menu = page.locator("[data-ask-menu]");
+    await expect(menu).toBeVisible();
+    await expect(menu.locator('[role="menuitem"]:focus')).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await expect(menu).toHaveCount(0);
+  });
+});
