@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Merger guidance describes every figure in a queue-cap wait summary.
+  It includes the pull requests charged first, the places given to earlier heads, and the places the waiting head needs.
+  The merger still waits without enqueueing or changing the issue's phase.
+time: 2026-12-08T08:38:13Z
+custom:
+    Issue: merge-window-cap-accounting

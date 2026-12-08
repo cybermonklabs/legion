@@ -30,8 +30,9 @@ const maxTitleBytes = 255
 // else the first unread fact or give-way names its reason; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
 // and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
-// one. No wait's title names anything that moves as the queue does, so a new queue length or count
-// above is a patch of the summary, never a new run that wakes a merger.
+// one. No wait's title names anything that moves as the queue does, so a change to the queue's
+// length, places taken first, places given above, places needed or waits above patches only the
+// summary, never creating a run that wakes a merger.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -128,6 +129,14 @@ func entriesText(n int) string {
 	return fmt.Sprintf("%d entries", n)
 }
 
+// placesText is n queue places in words.
+func placesText(n int) string {
+	if n == 1 {
+		return "1 place"
+	}
+	return fmt.Sprintf("%d places", n)
+}
+
 // aboveText is how many pull requests wait above one for the queue cap, as the subject and verb
 // of a clause.
 func aboveText(n int) string {
@@ -140,10 +149,15 @@ func aboveText(n int) string {
 	return fmt.Sprintf("%d pull requests wait", n)
 }
 
-// capWaitText is what a pull request that waits for the queue cap waits on, as its line says it:
-// the queue's length, its cap and how many pull requests wait above it.
+// capWaitText names the queue's length and cap, the places taken first and their pull requests,
+// the places given to earlier heads in this pass, the places this head needs, and the waits above.
 func capWaitText(w CapWait) string {
-	return fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entriesText(w.Length), w.Cap, aboveText(w.Above))
+	takenBy := ""
+	if len(w.Taken) > 0 {
+		takenBy = " (by " + strings.Join(pullNames(w.Taken, nil), ", ") + ")"
+	}
+	return fmt.Sprintf("the queue holds %s and its cap is %d, with %s taken first%s and %s given to heads above it in this pass. Its head needs %s, and %s above it",
+		entriesText(w.Length), w.Cap, placesText(len(w.Taken)), takenBy, placesText(w.Given), placesText(w.Needed), aboveText(w.Above))
 }
 
 // layerWaitText is what a pull request that waits for below, a layer below it in its stack, waits
