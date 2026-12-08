@@ -1717,8 +1717,9 @@ dispatches it at each legion-envoy-v* tag it pushes, naming the release before t
 so every release commit carries a run that paired it with the release before it. The deployment
 repository's move of Dispatch from one release to the next reads that run: a ci.yaml run at the
 new release's commit that concluded success, whose job dispatch-two-builds passed and whose log
-prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Build the previous
-build".
+prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Start the dashboard
+build, then build the earlier builds, compile the two-build tests and install Chromium at once",
+which builds the previous build in one of its lanes.
 
 Without it no run held that proof for most releases. Of the 20 legion-envoy-v* releases from
 v35.39.0 to v35.54.0, read 2026-11-28 23:19Z, the merge group's dispatch-two-builds job was skipped
@@ -1745,9 +1746,24 @@ term fail it.
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
-legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
-one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
-dispatch-two-builds-same admits no dispatch, so the run skips it.
+legion-envoy-v30.11.0, the oldest build the two-build harness can boot beside this tree, and
+prints the release tags at it. A row that asserts a newer feature holds only beside a previous
+build that has the feature: the job's default previous build (the newest release in main's history)
+and release_publish's dispatch (the release before each tag) both do, and a dispatch that names an
+older build can fail such rows on a version gap. Dispatched beside edb69e0d (legion-envoy-v30.20.2)
+on 2026-12-04 (run 47377105606), TestTwoBuildsAnswerEachOthersCLI was refused `json: unknown field
+"new_document"`, TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt found elements this
+tree creates that that build's manifest does not declare, and
+TestTwoBuildsReadAndEditEachOthersDocuments waited until the test binary's deadline for an answer
+that build does not carry over. The previous build's cache entry is the one ci-caches.yaml saved
+in main's scope when that release was tagged. The `if:` of dispatch-two-builds-same admits
+`merge_group`, `pull_request_review` and `schedule`, plus `workflow_dispatch` only when
+`inputs.ref_is_main == 'true'`. ci.yaml passes the changes job's existing `ref_is_main` output
+verbatim as that dedicated string input. Its ref step uses a case-sensitive shell test and writes
+`true` only for exactly `refs/heads/main`, not `refs/heads/Main` or tags.
+The optional input defaults to the string `'false'`, so omission never admits a dispatch.
+Every event also requires `inputs.dispatch_two_builds_go == 'true'`. The event is the caller's.
+Other events and dispatches on other refs skip it, so the previous-build dispatch described here skips it.
 
 ## A dispatch can run the formal models at deep depth
 
@@ -4321,11 +4337,19 @@ an envoy-dispatch of an earlier build and one of this tree against one Postgres 
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
-dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
-each, and the earlier builds are built here first. Most rows run the previous build, the newest
+dispatch-multiprocess is: a row waits out durable hand-overs, tens of seconds each, and the
+earlier builds are built here first. The rows run beside each other within the package's process
+slots (cmd/dispatch/process_slots_test.go), each reserving the most processes it runs at once
+before its first start, and two stay serial, since load from rows beside them could break their
+time bounds. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
-which needs main's history and the release tags, and builds it from `git archive`. The job checks
+which needs main's history and the release tags, and builds it in a directory of its own (the
+script's archive mode): from the commit's `git archive` it always builds the `dispatch` command
+and copies the test data, and it takes the server and web app from the image a release published
+of that commit, or builds them from the archive too when it cannot use that image
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-earlier-builds-the-test-compile-and-chromium-at-once-and-the-dashboard-beside-the-go-step
+and the script's header give each case). The job checks
 out its own commit alone and then fetches main and the release tags with their history but none
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
 the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
@@ -4333,7 +4357,7 @@ the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the chec
 The first-rollout row runs the first-rollout build instead, the newest release before the first
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
-it the same way.
+it the same way, in the script's archive mode.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
@@ -4359,14 +4383,17 @@ from the first-rollout build's, and each direction's page served by one build ag
 build's server. Playwright installs as it does for dispatch-browser-multiprocess, and the rows
 get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
-not after it, on the runs its own `if:` admits (that job's comment says why).
+not after it, on the runs its own `if:` admits (that job's comment says why). That job builds this
+tree with build-dispatch-build.sh --checkout in its own checkout (the script's checkout mode),
+after its `bun install`, with no `git archive` copy and no second install.
 
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
 envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
-When the two earlier builds come out of their own cache entries, the ceiling step's
+When the two earlier builds come out of their own cache entries, the earlier builds' step's
+compile of the twobuild test binary, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
 merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which
@@ -4380,10 +4407,10 @@ at main 1b636f3193e, the steps need 626 packages of 80 modules, and `go list -de
 holds every one. go-envoy's build of the listener and natsd lacks 485 of the packages and 53
 of the modules, so a restore of go-envoy would still download and compile most of the set. The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
-dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches: the
-modules and the compiled dependencies match, while the tree's own packages, built from the
-script's `git archive` directory, compile again, since without -trimpath Go keys a package
-outside the module cache on its directory.
+dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches, and the
+modules and the compiled dependencies match. That build runs in the job's checkout, so the
+twobuild step's go test reuses its compile
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-builds-in-its-checkout).
 
 ## Why the envoy lanes with a database restore go-envoy-test
 

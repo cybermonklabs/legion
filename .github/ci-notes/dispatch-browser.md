@@ -1322,9 +1322,15 @@ and the placement counted at 1 s: 135 + 45 + 1 = 181 s for the steps without a b
 for the dashboard step, 13 s for the sign-in step, 10 s for the install and 13 s for the pull.
 
 The job runs six steps more now: the fetch of main's history, the resolve, the restore and the
-build of the previous release, the retention tool and the two-builds step. The first four are the
-dispatch-two-builds job's steps of the same names, run the same way, so they count at that job's
-figures. Over its 13 jobs that concluded success in the 100 newest completed ci.yaml runs, read
+build of the previous release, the retention tool and the two-builds step. The first four count at
+the figures of the dispatch-two-builds job's steps of the same names, which ran them the same way
+when the figures below were read. That job still runs the fetch, the resolve and the restore the
+same way. It now builds the previous release in one lane of its step "Start the dashboard build,
+then build the earlier builds, compile the two-build tests and install Chromium at once", beside
+its other lanes
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-earlier-builds-the-test-compile-and-chromium-at-once-and-the-dashboard-beside-the-go-step),
+and this job still builds it in a step of its own. Over the 13 dispatch-two-builds jobs that
+concluded success in the 100 newest completed ci.yaml runs, read
 on 2026-12-04 (created 05:17Z to 06:23Z; the jobs of one more run could not be read), the fetch
 took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s and the restore
 at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
@@ -1395,8 +1401,15 @@ here would land in the run's own ref, which no later run reads. The build step a
 complete restored build as it is, and builds the release on a miss, a release tagged since the
 last push to main among them. Both stand after the go-envoy-test restore, since the build runs go
 (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
-The build's `web/` is the dist the two-builds step serves as B; the job runs neither the release's
-server nor its `dispatch` command, which the script builds with it, so a miss pays for those too.
+The build's `web/` is the dist the two-builds step serves as B. In archive mode the script first
+tries the release's published image through optional Docker, copying the server and web app out
+of a container it never starts, then removing that container. Missing Docker or `timeout`, an
+unavailable image, a failed or timed-out Docker operation, or an image whose server names
+another commit in `-X main.buildCommit` makes it build both from source, with the reason in the
+log. The build's `ORIGIN`, which the script prints when it builds the directory and when it reuses
+a restored one, names which source its server and web app came from. The job runs neither the
+release's server nor its `dispatch` command, but the complete build still includes both. Source
+web builds set `DISPATCH_BUILD=<sha>`; copied web bytes retain the published image build's stamp.
 
 ## Why the two-process job builds contracts
 
@@ -1432,17 +1445,20 @@ says why), so this budget is its bound in CI: a walk that has to pass over a can
 it and fails the step by name. No CI run has had to build a candidate, so the pod's 140 s is the
 step's measured maximum, and a run whose walk builds one measures the step.
 
-A build stamps its entry chunk with `DISPATCH_BUILD`, then GITHUB_SHA, then the clock
+A web build stamps its entry chunk with `DISPATCH_BUILD`, then GITHUB_SHA, then the clock
 (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`), and every chunk that imports the
-entry carries that stamp in its hash. build-dispatch-build.sh sets `DISPATCH_BUILD` to the commit
-it builds, so a release builds to the same bytes in the push to main that fills the cache, in this
-job on a miss, and in each candidate the tool builds, and none of them carries the stamp of the run
-that builds it, which A's dashboard carries (GITHUB_SHA). A release that reads the same sources as
-this tree therefore still pairs with A as two builds with witnesses both ways, and the tool builds
-nothing, on a hit and on a miss. That holds only while the stamp exists: a release and this tree
-with the same sources are one build once a change removes `__DISPATCH_BUILD__`, and the tool then
-walks down to the newest release whose lazily loaded files differ, which can take many builds. The
-budget above re-derives from the first runs after that change.
+entry carries that stamp in its hash. When build-dispatch-build.sh builds web bytes from source,
+it sets `DISPATCH_BUILD` to the commit it builds, so the stamp stays the same across source
+builds of that commit. When it copies published web bytes from a release image, it leaves their
+image build stamp unchanged: that image build sets neither `DISPATCH_BUILD` nor GITHUB_SHA, so
+the stamp is its build clock. The cache fill, a build on a miss and a retention candidate can use
+either source. Neither source takes the current run's GITHUB_SHA, which A's dashboard carries.
+A release that reads the same sources as this tree therefore still pairs with A as two builds
+with witnesses both ways, and the tool builds nothing, on a hit and on a miss. That holds only
+while the stamp exists: a release and this tree with the same sources are one build once a change
+removes `__DISPATCH_BUILD__`, and the tool then walks down to the newest release whose lazily
+loaded files differ, which can take many builds. The budget above re-derives from the first runs
+after that change.
 
 ## Why the two-process job builds the Dispatch server itself
 
