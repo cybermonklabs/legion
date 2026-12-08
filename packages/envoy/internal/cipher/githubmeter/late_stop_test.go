@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/githubmeter/late_stop_test.go
 package githubmeter_test
 
 import (
@@ -16,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// quotaHold is next, but each GET /rate_limit waits until release is closed, the first one
-// closing started as it begins to wait: a quota read GitHub has not answered yet.
 type quotaHold struct {
 	next             http.RoundTripper
 	once             *sync.Once
@@ -32,17 +29,7 @@ func (h quotaHold) RoundTrip(request *http.Request) (*http.Response, error) {
 	return h.next.RoundTrip(request)
 }
 
-// TestTheStopLineCoversAnInstallationFirstServedDuringTheDrain: the stop pass reads the
-// installations it knows when its reads start, and one the process first mints for and serves
-// after that, while the airlock drains, gets a stop line too, which finish writes with the others:
-// the pass's quota read of installation 11, the one installation its source lists, is held until
-// installation 22's token has been minted and an airlock POST made
-// with it, and released before finish runs. 22's line is final with seq 1, names the App and owner
-// its minter registered, counts the POST's call and write and the token request, as the stand
-// counted them, and holds error in place of every quota field, since no read of it fits the stop's
-// bound. 11's line is the read line it is without 22: final with seq 1, GitHub's quota, no error.
-// Each installation has one line. A finish that writes only the installations its reads started
-// with writes no line of 22.
+// A finish that writes only the installations its reads started with writes no line of 22.
 func TestTheStopLineCoversAnInstallationFirstServedDuringTheDrain(t *testing.T) {
 	key, _ := githubtest.Key(t)
 	testwait.Bubble(t, func(t testing.TB) {

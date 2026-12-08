@@ -618,8 +618,6 @@ func TestARaiseOfALowerEpochIsRefusedAndTheSameEpochIsARetry(t *testing.T) {
 	}
 }
 
-// replayFresh is what the rig's replay store, the machine's Replay (enroll.Service.Replay),
-// answers for obj's jti, asked in a transaction rolled back after it, so asking records nothing.
 func (r *raiseRig) replayFresh(t *testing.T, obj record.RequestObject) bool {
 	t.Helper()
 	tx, err := r.st.Pool.Begin(t.Context())
@@ -634,8 +632,6 @@ func (r *raiseRig) replayFresh(t *testing.T, obj record.RequestObject) bool {
 	return fresh
 }
 
-// signAsk is key's request object for askedSecret, signed for audience with reason, and the object
-// as the broker reads it, its jti among the rest.
 func signAsk(t *testing.T, key *ecdsa.PrivateKey, audience, reason string) (string, record.RequestObject) {
 	t.Helper()
 	signed, err := record.Sign(key, audience, []record.AuthorizationDetail{{
@@ -651,8 +647,6 @@ func signAsk(t *testing.T, key *ecdsa.PrivateKey, audience, reason string) (stri
 	return signed, obj
 }
 
-// raiseAt has the daemon commit a raise of fencedProject to epoch the first time a Create of r's
-// machine reaches stage (requests.Machine.CreateHook), with no transaction of that Create open.
 func (r *raiseRig) raiseAt(t *testing.T, stage string, epoch int64) {
 	r.machine.CreateHook = func(reached string) {
 		if reached != stage {
@@ -665,12 +659,6 @@ func (r *raiseRig) raiseAt(t *testing.T, stage string, epoch int64) {
 	}
 }
 
-// TestAStaleRequestCommitsNoReplayIdentifier: a raise from 4 to 5 commits while a credential
-// request at epoch 4 stands past the fence's first read (epochfence.Peek), before its request
-// object's jti is read or recorded (requests.CreateFencePeeked). The request's transaction then
-// reads the fence at 5 and refuses it STALE_EPOCH, and the replay store still reads that jti as
-// fresh, so the same request object sent again at epoch 5 is served.
-//
 // The named control: record the jti through Replay on the pool before the request's transaction
 // begins, and the replay store reads it as spent.
 func TestAStaleRequestCommitsNoReplayIdentifier(t *testing.T) {
@@ -699,15 +687,12 @@ func TestAStaleRequestCommitsNoReplayIdentifier(t *testing.T) {
 	if err != nil || served.State != "pending" {
 		t.Fatalf("the same request object sent again at epoch 5 = %+v, %v; want it pending on %s", served, err, person)
 	}
+	replayed, err := r.machine.Create(ctx, enrollment, signed, "", &current)
+	if !errors.Is(err, record.ErrRequestInvalid) {
+		t.Errorf("the request object served at epoch 5, sent once more at epoch 5 = request %q %s, %v; want record.ErrRequestInvalid: a served fenced request spends its jti", replayed.ID, replayed.State, err)
+	}
 }
 
-// TestAStaleAskALiveGrantAnswersEndsNothingBesideIt: a credential request at epoch 4 that a live
-// grant of epoch 4 answers, beside a pending request of the same session signed for another
-// broker address, while a raise from 4 to 5 commits once the grant has answered it and before the
-// transaction that ends the requests beside that grant begins (requests.CreateGrantReused). That
-// transaction reads the fence at 5 and refuses the request STALE_EPOCH: the other broker's request
-// is still pending, and the replay store still reads the request object's jti as fresh.
-//
 // The named control: record the jti in a transaction of its own that reads the fence, before the
 // raise, and end the requests beside the grant in a second one after it, and the request is
 // served, the other broker's request ended and the jti spent after the raise committed.
@@ -758,5 +743,25 @@ func TestAStaleAskALiveGrantAnswersEndsNothingBesideIt(t *testing.T) {
 	}
 	if !r.replayFresh(t, obj) {
 		t.Errorf("the replay store reads the jti %s of the request refused STALE_EPOCH as spent; want it fresh: a request refused for its epoch commits no row, its jti among them", obj.JTI)
+	}
+
+	current := at(5)
+	liveSigned, _ := signAsk(t, key, brokerAudience, "ACME-1 pays the contractors at epoch 5")
+	live, err := r.machine.Create(ctx, enrollment, liveSigned, "", &current)
+	if err != nil || live.State != "pending" || live.RecordID == nil {
+		t.Fatalf("Create(%s) at epoch 5 = %+v, %v; want it pending on %s", askedSecret, live, err, person)
+	}
+	decision, err := r.decide(ctx, *live.RecordID)
+	if err != nil || decision.GrantID == "" {
+		t.Fatalf("approve request %s = %+v, %v; want a grant", live.ID, decision, err)
+	}
+	reusedSigned, _ := signAsk(t, key, brokerAudience, "ACME-1 asks again at epoch 5")
+	reused, err := r.machine.Create(ctx, enrollment, reusedSigned, "", &current)
+	if err != nil || reused.ID != live.ID || reused.GrantID == nil || *reused.GrantID != decision.GrantID {
+		t.Fatalf("the request at epoch 5 that the grant %s of epoch 5 answers = request %q %s, %v; want request %s handed back with that grant", decision.GrantID, reused.ID, reused.State, err, live.ID)
+	}
+	replayed, err := r.machine.Create(ctx, enrollment, reusedSigned, "", &current)
+	if !errors.Is(err, record.ErrRequestInvalid) {
+		t.Errorf("the request object the grant of epoch 5 answered, sent once more at epoch 5 = request %q %s, %v; want record.ErrRequestInvalid: an ask a live grant answers spends its jti", replayed.ID, replayed.State, err)
 	}
 }

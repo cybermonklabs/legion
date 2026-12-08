@@ -318,8 +318,7 @@ type Machine struct {
 	Skew         time.Duration
 	// Replay records a request object's jti (the proof_jtis table), answering false when it was
 	// already seen, in the transaction ctx carries (oauthstore.TxFrom) and on the pool when it
-	// carries none: a fenced request records its jti inside a transaction (Create). Wired
-	// to enroll.Service.Replay in production.
+	// carries none. Wired to enroll.Service.Replay in production.
 	Replay func(ctx context.Context, jti string, expires time.Time) (fresh bool, err error)
 	// Chain re-verifies a grant's whole approval chain on every release (VerifyChain): the same
 	// record.ChainVerifier machinery enroll.Service.AuthenticateLauncher uses for launcher
@@ -935,10 +934,6 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 			return Request{}, err
 		}
 	}
-	// The fence's first read, on the pool and with no lock, before createChecked reuses, ends or
-	// mints anything, so a refused epoch writes no row and asks GitHub nothing; createChecked's
-	// transaction reads it again, and that read decides. A login that proved no ServiceAccount is
-	// served as before, its epoch not stored.
 	account, epoch := fencedEpoch(deref(enr.LoginSubject), epoch)
 	if err := epochfence.Peek(ctx, m.Store.Pool, account, epoch); err != nil {
 		return Request{}, err
@@ -976,9 +971,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
 // judge is refused before it is written. epoch is the Legion epoch the request was made at, nil
 // for none (Create): its transaction checks it against the fence before it writes
-// anything, and the request stores it. A request with an epoch is fenced, and createChecked
-// records its jti, which Create left unrecorded, where Create's doc says: in that transaction
-// right after the check, or, for an ask a live grant answers, in endBesideReusedGrant's.
+// anything, and the request stores it.
 func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, epoch *epochfence.Epoch) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
@@ -1099,8 +1092,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		return Request{}, err
 	}
 	// The fence's deciding read, FOR SHARE in this transaction before its first write, under the
-	// account of the launcher login the enrollment's lock has just read (Create). A fenced
-	// request's jti is recorded right after it, so it commits with the request or not at all.
+	// account of the launcher login the enrollment's lock has just read (Create).
 	fenced := epoch != nil
 	account, epoch := fencedEpoch(loginSubject, epoch)
 	if err := epochfence.Check(ctx, tx, account, epoch); err != nil {
@@ -1253,8 +1245,6 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 
 var errReplayedJTI = fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 
-// spendJTI records obj's jti through the Replay seam, in the transaction ctx carries where it
-// carries one.
 func (m *Machine) spendJTI(ctx context.Context, obj record.RequestObject) error {
 	fresh, err := m.Replay(ctx, obj.JTI, obj.Expires.Add(m.Skew+jtiRetentionMargin))
 	if err != nil {
@@ -1268,9 +1258,8 @@ func (m *Machine) spendJTI(ctx context.Context, obj record.RequestObject) error 
 
 // jtiRecorded reports whether jti is recorded already, read with no lock from proof_jtis, the
 // table the Replay seam records it in (enroll.Service.Replay). It writes nothing, so a fenced
-// request refuses a replayed request object with it before it asks GitHub anything, and still
-// records its own jti only behind the fence (Create). An expired row the prune has not
-// yet deleted counts, as it does for Replay.
+// request refuses a replayed request object with it before it asks GitHub anything. An expired row
+// the prune has not yet deleted counts, as it does for Replay.
 func (m *Machine) jtiRecorded(ctx context.Context, jti string) (bool, error) {
 	var recorded bool
 	err := m.Store.Pool.QueryRow(ctx, `select exists (select 1 from proof_jtis where jti=$1)`, jti).Scan(&recorded)
@@ -1351,11 +1340,6 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enro
 // that request, as it would had the request arrived just after the locked read. A request the
 // broker it was signed for decides between the two reads is no longer pending at the locked read,
 // which ends nothing for it.
-// A fenced request's ask (epoch not nil) always opens that transaction, with no read before it:
-// under the same locks it reads account's fence row FOR SHARE (epochfence.Check) and records the
-// request object's jti, which Create left unrecorded, before it ends anything. So a request the
-// fence refuses there records and ends nothing, no end of a lower epoch commits after a raise
-// commits, and once it commits no replay of the request object gets the grant handed back again.
 // The enrollment's lock is what keeps an enrollment's end (enroll's endEnrollment), which updates
 // the enrollment and then ends all its pending requests in one statement, in whatever order that
 // statement reaches them, from holding one of these requests while this transaction holds

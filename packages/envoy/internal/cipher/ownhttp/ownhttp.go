@@ -1,6 +1,5 @@
 // Package ownhttp is what the broker's own calls to an upstream share: the transport a caller that
-// sends on one of its own builds (NewTransport), as the minters and the GitHub meter do, and the
-// class a failed call is named by (Failure).
+// sends on one of its own builds (NewTransport), and the class a failed call is named by (Failure).
 package ownhttp
 
 import (
@@ -40,8 +39,7 @@ func NewTransport() *http.Transport {
 // handshake failed, it answered with a TLS alert or met one this side sent (tlsalert.In, which
 // reads the *net.OpError crypto/tls returns one as over TCP: its Op is no dial's), it could not be
 // reached, or its answer ended early. Any other failure, such as a status line that is not HTTP,
-// "gave no usable HTTP answer". The minters name their failed calls by it, and so do the group
-// reader (groups.Reader), whose calls carry the reader account's token, and the GitHub meter.
+// "gave no usable HTTP answer".
 func Failure(ctx context.Context, err error) string {
 	var dns *net.DNSError
 	var op *net.OpError
