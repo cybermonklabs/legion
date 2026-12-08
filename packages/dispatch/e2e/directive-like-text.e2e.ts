@@ -6,7 +6,8 @@
  * starts with a colon, a character a directive's name can start with, and holds a `{`. So each
  * writer escapes that colon: the browser editor's, which writes a priority's description, and
  * Go's, which stores a document from its tree. A description the server cannot read is drawn
- * read-only with a line that says so (`PriorityDescription.tsx`).
+ * read-only with a line that says so (`PriorityDescription.tsx`); a document's text the server
+ * cannot read is one an upload of that same text is refused.
  */
 
 import {
@@ -15,6 +16,7 @@ import {
   createProject,
   getIssueArtifactText,
   listPriorities,
+  markdownRoundTrip,
 } from "./api";
 import { documentEditor, openSpec, placeCaretAtEnd, typeAtEnd } from "./editor";
 import { expect, test } from "./test";
@@ -57,12 +59,14 @@ test("a line :0{x} typed in a priority's description reads back as typed after a
     await expect(editor.locator("p")).toHaveText(["Why it matters.", LINE]);
     await editor.blur();
     await expect.poll(async () => (await stored())?.description ?? "").toContain("0{x}");
-    expect((await stored())?.description_tree_exact).toBe(true);
 
+    // The page loaded again draws the server's text: the line as typed, in an editor that takes
+    // edits, with no line that says the server cannot read it.
     await page.reload();
     await expect(editor.locator("p")).toHaveText(["Why it matters.", LINE]);
     await expect(page.getByText(NOT_MARKDOWN)).toHaveCount(0);
     await expect(editor).toHaveAttribute("contenteditable", "true");
+    expect((await stored())?.description_tree_exact).toBe(true);
 
     // A second edit of the same line saves and reads back as well.
     await placeCaretAtEnd(editor);
@@ -103,6 +107,11 @@ test("a line :0{x} typed in a document's paragraph reads back as typed after a r
 
     await page.reload();
     await expect(paragraphs).toHaveText(["First paragraph.", LINE, SPACED]);
+    // toHaveText reads a no-break space as a space, so the texts are compared as they are.
+    expect(await paragraphs.allTextContents()).toEqual(["First paragraph.", LINE, SPACED]);
+    // The text the server stored is one it takes whole again: an upload of it stores it unchanged.
+    const { markdown } = await getIssueArtifactText(issue.key, "spec");
+    expect((await markdownRoundTrip({ markdown })).markdown).toBe(markdown);
   } finally {
     await context.close();
   }
