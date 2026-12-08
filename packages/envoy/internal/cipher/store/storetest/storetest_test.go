@@ -1,12 +1,12 @@
 package storetest
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
 )
 
 // containerModule is the import prefix every testcontainers package shares.
@@ -23,8 +23,12 @@ const containerModule = "github.com/testcontainers/testcontainers-go"
 func TestStoretestLinksNoContainerRuntime(t *testing.T) {
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
 	list.Dir = testcheckout.Dir(t)
-	out, err := testgo.Output(list)
+	out, err := list.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("go list -deps .: %v: %s", err, exit.Stderr)
+		}
 		t.Fatalf("go list -deps .: %v", err)
 	}
 	deps := strings.Fields(string(out))

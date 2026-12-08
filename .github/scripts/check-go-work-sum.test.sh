@@ -48,11 +48,11 @@ for name, version, directives in (
 PY
 
 # tree <name>: create a workspace using ./a and echo its root. It keeps a Git index, as a
-# checkout does, and the ci-log-guard.sh the check prints go's words through.
+# checkout does.
 tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/a"
-  cp "$script_dir/check-go-work-sum.sh" "$script_dir/ci-log-guard.sh" "$root/.github/scripts/"
+  cp "$script_dir/check-go-work-sum.sh" "$root/.github/scripts/"
   printf 'go 1.21\n\nuse ./a\n' > "$root/go.work"
   cat > "$root/a/go.mod" <<'MOD'
 module example.com/a

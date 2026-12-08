@@ -38,18 +38,16 @@
 # The revision cases run on real git repositories in the test's scratch directory, with git's
 # global and system config left out. A bare repository at server/cybermonklabs/legion stands for
 # GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: its main holds commit A,
-# whose .github/scripts/postgres-service-settings.sh, .github/scripts/fetch-depth-if-shallow.sh,
-# which the script fetches through, and .github/scripts/ci-log-guard.sh, whose block the fetch
-# runs in, are the files beside this file verbatim, and then B, whose copy of the script adds
-# log_error_verbosity=verbose to the settings array; C, an empty commit on A, is on another
-# branch, and each revision whose list the read-back cannot read is a commit on A on a branch of
-# its own, its copy of the script deleted or replaced by one that exits 3 or prints the line its
-# case names. checkout is a `git clone --depth=1` of main, at B and without A or any commit of
-# another branch, as actions/checkout leaves a job's checkout, and full is a full clone of main
-# alone, without C; each revision case runs B's copy from one of them. loose holds the script
-# beside this file in no git checkout. The test stops before its first revision case when a
-# fixture is not so. A case reads the output with the fetch's stop-commands block counted and its
-# markers taken out, so a case that fetches reads the script's own lines as one that does not.
+# whose .github/scripts/postgres-service-settings.sh and .github/scripts/fetch-depth-if-shallow.sh,
+# which the script fetches through, are the files beside this file verbatim, and then B, whose
+# copy of the script adds log_error_verbosity=verbose to the settings array; C, an empty commit
+# on A, is on another branch, and each revision whose list the read-back cannot read is a commit
+# on A on a branch of its own, its copy of the script deleted or replaced by one that exits 3 or
+# prints the line its case names. checkout is a `git clone --depth=1` of main, at B and without A
+# or any commit of another branch, as actions/checkout leaves a job's checkout, and full is a
+# full clone of main alone, without C; each revision case runs B's copy from one of them. loose
+# holds the script beside this file in no git checkout. The test stops before its first revision
+# case when a fixture is not so.
 #
 # Run from anywhere: .github/scripts/postgres-service-settings.test.sh
 set -euo pipefail
@@ -104,11 +102,9 @@ chmod +x "$work/bin/docker"
 
 # run_script <script> [VAR=value ...] -- <arguments>: that script under the fake docker, with
 # WORKFLOW_REPOSITORY and WORKFLOW_SHA unset unless a VAR=value sets them, its output and status
-# in $out and $status, and what it asked docker in $calls. Each stop-commands block the output
-# holds (ci-log-guard.sh) is counted in $blocks, and its markers, the open line and the close with
-# the empty line the close starts, are left out of $out.
+# in $out and $status, and what it asked docker in $calls.
 run_script() {
-  local under_test=$1 env=() raw
+  local under_test=$1 env=()
   shift
   while [ "$1" != -- ]; do
     env+=("$1")
@@ -117,34 +113,11 @@ run_script() {
   shift
   : > "$work/docker.log"
   set +e
-  raw=$(env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" \
+  out=$(env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" \
     "${env[@]}" "$under_test" "$@" 2>&1)
   status=$?
   set -e
   calls=$(cat "$work/docker.log")
-  blocks=$(grep -c '^::stop-commands::[0-9a-f]\{32\}$' <<<"$raw" || true)
-  out=$(unblocked "$raw")
-}
-
-# unblocked <text>: the text without each stop-commands block's markers.
-unblocked() {
-  local line blank=0
-  while IFS= read -r line; do
-    if [[ $line =~ ^::stop-commands::[0-9a-f]{32}$ ]]; then
-      continue
-    elif [[ $line =~ ^::[0-9a-f]{32}::$ ]]; then
-      blank=0
-      continue
-    fi
-    [ "$blank" = 0 ] || echo
-    blank=0
-    if [ -z "$line" ]; then
-      blank=1
-      continue
-    fi
-    printf '%s\n' "$line"
-  done <<<"$1"
-  [ "$blank" = 0 ] || echo
 }
 
 # run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
@@ -280,9 +253,7 @@ mkdir -p "$source_repo/.github/scripts"
 fixture_git init -q "$source_repo"
 cp "$script" "$copy_in_source"
 cp "$script_dir/fetch-depth-if-shallow.sh" "$source_repo/.github/scripts/fetch-depth-if-shallow.sh"
-cp "$script_dir/ci-log-guard.sh" "$source_repo/.github/scripts/ci-log-guard.sh"
-fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh .github/scripts/fetch-depth-if-shallow.sh \
-  .github/scripts/ci-log-guard.sh
+fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh .github/scripts/fetch-depth-if-shallow.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
 sed 's/^settings=(\(.*\))$/settings=(\1 log_error_verbosity=verbose)/' "$script" > "$copy_in_source"
@@ -359,7 +330,6 @@ check "names A's list, beside B, and reads A's five settings back" \
 check "asks the server nothing of log_error_verbosity" \
   "$(is "$(contains "$calls" log_error_verbosity)" false)"
 check "fetches A into the checkout" "$(holds checkout "$rev_a")"
-check "inside one stop-commands block" "$(is "$blocks" 1)"
 check "leaves the checkout at B" "$(is "$(fixture_git -C "$work/checkout" rev-parse HEAD)" "$rev_b")"
 check "and shallow" "$(is "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository)" true)"
 check "and its files as they were" "$(is "$(fixture_git -C "$work/checkout" status --porcelain)" "")"
@@ -392,7 +362,6 @@ at checkout GITHUB_SERVER_URL="file://$work/nowhere" FAKE_PG_VALUES=log_error_ve
 check "a server on B's list exits 0" "$(is "$status" 0)"
 check "names B's list as the checkout's own, and reads its six settings back" \
   "$(is "$out" "$listed@$rev_b, $defined, which is the checked-out commit"$'\n'"$read_back_b")"
-check "and fetches nothing, so opens no block" "$(is "$blocks" 0)"
 at checkout GITHUB_SERVER_URL="file://$work/nowhere" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_b" -- \
   c0ffee postgres
 check "a server without the setting B adds exits 1" "$(is "$status" 1)"

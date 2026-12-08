@@ -34,8 +34,7 @@ For every form, three facts: whether bash runs the client (a recording stand-in 
 stderr reader, whether the client's stdout reaches the log outside a block), whether this tree's
 reader finds it, and, given --base, whether that tree's reader does. It also counts, for each
 family, the forms in which the stderr reader names a loose call where bash keeps the stdout in:
-that reader reads by the line and knows no control flow, so it over-reads some, and
-check-log-guard.test.sh bounds each family's count.
+that reader reads by the line and knows no control flow, so it over-reads some.
 
 It fails on:
   - a regression: a form bash runs, the base's reader finds, and this tree's reader does not;
@@ -50,7 +49,6 @@ NONARITH_OPENERS or NONARITH_TAILS rather than planting forms by hand.
                  check-release-credentials.sh), such as main's, to count regressions against
     --only GLOB  generate only the forms whose id matches the fnmatch pattern GLOB (a control's few)
     --list       print every form bash runs and the readers' verdicts
-check-log-guard.test.sh runs it with no base, and its controls with --only.
 """
 import concurrent.futures
 import fnmatch

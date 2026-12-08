@@ -74,8 +74,7 @@
 #   .github/scripts/check-log-guard.sh unresolved  print each file and script name it found no file for
 #
 # CI runs it as //.github/scripts:check_log_guard, a target of ci.yaml's lint job, and in
-# .github/workflows/workflow-files.yaml on a change to what it reads; its tests,
-# //.github/scripts:check_log_guard_test, in a shard job.
+# .github/workflows/workflow-files.yaml on a change to what it reads.
 set -euo pipefail
 
 scripts=$(dirname "$(readlink -f "$0")")

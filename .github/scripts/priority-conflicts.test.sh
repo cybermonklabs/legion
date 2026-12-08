@@ -511,8 +511,8 @@ check "it fails" "$(is "$status" 1)"
 check "it names #32's group, #11, the file, #20's commit and #20's remedy" \
   "$(has_line "$err" "::error::the merge group of #32 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commit of #20. A priority pull request merges first: wait for #11 to merge, then merge main into #20's branch, resolve the conflict and queue #20 again.")"
 check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
-check "it reads the range from main's tip, not from #20's squash, and says so on stderr" \
-  "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $g32 with main $main: ")"
+check "it reads the range from main's tip, not from #20's squash" \
+  "$(contains "$out" "^edited-migrations base: $main, the merge base of HEAD $g32 with main $main: ")"
 
 echo "case: a merge group whose one pull request is labelled priority passes"
 answer "${standard[@]}" "$(pull 20 "$x_conflict" '"APPROVED"' true)"
@@ -540,7 +540,7 @@ check "it passes" "$(is "$status" 0)"
 check "it says that only #11's commit adds the conflict with #70, which is not counted" \
   "$(contains "$out" "^#70: a conflict with the merge group of #71 that only the commits of priority pull requests add (#11), and priority pull requests are not held to each other: not counted ([0-9]* s)\.\$")"
 check "it passes #11 over as a pull request of the group" "$(has_line "$out" "#11 is a pull request of the merge group of #71 itself.")"
-check "it writes no ::error::, only the range's log on stderr" "$(is "$(grep -c '::error::' <<<"$err" || true)" 0)"
+check "it writes no error" "$(is "$err" "")"
 
 # #37 edits s5 again on #11's squash, so its own commit adds a conflict with #70 too: the group
 # fails, and the remedy names #37 and not #11.

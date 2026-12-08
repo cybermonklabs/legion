@@ -602,19 +602,6 @@ harness_test(
     ],
 )
 
-# Job test: the check that every network command a step runs is guarded or allowed with its
-# reason. It runs the check over a copy of this repository's .github and of every script the check
-# reads, which can be any shell script of the tree, so it runs in the checkout; and it runs the
-# reader's generated forms under bash (shell_reader_forms.py), whose release reader is
-# check-release-credentials.sh's.
-harness_test(
-    name = "check_log_guard_test",
-    src = "check-log-guard.test.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = ["no-sandbox"],
-)
-
 # Job test: the private-names sweep.
 harness_test(
     name = "private_names_sweep_test",

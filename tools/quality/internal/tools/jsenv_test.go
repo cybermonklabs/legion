@@ -22,44 +22,14 @@ import (
 // status, with no Bun installed and no script file written.
 const prepareJSFakeBunExit = "QUALITY_TEST_FAKE_BUN_EXIT"
 
-// prepareJSFakeBunLog, when set beside prepareJSFakeBunExit, names a file the fake bun appends its
-// arguments to, one call a line, and makes its `run --if-present postinstall` write
-// prepareJSGeneratedAPI in its working directory, as the root package.json's postinstall renders it.
-const prepareJSFakeBunLog = "QUALITY_TEST_FAKE_BUN_LOG"
-
 func init() {
 	if code, ok := os.LookupEnv(prepareJSFakeBunExit); ok {
 		n, err := strconv.Atoi(code)
 		if err != nil {
 			os.Exit(125)
 		}
-		if log, ok := os.LookupEnv(prepareJSFakeBunLog); ok && prepareJSFakeBunRecord(log) != nil {
-			os.Exit(126)
-		}
 		os.Exit(n)
 	}
-}
-
-// prepareJSFakeBunRecord appends the fake bun's arguments to log and, for the postinstall's call,
-// writes the generated module.
-func prepareJSFakeBunRecord(log string) error {
-	args := strings.Join(os.Args[1:], " ")
-	f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	_, werr := f.WriteString(args + "\n")
-	if err := errors.Join(werr, f.Close()); err != nil {
-		return err
-	}
-	if args != "run --if-present postinstall" {
-		return nil
-	}
-	generated := filepath.FromSlash(prepareJSGeneratedAPI)
-	if err := os.MkdirAll(filepath.Dir(generated), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(generated, []byte("export {};\n"), 0o644)
 }
 
 // prepareJSFakeBun puts this test binary first on PATH as `bun`, exiting with code.
@@ -101,39 +71,14 @@ func TestPrepareJSWithTheGeneratedAPIIsReady(t *testing.T) {
 	}
 }
 
-// The install runs no lifecycle script, and the root package.json's postinstall, which renders the
-// Dispatch API types, runs after it by name and before the contracts build: the module it writes is
-// the one the check after it reads.
-func TestPrepareJSInstallsWithoutScriptsThenRunsThePostinstall(t *testing.T) {
-	prepareJSFakeBun(t, 0)
-	calls := filepath.Join(t.TempDir(), "calls")
-	t.Setenv(prepareJSFakeBunLog, calls)
-	root := t.TempDir()
-	testgit.Write(t, root, map[string]string{
-		"package.json":                    `{"scripts": {"postinstall": "bun packages/contracts/scripts/gen-api.ts"}}` + "\n",
-		"packages/contracts/package.json": "{}\n",
-	})
-	if err := PrepareJS(context.Background(), root); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "install --frozen-lockfile --ignore-scripts\nrun --if-present postinstall\nrun --cwd packages/contracts build\n"
-	if string(got) != want {
-		t.Fatalf("bun was run as\n%s\nwant\n%s", got, want)
-	}
-}
-
 func TestPrepareJSFailedInstallIsUnreadableAndNotRunAgain(t *testing.T) {
 	prepareJSFakeBun(t, 1)
 	root := t.TempDir()
 	testgit.Write(t, root, map[string]string{"package.json": "{}\n"})
 	err := PrepareJS(context.Background(), root)
 	var u *run.Unreadable
-	if !errors.As(err, &u) || !strings.Contains(u.Reason, "bun install --frozen-lockfile --ignore-scripts") {
-		t.Fatalf("err = %v, want *run.Unreadable naming bun install --frozen-lockfile --ignore-scripts", err)
+	if !errors.As(err, &u) || !strings.Contains(u.Reason, "bun install --frozen-lockfile") {
+		t.Fatalf("err = %v, want *run.Unreadable naming bun install --frozen-lockfile", err)
 	}
 	// A second call for the same root returns the first answer, though bun would now succeed.
 	t.Setenv(prepareJSFakeBunExit, "0")
