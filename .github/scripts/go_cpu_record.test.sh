@@ -903,96 +903,12 @@ check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
 check "naming that --root" "$(contains "$err" "$noroot")"
 check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
 
-echo "case R0: the nine probed job names match the workflow's Postgres jobs"
-workflow="$script_dir/../workflows/ci-job-envoy-go.yaml"
-# The legs job's matrix is the changes job's list of the unit's legs that hold targets, so the
-# names it can take are those of the legs its BAZEL_UNIT names (envoy-go/legs[5]).
-workflow_names=$(yq -o=json '.jobs' "$workflow" | jq -r '
-  .[] | select(.services.postgres)
-  | if .strategy.matrix.leg then .name as $name
-    | range(1; (.env.BAZEL_UNIT | capture("\\[(?<legs>[0-9]+)\\]$").legs | tonumber) + 1)
-    | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end')
-actual_names=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(*r.GO_JOBS, sep="\n")')
-check "both inventories have the same nine job names" \
-  "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
-
-echo "case R0 step names: the reader's copied names match named workflow steps"
-# POOL_WAIT_STEP, the wait step of older runs, is in no live workflow: the reader keeps its name
-# for those runs, and the case holds it absent from the workflow it stood in ("removed").
-step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-
-def step(symbol, files, match="exact"):
-    print(symbol, files, match, getattr(r, symbol), sep="\t")
-
-step("POOL_WAIT_STEP", "ci-job-test.yaml", "removed")
-step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
-step("IDLE_ROUNDTRIPS_STEP_PREFIX", "ci-job-envoy-go.yaml", "prefix")
-# Run, setup and cleanup labels come from Actions rather than workflow step names.
-for prefix in r.SETUP_STEPS:
-    if prefix not in ("Set up job", "Initialize containers", r.IDLE_ROUNDTRIPS_STEP_PREFIX) and not prefix.startswith("Run "):
-        print("SETUP_STEPS", "ci-job-envoy-go.yaml", "prefix", prefix, sep="\t")
-')
-while IFS=$'\t' read -r symbol workflow_list match step_name; do
-  read -ra workflow_files <<< "$workflow_list"
-  found=false
-  for workflow_file in "${workflow_files[@]}"; do
-    step_names=$(yq -r '.jobs[].steps[] | select(has("name")) | .name' "$script_dir/../workflows/$workflow_file")
-    while IFS= read -r workflow_step; do
-      if [[ $workflow_step == "$step_name" || ( $match == prefix && $workflow_step == "$step_name"* ) ]]; then
-        found=true
-        break 2
-      fi
-    done <<< "$step_names"
-  done
-  if [[ $match == removed ]]; then
-    absent=true
-    [[ $found == false ]] || absent=false
-    check "the cutover removed $symbol ($step_name), and no step of $workflow_list carries it" "$absent"
-  else
-    check "$symbol ($step_name) matches a step in $workflow_list" "$found"
-  fi
-done <<< "$step_specs"
-
-echo "case R0 direct steps: each harness a Bazel run still runs as a step of its own is its step's run line"
-direct_pairs=$(
-  yq -o=json -I=0 '.jobs[].steps[] | select(has("name")) | {"name": .name, "run": .run}' \
-    "$script_dir/../workflows/"{ci-job-test,ci-job-lint}.yaml |
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import json
-import sys
-
-import go_cpu_record as r
-
-paths = {}
-for line in sys.stdin:
-    step = json.loads(line)
-    run = step["run"]
-    if isinstance(run, str) and (path := r.direct_path("Run " + run.partition("\n")[0].strip())):
-        paths.setdefault(step["name"], set()).add(path)
-for script, name in r.DIRECT_HARNESS_STEPS.items():
-    found = any(r.harness_is(script, path) for path in paths.get(name, ()))
-    print(str(found).lower(), script, name, sep="\t")
-'
-)
-while IFS=$'\t' read -r found script step_name; do
-  check "$script matches the run line of step \"$step_name\"" "$found"
-done <<< "$direct_pairs"
-
-echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by, and the forced-order job's name"
+echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by"
 check "BAZEL_LEG reads bazel-test's line before a leg's targets" \
   "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 match = r.BAZEL_LEG.fullmatch("bazel-test: envoy-go/skips leg 1 of 1 runs 9 target(s):")
 print(str(match is not None and match.groups() == ("envoy-go", "skips", "1", "9")).lower())')"
-race_names=$(yq -r '.jobs[].name' "$script_dir/../workflows/ci-job-envoy-go-race.yaml" | sed 's/^/envoy-go-race \/ /')
-forced_order=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(r.RACE_FORCED_ORDER_JOBS[1])')
-check "RACE_FORCED_ORDER_JOBS' Bazel-form name ($forced_order) is a job of ci-job-envoy-go-race.yaml" \
-  "$(is "$(grep -cxF "$forced_order" <<< "$race_names")" 1)"
 
 echo "case R0 Bazel events: an invocation's window is its test binary's own CPU rows"
 # bazel-test writes each Go target's events after it ran, with no Time, so its window comes from

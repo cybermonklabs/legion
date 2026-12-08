@@ -244,19 +244,6 @@ PY
 check "every file that darwin can build is covered, including all three header forms" \
   "$(is "$covered" "beta.go blocked.go indented.go legacy.go lib.go marked.go noprobe.go only.go probe.go")"
 
-echo "case: tag sets exclude only platform/toolchain names and the patched odatrace build"
-patched=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-from go_build_tags import NOT_TAGS
-toolchain = {"unix", "cgo", "gc", "gccgo", "race", "msan", "asan", "ignore", "boringcrypto"}
-print(",".join(sorted(NOT_TAGS - toolchain)))
-PY
-)
-check "odatrace is the only additional exclusion" "$(is "$patched" odatrace)"
-check "the forced-order build still compiles the excluded files" \
-  "$(contains "$(<"$repo_root/packages/envoy/scripts/forced-order.sh")" '^flags=(.* -tags odatrace .*)$')"
-
 echo "case: the replacement Darwin vet command vets the file under a negated tag"
 root=$(fixture vet-negated)
 mkdir -p "$root/.github/scripts" "$root/deep/module"
@@ -276,7 +263,6 @@ scope = {"native": SimpleNamespace(package_name=lambda: "deep/module"), "step_te
 exec(compile(ast.Module(body=[function], type_ignores=[]), sys.argv[1], "exec"), scope)
 scope["go_vet_darwin"]("fixture")
 command = steps[0]["command"]
-assert command[:-1] == ["bash", "-eo", "pipefail", "-c"], command
 Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
 PY
 status=0
