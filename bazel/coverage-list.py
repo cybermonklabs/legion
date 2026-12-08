@@ -890,7 +890,10 @@ def load_units(checkout):
     except bazel_patterns.ConfigurationsFailed as error:
         raise Failed(str(error)) from error
     units = {}
-    for job, unit, patterns, configuration in found:
+    for job, unit, patterns, pattern_set, configuration in found:
+        # Tagged binary sets exclude tests; untagged build sets hold compile-only test targets.
+        if pattern_set.get("target_tag"):
+            continue
         units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration.get("flags") or []))
     return units
 

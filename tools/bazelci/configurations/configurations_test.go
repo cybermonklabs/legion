@@ -214,3 +214,106 @@ func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 		})
 	}
 }
+
+func TestReadBuildTargetTags(t *testing.T) {
+	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
+	for _, tc := range []struct {
+		name, command, tag, refusal string
+	}{
+		{"build set", "build", "release-cross-build", ""},
+		{"test set", "test", "release-cross-build", "does not run build"},
+		{"invalid tag", "build", "release.*", "invalid target_tag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := declaredFieldsFixture()
+			file.Configurations[0].Command = tc.command
+			file.Configurations[0].PatternSets[0].TargetTag = tc.tag
+			raw, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("Read: %v; want refusal %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Configurations[0].PatternSets[0].TargetTag != tc.tag {
+				t.Fatalf("Read lost target_tag %q", tc.tag)
+			}
+		})
+	}
+}
+
+func TestExpressionBuildTargetTag(t *testing.T) {
+	configuration := Configuration{
+		Command: "build",
+		PatternSets: []PatternSet{{
+			Patterns:  []string{"//packages/daemon/cmd/legion:all"},
+			TargetTag: "release-cross-build",
+		}},
+	}
+	want := `attr(tags, "(^|[^a-z0-9-])release-cross-build($|[^a-z0-9-])", "//packages/daemon/cmd/legion:all")`
+	if got := configuration.Expression(); got != want {
+		t.Fatalf("Expression() = %s; want %s", got, want)
+	}
+}
+
+func TestReadDedicatedShardEntries(t *testing.T) {
+	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
+	for _, tc := range []struct {
+		name, job, entry, otherArchitecture, refusal string
+	}{
+		{"numbered placement", "shard", "", "", ""},
+		{"dedicated placement", "shard", "arm64-release-builds", "", ""},
+		{"same architecture sharing", "shard", "arm64-release-builds", "arm64", ""},
+		{"different architecture sharing", "shard", "release-builds", "x86-64", "one runner runs that job"},
+		{"browser job", "browser", "release-builds", "", "only a shard configuration names its entry"},
+		{"lint job", "lint", "release-builds", "", "only a shard configuration names its entry"},
+		{"arm64 numbered collision", "shard", "arm64-1", "", "the name of a numbered shard entry"},
+		{"x86 numbered collision", "shard", "x86-64-12", "", "the name of a numbered shard entry"},
+		{"leading zero numbered collision", "shard", "arm64-01", "", "the name of a numbered shard entry"},
+		{"invalid token", "shard", "release_builds", "", "no name of lower-case letters, digits and dashes"},
+		{"invalid path", "shard", "../release-builds", "", "no name of lower-case letters, digits and dashes"},
+		{"leading dash", "shard", "-release-builds", "", "no name of lower-case letters, digits and dashes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Configuration{
+				Name: "release-builds", Architecture: "arm64", Job: tc.job, Entry: tc.entry,
+				Command: "build", Flags: []string{"--test_timeout=900"},
+				PatternSets: []PatternSet{{From: "release/builds", Patterns: []string{"//release:all"}}},
+			}
+			if c.Job == "browser" {
+				c.BrowserJob = "alone"
+			}
+			file := File{Configurations: []Configuration{c}}
+			if tc.otherArchitecture != "" {
+				c.Name, c.Architecture = "other-builds", tc.otherArchitecture
+				file.Configurations = append(file.Configurations, c)
+			}
+			raw, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("Read: %v; want refusal %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range got.Configurations {
+				if c.Entry != tc.entry {
+					t.Errorf("Read entry = %q; want %q", c.Entry, tc.entry)
+				}
+			}
+		})
+	}
+}

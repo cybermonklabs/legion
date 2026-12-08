@@ -37,17 +37,17 @@
 # link: the build's `go build` of ./cmd/legion for <os>/<arch>, with its environment, flags and -X
 # list, into /dev/null, with placeholder values. It links as well as compiles, so an -X whose
 # variable is not a string, which compiles but the linker refuses, fails it as it would fail the
-# release. The build and link run the one go build line of go_build and take the -X list from
-# release_ldflags, so a flag or an -X variable the release gains reaches link too.
+# release. The build and link run the one go build line of go_build. Their linker assignments
+# and the native Bazel release binaries read .github/legion-release-stamps.json.
 # The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
 # nothing. A mode the script does not know, a mode without a target, and `modules` or `link` with
 # more than its target exit 2 with the usage.
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion";
-# .github/scripts/check-legion-release-paths.sh runs list, env and modules in ci.yaml's lint job,
-# and .github/scripts/go-release-notices.sh runs link in lint's go_release_notices target and in
-# ci-caches.yaml's notices job.
+# .github/scripts/check-legion-release-paths.sh runs list, env and modules in ci.yaml's lint job.
+# CI requests the native binaries tagged release-cross-build; this helper's real-Go harness retains
+# the link mode's non-string -X negative control.
 set -euo pipefail
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | link <os>/<arch>]'
@@ -61,7 +61,11 @@ for_target() {
 }
 
 release_ldflags() {
-  printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  jq -er --arg mode "$1" '
+    map("-X \(.symbol)=\(if $mode == "ci" then .ci
+      else (.prefix // "") + (env[.environment] // error("missing " + .environment)) end)")
+    | join(" ")
+  ' "$(dirname -- "${BASH_SOURCE[0]}")/../legion-release-stamps.json"
 }
 
 go_build() {
@@ -74,7 +78,7 @@ build() {
   # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
-  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
+  flags=$(release_ldflags release)
   mkdir -p out assets
   mapfile -t each <<<"$list"
   for target in "${each[@]}"; do
@@ -110,7 +114,7 @@ case $1 in
       for_target "$target" go -C packages/daemon list -m -f '{{.GoMod}}'
     else
       [ $# -eq 0 ] || refuse "link takes a target alone"
-      flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+      flags=$(release_ldflags ci)
       go_build "$target" "$flags" /dev/null
     fi
     ;;

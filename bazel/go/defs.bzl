@@ -46,6 +46,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
 load("//bazel/sh:defs.bzl", "step_test")
+load(":release.bzl", "release_binaries")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -84,6 +85,7 @@ def go_library(**kwargs):
 def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
+    release_binaries(kwargs)
 
 def go_test(name, data = [], tools = None, env = {}, **kwargs):
     all_files()

@@ -174,7 +174,7 @@ jobs:
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
             --workflow .github/workflows/ci.yaml \
-            --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
+            --shards-x64 5 --shards-arm64 4 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
             --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
             --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" \
             ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
@@ -516,11 +516,10 @@ jobs:
     needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The published one-target release-notices path remains in lint temporarily, with its existing
-    # 45-minute job limit. This is not acceptance of its cold time as the final timing fix.
+    # Native release actions run in the shard build configuration, outside lint.
     # The quality report ends 3 minutes before this limit (its --job-timeout).
     # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -530,7 +529,7 @@ jobs:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -543,10 +542,6 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          # Main's newest go-notices entry on every run, with no end condition: the build cache
-          # //.github/scripts:go_release_notices compiles from.
-          # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
-          go-notices: always
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

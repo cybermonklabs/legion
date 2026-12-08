@@ -11,6 +11,7 @@ workspace and module files the host go reads.
 """
 
 load("@rules_go//go:def.bzl", "GoArchive")
+load("@rules_go//go/private/rules:transition.bzl", "go_transition")
 
 def _go_srcs_impl(ctx):
     files = []
@@ -36,4 +37,19 @@ go_srcs = rule(
         ),
     },
     doc = "The repository's Go sources a host go build of deps reads, compiling nothing.",
+)
+
+# The same source closure after rules_go selects the requested platform and cgo mode.
+# Keeping its transition also selects platform-specific dependency and embed edges.
+go_srcs_for_platform = rule(
+    implementation = _go_srcs_impl,
+    cfg = go_transition,
+    attrs = {
+        "deps": attr.label_list(providers = [GoArchive], mandatory = True),
+        "goos": attr.string(default = "auto"),
+        "goarch": attr.string(default = "auto"),
+        "pure": attr.string(default = "auto"),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+    doc = "The configured first-party source closure for one platform, without requesting compiled outputs.",
 )

@@ -152,7 +152,7 @@ func sampleConfigurations(t *testing.T, root string) (configs, cold string, answ
 		{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{},
 			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/embedder", Patterns: []string{"//web:embedder"}}, {From: "dispatch-browser-pr/embedder", Patterns: []string{"//web:embedder"}}}},
 		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{}, GitReads: []string{"order"},
-			PatternSets: []configurations.PatternSet{{From: "lint/go-notices", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
+			PatternSets: []configurations.PatternSet{{From: "lint/steps", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
 	}}
 	configs = filepath.Join(root, "configurations.json")
 	writeJSON(t, configs, file)
@@ -619,6 +619,122 @@ func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 	}
 	if again, _, _, _ := run(reversed, backwards); !reflect.DeepEqual(again, p) {
 		t.Errorf("the configurations and labels in reverse order give\n%+v\nwant\n%+v", again, p)
+	}
+}
+
+// Dedicated entries keep their configurations whole without changing numbered shard placement.
+// Entries and groups are sorted, empty entries are omitted, and costs and restores follow the
+// labels in both the in-memory plan and its serialized form.
+func TestPlanDedicatedShardEntries(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	shard := func(name, architecture, entry string) configurations.Configuration {
+		return configurations.Configuration{
+			Name: name, Architecture: architecture, Job: "shard", Entry: entry,
+			Command: "build", Flags: []string{"--test_timeout=900"},
+			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}},
+		}
+	}
+	base := configurations.File{Configurations: []configurations.Configuration{
+		shard("x", "x86-64", ""), shard("y", "arm64", ""),
+	}}
+	file := configurations.File{Configurations: append(slices.Clone(base.Configurations),
+		shard("notices", "arm64", "arm64-release-notices"),
+		shard("builds-extra", "arm64", "arm64-release-builds"),
+		shard("builds", "arm64", "arm64-release-builds"),
+		shard("x-builds", "x86-64", "x86-release-builds"),
+		shard("empty", "arm64", "arm64-empty"),
+	)}
+	file.Configurations[3].Restores = []string{"airlock-fuzz"}
+	file.Configurations[4].Restores = []string{"airlock-fuzz"}
+	file.Configurations[4].PatternSets[0].TargetTag = "release-cross-build"
+	file.Configurations[6].PatternSets[0].FullRunsOnly = true
+	answers := map[string][]target{}
+	for _, c := range file.Configurations {
+		for _, label := range map[string][]string{
+			"x": {"//x:a", "//x:b"}, "y": {"//y:a", "//y:b", "//y:c", "//y:d", "//y:e"},
+			"builds": {"//release:c", "//release:b", "//release:a"}, "builds-extra": {"//release:extra"},
+			"notices": {"//bazel/go:release_notices"}, "x-builds": {"//x:build"},
+		}[c.Name] {
+			answers[c.Expression()] = append(answers[c.Expression()], target{Label: label})
+		}
+	}
+	run := func(file configurations.File) *shardPlan {
+		t.Helper()
+		configs := filepath.Join(t.TempDir(), "configurations.json")
+		writeJSON(t, configs, file)
+		checked, err := configurations.Read(configs, writeWorkflow(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		costs, err := readColdSeconds(evenColdSeconds(t, file), checked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := plan(checked, planOptions{
+			root: root, base: "HEAD^", registryMode: "head", cold: costs,
+			shards: map[string]int{"x86-64": 2, "arm64": 5}, policy: runPolicy{pullRequest: true},
+		}, deps{query: (&fakeQuery{answers: answers}).query}, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.QuerySeconds = 0
+		return p
+	}
+	numbered := run(base).Shard
+	p := run(file)
+	var names []string
+	var keptNumbered []entry
+	for _, e := range p.Shard {
+		names = append(names, e.Entry)
+		if slices.ContainsFunc(numbered, func(n entry) bool { return n.Entry == e.Entry }) {
+			keptNumbered = append(keptNumbered, e)
+		}
+		if e.RunsOn != runners[e.Architecture] {
+			t.Errorf("%s runs on %s, want %s", e.Entry, e.RunsOn, runners[e.Architecture])
+		}
+	}
+	wantNames := []string{"x86-64-1", "x86-64-2", "x86-release-builds",
+		"arm64-1", "arm64-2", "arm64-3", "arm64-4", "arm64-5", "arm64-release-builds", "arm64-release-notices"}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("entries = %v; want %v", names, wantNames)
+	}
+	if !reflect.DeepEqual(keptNumbered, numbered) {
+		t.Errorf("numbered entries changed:\n%+v\nwant\n%+v", keptNumbered, numbered)
+	}
+	builds := p.Shard[8]
+	if len(builds.Groups) != 2 {
+		t.Fatalf("dedicated groups = %+v; want two configurations", builds.Groups)
+	}
+	if got := []string{builds.Groups[0].Configuration, builds.Groups[1].Configuration}; !slices.Equal(got, []string{"builds", "builds-extra"}) {
+		t.Errorf("dedicated groups = %v; want builds, builds-extra", got)
+	}
+	if builds.ColdSeconds != 240 || !slices.Equal(builds.Restores, []string{"airlock-fuzz"}) {
+		t.Errorf("dedicated entry = %+v; want 240 cold seconds and airlock-fuzz once", builds)
+	}
+	if p.Shard[9].ColdSeconds != 60 || len(p.Shard[9].Restores) != 0 || p.LabelCount != 13 || p.Unlisted != 13 {
+		t.Errorf("notices entry = %+v, counts = %d/%d; want 60 cold seconds, no restores and 13/13 labels", p.Shard[9], p.LabelCount, p.Unlisted)
+	}
+	slices.Reverse(file.Configurations)
+	for _, targets := range answers {
+		slices.Reverse(targets)
+	}
+	if again := run(file); !reflect.DeepEqual(again, p) {
+		t.Errorf("reversed inputs changed placement:\n%+v\nwant\n%+v", again.Shard, p.Shard)
+	}
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	if err := writePlan(out, p); err != nil {
+		t.Fatal(err)
+	}
+	written, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range p.Shard {
+		p.Shard[i].ColdSeconds = 0
+	}
+	p.LabelCount, p.Unlisted = 0, 0
+	if !reflect.DeepEqual(written, p) {
+		t.Errorf("serialized plan = %+v; want %+v", written, p)
 	}
 }
 

@@ -1,0 +1,7 @@
+[
+  { "symbol": "main.revision", "environment": "GITHUB_SHA", "ci": "0000000000000000000000000000000000000000" },
+  { "symbol": "main.release", "environment": "VERSION", "prefix": "v", "ci": "v0.0.0" },
+  { "symbol": "main.piLegionVersion", "environment": "PI_LEGION_VERSION", "ci": "0.0.0" },
+  { "symbol": "main.piEnvoyVersion", "environment": "PI_ENVOY_VERSION", "ci": "0.0.0" },
+  { "symbol": "github.com/sjawhar/legion/daemon/internal/api.contractOrder", "environment": "LEGION_CONTRACT_ORDER", "ci": "v1:" }
+]

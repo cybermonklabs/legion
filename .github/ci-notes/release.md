@@ -125,6 +125,10 @@ and the files git reads them as, so it also holds go.work, the release scripts a
 which no `go list` names. The check's header says which program it asks each question of, and
 what it fails on.
 
+The production helper and native CI links read their string linker assignments from .github/legion-release-stamps.json.
+The release trigger and LEGION_VERSION_ARGS include this file as a patch path and a version path, so a stamp change releases a new archive.
+CI links every listed symbol with its placeholder value, including the stamped empty contract order v1:.
+
 ## Why GOPROXY falls through to direct
 
 A `|` between proxy entries makes a go command fall through to the next source after ANY error,

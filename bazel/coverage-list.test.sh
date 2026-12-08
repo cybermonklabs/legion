@@ -422,6 +422,22 @@ check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_
 check "a test file a step of a job that runs on every change names is that job's" \
   "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
 
+echo "case: untagged build sets retain test-target ownership while tagged binary sets exclude tests"
+build_root="$work/root-build-only"
+cp -r "$root" "$build_root"
+jq '.configurations |= map(.command = "build" | .entry = .name) |
+    .configurations[1].pattern_sets += [{"from": "release/builds", "target_tag": "release-cross-build", "patterns": ["//tools/..."]}] |
+    .configurations[1].pattern_sets[0].patterns |= map(select(. != "//tools/..."))' \
+  "$root/.github/ci/configurations.json" > "$build_root/.github/ci/configurations.json"
+status=0
+build_list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$build_root" 2> "$work/err") || status=$?
+check "the mixed build configuration reads successfully" "$(is "$status" 0)"
+check "the untagged build set retains its test target" \
+  "$(has "$build_list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test")"
+check "only the tagged set's matching test remains a test no unit holds" \
+  "$(has "$build_list" "target${tab}//tools/moves/registry:registry_test${tab}no-unit${tab}a test target in no job's unit")"
+
 # odd_configurations <name> <from> <patterns JSON>: a copy of the checkout above whose
 # configurations file holds one configuration with one pattern set.
 odd_configurations() {

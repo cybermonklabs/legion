@@ -25,10 +25,16 @@ type File struct {
 
 // Configuration describes one required build or test invocation before its targets are split.
 type Configuration struct {
-	Name         string   `json:"name"`
-	Architecture string   `json:"architecture"`
-	Job          string   `json:"job"`
-	BrowserJob   string   `json:"browser_job,omitempty"`
+	Name         string `json:"name"`
+	Architecture string `json:"architecture"`
+	Job          string `json:"job"`
+	BrowserJob   string `json:"browser_job,omitempty"`
+	// Entry names the shard entry of the plan that runs a shard configuration whole, apart from
+	// the numbered entries <architecture>-<n> that the plan splits every other shard
+	// configuration's labels over: lower-case letters, digits and dashes, and no such numbered
+	// name. Configurations of one architecture may name one entry, which then holds a group of
+	// each; configurations of two architectures may not, since one runner runs an entry.
+	Entry        string   `json:"entry,omitempty"`
 	Command      string   `json:"command"`
 	StartupFlags []string `json:"startup_flags,omitempty"`
 	Flags        []string `json:"flags"`
@@ -54,6 +60,9 @@ type Configuration struct {
 type PatternSet struct {
 	From     string   `json:"from"`
 	Patterns []string `json:"patterns"`
+	// TargetTag restricts this build set to Bazel targets with this exact tag.
+	// Querying the declared graph includes new generated targets without a second label list.
+	TargetTag string `json:"target_tag,omitempty"`
 	// FullRunsOnly leaves the set out of the plan of every pull request, a trusted approval's
 	// included: only a full run requests it. A lane enables a held-back suite's sets on a pull
 	// request, so such a set is never full-runs-only.
@@ -96,6 +105,9 @@ var DatabaseSkipReports = []string{BrokerSkips, DispatchAPISkips}
 
 var configurationName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 var laneName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// numberedEntry is the name of a shard entry the plan numbers: <architecture>-<n>.
+var numberedEntry = regexp.MustCompile(`^(x86-64|arm64)-[0-9]+$`)
 
 // Read reads the configuration file and the workflow's shard timeout, and refuses a configuration
 // the plan cannot run as written.
@@ -172,7 +184,7 @@ func (f *File) validate(shardJobSeconds int) error {
 	names := map[string]bool{}
 	// The configuration each database skip report reads.
 	skipReports := map[string]string{}
-	// One runner runs each browser or lint job.
+	// One runner runs each browser or lint job, and each shard entry a configuration names.
 	jobArchitecture := map[string]string{}
 	for _, c := range f.Configurations {
 		if err := c.validate(shardJobSeconds); err != nil {
@@ -194,12 +206,14 @@ func (f *File) validate(shardJobSeconds int) error {
 				return fmt.Errorf("configuration %q has the pattern set of %s, which is full_runs_only and of the held-back suite %s: lane:%s would enable on a pull request a set that no pull request requests", c.Name, set.From, job, lane)
 			}
 		}
-		if c.Job == "shard" {
-			continue
-		}
 		job := c.Job
-		if c.Job == "browser" {
+		switch {
+		case c.Job == "browser":
 			job = c.BrowserJob
+		case c.Entry != "":
+			job = "shard (" + c.Entry + ")"
+		case c.Job == "shard":
+			continue
 		}
 		if arch, ok := jobArchitecture[job]; ok && arch != c.Architecture {
 			return fmt.Errorf("configuration %q runs on %s in the job %s, whose other configurations run on %s: one runner runs that job", c.Name, c.Architecture, job, arch)
@@ -229,6 +243,17 @@ func (c Configuration) validate(shardJobSeconds int) error {
 		}
 	default:
 		return fmt.Errorf("names the job %q, which is none of shard, browser and lint", c.Job)
+	}
+	if c.Entry != "" {
+		if c.Job != "shard" {
+			return fmt.Errorf("names the entry %q and runs in the job %s: only a shard configuration names its entry", c.Entry, c.Job)
+		}
+		if !configurationName.MatchString(c.Entry) {
+			return fmt.Errorf("names the entry %q, which is no name of lower-case letters, digits and dashes", c.Entry)
+		}
+		if numberedEntry.MatchString(c.Entry) {
+			return fmt.Errorf("names the entry %q, the name of a numbered shard entry (<architecture>-<n>), over which the plan splits the other shard configurations' labels", c.Entry)
+		}
 	}
 	if c.Command != "test" && c.Command != "build" {
 		return fmt.Errorf("runs bazel %q, and a configuration runs test or build", c.Command)
@@ -313,6 +338,14 @@ func (c Configuration) validate(shardJobSeconds int) error {
 		if len(set.Patterns) == 0 {
 			return fmt.Errorf("has the pattern set of %s, which holds no pattern", set.From)
 		}
+		if set.TargetTag != "" {
+			if c.Command != "build" {
+				return fmt.Errorf("has target_tag in the set of %s but does not run build", set.From)
+			}
+			if !configurationName.MatchString(set.TargetTag) {
+				return fmt.Errorf("has invalid target_tag %q in the set of %s", set.TargetTag, set.From)
+			}
+		}
 		for i, pattern := range set.Patterns {
 			if pattern == "" || pattern == "-" {
 				return fmt.Errorf("has an empty pattern in the set of %s", set.From)
@@ -362,6 +395,11 @@ func (c Configuration) Expression() string {
 	sets := make([]string, len(c.PatternSets))
 	for i, set := range c.PatternSets {
 		sets[i] = setExpression(set.Patterns)
+		if set.TargetTag != "" {
+			// Validated tags need no escaping; Bazel's quoted words preserve backslashes.
+			pattern := `(^|[^a-z0-9-])` + set.TargetTag + `($|[^a-z0-9-])`
+			sets[i] = `attr(tags, "` + pattern + `", ` + sets[i] + `)`
+		}
 	}
 	union := strings.Join(sets, " + ")
 	if c.Command == "test" {

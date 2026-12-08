@@ -613,7 +613,6 @@ lint	//.github/scripts:check_zod_version	0.2	run 47736009707, job 146359454269: 
 lint	//.github/scripts:ci_bazel_jobs_test	101.1	run 47736009707, job 146359454269: its row (line 8452) FAILED in 174.8 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_check	7.1	run 47736009707, job 146359454269: its row (line 8437) PASSED in 12.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_test	11.4	run 47736009707, job 146359454269: its row (line 8454) FAILED in 19.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
-lint	//.github/scripts:go_release_notices	521.0	run 47736009707, job 146359454269: its row (line 8448) TIMEOUT in 900.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:gofmt_check	2.3	run 47736009707, job 146359454269: its row (line 8439) PASSED in 3.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:image_build_inputs_check	8.4	run 47736009707, job 146359454269: its row (line 8440) PASSED in 14.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:quality_class_check	0.3	run 47736009707, job 146359454269: its row (line 8441) PASSED in 0.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)

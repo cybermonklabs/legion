@@ -294,11 +294,12 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint).
+# targets of //.github/ci/jobs (the release-path check of lint).
 # keep
 exports_files(
     [
         ".github/go-release-targets.json",
+        ".github/legion-release-stamps.json",
         ".github/workflows/release.yaml",
         "deploy/kubernetes/daemon/legion.yaml.example",
     ],
