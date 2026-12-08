@@ -224,8 +224,9 @@ type ReportUpload = {
 /** Every step that uploads a run's merged report. Their names are read from the steps as they
  *  stand (`reportArtifactNames`), so none is written here a second time. */
 const reportUploads: readonly ReportUpload[] = [
-  // A run that requested the full lane: a merge group's, a pull request's under a lane label or a
-  // trusted approval of a large one, a full dispatch's, and the daily run on main.
+  // A run that requested the full lane: a merge group's, a request of dispatch-browser at a pull
+  // request's head, a trusted approval of a large pull request, a full dispatch's, and the daily
+  // run on main.
   { file: "ci.yaml", job: "browser-report", step: "merged-report" },
   // The nightly's run of the full lane.
   {
@@ -317,7 +318,8 @@ function reportArtifactName(workflows: string, upload: ReportUpload): string {
     if (said === "github.run_attempt") return "1";
     const input = /^inputs\.([A-Za-z_][\w-]*)$/.exec(said)?.[1];
     if (input !== undefined && upload.caller !== undefined) {
-      const passed = (call ??= callOf(workflows, upload.caller, upload.file));
+      call ??= callOf(workflows, upload.caller, upload.file);
+      const passed = call;
       const value = field(passed.inputs, input);
       if (typeof value === "string" && !value.includes("${{")) return value;
       throw new Stop(
@@ -478,10 +480,13 @@ function namedArtifact(run: number, names: readonly string[], reach: Reach): Run
       ]).toString()
     ) as ArtifactsAnswer,
   ]);
-  const chosen = namedArtifactOf(run, answers, () =>
-    JSON.parse(gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
-      head_sha: string;
-    }
+  const chosen = namedArtifactOf(
+    run,
+    answers,
+    () =>
+      JSON.parse(gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
+        head_sha: string;
+      }
   );
   if ("refusal" in chosen) throw new Stop(chosen.refusal, 1);
   return chosen;
