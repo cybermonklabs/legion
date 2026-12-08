@@ -1,5 +1,5 @@
 {
-  "commands": 60,
+  "commands": 61,
   "refusals": 38,
   "runs": [
     {
@@ -147,6 +147,45 @@
       "outcome": "result",
       "text": [
         "[]"
+      ]
+    },
+    {
+      "tool": "dispatch_architecture_source",
+      "call": "valid",
+      "args": {
+        "action": "add",
+        "branch": "main",
+        "project": "CORE",
+        "repo": "acme/infra"
+      },
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/api/v1/projects/CORE/architecture-sources/acme/infra",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "branch": "main"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "CORE takes acme/infra@main as an architecture source. Dispatch imports it on its five-minute schedule; dispatch architecture-sync --project CORE --repo acme/infra imports it now."
       ]
     },
     {
@@ -2510,7 +2549,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer.",
+        "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result 01234567-0000-4000-8000-000000000001.",
         "",
         "Pull request body line:",
         "- Check k1 (before_merge): pass at 111111111111, recorded by implementer. The workspace opens natively."
