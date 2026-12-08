@@ -287,8 +287,8 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 // for these fills alone: this census (cursorFillException) and
 // TestNoProjectionRowIsWrittenWithoutTheStore (runtimeTableSites) each call
 // requireEveryCursorFillDeclared, which fails a CursorFill on any other table until that table is
-// named here, with its progress row and its recompute's table shown to be no item row and no
-// projected table in the two guards' words.
+// named here, with its progress row and the tables its recompute and last statements write shown
+// to be no item row and no projected table in the two guards' words.
 var cursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "issue_resolved_fill"}
 
 // requireEveryCursorFillDeclared holds every CursorFill the store package's non-test sources
@@ -341,8 +341,8 @@ func requireEveryCursorFillDeclared(t *testing.T) {
 		t.Errorf("a boot fill on store's CursorFill writes a progress table cursorFillTables does not declare:\n\t%s\n"+
 			"CursorFill.batch updates its fill's progress row by a table it names at run time, which no scan "+
 			"reads, so the guards admit it for the fills cursorFillTables declares alone. Name the table "+
-			"there once its progress row and the table its recompute writes are shown to be no item row "+
-			"(cursorFillException) and no projected table (runtimeTableSites).", strings.Join(undeclared, "\n\t"))
+			"there once its progress row and the tables its recompute and last statements write are shown "+
+			"to be no item row (cursorFillException) and no projected table (runtimeTableSites).", strings.Join(undeclared, "\n\t"))
 	}
 	for _, table := range cursorFillTables {
 		if !declared[table] {

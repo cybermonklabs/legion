@@ -267,12 +267,12 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 	}
 }
 
-// TestEachCursorFillWaitsForTransactionsOlderThanTheMigration proves, of each fill, that its
-// exported pass holds off until every transaction whose xid is at or below its progress row's
-// migration_xid has ended, keeping the row's done false throughout that wait, and that it then
-// makes its pass at its batch constant. The store is migrated to the version before the fill's
-// first migration, as a deployment stands before its release, and the fixture written there fires
-// no trigger of the fill's projection.
+// TestEachCursorFillWaitsForTransactionsOlderThanTheMigration proves, of each fill that has a wait
+// fixture (seedWaiting), that its exported pass holds off until every transaction whose xid is at
+// or below its progress row's migration_xid has ended, keeping the row's done false throughout that
+// wait, and that it then makes its pass at its batch constant. The store is migrated to the version
+// before the fill's first migration, as a deployment stands before its release, and the fixture
+// written there fires no trigger of the fill's projection.
 func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose waiting line it reads,
 	// and so does each of its subtests.
