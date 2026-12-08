@@ -146,7 +146,7 @@ func (w *writeReader) checkDeferred() error {
 		}
 		var err error
 		if call.searchPath != "" {
-			err = w.catalog.under(call.searchPath, read)
+			err = w.under(call.searchPath, read)
 		} else {
 			err = read()
 		}
@@ -157,20 +157,33 @@ func (w *writeReader) checkDeferred() error {
 	return nil
 }
 
+// readKey is a body a call of the statement has read: its function's OID, and the search_path its
+// names resolve under, the function's own or else the caller's (readPath).
+type readKey struct {
+	oid  uint32
+	path string
+}
+
 // readRoutines judges the body of each function a call of name reaches, by the rules a statement of
 // the file is judged by: the call passes where every object the bodies change is the file owner's.
-// Each body's names resolve under the search_path its function sets, else the caller's. A refusal
-// names the function the file calls where wrap is set, as it is for every call but one a body the
-// check reads makes.
+// Each body's names resolve under the search_path its function sets, else the caller's. A body is
+// read once for each search_path a call of the statement reaches it under (readKey): under two paths
+// its names can resolve to two relations, and a recursive or cyclic call graph still ends, since a
+// call chain reaches each body under one of finitely many paths. A refusal names the function the
+// file calls where wrap is set, as it is for every call but one a body the check reads makes.
 func (w *writeReader) readRoutines(name sqltree.FunctionName, routines []routine, wrap bool) error {
 	for _, r := range routines {
-		if w.read[r.oid] {
+		key := readKey{r.oid, r.searchPath}
+		if key.path == "" {
+			key.path = w.readPath
+		}
+		if w.read[key] {
 			continue
 		}
 		if w.read == nil {
-			w.read = map[uint32]bool{}
+			w.read = map[readKey]bool{}
 		}
-		w.read[r.oid] = true
+		w.read[key] = true
 		err := w.readRoutineBody(r, func(stmt *pg.Node, definition string) error {
 			return w.readBody(stmt, definition, calledBody, "")
 		})
@@ -182,6 +195,15 @@ func (w *writeReader) readRoutines(name sqltree.FunctionName, routines []routine
 		}
 	}
 	return nil
+}
+
+// under runs read with the session's search_path at searchPath (catalog.under), and keys the bodies
+// read in it that set no search_path of their own by that path (readPath).
+func (w *writeReader) under(searchPath string, read func() error) error {
+	outer := w.readPath
+	w.readPath = searchPath
+	defer func() { w.readPath = outer }()
+	return w.catalog.under(searchPath, read)
 }
 
 // readRoutineBody shares the resolved identity, definition and function-local settings between
@@ -203,7 +225,7 @@ func (w *writeReader) readRoutineBody(r routine, read func(*pg.Node, string) err
 	}
 	body := func() error { return read(parsed.Stmts[0].Stmt, definition) }
 	if r.searchPath != "" {
-		return w.catalog.under(r.searchPath, body)
+		return w.under(r.searchPath, body)
 	}
 	return body()
 }
@@ -238,7 +260,7 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 	}
 	defer func() { w.bodyPath = outer }()
 	read := func() error {
-		if _, err := w.checkBodyOrder(stmt, source, nil); err != nil {
+		if _, _, err := w.checkBodyOrder(stmt, source, nil); err != nil {
 			return err
 		}
 		return catalogstore.WalkBody(stmt, source,
@@ -247,7 +269,7 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 	}
 	var err error
 	if searchPath != "" {
-		err = w.catalog.under(searchPath, read)
+		err = w.under(searchPath, read)
 	} else {
 		err = read()
 	}
@@ -273,70 +295,141 @@ func pathChange(local bool) pathEffect {
 	return sessionPath
 }
 
+// bodyCommand is what checkBodyOrder reads of one command of a body, or of one statement of the file
+// (judgeStatement).
+type bodyCommand struct {
+	setPath pathEffect // The change of search_path a SET or a RESET of the command makes.
+	changed []string   // Relations a rename, a move or a drop changes, by their old and new names.
+	defined []string   // Functions it defines.
+	names   []string   // Relations it names.
+	calls   []bodyCall
+}
+
+// bodyCall is a call a command makes: the function it names, and what the call does (callReach):
+// the change of search_path a set_config's arguments give, and, once resolveCalls has read them,
+// what the bodies the call reaches do.
+type bodyCall struct {
+	name sqltree.FunctionName
+	callReach
+}
+
+// callReach is what the bodies a call reaches do, read through every call chain they make: the
+// change of search_path they leave to the caller, whether one of them resolves its names under the
+// caller's search_path (its function sets none), and the relations they name, by the bare name a
+// command names them by.
+type callReach struct {
+	path       pathEffect
+	callerPath bool
+	names      []string
+}
+
+// readCommand reads one command: what it changes, names, defines and calls.
+func readCommand(tree protoreflect.Message) bodyCommand {
+	var c bodyCommand
+	_ = sqltree.Walk(tree, func(m protoreflect.Message) error {
+		switch n := m.Interface().(type) {
+		case *pg.VariableSetStmt:
+			if strings.EqualFold(n.Name, "search_path") || n.Kind == pg.VariableSetKind_VAR_RESET_ALL {
+				c.setPath |= pathChange(n.IsLocal)
+			}
+		case *pg.FuncCall:
+			name, _ := sqltree.CallName(n)
+			call := bodyCall{name: name}
+			if name.Name == "set_config" {
+				if len(n.Args) == 0 || n.Args[0].GetAConst().GetSval() == nil || strings.EqualFold(n.Args[0].GetAConst().GetSval().GetSval(), "search_path") {
+					call.path = pathChange(len(n.Args) == 3 && n.Args[2].GetAConst().GetBoolval().GetBoolval())
+				}
+			}
+			c.calls = append(c.calls, call)
+			if target := sqltree.RelationArgument(n); target != nil {
+				c.names = append(c.names, target.Relname)
+			}
+		case *pg.RangeVar:
+			c.names = append(c.names, n.Relname)
+		case *pg.RenameStmt:
+			if tableObject(n.RenameType) || n.RenameType == indexObject || n.RenameType == sequenceObject {
+				c.changed = append(c.changed, n.GetRelation().GetRelname(), n.Newname)
+			}
+		case *pg.AlterObjectSchemaStmt:
+			if tableObject(n.ObjectType) || n.ObjectType == indexObject || n.ObjectType == sequenceObject {
+				c.changed = append(c.changed, n.GetRelation().GetRelname())
+			}
+		case *pg.DropStmt:
+			if tableObject(n.RemoveType) || n.RemoveType == indexObject || n.RemoveType == sequenceObject {
+				for _, target := range n.Objects {
+					c.changed = append(c.changed, objectRelation(target, false).name)
+				}
+			}
+		case *pg.CreateFunctionStmt:
+			c.defined = append(c.defined, qualifiedName(n.Funcname).name)
+		}
+		return nil
+	})
+	return c
+}
+
+// path is the change of search_path the command makes: its SET's or RESET's, and each of its calls'.
+func (c *bodyCommand) path() pathEffect {
+	effect := c.setPath
+	for _, call := range c.calls {
+		effect |= call.path
+	}
+	return effect
+}
+
+// resolveCalls reads what the bodies each call of c reaches do (calledPathEffect). It refuses a
+// command that changes search_path and also calls a function whose body resolves its names under
+// the caller's search_path: PostgreSQL resolves that body's names when the body runs, which can be
+// after the change, and the check resolves them before the command runs. The change is a SET or a
+// RESET, a set_config, or a call other than that one whose bodies change the path, so a command
+// whose one change of search_path is that call itself passes, as does a call of a function that
+// sets its own search_path.
+func (w *writeReader) resolveCalls(c *bodyCommand, visiting map[uint32]bool) error {
+	for i := range c.calls {
+		reach, err := w.calledPathEffect(c.calls[i].name, visiting)
+		if err != nil {
+			return err
+		}
+		c.calls[i].path |= reach.path
+		c.calls[i].callerPath = reach.callerPath
+		c.calls[i].names = reach.names
+	}
+	for i, call := range c.calls {
+		changed := c.setPath != 0
+		for j, other := range c.calls {
+			changed = changed || j != i && other.path != 0
+		}
+		if call.callerPath && changed {
+			return fmt.Errorf("it changes search_path and calls function %s in the same command, and the check resolves that function's names before the command runs", call.name)
+		}
+	}
+	return nil
+}
+
+// relationOrder refuses a body that renames, moves or drops relation name, which another of its
+// commands names.
+func relationOrder(name string) error {
+	return fmt.Errorf("it renames, moves or drops relation %q, which another of its commands names, and the check resolves the body's names before it runs", name)
+}
+
 // checkBodyOrder refuses a body whose names the check cannot resolve before the body runs: one that
-// changes search_path and runs another command, one that renames, moves or drops a relation that
-// another command names, and one that calls a function it defines. The returned effect includes
-// called bodies, not just object-changing calls: set_config's builtin object rule is immaterial.
+// changes search_path and runs another command, one with a command that changes search_path and
+// calls a function that takes the caller's (resolveCalls), one that renames, moves or drops a
+// relation that another command names, itself or through the bodies its calls reach, and one that
+// calls a function it defines. It answers the change of search_path the body leaves to its caller,
+// which includes called bodies, not just object-changing calls (set_config's builtin object rule is
+// immaterial), and the relations the body names, itself and through every call chain it makes.
 // visiting holds only this call chain's resolved OIDs, so recursion terminates without caching an
 // incomplete effect or reusing one under another caller's search_path.
-func (w *writeReader) checkBodyOrder(stmt *pg.Node, source string, visiting map[uint32]bool) (pathEffect, error) {
-	type command struct {
-		pathChange pathEffect
-		changed    []string // Relations a rename, a move or a drop changes, by their old and new names.
-		defined    []string // Functions it defines.
-		names      []string // Relations it names.
-		functions  []sqltree.FunctionName
-	}
-	var commands []command
-	collect := func(tree protoreflect.Message) {
-		var c command
-		_ = sqltree.Walk(tree, func(m protoreflect.Message) error {
-			switch n := m.Interface().(type) {
-			case *pg.VariableSetStmt:
-				if strings.EqualFold(n.Name, "search_path") || n.Kind == pg.VariableSetKind_VAR_RESET_ALL {
-					c.pathChange |= pathChange(n.IsLocal)
-				}
-			case *pg.FuncCall:
-				name, _ := sqltree.CallName(n)
-				c.functions = append(c.functions, name)
-				if name.Name == "set_config" {
-					if len(n.Args) == 0 || n.Args[0].GetAConst().GetSval() == nil || strings.EqualFold(n.Args[0].GetAConst().GetSval().GetSval(), "search_path") {
-						c.pathChange |= pathChange(len(n.Args) == 3 && n.Args[2].GetAConst().GetBoolval().GetBoolval())
-					}
-				}
-				if target := sqltree.RelationArgument(n); target != nil {
-					c.names = append(c.names, target.Relname)
-				}
-			case *pg.RangeVar:
-				c.names = append(c.names, n.Relname)
-			case *pg.RenameStmt:
-				if tableObject(n.RenameType) || n.RenameType == indexObject || n.RenameType == sequenceObject {
-					c.changed = append(c.changed, n.GetRelation().GetRelname(), n.Newname)
-				}
-			case *pg.AlterObjectSchemaStmt:
-				if tableObject(n.ObjectType) || n.ObjectType == indexObject || n.ObjectType == sequenceObject {
-					c.changed = append(c.changed, n.GetRelation().GetRelname())
-				}
-			case *pg.DropStmt:
-				if tableObject(n.RemoveType) || n.RemoveType == indexObject || n.RemoveType == sequenceObject {
-					for _, target := range n.Objects {
-						c.changed = append(c.changed, objectRelation(target, false).name)
-					}
-				}
-			case *pg.CreateFunctionStmt:
-				c.defined = append(c.defined, qualifiedName(n.Funcname).name)
-			}
-			return nil
-		})
-		commands = append(commands, c)
-	}
+func (w *writeReader) checkBodyOrder(stmt *pg.Node, source string, visiting map[uint32]bool) (pathEffect, []string, error) {
+	var commands []bodyCommand
 	err := catalogstore.WalkBody(stmt, source, func(body string) error {
 		parsed, err := pgquery.Parse(body)
 		if err != nil {
 			return nil // The walk that reads the body refuses it.
 		}
 		for _, raw := range parsed.Stmts {
-			collect(raw.Stmt.ProtoReflect())
+			commands = append(commands, readCommand(raw.Stmt.ProtoReflect()))
 		}
 		return nil
 	}, func(tree protoreflect.Message) error {
@@ -351,12 +444,12 @@ func (w *writeReader) checkBodyOrder(stmt *pg.Node, source string, visiting map[
 			return nil
 		}
 		for _, item := range bodyStatements(tree) {
-			collect(item)
+			commands = append(commands, readCommand(item))
 		}
 		return nil
 	})
 	if err != nil {
-		return 0, nil // The walk that reads the body refuses it.
+		return 0, nil, nil // The walk that reads the body refuses it.
 	}
 	// Check local name changes before resolving calls: a function defined by this body does not
 	// exist in the catalog yet.
@@ -365,47 +458,68 @@ func (w *writeReader) checkBodyOrder(stmt *pg.Node, source string, visiting map[
 			if i == j {
 				continue
 			}
-			if c.pathChange != 0 {
-				return c.pathChange, fmt.Errorf("it changes search_path and runs another command, and the check resolves the body's names before it runs")
+			if effect := c.path(); effect != 0 {
+				return effect, nil, fmt.Errorf("it changes search_path and runs another command, and the check resolves the body's names before it runs")
 			}
 			for _, name := range c.changed {
 				if name != "" && slices.Contains(other.names, name) {
-					return 0, fmt.Errorf("it renames, moves or drops relation %q, which another of its commands names, and the check resolves the body's names before it runs", name)
+					return 0, nil, relationOrder(name)
 				}
 			}
 			for _, name := range c.defined {
-				for _, call := range other.functions {
-					if call.Name == name {
-						return 0, fmt.Errorf("cannot read the effects of function %s: the body defines it before it calls it", name)
+				for _, call := range other.calls {
+					if call.name.Name == name {
+						return 0, nil, fmt.Errorf("cannot read the effects of function %s: the body defines it before it calls it", name)
 					}
 				}
 			}
 		}
 	}
 	var effect pathEffect
-	for _, c := range commands {
-		for _, name := range c.functions {
-			called, err := w.calledPathEffect(name, visiting)
-			if err != nil {
-				return 0, err
-			}
-			c.pathChange |= called
+	var names []string
+	for i := range commands {
+		c := &commands[i]
+		if err := w.resolveCalls(c, visiting); err != nil {
+			return 0, nil, err
 		}
-		effect |= c.pathChange
-		if c.pathChange != 0 && len(commands) > 1 {
-			return effect, fmt.Errorf("it changes search_path and runs another command, and the check resolves the body's names before it runs")
+		effect |= c.path()
+		if c.path() != 0 && len(commands) > 1 {
+			return effect, nil, fmt.Errorf("it changes search_path and runs another command, and the check resolves the body's names before it runs")
+		}
+		names = append(names, c.names...)
+		for _, call := range c.calls {
+			names = append(names, call.names...)
 		}
 	}
-	return effect, nil
+	// A called body resolves its names when it runs, after the commands before its call have run.
+	for i, c := range commands {
+		for j, other := range commands {
+			if i == j {
+				continue
+			}
+			for _, name := range c.changed {
+				for _, call := range other.calls {
+					if name != "" && slices.Contains(call.names, name) {
+						return 0, nil, relationOrder(name)
+					}
+				}
+			}
+		}
+	}
+	return effect, names, nil
 }
 
-func (w *writeReader) calledPathEffect(name sqltree.FunctionName, visiting map[uint32]bool) (pathEffect, error) {
+// calledPathEffect reads what the bodies a call of name reaches do (callReach), through each call
+// chain they make. visiting holds the OIDs of the chain's bodies, which it does not read again, so a
+// recursive or cyclic call graph ends.
+func (w *writeReader) calledPathEffect(name sqltree.FunctionName, visiting map[uint32]bool) (callReach, error) {
 	routines, err := w.catalog.functions(name)
 	if err != nil {
-		return 0, err
+		return callReach{}, err
 	}
-	var effect pathEffect
+	var reach callReach
 	for _, r := range routines {
+		reach.callerPath = reach.callerPath || r.searchPath == ""
 		if visiting[r.oid] {
 			continue
 		}
@@ -414,21 +528,23 @@ func (w *writeReader) calledPathEffect(name sqltree.FunctionName, visiting map[u
 		}
 		visiting[r.oid] = true
 		var called pathEffect
+		var names []string
 		err := w.readRoutineBody(r, func(body *pg.Node, definition string) error {
 			var err error
-			called, err = w.checkBodyOrder(body, definition, visiting)
+			called, names, err = w.checkBodyOrder(body, definition, visiting)
 			return err
 		})
 		delete(visiting, r.oid)
 		if err != nil {
-			return 0, fmt.Errorf("%w (through function %s)", err, name)
+			return callReach{}, fmt.Errorf("%w (through function %s)", err, name)
 		}
 		if r.searchPath != "" {
 			called &^= localPath
 		}
-		effect |= called
+		reach.path |= called
+		reach.names = append(reach.names, names...)
 	}
-	return effect, nil
+	return reach, nil
 }
 
 // bodyStatements is each statement of a SQL-standard body (BEGIN ATOMIC … END or RETURN), which

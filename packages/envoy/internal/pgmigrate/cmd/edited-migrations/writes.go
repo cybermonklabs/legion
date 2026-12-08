@@ -118,9 +118,13 @@ type writeReader struct {
 	// mode is the SQL context of the node being checked (migrationFile, migrationBlock, storedBody, calledBody).
 	mode       sqlMode
 	attributed map[string]bool
-	// read holds each function whose body a call of the statement has read.
-	read   map[uint32]bool
-	report func(protoreflect.ProtoMessage, error) error
+	// read holds each body a call of the statement has read, by the search_path its names resolve
+	// under (readKey).
+	read map[readKey]bool
+	// readPath is the search_path that the innermost read under one (under) set: "" for the
+	// session's own, which stays as it is while the check reads one statement.
+	readPath string
+	report   func(protoreflect.ProtoMessage, error) error
 }
 
 func ruleError(_ protoreflect.ProtoMessage, err error) error {
@@ -440,15 +444,20 @@ func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, 
 	return w.attributed, err
 }
 
-// end reads the calls of the bodies the file stored, once its statements have run.
+// end reads the calls of the bodies the file stored, once its statements have run. It reads each
+// body afresh: what the last statement read, it read under the search_path that statement started
+// under, which the file's statements may have changed since.
 func (w *writeReader) end() error {
+	w.read = nil
 	if err := w.checkDeferred(); err != nil {
 		return fmt.Errorf("cannot read SQL body: %w", err)
 	}
 	return nil
 }
 
-// judgeStatement judges one statement of an added file, before it runs.
+// judgeStatement judges one statement of an added file, before it runs. A statement other than a
+// CREATE FUNCTION or a DO is one command, whose calls are read as a command of a body is
+// (resolveCalls).
 func (w *writeReader) judgeStatement(stmt *pg.RawStmt, sql string) error {
 	root := stmt.Stmt.ProtoReflect()
 	if root.WhichOneof(root.Descriptor().Oneofs().Get(0)) == nil {
@@ -462,6 +471,10 @@ func (w *writeReader) judgeStatement(stmt *pg.RawStmt, sql string) error {
 		return w.readBody(stmt.Stmt, statementSource(stmt, sql), storedBody, functionSearchPath(n.CreateFunctionStmt))
 	case *pg.Node_DoStmt:
 		return w.readBody(stmt.Stmt, statementSource(stmt, sql), migrationBlock, "")
+	}
+	command := readCommand(root)
+	if err := w.resolveCalls(&command, nil); err != nil {
+		return err
 	}
 	return w.walk(root, migrationFile)
 }

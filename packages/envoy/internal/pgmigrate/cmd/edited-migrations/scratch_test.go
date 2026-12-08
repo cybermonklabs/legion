@@ -401,9 +401,12 @@ func TestAnOwnerChangeKeepsTheMark(t *testing.T) {
 
 // A body's names resolve before it runs, under the search_path in effect where PostgreSQL resolves
 // them: a called function's own search_path among them. A body that changes search_path, or renames,
-// moves or drops a relation that another of its commands names, is refused under every owner, since
-// the check cannot read it. The same commands as statements of the file are read one at a time, each
-// under the settings and names the earlier ones left, and pass under the owner of what they change.
+// moves or drops a relation that another of its commands names, itself or through a body it calls,
+// is refused under every owner, since the check cannot read it, and so is one command, of a body or
+// of the file, that changes search_path and calls a function that takes its caller's. A body that
+// two callers reach under two search_paths is read under each. The same commands as statements of
+// the file are read one at a time, each under the settings and names the earlier ones left, and pass
+// under the owner of what they change.
 func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -479,44 +482,65 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const pathRefusal = "it changes search_path and runs another command"
+	const (
+		pathRefusal = "it changes search_path and runs another command"
+		callRefusal = "it changes search_path and calls function"
+		changePath  = `create function public.issues_change_path() returns text language sql as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;`
+		clearEvents = `create function public.issues_clear_events() returns text language sql as $$ delete from events returning ''::text $$;`
+	)
 	for _, row := range []struct {
 		name, sql string
-		refused   bool
+		refusal   string // Text the refusal holds, or "" where the file passes.
 	}{
-		{"qualified set_config", `do $$ begin perform pg_catalog.set_config('search_path', 'public, pg_temp', false); delete from events; end $$;`, true},
-		{"case-varied set_config", `do $$ begin perform set_config('SEARCH_PATH', 'public, pg_temp', false); delete from events; end $$;`, true},
-		{"quoted SET", `do $$ begin set "SEARCH_PATH" = public, pg_temp; delete from events; end $$;`, true},
+		{"qualified set_config", `do $$ begin perform pg_catalog.set_config('search_path', 'public, pg_temp', false); delete from events; end $$;`, pathRefusal},
+		{"case-varied set_config", `do $$ begin perform set_config('SEARCH_PATH', 'public, pg_temp', false); delete from events; end $$;`, pathRefusal},
+		{"quoted SET", `do $$ begin set "SEARCH_PATH" = public, pg_temp; delete from events; end $$;`, pathRefusal},
 		{"SQL helper", `create function set_path() returns text language sql as $$ select set_config('search_path', 'public, pg_temp', false) $$;
-			do $$ begin perform set_path(); delete from events; end $$;`, true},
+			do $$ begin perform set_path(); delete from events; end $$;`, pathRefusal},
 		{"PLpgSQL helper", `create function set_path() returns void language plpgsql as $$ begin set search_path = public, pg_temp; end $$;
-			do $$ begin perform set_path(); delete from events; end $$;`, true},
-		{"RESET search_path", `do $$ begin reset search_path; delete from events; end $$;`, true},
-		{"RESET ALL", `do $$ begin reset all; delete from events; end $$;`, true},
-		{"constant EXECUTE", `do $$ begin execute 'set search_path = public, pg_temp'; delete from events; end $$;`, true},
+			do $$ begin perform set_path(); delete from events; end $$;`, pathRefusal},
+		{"RESET search_path", `do $$ begin reset search_path; delete from events; end $$;`, pathRefusal},
+		{"RESET ALL", `do $$ begin reset all; delete from events; end $$;`, pathRefusal},
+		{"constant EXECUTE", `do $$ begin execute 'set search_path = public, pg_temp'; delete from events; end $$;`, pathRefusal},
 		{"transitive helper", `create function set_path() returns text language sql as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;
 			create function set_path_again() returns text language sql as $$ select set_path() $$;
-			do $$ begin perform set_path_again(); delete from events; end $$;`, true},
-		{"unqualified set_config control", `do $$ begin perform set_config('search_path', 'public, pg_temp', false); delete from events; end $$;`, true},
-		{"upper-case SET", `do $$ begin SET SEARCH_PATH = public, pg_temp; delete from events; end $$;`, true},
-		{"quoted SET LOCAL", `do $$ begin SET LOCAL "SEARCH_PATH" = public, pg_temp; delete from events; end $$;`, true},
-		{"quoted RESET", `do $$ begin RESET "SEARCH_PATH"; delete from events; end $$;`, true},
-		{"nonconstant set_config setting", `do $$ begin perform pg_catalog.set_config(lower('SEARCH_PATH'), 'public, pg_temp', false); delete from events; end $$;`, true},
+			do $$ begin perform set_path_again(); delete from events; end $$;`, pathRefusal},
+		{"unqualified set_config control", `do $$ begin perform set_config('search_path', 'public, pg_temp', false); delete from events; end $$;`, pathRefusal},
+		{"upper-case SET", `do $$ begin SET SEARCH_PATH = public, pg_temp; delete from events; end $$;`, pathRefusal},
+		{"quoted SET LOCAL", `do $$ begin SET LOCAL "SEARCH_PATH" = public, pg_temp; delete from events; end $$;`, pathRefusal},
+		{"quoted RESET", `do $$ begin RESET "SEARCH_PATH"; delete from events; end $$;`, pathRefusal},
+		{"nonconstant set_config setting", `do $$ begin perform pg_catalog.set_config(lower('SEARCH_PATH'), 'public, pg_temp', false); delete from events; end $$;`, pathRefusal},
 		{"session change overrides function-local path", `create function set_path() returns text language sql set search_path = public, pg_temp as $$ select set_config('search_path', 'public, pg_temp', false) $$;
-			do $$ begin perform set_path(); delete from events; end $$;`, true},
+			do $$ begin perform set_path(); delete from events; end $$;`, pathRefusal},
 		{"SET overrides function-local path", `create function set_path() returns void language plpgsql set search_path = public, pg_temp as $$ begin set search_path = public, pg_temp; end $$;
-			do $$ begin perform set_path(); delete from events; end $$;`, true},
+			do $$ begin perform set_path(); delete from events; end $$;`, pathRefusal},
 		{"local helper without function scope", `create function set_path() returns text language sql as $$ select set_config('search_path', 'public, pg_temp', true) $$;
-			do $$ begin perform set_path(); delete from events; end $$;`, true},
-		{"top-level SET control", `set search_path = public, pg_temp; delete from issues;`, false},
+			do $$ begin perform set_path(); delete from events; end $$;`, pathRefusal},
+		{"one command of a block that changes search_path and calls a body", changePath + clearEvents + `
+			do $$ begin perform public.issues_change_path() || public.issues_clear_events(); end $$;`, callRefusal},
+		{"one statement that changes search_path and calls a body", changePath + clearEvents + `
+			select public.issues_change_path() || public.issues_clear_events();`, callRefusal},
+		{"one statement that calls set_config and a body", clearEvents + `
+			select pg_catalog.set_config('search_path', 'public, pg_temp', false), issues_clear_events();`, callRefusal},
+		{"one body reached under two functions' search_paths", clearEvents + `
+			create function public.issues_fn_temp() returns text language sql set search_path = pg_temp as $$ select public.issues_clear_events() $$;
+			create function public.issues_fn_pub() returns text language sql set search_path = public, pg_temp as $$ select public.issues_clear_events() $$;
+			select public.issues_fn_temp(), public.issues_fn_pub();`, `cannot write or alter table "events"`},
+		{"a drop before a call whose body names the dropped relation", clearEvents + `
+			do $$ begin drop table pg_temp.events; perform public.issues_clear_events(); end $$;`, "which another of its commands names"},
+		{"top-level SET control", `set search_path = public, pg_temp; delete from issues;`, ""},
+		{"top-level set_config control", `select pg_catalog.set_config('search_path', 'public, pg_temp', false); delete from issues;`, ""},
+		{"set_config that extends search_path alone", `select set_config('search_path', pg_catalog.current_setting('search_path') || ', archive', false);`, ""},
+		{"set_config beside a function with its own search_path", `create function clear_archive() returns void language sql set search_path = archive as $$ delete from archive_rows $$;
+			select pg_catalog.set_config('search_path', 'public, pg_temp', false), clear_archive();`, ""},
 		{"function-local path", `create function clear_archive() returns void language sql SET "SEARCH_PATH" = archive as $$ delete from archive_rows $$;
-			do $$ begin perform clear_archive(); delete from events; end $$;`, false},
+			do $$ begin perform clear_archive(); delete from events; end $$;`, ""},
 		{"function-local effect stays scoped", `create function set_path() returns text language sql set search_path = public, pg_temp as $$ select set_config('search_path', 'public, pg_temp', true) $$;
-			do $$ begin perform set_path(); delete from events; end $$;`, false},
+			do $$ begin perform set_path(); delete from events; end $$;`, ""},
 		{"SET LOCAL stays in function scope", `create function set_path() returns void language plpgsql set search_path = public, pg_temp as $$ begin set local search_path = public, pg_temp; end $$;
-			do $$ begin perform set_path(); delete from events; end $$;`, false},
+			do $$ begin perform set_path(); delete from events; end $$;`, ""},
 		{"helper changes another setting", `create function set_timeout() returns text language sql as $$ select set_config('statement_timeout', '0', false) $$;
-			do $$ begin perform set_timeout(); delete from events; end $$;`, false},
+			do $$ begin perform set_timeout(); delete from events; end $$;`, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, sentinel := range []bool{false, true} {
@@ -546,9 +570,9 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 						want = []int32{41, 42}
 					}
 					err = judgeNonTransactional(t, ctx, run, records, testFile, "-- owner: issues\ncreate temp table events (id int);\n"+row.sql)
-					if row.refused {
-						if err == nil || !strings.Contains(err.Error(), pathRefusal) {
-							t.Errorf("refusal = %v, want %q", err, pathRefusal)
+					if row.refusal != "" {
+						if err == nil || !strings.Contains(err.Error(), row.refusal) {
+							t.Errorf("refusal = %v, want %q", err, row.refusal)
 						}
 					} else if err != nil {
 						t.Errorf("valid body refused: %v", err)
