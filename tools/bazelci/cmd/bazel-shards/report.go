@@ -35,13 +35,12 @@ const goTestKind = "go_test rule"
 // root beside its invocations' directories.
 const requestRecord = "s3-requests.jsonl"
 
-// skipSuite is one report: the configuration whose groups' Go test logs it reads, which of their
-// packages it counts, and the packages it hands the counter.
+// skipSuite is one report: the database_skips value of the configuration whose groups' Go test
+// logs it reads, which of their packages it counts, and the packages it hands the counter.
 type skipSuite struct {
-	// name is the job that ran this report before the shard plan.
-	name string
-
-	configuration string
+	// report is the value of database_skips that names this report, one of
+	// configurations.DatabaseSkipReports.
+	report string
 
 	// counts says whether the report counts the package at dir, relative to packages/envoy.
 	counts func(dir string) bool
@@ -51,21 +50,20 @@ type skipSuite struct {
 	patterns []string
 }
 
-// skipSuites are the two reports: envoy-go's over its legs' broker, broker command and hold-record
-// packages, and envoy-go-race-api's over the Dispatch API its race legs ran.
+// skipSuites are the two reports: broker over the broker, broker command and hold-record
+// packages, and dispatch-api over the Dispatch API.
 var skipSuites = []skipSuite{
-	{name: "envoy-go", configuration: "arm64-envoy", counts: brokerPackage},
-	{name: "envoy-go-race-api", configuration: "arm64-race-3000", counts: dispatchAPIPackage, patterns: []string{"./internal/dispatch/api/"}},
+	{report: configurations.BrokerSkips, counts: brokerPackage},
+	{report: configurations.DispatchAPISkips, counts: dispatchAPIPackage, patterns: []string{"./internal/dispatch/api/"}},
 }
 
-// brokerPackage is a package envoy-go's report counted before the shard plan: internal/cipher and
-// every package under it, cmd/cipherd and internal/holdrecord, the default table of
-// database-skips.sh.
+// brokerPackage is a package the broker report counts: internal/cipher and every package under
+// it, cmd/cipherd and internal/holdrecord, the default table of database-skips.sh.
 func brokerPackage(dir string) bool {
 	return dir == "internal/cipher" || strings.HasPrefix(dir, "internal/cipher/") || dir == "cmd/cipherd" || dir == "internal/holdrecord"
 }
 
-// dispatchAPIPackage is the package envoy-go-race-api's report counts.
+// dispatchAPIPackage is the package the dispatch-api report counts.
 func dispatchAPIPackage(dir string) bool { return dir == "internal/dispatch/api" }
 
 // skipReport is what each report reads.
@@ -107,16 +105,17 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	planPath := flags.String("plan", "", "the shard plan the changes job wrote")
 	configs := flags.String("configurations", "", "the configuration file the plan was made from (.github/ci/configurations.json)")
+	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	results := flags.String("results", "", "the directory the shard jobs' results artifacts were downloaded into: each in a directory of its name, or the one artifact that matched extracted into it")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *planPath == "" || *configs == "" || *results == "" {
-		fmt.Fprintf(stderr, "bazel-shards report-skips: takes --plan, --configurations and --results, and no argument\n%s", usage)
+	if flags.NArg() != 0 || *planPath == "" || *configs == "" || *workflow == "" || *results == "" {
+		fmt.Fprintf(stderr, "bazel-shards report-skips: takes --plan, --configurations, --workflow and --results, and no argument\n%s", usage)
 		return 2
 	}
-	file, err := configurations.Read(fromWorkingDirectory(*configs))
+	file, err := configurations.Read(fromWorkingDirectory(*configs), fromWorkingDirectory(*workflow))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards report-skips: %v\n", err)
 		return 2
@@ -141,8 +140,15 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	}
 	failed := 0
 	for _, s := range skipSuites {
-		if err := r.report(s); err != nil {
-			fmt.Fprintf(stderr, "::error::bazel-shards report-skips: %s (%s): %v\n", s.name, s.configuration, err)
+		i := slices.IndexFunc(file.Configurations, func(c configurations.Configuration) bool { return c.DatabaseSkips == s.report })
+		if i < 0 {
+			fmt.Fprintf(stderr, "::error::bazel-shards report-skips: %s: no configuration of %s declares \"database_skips\": %q, so the report has no Go test log to read\n", s.report, *configs, s.report)
+			failed++
+			continue
+		}
+		c := file.Configurations[i]
+		if err := r.report(s, c); err != nil {
+			fmt.Fprintf(stderr, "::error::bazel-shards report-skips: %s (%s): %v\n", s.report, c.Name, err)
 			failed++
 		}
 	}
@@ -152,19 +158,20 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// report runs one report, and answers why it failed: nil for a report the counter passed, a
-// held-back suite, and a suite whose group did not pass.
-func (r *skipReport) report(s skipSuite) error {
+// report runs one report over the groups of c, the configuration whose database_skips names it,
+// and answers why it failed: nil for a report the counter passed, a held-back suite, and a suite
+// whose group did not pass.
+func (r *skipReport) report(s skipSuite, c configurations.Configuration) error {
 	var placed []placedGroup
 	for _, e := range r.plan.Shard {
 		for _, g := range e.Groups {
-			if g.Configuration == s.configuration {
+			if g.Configuration == c.Name {
 				placed = append(placed, placedGroup{entry: e.Entry, group: g})
 			}
 		}
 	}
 	if len(placed) == 0 {
-		return r.heldBack(s)
+		return r.heldBack(s, c)
 	}
 	work, err := os.MkdirTemp("", "report-skips-")
 	if err != nil {
@@ -206,7 +213,7 @@ func (r *skipReport) report(s skipSuite) error {
 	}
 	if len(failed) > 0 {
 		fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): the group of %s did not pass, so this report counts nothing: the shard job's own failure is the verdict, as a failed leg's was before the shard plan\n",
-			s.name, s.configuration, strings.Join(failed, ", "))
+			s.report, c.Name, strings.Join(failed, ", "))
 		return nil
 	}
 	patterns := s.patterns
@@ -219,12 +226,12 @@ func (r *skipReport) report(s skipSuite) error {
 		if s.patterns != nil {
 			return fmt.Errorf("its %d groups hold no Go test log of %s", len(placed), strings.Join(s.patterns, " "))
 		}
-		fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): its %d groups hold no Go test of a package this report counts\n", s.name, s.configuration, len(placed))
+		fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): its %d groups hold no Go test of a package this report counts\n", s.report, c.Name, len(placed))
 		fmt.Fprintln(r.stdout, "database_skips=NONE")
 		return nil
 	}
 	args := append([]string{"--report", eventsPath}, patterns...)
-	fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): %d test logs of %d groups: %s %s\n", s.name, s.configuration, logs, len(placed), skipCounter, strings.Join(args, " "))
+	fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): %d test logs of %d groups: %s %s\n", s.report, c.Name, logs, len(placed), skipCounter, strings.Join(args, " "))
 	cmd := exec.Command(filepath.Join(r.root, filepath.FromSlash(skipCounter)), args...)
 	cmd.Dir = r.root
 	cmd.Env = r.env
@@ -240,26 +247,19 @@ func (r *skipReport) report(s skipSuite) error {
 	return nil
 }
 
-// heldBack answers for a report whose configuration no shard group of the plan runs. The plan
+// heldBack answers for a report whose configuration c no shard group of the plan runs. The plan
 // leaves a configuration out only where a pull request holds back each of its pattern sets (one
 // whose query gives no target fails the plan), so the suite is held back, and ran no test, only
-// where the configuration file names it as a shard configuration and holds each of its sets back.
-func (r *skipReport) heldBack(s skipSuite) error {
-	i := slices.IndexFunc(r.file.Configurations, func(c configurations.Configuration) bool { return c.Name == s.configuration })
-	if i < 0 {
-		return fmt.Errorf("the plan runs no group of it, and the configuration file names no configuration %s", s.configuration)
-	}
-	c := r.file.Configurations[i]
-	if c.Job != "shard" {
-		return fmt.Errorf("the configuration file runs %s in the %s job, and this report reads the shard jobs' results", c.Name, c.Job)
-	}
+// where the configuration file holds each of c's sets back. c is a shard configuration, since
+// configurations.Read refuses database_skips on any other.
+func (r *skipReport) heldBack(s skipSuite, c configurations.Configuration) error {
 	for _, set := range c.PatternSets {
 		job, _, _ := strings.Cut(set.From, "/")
 		if r.file.HeldBackSuites[job] == "" {
 			return fmt.Errorf("the plan runs no group of it, and no lane holds back its pattern set from %s, so the plan does not show it held back", set.From)
 		}
 	}
-	fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): held back in this run, so it ran no test and has no skip to count\n", s.name, s.configuration)
+	fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): held back in this run, so it ran no test and has no skip to count\n", s.report, c.Name)
 	return nil
 }
 

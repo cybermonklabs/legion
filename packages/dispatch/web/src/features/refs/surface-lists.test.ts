@@ -2896,7 +2896,7 @@ function handsWithTree(tree: ts.SourceFile, field: string, written: string): boo
 
 /** The BUILD file that declares the targets the reference rows run as: the full lane's shard legs
  *  (`e2e_full_shard_<n>`), whose `chromium` project runs every reference row; the references lane
- *  has no targets (the plan of dispatch://INFRA-7803, departure 6). Every run requests the legs,
+ *  has no targets. Every run requests the legs,
  *  and the remote cache runs them where a change reaches a file of their `data`, which is
  *  `:e2e_data`. */
 const REFERENCE_BUILD = "packages/dispatch/BUILD.bazel";

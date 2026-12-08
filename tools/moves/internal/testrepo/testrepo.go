@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 // Isolate sets, for the rest of the test, the environment every git and jj command runs with:
@@ -44,17 +45,46 @@ func Isolate(t testing.TB) {
 }
 
 // RequireJJ skips the test when jj is not on PATH, naming jj, and fails it instead on GitHub
-// Actions, whose job installs jj for these tests: a skip there would be a green job with the jj
-// half of the proof gone.
+// Actions, where the Bazel target holds jj and puts it first on PATH: a skip there would be a
+// green job with the jj half of the proof gone.
 func RequireJJ(t testing.TB) {
 	t.Helper()
-	if _, err := exec.LookPath("jj"); err == nil {
+	require(t, "jj", "jj is not on PATH, and this test's Bazel target holds it", "jj is not on PATH: this test runs a jj checkout")
+}
+
+// RequireBun skips the test when bun is not on PATH, naming Bun, and fails it instead on GitHub
+// Actions, where the Bazel target holds Bun and puts it first on PATH: a skip there would be a
+// green job with TypeScript's half of the proof gone.
+func RequireBun(t testing.TB) {
+	t.Helper()
+	require(t, "bun", "bun is not on PATH, and this test's Bazel target holds Bun", "bun is not on PATH: this test runs TypeScript in Bun")
+}
+
+// require skips the test with the message skip when program is not on PATH, and fails it with
+// the message fail instead on GitHub Actions.
+func require(t testing.TB, program, fail, skip string) {
+	t.Helper()
+	if _, err := exec.LookPath(program); err == nil {
 		return
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("jj is not on PATH, and on GitHub Actions the job installs it for this test")
+		t.Fatal(fail)
 	}
-	t.Skip("jj is not on PATH: this test runs a jj checkout")
+	t.Skip(skip)
+}
+
+// Bridge requires Bun (RequireBun) and returns a context whose bridge every tsbridge.Acquire
+// under it shares, stopped when the test ends: one Bun process for the test and its subtests.
+func Bridge(t *testing.T) context.Context {
+	t.Helper()
+	RequireBun(t)
+	ctx, stop := tsbridge.With(context.Background())
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return ctx
 }
 
 // Git runs git in dir and returns its standard output with the trailing newline removed. A

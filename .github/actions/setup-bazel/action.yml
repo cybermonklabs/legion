@@ -27,14 +27,16 @@ description: >-
   It restores from the Actions cache, never where `restore-cache` is 'false' or the run is a fork's
   pull request (its head repository's id is not its base's, a deleted fork's included): the
   repository and contents caches
-  (bazel-repository), and the Go module cache (go-modules) and Bun's install cache (bun-cache)
-  unless `restore-fills` is 'false'. Under those conditions, a job that puts the Go SDK on PATH
-  also restores main's newest go-notices entry, which ci-caches.yaml's notices job saves: on every
-  run where `go-notices` is 'always', as ci.yaml's lint job asks, with no end condition; else only
+  (bazel-repository), and, unless `restore-fills` is 'false', the Go module cache (go-modules) and
+  Bun's install cache (bun-cache). `restore-go-caches: 'false'` skips go-modules and go-notices
+  together. Otherwise, when `restore-fills` is enabled and the job puts the Go SDK on PATH, it
+  also restores main's newest go-notices entry of its runner's architecture, which ci-caches.yaml's
+  notices job saves: on every run where `go-notices` is 'always', as ci.yaml's lint job asks,
+  with no end condition; else only
   where the go-modules lookup finds none, which is every run until main holds a go-modules entry.
   It moves that entry's build cache to GOCACHE, and its module cache to GOMODCACHE where the
   go-modules lookup found none
-  (.github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry).
+  (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
   It restores and never saves: the caches
   are saved only by .github/workflows/ci-caches.yaml, on a push to main, or a dispatch of it on a
   branch, into that branch's scope, so no pull request or merge group writes what another run
@@ -78,13 +80,21 @@ inputs:
       .github/workflows/ci-caches.yaml jobs that fill them from nothing.
     required: false
     default: "true"
+  restore-go-caches:
+    description: >-
+      'false' to skip both the Go module cache (go-modules) and main's go-notices entry where no
+      step or target reads those caches, as in ci.yaml's changes job. Both restores must be gated:
+      skipping only go-modules would trigger the go-notices fallback. Repository and Bun
+      restoration, Go SDK setup, helper construction and remote-cache behavior are unchanged.
+    required: false
+    default: "true"
   go-notices:
     description: >-
       When the job restores main's newest go-notices entry. 'fallback', the default: only where the
       go-modules lookup finds no entry, which is every run until main holds one. 'always': on every
       run, for ci.yaml's lint job, whose //.github/scripts:go_release_notices compiles from that
-      entry's build cache. Neither restores it in a fork's run, or where `restore-cache` or
-      `restore-fills` is 'false'.
+      entry's build cache. Neither restores it in a fork's run, or where `restore-cache`,
+      `restore-fills` or `restore-go-caches` is 'false'.
     required: false
     default: fallback
   restore-cache:
@@ -124,7 +134,7 @@ outputs:
     description: Whether this job signed in to read the remote cache.
     value: ${{ steps.remote-cache.outputs.read }}
   # The reader session's credentials, which the role sign-in masks, for a calling job's daily
-  # comparison step and the step that checks its uploads.
+  # comparison step.
   aws-access-key-id:
     description: The reader session's access key id, empty where this job did not sign in.
     value: ${{ steps.aws.outputs.aws-access-key-id }}
@@ -273,8 +283,10 @@ runs:
     # and of golangci-lint's boundary check. The key holds their pins; a miss takes the newest prefix.
     # In a job whose `go-notices` is 'fallback', a lookup that finds neither the key nor the prefix
     # (every run while main holds no go-modules entry) has the go-notices restore below take main's
-    # go-notices entry in its place.
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    # go-notices entry in its place. A job whose `restore-go-caches` is 'false' reads neither cache
+    # and restores neither entry.
+    # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
       id: go-modules
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -325,27 +337,29 @@ runs:
         echo "go-version=${version%% *}" >> "$GITHUB_OUTPUT"
         echo "setup-bazel: $goversion from Bazel's go_sdk at $goroot"
 
-    # Main's newest go-notices entry, read only. ci-caches.yaml's notices job saves it on each push
-    # to main, on lint's runner, ubuntu-24.04-arm, with the module cache and the build cache that
-    # .github/scripts/go-release-notices.sh used; an x86-64 job finds no entry. Two kinds of job
-    # restore it. ci.yaml's lint job (`go-notices: always`) restores it on every run, with no end
-    # condition: its //.github/scripts:go_release_notices runs that script and compiles from that
-    # build cache, which the script's -trimpath makes match at the target's paths (in run
-    # 47819957340 the target ran out its 900 s with this entry moved in, compiling at other paths
-    # than the entry's, and in run 47789266992 with no entry at all). Every other job
-    # (`go-notices: fallback`) restores it only where the go-modules lookup above found neither its
-    # key nor its prefix, in place of the go-modules entry main does not hold yet: every run until a
-    # push to main has filled go-modules (the first push after this change merges), and from then
-    # on never. Pull request U, which shrinks the upload job after the reuse pull request, deletes
-    # that fallback and keeps lint's restore. actions/cache takes an entry only where the paths are
-    # the ones its save named, so the path list is the notices job's, in its order, and the key is
-    # that job's: the architecture, the OS, the version of the Go SDK Bazel fetched (the step above,
-    # as that job takes it), then this run's commit, which no entry is saved under, so the prefix
-    # takes the newest entry. The go of the steps before it reads GOMODCACHE, GOCACHE and GOPATH
-    # under /tmp/legion-bazel, so none of them writes a path it names.
-    # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry
+    # Main's newest go-notices entry of this runner's architecture, read only. ci-caches.yaml's
+    # notices job saves it on each push to main on lint's runner, ubuntu-24.04-arm, with the
+    # module cache and build cache that .github/scripts/go-release-notices.sh used; an x86-64
+    # job finds no entry. ci.yaml's lint job (`go-notices: always`) restores it on every run,
+    # with no end condition: //.github/scripts:go_release_notices compiles from that build
+    # cache, which the script's -trimpath makes match at the target's paths. Its go-licenses
+    # checker is a separate declared Bazel build (//tools:go_licenses), not a restored binary.
+    # Every other job (`go-notices: fallback`) restores it only where the go-modules lookup above
+    # found neither its key nor its prefix, in place of the go-modules entry main does not hold
+    # yet: every run until a push to main has filled go-modules (the first push after this change
+    # merges), and from then on never. A job whose `restore-go-caches` is 'false' reads neither
+    # host-Go cache and skips both restores, rather than triggering this fallback. Pull request U,
+    # which shrinks the upload job after the reuse pull request, deletes that fallback and keeps
+    # the restore of 'always'. actions/cache takes an
+    # entry only where the paths are the ones its save named, so the path list is the notices
+    # job's, in its order, and the key is that job's: the architecture, the OS, the version of the
+    # Go SDK Bazel fetched (the step above, as that job takes it), then this run's commit, which no
+    # entry is saved under, so the prefix takes the newest entry. The go of the steps before it
+    # reads GOMODCACHE, GOCACHE and GOPATH under /tmp/legion-bazel, so none of them writes a path
+    # it names.
+    # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (inputs.go-notices == 'always' || steps.go-modules.outputs.cache-matched-key == '') && steps.go-sdk.outputs.go-version != ''
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (inputs.go-notices == 'always' || steps.go-modules.outputs.cache-matched-key == '') && steps.go-sdk.outputs.go-version != ''
       id: go-notices
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -365,11 +379,10 @@ runs:
     # directories read-only, so the copy's source could not be deleted. Each target must be absent
     # or an empty directory: anything in it was written by a step before this one, and the move
     # fails rather than mix the two. ~/.cache/legion stays where it is: no step or target of a job
-    # that finds an entry reads it there, since go_release_notices runs
-    # scripts/go-third-party-notices.sh with its test's own HOME. The step runs after each
-    # go-notices restore that took an entry: lint's, on every run, and the fallback's, while main
-    # holds no go-modules entry.
-    # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry
+    # that finds an entry reads it there, since go_release_notices uses its declared checker.
+    # The step runs after each go-notices restore that took an entry: lint's, on every run,
+    # and the fallback's, while main holds no go-modules entry.
+    # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
     - if: steps.go-notices.outputs.cache-matched-key != ''
       name: Move main's go-notices build cache to GOCACHE, and its module cache to GOMODCACHE where no go-modules entry was restored
       shell: bash
@@ -446,7 +459,7 @@ runs:
     # The pinned action exports neither the region nor the session's credentials to the job's
     # environment, where every later step, each Bazel command among them, would read them: the
     # start step below takes the credentials from its outputs, and a calling job's daily comparison
-    # and upload check steps from this action's outputs, which pass them on.
+    # step from this action's outputs, which pass them on.
     # A sign-in that fails, on a run decide found the trust admits, fails the job: it is a fault of
     # the cache's setup to fix, unlike R20's outage, where the bucket does not answer.
     # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads

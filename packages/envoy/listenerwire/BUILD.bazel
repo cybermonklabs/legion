@@ -28,11 +28,13 @@ go_test(
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
     ],
     embed = [":listenerwire"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
@@ -48,7 +50,7 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The six client packages clients_test.go inspects with host `go list -deps -export`
+# The six client packages clients_test.go inspects with the target's `go list -deps -export`
 # (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
 # built, so a run of listenerwire_test compiles none of them.
 # keep

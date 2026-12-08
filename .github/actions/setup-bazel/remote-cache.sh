@@ -5,10 +5,8 @@
 # its version, and starts it reading the bucket over HTTPS, straight from S3. stop ends it.
 set -euo pipefail
 
-# The OIDC subjects the cache reader role's trust admits, after this repository's own prefix: the
-# live role's `token.actions.githubusercontent.com:sub` list, read 2026-12-07T06:05Z
-# (dispatch://INFRA-7803/comment/207a9a22-8232-4966-9b91-c78777f2c537), which
-# deploy/aws/ci-cache/Pulumi.yaml declares (automation/merge-bot/* from cybermonklabs/legion#7705).
+# The OIDC subjects the cache reader role's trust admits, after this repository's own prefix,
+# declared by deploy/aws/ci-cache/Pulumi.yaml.
 # A pull_request event's subject is `pull_request`; every other event's is `ref:` and the run's
 # GITHUB_REF. A change to the role's list is a change to this one.
 ADMITTED_SUBJECTS=(

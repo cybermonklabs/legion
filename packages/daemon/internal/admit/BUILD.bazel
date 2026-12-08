@@ -73,6 +73,7 @@ go_test(
         "daemon_built_priority_test.go",
         "design_gate_review_test.go",
         "dispatch_shape_test.go",
+        "every_claim_walk_test.go",
         "experiment_test.go",
         "fact_pass_test.go",
         "finished_records_test.go",
@@ -135,6 +136,7 @@ go_test(
         "readmit_carried_reasons_test.go",
         "readmitted_member_open_child_test.go",
         "readmitted_members_test.go",
+        "repairs_of_a_step_test.go",
         "repository_test.go",
         "resting_roots_test.go",
         "retro_after_close_test.go",
@@ -185,11 +187,21 @@ go_test(
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":admit"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

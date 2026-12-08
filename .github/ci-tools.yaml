@@ -573,7 +573,7 @@ tools:
 
   # uv for an arm64 runner: the release of the row above, built for aarch64, for the uv ci_tool of
   # MODULE.bazel on an arm64 host. As above, `digest` is of the binary, the member of the release
-  # tarball and of PyPI's manylinux_2_28 aarch64 wheel alike (both read 2914576f… on 2026-12-07);
+  # tarball and of PyPI's manylinux_2_28 aarch64 wheel alike;
   # `primary_digest` is the `digest` GitHub's API gives the tarball.
   - name: uv-aarch64
     version: 0.13.5
@@ -609,7 +609,7 @@ tools:
 
   # The docker provider plugin for an arm64 host, the release of the row above, built for arm64,
   # for the pulumi ci_tool of MODULE.bazel there. The digest is the `digest` GitHub's API gives the
-  # release asset, and get.pulumi.com served the same bytes on 2026-12-07.
+  # release asset, also served by get.pulumi.com.
   - name: pulumi-docker-aarch64
     version: 4.11.0
     digest: 69493bc475995e3f98166f004bba497ad124d6573045900a2f45acf52d052bbd
@@ -644,7 +644,7 @@ tools:
 
   # The Pulumi CLI for an arm64 host, the release of the row above, built for arm64, for the pulumi
   # ci_tool of MODULE.bazel there. The digest is the `digest` GitHub's API gives the release asset,
-  # and get.pulumi.com served the same bytes on 2026-12-07.
+  # also served by get.pulumi.com.
   - name: pulumi-cli-aarch64
     version: 3.268.0
     digest: 47c1b9283b7997337b0a373d240f771a6aeb42ee5dd2e213c14604247c7ff15a
@@ -985,7 +985,7 @@ pins:
   # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds it to this
   # row, so a bump moves both, by the steps that constant's comment gives.
   - name: leak-check
-    version: leak-check-v39
+    version: leak-check-v40
 
   # GNU tar, which the worker image's tar stage builds for its /usr/bin/tar (TAR_VERSION,
   # TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256): Ubuntu's tar source package at the version that Ubuntu

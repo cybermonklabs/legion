@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tool-fallback: the live proof that every tool install of this repository reads the second source
 # .github/ci-tools.yaml names when the first source does not serve the bytes, and that no
-# unverified byte is ever installed (dispatch://INFRA-1873), on an x86_64 machine.
+# unverified byte is ever installed, on an x86_64 machine.
 # It runs the steps of the tool-fallback job this target replaced, in their order: each install
 # action of .github/actions runs whole, as the runner runs it (steps.sh and the Bazel-built
 # tools/cmd/ci-composite command), behind the fault .github/scripts/ci-tools-proof.sh starts in

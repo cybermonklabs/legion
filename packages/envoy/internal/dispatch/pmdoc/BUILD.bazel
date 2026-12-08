@@ -10,11 +10,14 @@ WEB_FIXTURE = [
 go_library(
     name = "pmdoc",
     srcs = [
+        "attribute_json.go",
+        "attrs.go",
         "authored.go",
         "autolink_transform.go",
         "block_attributes.go",
         "block_ids.go",
         "block_path.go",
+        "block_views_generated.go",
         "blocks.go",
         "carry_block_ids.go",
         "code_text.go",
@@ -113,12 +116,19 @@ go_test(
     name = "pmdoc_test",
     timeout = "long",  # keep
     srcs = [
+        "attribute_encodings_test.go",
+        "attrs_heap_test.go",
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
         "blocks_test.go",
+        "carried_attributes_test.go",
+        "carried_shadow_test.go",
         "carry_block_ids_test.go",
         "code_held_lines_test.go",
+        "core_attrs_inventory_test.go",
+        "core_attrs_test.go",
+        "core_number_bounds_test.go",
         "counted_census_test.go",
         "counted_verdict_test.go",
         "counted_work_test.go",
@@ -154,18 +164,25 @@ go_test(
         "frozen_test.go",
         "headline_tags_test.go",
         "heavy_bodies_test.go",
+        "helper_contracts_test.go",
         "indented_code_test.go",
         "insert_test.go",
         "layout_test.go",
         "linear_test.go",
         "linkify_test.go",
         "list_spacing_test.go",
+        "malformed_block_id_test.go",
         "manifest_test.go",
         "mark_name_test.go",
         "multiblock_test.go",
         "nesting_test.go",
         "node_test.go",
         "node_token_test.go",
+        "nonfinite_json_test.go",
+        "nonfinite_mark_key_test.go",
+        "nonfinite_numbers_test.go",
+        "nonfinite_text_runs_test.go",
+        "ordered_list_marker_bound_test.go",
         "parse_nul_test.go",
         "parse_test.go",
         "plain_tree_test.go",
@@ -208,6 +225,10 @@ go_test(
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
         "version_source_test.go",
+        "waiting_type_choices_test.go",
+        "waiting_type_install_test.go",
+        "waiting_type_newer_store_test.go",
+        "waiting_type_test.go",
         "walk_test.go",
         "web_fixtures_test.go",
         "whole_addresses_test.go",
@@ -222,11 +243,13 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cputest",
@@ -250,7 +273,8 @@ go_test(
 )
 
 # envoy-go-build's check that the committed web display fixture is what this build makes: it reads
-# the web app's fixture and the corpus it renders (this package's own files).
+# the web app's fixture and the corpus it renders (this package's own files). It names its own
+# data, so it names pmdoc_test's tools too.
 # keep
 go_test_part(
     name = "pmdoc_web_fixture_test",
@@ -261,6 +285,7 @@ go_test_part(
         "--check",
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
+    tools = ["go"],
 )
 
 # envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources
@@ -313,6 +338,18 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "block_views_generated.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
     ],
 )
 

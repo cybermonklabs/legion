@@ -4,14 +4,20 @@
  *  rows by.
  *
  * Run it from packages/dispatch, with `gh` signed in to a token that reads this repository's
- * Actions artifacts. It lists the artifacts named `dispatch-browser-report-1` - the merged report
- * the merge job of .github/workflows/dispatch-browser.yaml uploads on a run's first attempt,
- * whose report.json holds every row of every shard and alone leg with its time - a hundred to a
- * call, until it has <count> of main's, and downloads each report it reads: about <count> + 3
- * calls of the repository's shared hourly budget, and two more for each run `--run` names. It
+ * Actions artifacts. Two steps upload a run's merged report, whose report.json holds each row of
+ * the shard and alone legs whose blob report the run has, with its time: the `browser-report` job
+ * of .github/workflows/ci.yaml, in a run that requested the full lane, and the merge job of
+ * .github/workflows/dispatch-browser.yaml, which the nightly calls. Each uploads report.json and
+ * report-html of one directory, and actions/upload-artifact roots a zip of several paths at their
+ * common directory, so report.json is at the root of either zip. The tool reads each step's
+ * artifact name on a run's first attempt from the workflow files as they stand (`reportUploads`
+ * says how it finds each step), and refuses where a step is missing or its name holds an
+ * expression it does not read. It lists the artifacts of both names, newest first, a hundred to a
+ * call, until it has <count> of main's, and downloads each report it reads: about <count> + 4
+ * calls of the repository's shared hourly budget, and three more for each run `--run` names. It
  * keeps the reports of a merge group's run (branch `gh-readonly-queue/main/...`) and of main's
- * own (the nightly), which run the full lane; a pull request's run is passed over unless `--run`
- * names it, since it times the pull request's code and not main's.
+ * own (the nightly, and ci.yaml's daily run), which run the full lane; a pull request's run is
+ * passed over unless `--run` names it, since it times the pull request's code and not main's.
  * `--cache <dir>` keeps each extracted report as <dir>/<run id>.json and reads it from there next
  * time instead of downloading it again; each zip it downloads is deleted once extracted, so only
  * <run id>.json is kept. Without `--cache` the tool works in a temporary directory, which it
@@ -24,9 +30,10 @@
  * report - has measured them: named with `--run`, its
  * report joins main's, each row's median is over every report that holds it, and the new files'
  * rows are placed by their measured time before main's reports hold them. The next read from main
- * alone replaces those numbers once the files land. A named run's artifact is found by the run's id
- * (`actions/runs/<id>/artifacts`); a run with none, or whose artifact has expired, ends the tool,
- * and a run named twice, or one that is also among main's newest <count>, is read once.
+ * alone replaces those numbers once the files land. A named run's artifact is found by the run's
+ * id under each name (`actions/runs/<id>/artifacts?name=<name>`), and whichever it has is read; a
+ * run with neither, or whose artifact has expired, ends the tool, naming both names, and a run
+ * named twice, or one that is also among main's newest <count>, is read once.
  *
  * What it writes, for each row that ran: the seconds every attempt of it took, summed, since a
  * retry is time its leg spent; the median of that over the reports, so one slow runner, which
@@ -36,8 +43,8 @@
  * of a file the table has no entry for is placed by. Seconds are rounded to the hundredth.
  *
  * When to run it: each sharded leg prints how many of its rows were placed by their project's
- * median because their file has no entry here (`e2e/shard-reporter.ts`). Read on 2026-11-27 over
- * the 28 full-lane merge-group runs of 2026-11-26, the row-by-row placement at six legs put the
+ * median because their file has no entry here (`e2e/shard-reporter.ts`). Across
+ * 28 full-lane merge-group runs, the row-by-row placement at six legs put the
  * heaviest leg at 1.10 times the mean under a table four days old (at most 1.115) and
  * 1.04 under one seven days old (at most 1.05), against 1.04 for a fresh one; at four legs the
  * same tables gave 1.03 and 1.04, and placed by file 1.20 and 1.22, since each lacked files that
@@ -49,6 +56,7 @@ import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { titleSeparator } from "../configurations";
@@ -61,9 +69,6 @@ const usage =
   "           request's own, so the files it adds or grows are placed by their measured time\n" +
   "           before main's reports hold them; a pull request's run is read only when named\n" +
   "  --cache  a directory that keeps each report as <run id>.json between runs";
-
-/** The merged report's artifact on a run's first attempt (dispatch-browser.yaml's merge job). */
-const artifactName = "dispatch-browser-report-1";
 
 interface ReportSuite {
   readonly title?: string;
@@ -178,17 +183,21 @@ class Stop extends Error {
  *  did not exit, its stdout and its stderr, as `spawnSync` gives them. */
 export type GhResult = Pick<SpawnSyncReturns<Buffer>, "status" | "stderr" | "stdout">;
 
-/** The parts of the tool's reach a caller replaces: how it runs `gh`, and the file it writes the
+/** The parts of the tool's reach a caller replaces: how it runs `gh`, the directory of the
+ *  workflow files it reads the merged report's artifact names from, and the file it writes the
  *  table to. */
 export type Reach = {
   readonly gh: (args: readonly string[]) => GhResult;
   readonly table: URL | string;
+  readonly workflows: string;
 };
 
-/** The tool's own reach: the `gh` on PATH, and e2e/shard-weights.json. */
+/** The tool's own reach: the `gh` on PATH, the repository's .github/workflows, and
+ *  e2e/shard-weights.json. */
 const hostReach: Reach = {
   gh: (args) => spawnSync("gh", args, { maxBuffer: 1 << 30 }),
   table: new URL("../shard-weights.json", import.meta.url),
+  workflows: fileURLToPath(new URL("../../../../.github/workflows", import.meta.url)),
 };
 
 /** `gh` with these arguments, run as `reach` runs it, its stdout as bytes; a failed call stops the
@@ -199,6 +208,141 @@ function gh(reach: Reach, args: readonly string[]): Buffer {
     throw new Stop(`gh ${args.join(" ")} exited ${result.status}:\n${result.stderr}`, 1);
   }
   return result.stdout;
+}
+
+/** A step that uploads a run's merged report, found by keys its workflow already gives it: its
+ *  file under .github/workflows, its job's id and its own `id:`, which carries a comment that this
+ *  tool reads it. A workflow that runs only when another calls it names that `caller` too, whose
+ *  `with:` gives the inputs its step's name reads. */
+type ReportUpload = {
+  readonly caller?: string;
+  readonly file: string;
+  readonly job: string;
+  readonly step: string;
+};
+
+/** Every step that uploads a run's merged report. Their names are read from the steps as they
+ *  stand (`reportArtifactNames`), so none is written here a second time. */
+const reportUploads: readonly ReportUpload[] = [
+  // A run that requested the full lane: a merge group's, a pull request's under a lane label or a
+  // trusted approval of a large one, a full dispatch's, and the daily run on main.
+  { file: "ci.yaml", job: "browser-report", step: "merged-report" },
+  // The nightly's run of the full lane.
+  {
+    caller: "dispatch-browser-nightly.yaml",
+    file: "dispatch-browser.yaml",
+    job: "merge",
+    step: "merged-report",
+  },
+];
+
+/** The value of `key` in `value` where `value` is a mapping, else undefined: a YAML document read
+ *  only as far as it holds the shape the tool reads. */
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+}
+
+/** The workflow file `file` of the directory `workflows`: its path and its YAML, parsed; a file
+ *  that cannot be read or parsed ends the tool. */
+function workflowOf(workflows: string, file: string): { path: string; workflow: unknown } {
+  const path = join(workflows, file);
+  try {
+    return { path, workflow: Bun.YAML.parse(readFileSync(path, "utf8")) };
+  } catch (error) {
+    throw new Stop(`cannot read ${path}: ${error instanceof Error ? error.message : error}`, 1);
+  }
+}
+
+/** The one job of a workflow that calls another: the inputs it passes in its `with:`, its id and
+ *  the path of the calling workflow. */
+type WorkflowCall = { readonly inputs: unknown; readonly job: string; readonly path: string };
+
+/** The job of `caller` that calls `file`; a caller with no such job, or more than one, ends the
+ *  tool, which could not tell whose inputs name the artifact. */
+function callOf(workflows: string, caller: string, file: string): WorkflowCall {
+  const { path, workflow } = workflowOf(workflows, caller);
+  const uses = `./.github/workflows/${file}`;
+  const jobs = field(workflow, "jobs");
+  const calls = (typeof jobs === "object" && jobs !== null ? Object.entries(jobs) : []).filter(
+    ([, job]) => field(job, "uses") === uses
+  );
+  const [call] = calls;
+  if (call === undefined || calls.length > 1) {
+    throw new Stop(
+      `${path} has ${calls.length} jobs whose uses is ${uses}: the tool reads the inputs of the ` +
+        `one job that calls ${file}`,
+      1
+    );
+  }
+  return { inputs: field(call[1], "with"), job: call[0], path };
+}
+
+/** The artifact name the step `upload` names gives on a run's first attempt, read from the step
+ *  itself: its `with:` `name`, each `${{ github.run_attempt }}` in it read as 1, and each
+ *  `${{ inputs.<input> }}` as the caller of its workflow passes that input. A step that is
+ *  missing, that is no actions/upload-artifact step with a name, or whose name holds any other
+ *  expression ends the tool, naming the file and the step. */
+function reportArtifactName(workflows: string, upload: ReportUpload): string {
+  const { path, workflow } = workflowOf(workflows, upload.file);
+  const steps = field(field(field(workflow, "jobs"), upload.job), "steps");
+  const step = Array.isArray(steps)
+    ? steps.find((listed) => field(listed, "id") === upload.step)
+    : undefined;
+  if (step === undefined) {
+    throw new Stop(
+      `${path} has no step with the id ${upload.step} in its job ${upload.job}: the upload of ` +
+        "the merged report, whose artifact name the tool reads",
+      1
+    );
+  }
+  const at = `${path}, job ${upload.job}, step ${upload.step}`;
+  const uses = field(step, "uses");
+  const name = field(field(step, "with"), "name");
+  if (
+    typeof uses !== "string" ||
+    !uses.startsWith("actions/upload-artifact@") ||
+    typeof name !== "string"
+  ) {
+    throw new Stop(`${at} is no actions/upload-artifact step with a name: it names no artifact`, 1);
+  }
+  const known =
+    upload.caller === undefined
+      ? `\${{ github.run_attempt }}`
+      : `\${{ github.run_attempt }} and \${{ inputs.<input> }} as ${upload.caller} passes it`;
+  let call: WorkflowCall | undefined;
+  const read = name.replace(/\$\{\{(.*?)\}\}/g, (expression, inner: string) => {
+    const said = inner.trim();
+    if (said === "github.run_attempt") return "1";
+    const input = /^inputs\.([A-Za-z_][\w-]*)$/.exec(said)?.[1];
+    if (input !== undefined && upload.caller !== undefined) {
+      if (call === undefined) call = callOf(workflows, upload.caller, upload.file);
+      const passed = call;
+      const value = field(passed.inputs, input);
+      if (typeof value === "string" && !value.includes("${{")) return value;
+      throw new Stop(
+        `${at}: its name ${name} reads the input ${input}, which the job ${passed.job} of ` +
+          `${passed.path} does not pass as a string with no expression`,
+        1
+      );
+    }
+    throw new Stop(
+      `${at}: its name ${name} holds ${expression}, an expression the tool does not read ` +
+        `(it reads ${known})`,
+      1
+    );
+  });
+  if (read.includes("${{")) {
+    throw new Stop(`${at}: its name ${name} holds an expression with no end the tool can find`, 1);
+  }
+  return read;
+}
+
+/** The artifact names a run's merged report is uploaded under on its first attempt, one for each
+ *  of `reportUploads` in its order, read from the workflow files in the directory `workflows`. */
+export function reportArtifactNames(workflows: string): string[] {
+  return reportUploads.map((upload) => reportArtifactName(workflows, upload));
 }
 
 /** An artifact as GitHub's API lists it, in the fields the tool reads; the API documents its
@@ -213,66 +357,107 @@ type Artifact = {
   } | null;
 };
 
-/** How many pages of a hundred artifacts the listing reads at most before it gives up: a pull
- *  request's run uploads the same artifact for its own lane, and those are most of the list -
- *  on 2026-11-22 the newest hundred held eleven of main's runs. */
+/** GitHub's answer to a listing of artifacts, in the field the tool reads. */
+type ArtifactsAnswer = { readonly artifacts: readonly Artifact[] };
+
+/** How many pages of a hundred artifacts the tool reads of each name's listing at most before it
+ *  gives up: a pull request's run uploads the same artifact as main's do, so a hundred-artifact
+ *  page can hold few of main's runs (eleven in one sample). */
 const pagesAtMost = 10;
 
 /** A run's merged report artifact: its id, the run that uploaded it and the commit that run ran. */
 type RunArtifact = { readonly commit: string; readonly id: number; readonly run: number };
 
-/** The artifacts of the newest `count` merged reports of main's full-lane runs, listed through
- *  `reach`. */
-function mainArtifacts(count: number, reach: Reach): RunArtifact[] {
-  const runs: Artifact[] = [];
-  for (let page = 1; page <= pagesAtMost && runs.length < count; page += 1) {
-    const listed = JSON.parse(
-      gh(reach, [
-        "api",
-        `repos/{owner}/{repo}/actions/artifacts?name=${artifactName}&per_page=100&page=${page}`,
-      ]).toString()
-    ) as { artifacts: readonly Artifact[] };
-    runs.push(
-      ...listed.artifacts.filter(
-        (artifact) =>
-          !artifact.expired &&
-          artifact.workflow_run != null &&
-          (artifact.workflow_run.head_branch === "main" ||
-            artifact.workflow_run.head_branch.startsWith("gh-readonly-queue/main/"))
-      )
-    );
-    if (listed.artifacts.length < 100) break;
+/** One name's listing of artifacts as the tool reads it, a page at a time: the pages read, the
+ *  artifacts of those not yet taken, newest first, and whether the last page read was its end. */
+type Listing = { ended: boolean; readonly name: string; pages: number; unread: Artifact[] };
+
+/** The artifacts of the newest `count` merged reports of main's full-lane runs under any of
+ *  `names`, listed through `reach`, newest first. GitHub lists a name's artifacts newest first by
+ *  id, not by `created_at`, so the
+ *  tool merges the names' listings by id, reads a listing's next page only when the merge needs
+ *  it, and takes a run listed more than once by its newest artifact alone. */
+function mainArtifacts(names: readonly string[], count: number, reach: Reach): RunArtifact[] {
+  const runs: RunArtifact[] = [];
+  const listings: Listing[] = names.map((name) => ({ ended: false, name, pages: 0, unread: [] }));
+  // The listing's newest artifact not yet taken, read from its next page where it holds none;
+  // undefined once the listing has ended.
+  const head = (listing: Listing): Artifact | undefined => {
+    while (listing.unread.length === 0 && !listing.ended) {
+      if (listing.pages === pagesAtMost) {
+        const others = names.filter((name) => name !== listing.name);
+        throw new Stop(
+          `the newest ${pagesAtMost * 100} ${listing.name} artifacts` +
+            (others.length > 0 ? `, and the ${others.join(" and ")} artifacts as new,` : "") +
+            ` hold ${runs.length} of main's full-lane runs, fewer than the ${count} asked for: ` +
+            "ask for fewer",
+          1
+        );
+      }
+      listing.pages += 1;
+      const listed = JSON.parse(
+        gh(reach, [
+          "api",
+          `repos/{owner}/{repo}/actions/artifacts?name=${listing.name}&per_page=100&page=${listing.pages}`,
+        ]).toString()
+      ) as ArtifactsAnswer;
+      listing.unread = [...listed.artifacts];
+      listing.ended = listed.artifacts.length < 100;
+    }
+    return listing.unread[0];
+  };
+  while (runs.length < count) {
+    let newest: { readonly artifact: Artifact; readonly listing: Listing } | undefined;
+    for (const listing of listings) {
+      const artifact = head(listing);
+      if (artifact !== undefined && (newest === undefined || artifact.id > newest.artifact.id)) {
+        newest = { artifact, listing };
+      }
+    }
+    if (newest === undefined) break;
+    newest.listing.unread.shift();
+    const { artifact } = newest;
+    const run = artifact.workflow_run;
+    if (
+      !artifact.expired &&
+      run != null &&
+      (run.head_branch === "main" || run.head_branch.startsWith("gh-readonly-queue/main/")) &&
+      !runs.some((taken) => taken.run === run.id)
+    ) {
+      runs.push({ commit: run.head_sha, id: artifact.id, run: run.id });
+    }
   }
   if (runs.length < count) {
     throw new Stop(
-      `the newest ${pagesAtMost * 100} ${artifactName} artifacts hold ${runs.length} of main's ` +
-        `full-lane runs, fewer than the ${count} asked for: ask for fewer`,
+      `the ${names.join(" and ")} artifacts hold ${runs.length} of main's full-lane runs, fewer ` +
+        `than the ${count} asked for: ask for fewer`,
       1
     );
   }
-  return runs.slice(0, count).map((artifact) => {
-    const run = artifact.workflow_run as NonNullable<Artifact["workflow_run"]>;
-    return { commit: run.head_sha, id: artifact.id, run: run.id };
-  });
+  return runs;
 }
 
-/** The choice `namedArtifact` makes over GitHub's answers for run `run`: its first listed artifact
+/** The choice `namedArtifact` makes over GitHub's answers for run `run`, one for each name its
+ *  merged report may be uploaded under, each paired with that name: the first artifact they list
  *  that has not expired, with the commit that artifact's `workflow_run` names, else the commit of
- *  `runAnswer()`, the run's own answer, which is asked for only then; or, when the answer lists no
- *  artifact or every one it lists has expired, why the run is refused. */
+ *  `runAnswer()`, the run's own answer, which is asked for only then; or, when no answer lists an
+ *  artifact or every one listed has expired, why the run is refused. */
 export function namedArtifactOf(
   run: number,
-  { artifacts }: { readonly artifacts: readonly Artifact[] },
+  answers: readonly (readonly [name: string, answer: ArtifactsAnswer])[],
   runAnswer: () => { readonly head_sha: string }
 ): RunArtifact | { readonly refusal: string } {
-  const artifact = artifacts.find((listed) => !listed.expired);
+  const listed = answers.flatMap(([, { artifacts }]) => artifacts);
+  const artifact = listed.find((each) => !each.expired);
   if (artifact === undefined) {
+    const expired = answers.filter(([, { artifacts }]) => artifacts.length > 0);
     return {
       refusal:
-        artifacts.length === 0
-          ? `run ${run} has no ${artifactName} artifact: name a full-lane run whose first attempt ` +
-            "uploaded its merged report"
-          : `run ${run}'s ${artifactName} artifact has expired: name a newer full-lane run`,
+        listed.length === 0
+          ? `run ${run} has no ${answers.map(([name]) => name).join(" or ")} artifact: name a ` +
+            "full-lane run whose first attempt uploaded its merged report"
+          : `run ${run}'s ${expired.map(([name]) => name).join(" and ")} artifact has expired: ` +
+            "name a newer full-lane run",
     };
   }
   if (artifact.workflow_run) {
@@ -281,17 +466,21 @@ export function namedArtifactOf(
   return { commit: runAnswer().head_sha, id: artifact.id, run };
 }
 
-/** The artifact of the merged report of run `run`, which `--run` named, found through `reach`; a
- *  run that has none, or whose artifact has expired, ends the tool. */
-function namedArtifact(run: number, reach: Reach): RunArtifact {
-  const chosen = namedArtifactOf(
-    run,
+/** The artifact of the merged report of run `run`, which `--run` named, found through `reach`
+ *  under each of `names`; a run that has none, or whose artifact has expired, ends the tool. */
+function namedArtifact(run: number, names: readonly string[], reach: Reach): RunArtifact {
+  const answers = names.map((name): readonly [string, ArtifactsAnswer] => [
+    name,
     JSON.parse(
       gh(reach, [
         "api",
-        `repos/{owner}/{repo}/actions/runs/${run}/artifacts?name=${artifactName}`,
+        `repos/{owner}/{repo}/actions/runs/${run}/artifacts?name=${name}`,
       ]).toString()
-    ) as { artifacts: readonly Artifact[] },
+    ) as ArtifactsAnswer,
+  ]);
+  const chosen = namedArtifactOf(
+    run,
+    answers,
     () =>
       JSON.parse(gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
         head_sha: string;
@@ -368,6 +557,10 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
   let made: string | undefined;
   try {
     const { cache: named, count, runs } = parseArguments(args);
+    // Read before anything is made or asked of GitHub, so a workflow the tool refuses costs
+    // neither.
+    const names = reportArtifactNames(reach.workflows);
+    console.error(`merged reports: the artifacts named ${names.join(" and ")}`);
     // Made after the arguments are read, so a directory that cannot be made is that error and not
     // a usage error.
     let cache: string;
@@ -380,10 +573,10 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
     }
     // Every artifact is found before any is downloaded, so a named run the tool refuses costs no
     // download; a named run that is also among main's newest is read once, as main's.
-    const artifacts = mainArtifacts(count, reach);
+    const artifacts = mainArtifacts(names, count, reach);
     for (const run of runs) {
       if (!artifacts.some((artifact) => artifact.run === run)) {
-        artifacts.push(namedArtifact(run, reach));
+        artifacts.push(namedArtifact(run, names, reach));
       }
     }
     const weights = weightsOf(

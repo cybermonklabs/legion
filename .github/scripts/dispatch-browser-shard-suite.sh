@@ -17,7 +17,7 @@
 # names the blob report this leg writes, the row count file beside it and the title of the
 # sampler's readings. <lane> is `full`, the lane ci.yaml's shards and the nightly run, and the
 # one lane with targets. The `pull-request` and `references` arms below have none, since the full
-# lane holds every one of their rows (the plan of dispatch://INFRA-7803, departure 6), and stay as
+# lane holds every one of their rows, and stay as
 # the lists packages/dispatch/web/src/__tests__/reference-lane.ts reads. The lane decides which
 # projects run, whether the run is held to the `@pr` rows and whether it is held to the
 # references lane's spec files, and an unknown one ends this script below. <connections> is the
@@ -42,7 +42,7 @@ set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
-    "lane, the stacks' connection limit and the job's leg count:" \
+    "lane, the stacks' connection limit and the lane's leg count:" \
     ".github/scripts/dispatch-browser-shard-suite.sh" \
     "<shard> <pull-request|full|references> <connections> <legs>. It was given: $*"
   exit 1
@@ -54,8 +54,8 @@ lane=$2
 connections=$3
 legs=$4
 [[ "$legs" =~ ^[1-9][0-9]*$ ]] || {
-  echo "::error::<legs> is the shard job's leg count, \${{ strategy.job-total }}, a positive" \
-    "whole number, not '$legs'"
+  echo "::error::<legs> is the lane's leg count, _SHARDS of packages/dispatch/BUILD.bazel, a" \
+    "positive whole number, not '$legs'"
   exit 1
 }
 
@@ -118,12 +118,9 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$out/rows"
 # `--grep '@pr'` on the pull-request lane alone is what holds that lane to the rows a
 # pull request is answered by: every stubbed row carries the tag, and so do the
 # real-stack rows of the journeys that must be seen on a pull request. Playwright
-# applies a command-line grep **on top of** a project's own, never in place of it -
-# measured at this branch's base, 475d7609, where `iphone` listed 109 rows and 4 of
-# them under `--grep '@pr'`, and `webkit` 40 rows and 7 of them, and again at this
-# head, 23f2d137, where `iphone` listed 119 and the same 4, and `webkit` 40 and the
-# same 7 - so the two tagged projects keep their own axis and the command's grep
-# selects the rows that carry both tags (dispatch://INFRA-1407, departure 1).
+# applies a command-line grep **on top of** a project's own, never in place of it, so the
+# two tagged projects keep their own axis and the command's grep selects the rows that carry
+# both tags.
 # No target runs the pull-request lane: every row, with the tag or without it, runs on
 # the full lane, which every run of `ci.yaml` requests and the nightly runs daily.
 # `e2e/__tests__/pull-request-lane.test.ts` holds the lane to its budget by listing the
@@ -149,11 +146,9 @@ case "$lane" in
     # The eleven spec files the reference framework's Verification document names, the
     # nine of the reading list's walk (e2e/reading-rows.ts), and main's parse-count walk,
     # which holds every page those rows draw to no parse of a stored text on the page's
-    # own thread, and the one place they are written. No target runs this arm (the plan of
-    # dispatch://INFRA-7803, departure 6): the full lane's `chromium` project holds every one
-    # of them, and every run requests the full lane's legs, so that document's checks read CI
-    # at the head rather than a run of an hour and a half by hand. Every Chromium row of them,
-    # `@pr` or not, so no grep.
+    # own thread, and the one place they are written. No target runs this arm: the full lane's
+    # `chromium` project holds every one of them, and every run requests the full lane's legs.
+    # Every Chromium row of them, `@pr` or not, so no grep.
     # Each is a Playwright file filter, a regular expression matched against a spec's
     # absolute path, and each matches the one file of that name under e2e/ and no other. The
     # full lane's legs hold packages/dispatch's :e2e_data, so a file added to this list needs no

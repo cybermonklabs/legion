@@ -15,6 +15,7 @@ go_library(
         "anchors.go",
         "answers.go",
         "api_version.go",
+        "approval_gate.go",
         "approve_policy.go",
         "architecture_source.go",
         "architecture_tree.go",
@@ -149,6 +150,7 @@ go_library(
         "openapi.go",
         "openapi_document.go",
         "openapi_tables.go",
+        "own_dismiss.go",
         "owner.go",
         "p0_scope.go",
         "parent_status_fix.go",
@@ -819,6 +821,7 @@ go_test(
         "agent_activity_test.go",
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
+        "agent_dismissed_root_race_test.go",
         "agent_interrupts_test.go",
         "agent_message_repeat_test.go",
         "agent_state_test.go",
@@ -866,6 +869,7 @@ go_test(
         "artifact_removal_test.go",
         "artifact_rename_project_document_test.go",
         "artifact_rename_test.go",
+        "artifact_script_type_test.go",
         "artifact_version_blocks_test.go",
         "artifact_version_body_bounds_test.go",
         "artifact_version_bounds_test.go",
@@ -1122,8 +1126,10 @@ go_test(
         "heavy_document_write_test.go",
         "iap_socket_test.go",
         "id_prefix_test.go",
+        "inbox_approval_gate_test.go",
         "inbox_dismiss_race_test.go",
         "inbox_dismiss_test.go",
+        "inbox_dismissed_narrowing_test.go",
         "inbox_dismissed_scale_plan_test.go",
         "inbox_dismissed_scale_seed_test.go",
         "inbox_dismissed_scale_test.go",
@@ -1278,6 +1284,9 @@ go_test(
         "openapi_layer_codes_test.go",
         "openapi_project_scope_codes_test.go",
         "openapi_test.go",
+        "own_agent_reply_dismissed_page_test.go",
+        "own_dismiss_rule_test.go",
+        "own_dismiss_test.go",
         "owner_lock_fleet_test.go",
         "parallel_rule_test.go",
         "parent_status_fix_test.go",
@@ -1511,10 +1520,12 @@ go_test(
         "schema_test.go",
         "search_as_of_ask_answer_test.go",
         "search_as_of_ask_link_test.go",
+        "search_as_of_oracle_test.go",
         "search_as_of_phrase_test.go",
         "search_as_of_posts_test.go",
         "search_as_of_reads_test.go",
         "search_as_of_test.go",
+        "search_as_of_walk_rules_test.go",
         "search_ask_block_href_test.go",
         "search_ask_test.go",
         "search_bar_test.go",
@@ -1677,7 +1688,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
-        # The workspace and module files the host go reads where a test runs it: go run of
+        # The workspace and module files the target's go reads where a test runs it: go run of
         # cmd/cipher-refgen, go list of cmd/dispatch and go test -c of this package.
         "//:go_work",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -1697,32 +1708,23 @@ go_test(
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
-        "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/cmd/cipherd:files_any_go_but_all_any_test_go",  # keep
+        # The Go source the tests read: readBrokerReference runs cipher-refgen, whose parseDir
+        # follows imports and reads every non-test Go file; module_source_test.go parses every one
+        # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
+        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery,
+        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts,
+        # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
+        # Hold the module's go_tree so none of those directories needs a hand-kept list.
+        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
-        "//packages/envoy/internal/cipher/config:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/helper:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/proxy:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/aws/awstest:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/backends:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/gcp:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/dispatch/delivery:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
-        "//packages/envoy/internal/dispatch/legion:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/dispatch/legion/legiontest:legiontest.go",  # keep
-        "//packages/envoy/internal/dispatch/legion/metrics:grow.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:close.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:facts.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:store.go",  # keep
-        "//packages/envoy/internal/dispatch/legionfacts:stored_numbers.go",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
-        "//packages/envoy/internal/dispatch/routes:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//packages/envoy/internal/dispatch/textversions:rules.go",  # keep
+        # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
+        "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
+        "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
     embed = [":api"],
     embedsrcs = [
@@ -1732,20 +1734,22 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command (`bun
     # packages/envoy-client/bin/dispatch.ts`, runDispatchCLI) with the pinned Bun and @bun_deps'
-    # install in the checkout, and TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
+    # install in the checkout, TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
     # (api_group2_test) dumps and restores its database with the pg_dump and pg_restore of the
-    # pinned PostgreSQL 18, first on PATH, where requireR3RestoreTools looks first
-    # (bazel/tools/defs.bzl).
+    # pinned PostgreSQL 18, first on PATH, where requireR3RestoreTools looks first, and the tests
+    # that run go run that Go SDK's (bazel/tools/defs.bzl).
     tools = [
         "bun",
         "bun_checkout",
+        "go",
         "postgresql",
     ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
@@ -1940,6 +1944,7 @@ go_test_part(
         "-test.run",
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
+    # These database-only rows start none of api_test's tools, so they need no tool env.
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "exclusive",
@@ -1967,16 +1972,17 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    # These SQL-plan rows start none of api_test's tools, so they need no tool env.
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
 # The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
-# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
-# //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
-# of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
-# read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
+# builds with api_test's Go SDK in the checkout (spec_form_terms_counted_test.go). The other four
+# are in //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU
+# time and of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the
+# priorities read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
 # and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
 # unless DISPATCH_APPEND_COST is 1).
 # keep
@@ -2020,9 +2026,10 @@ go_test_part(
 # The source guards of the text-checks pattern set: the //go:build !race guards and
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts. The guards' graph lists and type-checks cmd/dispatch with the host go
-# (copy_lock_order_test.go), which reads :commands_go_srcs and //:go_work. Its own data holds
-# none of api_test's tools, so it takes none of the env that names them: no guard runs Bun.
+# api_test parts. The guards' graph lists and type-checks cmd/dispatch with the go of the Go SDK
+# it holds (copy_lock_order_test.go), which reads :commands_go_srcs and //:go_work. Of api_test's
+# tools it holds that Go SDK alone, so it takes none of the env that names the others: no guard
+# runs Bun.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2063,6 +2070,7 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     env = {},
+    tools = ["go"],
 )
 
 # Job envoy-go-build (unit envoy-go-build/compile-only): api's tests built with the benchdb tag and
@@ -2104,7 +2112,7 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-# The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,
+# The commands the tests run or inspect with the target's go (cmd/cipher-refgen via `go run`,
 # cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test runs
 # a binary Bazel built, so a run of api_test or of a part of it compiles none of them.
 # keep

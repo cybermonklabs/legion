@@ -29,5 +29,8 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":bazel-tags_lib"],
+    # TestTagsCLI runs the real command, whose go work edit and go list run the go of the Go SDK the
+    # target holds, first on its PATH (bazel/tools/defs.bzl).
+    tools = ["go"],
     deps = ["//tools/bazelci/configurations"],
 )

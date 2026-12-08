@@ -260,9 +260,10 @@ ci_tool(
 )
 
 # The Go fuzz corpus of the airlock model's FuzzAirlock (bazel/go/fuzz_corpus.bzl), which ci.yaml's
-# shard job restores on each arm64 entry before Bazel runs, and //tests/models:airlock_ci_test
-# fuzzes from, so a cached result is keyed on the corpus it ran with: an empty one where no corpus
-# was restored, and the restored one's inputs otherwise.
+# shard job restores before Bazel runs on the entry whose restores name airlock-fuzz, the one that
+# holds //tests/models:airlock_ci_test, which fuzzes from it, so a cached result is keyed on the
+# corpus it ran with: an empty one where no corpus was restored, and the restored one's inputs
+# otherwise.
 go_fuzz_corpus = use_repo_rule("//bazel/go:fuzz_corpus.bzl", "go_fuzz_corpus")
 
 go_fuzz_corpus(

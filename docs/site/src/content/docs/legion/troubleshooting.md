@@ -1821,6 +1821,29 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `probe_interval_seconds`. A request to the claim is answered with a wait. Every other event is
   dropped and counted, and the line of the read that lands names them (`dropped=`,
   `droppedEvents=`). If the Warn line keeps coming, look at the database.
+- **`supervise: the task's confirmation rests on no result of its prompt; it waits for that
+  result, and the task goes out again if none comes`** at Info, with `delivery=` (the pending task)
+  and `event=` (`refused claim write`, `daemon restart` or `restart question`), means the daemon
+  built the claim from the store after a refused write or at its start and found that task
+  confirmed with no result of its prompt recorded, or confirmed it at a restart on the agent's word
+  that it is in a turn. That turn may have been another input's, so the task is not retired at the
+  turn's end: it waits for its own result. The result comes live after `agent_end` for a turn
+  still running at the restart and for any turn after a refused write, whose connection stays; for
+  a turn that ended while the daemon was down, the shim replays it after its hello. With the result
+  the task is retired once and nothing more is logged. Nothing to do; the next line says when no
+  result came.
+- **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
+  goes out again`** at Info, with `delivery=` (the delivery in doubt), `sentAs=` (the id the task
+  holds once the take-back returns: the new id, or the id it kept where the take-back's write
+  failed) and `event=` (as above), means no result of that task came within
+  `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the hello, for a claim
+  whose turn ended while the daemon was down), or by the end of the write window after a refused
+  write if that is later, so the daemon took the task back and sends it again. The line records
+  that decision: a pause, a held suspension or an answered update round holds the send, a busy
+  answer or a rewrite at the send gives the task another id, and a refused write of the take-back
+  logs the line again for the same delivery. The agent may get the task twice; it never loses it.
+  Nothing to do unless the line repeats for the same `delivery=`, the second time with
+  `event=refused claim write`, which points at a refused write.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.

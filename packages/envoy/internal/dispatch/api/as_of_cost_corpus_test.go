@@ -87,9 +87,9 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 
 // TestAsOfCostOnACorpusCopy times, on a copy of production's event log, the statements that the
 // routes send at a cut: the issue read, the issue listing, an issue's asks, the inbox, open asks,
-// pages of the event log, and whole searches at a past time, each at three cuts (2026-10-26
-// 12:00Z, 2026-11-10 00:00Z and the copy's newest event), with each read at the present for
-// comparison. It prints one table: what each row reads, its cut, how many runs it
+// pages of the event log, and whole searches at a past time, each at three cuts (asOfCostCuts and
+// the copy's newest event), with each read at the present for comparison.
+// It prints one table: what each row reads, its cut, how many runs it
 // sent, the first run's time and the median of the runs (the whole request, the server's Go
 // included), how many statements the request sent and the longest of them, the plan's bound the
 // median is held to, and the status the runs answered. A read is sent three times, or once when
@@ -97,8 +97,7 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 // what a copy answers in depends on the machine, and the pull request records the figures. It is
 // gated on DISPATCH_ASOF_CORPUS_URL and on the benchdb tag, so CI never runs it.
 //
-// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
-// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// It is an opt-in measurement, as internal/dispatch/benchtime's DISPATCH_BENCH_DATABASE_URL is:
 // DISPATCH_ASOF_CORPUS_URL names a database the operator makes for it, this test alone reads the
 // variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.

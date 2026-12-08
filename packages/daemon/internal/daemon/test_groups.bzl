@@ -1997,9 +1997,14 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models chain's logical group shares daemon_step_models_chain_test's e2e binary with
-# FORK_ROUTE_UNIT; both groups are in //go:build e2e files.
+# The step-models chain's logical group, three e2e tests: the chain's two, and
+# TestSessionsNATSURLNamesNatsdsOwnAddress, which holds the URL part two's NATS setup of the
+# approved-version news proof hands out to the address natsd claimed, and builds that natsd from
+# //packages/envoy:envoy_stack_go_srcs in the target's data. The group shares
+# daemon_step_models_chain_test's e2e binary with FORK_ROUTE_UNIT; both groups are in //go:build
+# e2e files.
 STEP_MODELS_CHAIN = [
+    "TestSessionsNATSURLNamesNatsdsOwnAddress",
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

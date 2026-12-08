@@ -11,15 +11,14 @@ files and its testdata (CONTEXT_EXCLUDED), which the root .dockerignore drops fr
 an image build that copies packages/daemon or packages/envoy. An image target holds the
 `context_tree` of such a directory (written by bazel/tree-aggregates.sh), which lists the
 `context_files` of every package under it, so a change to a test file or to testdata alone reaches
-no image target. A package whose rules are written by hand declares its `context_files` the same
-way, from CONTEXT_EXCLUDED.
+no image target.
 
 Each also declares its package's `go_files`, once: every non-test Go file of the package, whatever
-its build constraint (GO_FILES), by a glob, since a go_library's srcs leave out each file whose
-constraint Gazelle reads as false. A step that reads every non-test Go file of a module holds the
-`go_tree` of the module's directory (written by bazel/tree-aggregates.sh), which lists the
-`go_files` of every package under it outside a Go module of its own below it. A package whose rules
-are written by hand under such a directory declares its `go_files` the same way, from GO_FILES.
+its build constraint, by a glob, since a go_library's srcs leave out each file whose constraint
+Gazelle reads as false. A step that reads every non-test Go file of a module holds the `go_tree` of
+the module's directory (written by bazel/tree-aggregates.sh), which lists the `go_files` of every
+package under it outside a Go module of its own below it. A package whose rules are written by hand
+under such a directory calls all_files().
 
 go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
@@ -55,11 +54,6 @@ load("//bazel/sh:defs.bzl", "step_test")
 # package, so the target's data hold every file the context keeps.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
-# A package's non-test Go files, whatever their build constraint: the glob and its exclusion. Empty
-# where the package holds only tests, or no Go at all.
-GO_FILES = ["**/*.go"]
-GO_FILES_EXCLUDED = ["**/*_test.go"]
-
 def all_files():
     """The package's `all_files`, `context_files` and `go_files`, each unless an earlier rule of the
     package declared it."""
@@ -76,9 +70,10 @@ def all_files():
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_files"):
+        # Empty where the package holds only tests, or no Go at all.
         native.filegroup(
             name = "go_files",
-            srcs = native.glob(GO_FILES, exclude = GO_FILES_EXCLUDED, allow_empty = True),
+            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
 
@@ -162,8 +157,9 @@ def go_test_report(name, of, tests, report, report_args = [], data = [], **kwarg
     data, beside `report`, `data`, the go whose test2json makes the events (the `go` tool of
     bazel/tools/defs.bzl), //:bazel_pins and its own fetch marker, and it takes `of`'s env,
     env_inherit, size, timeout and tags unless it gives its own. A go_test whose env names tools
-    of its own (bazel/tools/defs.bzl) is refused: its variables hold runfiles paths of labels this
-    target would have to hold as well.
+    of its own (bazel/tools/defs.bzl) beyond that go is refused: their variables hold runfiles paths
+    of labels this target would have to hold as well. `of`'s tools = ["go"] names the go this
+    target holds already, so the variable is the same and is taken.
 
     Args:
       name: the target's name.
@@ -183,11 +179,11 @@ def go_test_report(name, of, tests, report, report_args = [], data = [], **kwarg
     for attr in _REPORT_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+    held = tool_attributes(["go"])
     env = dict(kwargs.pop("env", {}))
     for variable in env:
-        if variable.startswith("LEGION_TOOL_"):
+        if variable.startswith("LEGION_TOOL_") and env[variable] != held.env.get(variable):
             fail("go_test_report %s: %s's env names its tools (%s), which a report does not hold" % (name, of, variable))
-    held = tool_attributes(["go"])
     env.update(held.env)
     sh_test(
         name = name,
@@ -211,10 +207,11 @@ def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run in the checkout by the host go (step_test), so its
-    data are what that go reads: the module's tree, go_build_tags.py, //:go_work (the root go.work
-    and the module files it binds, which choose the toolchain and each module's version) and the
-    trees of the other modules this one imports through go.work.
+    off the module's own build constraints, run in the checkout (step_test) by the go of the Go SDK
+    the target holds, first on its PATH (bazel/tools/defs.bzl), so its data are what that go reads:
+    the module's tree, go_build_tags.py, //:go_work (the root go.work and the module files it
+    binds, which choose the toolchain and each module's version) and the trees of the other modules
+    this one imports through go.work.
 
     Args:
       name: the target's name.
@@ -245,4 +242,5 @@ def go_vet_darwin(name, data = [], tags = []):
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["go"],
     )

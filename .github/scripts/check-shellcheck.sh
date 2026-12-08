@@ -2,9 +2,9 @@
 # ShellCheck at error severity over each `shell`-class file (the root .gitattributes' quality-class)
 # that the change adds or edits: `git diff --no-renames --diff-filter=d` from the base commit to
 # HEAD, through the pathspec `:(attr:quality-class=shell)`. When the change edits .gitattributes,
-# .github/ci-tools.yaml (whose shellcheck rows pin the ShellCheck this runs) or this file, it reads
-# every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches
-# files the diff does not list. `--norc` and no `-x` make the result for each file depend on that
+# this file or the shellcheck rows of .github/ci-tools.yaml, it reads every `shell`-class file
+# instead, because a reclassified file or another ShellCheck then reaches files the diff does
+# not list. `--norc` and no `-x` make the result for each file depend on that
 # file alone, so once main holds no error, the changed files are the whole set that can hold a new
 # one. When the class lists no tracked file it fails UNKNOWN: an edit of .gitattributes that leaves
 # the class empty would leave this nothing to read and a pass.
@@ -18,9 +18,10 @@
 #
 # One ShellCheck process per file: one process holds the memory of every file it read, and the
 # largest shell files take gigabytes alone. So a file of 400 KiB or more runs alone, one after
-# another, and the rest run 32 to a process group, as many groups at once as the available memory
-# holds in 4 GiB parts, at least one and no more than the CPUs. A file with a finding prints it in
-# gcc form; any other status of ShellCheck on a file prints an error naming the file and the status.
+# another. The rest run from a per-file queue, starting the next file as soon as a slot is free,
+# with as many files at once as the available memory holds in 4 GiB parts, at least one and no
+# more than the CPUs. A file with a finding prints it in gcc form; any other status of ShellCheck
+# on a file prints an error naming the file and the status.
 #
 # Usage: .github/scripts/check-shellcheck.sh <base commit>
 # ShellCheck is the one first on PATH (the target holds the pinned one, bazel/tools/defs.bzl).
@@ -38,8 +39,27 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 scope=(diff -z --name-only --no-renames --diff-filter=d "$base" HEAD)
-if [ -n "$(git diff --name-only "$base" HEAD -- .gitattributes .github/ci-tools.yaml .github/scripts/check-shellcheck.sh)" ]; then
+if [ -n "$(git diff --name-only "$base" HEAD -- .gitattributes .github/scripts/check-shellcheck.sh)" ]; then
   scope=(ls-files -z)
+elif [ -n "$(git diff --name-only "$base" HEAD -- .github/ci-tools.yaml)" ]; then
+  # Only the ShellCheck rows change which executable reads the selected files. An unreadable
+  # manifest or an empty selection cannot establish that the executable stayed the same.
+  base_manifest="$scratch/base-ci-tools.yaml"
+  rows_unchanged=false
+  if git show "$base:.github/ci-tools.yaml" > "$base_manifest"; then
+    if [ -n "${BAZEL_PINS:-}" ]; then
+      if "$BAZEL_PINS" rows-changed --base "$base_manifest" --head .github/ci-tools.yaml --prefix shellcheck; then
+        rows_unchanged=true
+      fi
+    elif command -v go >/dev/null 2>&1; then
+      if GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins rows-changed --base "$base_manifest" --head "$PWD/.github/ci-tools.yaml" --prefix shellcheck; then
+        rows_unchanged=true
+      fi
+    fi
+  fi
+  if [ "$rows_unchanged" != true ]; then
+    scope=(ls-files -z)
+  fi
 fi
 git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$scratch/shell-files"
 echo "ShellCheck $(shellcheck --version | sed -n 's/^version: //p') reads $(tr -cd '\0' < "$scratch/shell-files" | wc -c) shell-class files"
@@ -56,5 +76,5 @@ jobs=$((jobs > $(nproc) ? $(nproc) : jobs))
 check='for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
 alone=0
 xargs -0 -r -n 1 -a "$scratch/alone" bash -c "$check" sh || alone=$?
-xargs -0 -r -n 32 -P "$jobs" -a "$scratch/together" bash -c "$check" sh
+xargs -0 -r -n 1 -P "$jobs" -a "$scratch/together" bash -c "$check" sh
 exit "$alone"

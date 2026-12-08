@@ -18,6 +18,9 @@
 # GO_LICENSES_MODULE names the directory that holds that go.mod and go.sum, for an image build
 # that copies the two files and not the checkout; by default it is the tools directory of the
 # checkout this script is in.
+# GO_LICENSES_BIN, when set, is the declared host checker Bazel supplies through bazel/tools.
+# Normal calls run it without building or looking on PATH; --install builds at that path instead
+# of the default cache path. Without it, release and image calls keep their cached host build.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -59,17 +62,16 @@ EOF
 # toolchain's own GOHOSTOS and GOHOSTARCH, which a GOOS or GOARCH in the environment does not
 # change, and it is in the directory's name: a cache entry that another CPU filled can bring its
 # go-licenses here, and that binary is then at another host's path, so this one is built rather
-# than the foreign one run (an x86_64 lint that ran an arm64 one failed with "Exec format error",
-# run 44437023306). The build names those two values as its GOOS and GOARCH, where an empty value
+# than the foreign one run, which would fail with "Exec format error".
+# The build names those two values as its GOOS and GOARCH, where an empty value
 # would fall back to a `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool
 # links a C library no longer depends on which caller's environment builds it first. It takes the
 # caller's GOFLAGS, with -mod=readonly after them: go takes the last -mod a GOFLAGS names, so no
 # caller's -mod replaces it. .github/scripts/go-release-notices.sh exports -trimpath there, so this
 # build's compiles match those of a build cache filled at other paths (that script says why).
-tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$go_licenses_version-$go_version-$go_hostos-$go_hostarch"
-tool="$tool_dir/go-licenses"
-if [ ! -x "$tool" ]; then
-  mkdir -p "$tool_dir"
+tool="${GO_LICENSES_BIN:-${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$go_licenses_version-$go_version-$go_hostos-$go_hostarch/go-licenses}"
+if { [ "$1" = --install ] || [ -z "${GO_LICENSES_BIN:-}" ]; } && [ ! -x "$tool" ]; then
+  mkdir -p "$(dirname "$tool")"
   (cd "$module_dir" && GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 \
     GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" "$go_cmd" build -o "$tool" github.com/google/go-licenses/v2)
 fi

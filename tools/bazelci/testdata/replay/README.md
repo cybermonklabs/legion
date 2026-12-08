@@ -48,8 +48,8 @@ The replay reads the shard-plan JSON envelope from `bazel-shards plan` through `
 - `query_seconds` records planning query time.
 - `shard`, `browser` and `lint` hold ordered arrays of job entries.
 
-Each job entry has `entry`, `architecture` (`x86-64` or `arm64`), `runs_on` and ordered `groups`.
-Each group has `configuration`, `command` (`test` or `build`), `startup_flags`, `flags`, optional `run_under`, `labels_file` and `count`.
+Each job entry has `entry`, `architecture` (`x86-64` or `arm64`), `runs_on`, optional `restores` and ordered `groups`.
+Each group has `configuration`, `command` (`test` or `build`), `startup_flags`, `flags`, optional `run_under`, optional `git_reads`, `labels_file` and `count`.
 The replay uses the matrices, configuration, architecture, command and label files.
 It accepts the other declared fields as provenance or runner options, without replaying them.
 Unknown fields are refused.

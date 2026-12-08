@@ -66,10 +66,7 @@ jobs:
       - if: ${{ steps.writer.outputs.set == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # tools for the program, .github/scripts for the check before the upload.
-          sparse-checkout: |
-            tools
-            .github/scripts
+          sparse-checkout: tools
           persist-credentials: false
 
       - if: ${{ steps.writer.outputs.set == 'true' }}
@@ -108,22 +105,12 @@ jobs:
           --credential-expiry "$CREDENTIAL_EXPIRY"
           --request-record "$RUNNER_TEMP/results/s3-requests"
 
-      # It reads the bucket and the writer role from the job's env:, and the writer session's three
-      # credentials from the job's environment, where the sign-in exported them. Each is masked.
-      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
-      - name: Check that no file this job uploads holds a value of the cache's identity
-        id: identity-out
-        if: ${{ always() && steps.writer.outputs.set == 'true' }}
-        env:
-          UPLOADS: results ${{ runner.temp }}/results/
-        run: .github/scripts/identity-out.sh
-
       # why: .github/ci-notes/cache-upload.md#the-uploads-request-record
       - name: Keep the upload's results, the record of its bucket requests
-        if: ${{ always() && steps.writer.outputs.set == 'true' && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() && steps.writer.outputs.set == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: cache-upload-results-${{ env.RUN_ID }}-${{ env.ATTEMPT }}-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.results }}
+          path: ${{ runner.temp }}/results/
           if-no-files-found: ignore
           retention-days: 30

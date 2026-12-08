@@ -67,6 +67,8 @@ The program reads that from the run's head branch and event in GitHub's record o
 GitHub names a run of a tag by the tag's name, so a run named for main takes every entry only once GitHub's compare of its head commit with `refs/heads/main` answers `identical` or `behind`.
 A run named for main at any other commit, such as a run of a tag named `main`, takes what a run of a branch's own code takes: its failure records, index rows and marker on every attempt, and on a first attempt the entries of test actions alone and their blobs; the upload says so in one warning.
 A compare that GitHub answers 404, as for a commit that shares no history with main or that is gone, gives the same, since no new try changes that answer; a compare GitHub does not answer, or answers with another error, fails the upload, and the sweep's new try reads it again.
+A job of a run that takes the entries of test actions alone already keeps those alone in its cache artifact (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries), as its `GITHUB_EVENT_NAME` and `GITHUB_REF` say; the program reads nothing of that choice and applies the scope it reads to whatever the artifact holds.
+So in a run the program finds to take the entries of test actions alone, an artifact that holds a build action's entry still gives it no pass, and a run it finds to take every entry, such as a run of a tag named `main` at a commit of main's, takes what its artifact holds.
 
 It writes bazel-remote's S3 names in its `uncompressed` mode, `ac/<2 hex>/<hash>` and `cas/<2 hex>/<hash>`, so a bazel-remote in that mode, pointed at the bucket, reads what it writes.
 Each object carries the metadata `legion-kind`, `legion-run` and `legion-attempt`, which `HeadObject` reads: with the object listing, which carries no metadata, that is the bucket's write log.
@@ -106,8 +108,6 @@ A record names the object's key and never the bucket, and keeps no header value 
 The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days.
 The name holds the upload run's own attempt beside the uploaded run's, so a re-run of the upload keeps the first try's record beside its own.
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
-It runs only where the step before it found no value of the cache's identity in the directory: the bucket and the writer role from the job's `env:`, and the writer session's three credentials, which the sign-in exported to the job's environment (`.github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity`).
-The checkout holds `.github/scripts` beside `tools` for that step's script.
 An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt, its compare with main or its artifact list (a fork's run, a run or attempt it refuses, a compare GitHub did not answer, an attempt with no invocation artifacts), and one that finds no AWS credentials.
 An upload that opens the bucket keeps its record, an empty one where it sent no request, as when it refused every invocation artifact of the attempt.
 

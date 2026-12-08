@@ -687,18 +687,19 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
-// WorkspaceWorkReader asks one live role's process whether the issue workspace every role of the
+// WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
-// each replacement it makes through a role, and replaces the pod only over a read that found
+// each replacement it makes through a claim, and replaces the pod only over a read that found
 // nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
 // exception). The idle release and
 // the close of a left pod with a live claim make it before they take the pod, and take it only
-// when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The role
-// named must be one whose process runs in the issue's pod:
+// when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
+// is named by its token, since two claims of one issue can hold one role (record.WorkerClaim),
+// and its process must run in the issue's pod:
 // its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
-// clone of its own, which holds none of that workspace's work, so a read through the reviewer is
-// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
-// nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// clone of its own, which holds none of that workspace's work, so a read through a reviewer's
+// claim is made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The
+// read keeps nothing of the work; the one thing it writes is jj's snapshot of the working copy
 // (Conn.WorkspaceWork). mergedHeads are the final heads of the issue's merged pull requests that
 // the issue's record names (internal/store's MergedHeads), which the read leaves out with their
 // ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of
@@ -707,7 +708,7 @@ type IssueVolumeReader interface {
 // a head that is not a commit id, is the read's error, never an answer of no work. A runtime whose
 // processes share no workspace implements nothing here.
 type WorkspaceWorkReader interface {
-	WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (WorkspaceWork, error)
+	WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (WorkspaceWork, error)
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role

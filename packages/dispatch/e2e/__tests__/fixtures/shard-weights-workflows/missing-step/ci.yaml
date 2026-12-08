@@ -1,0 +1,13 @@
+# A test input for e2e/tools/shard-weights.ts in the shape of .github/workflows/ci.yaml, as in
+# ../both: this file is whole, and dispatch-browser.yaml beside it lacks its step.
+jobs:
+  browser-report:
+    steps:
+      - name: Upload the merged report
+        id: merged-report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-merged-report-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/browser-report/report-html
+            ${{ runner.temp }}/browser-report/report.json

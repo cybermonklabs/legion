@@ -31,10 +31,10 @@
 #   * a workflow_dispatch on any other ref that names none: the merge base of HEAD with main,
 #     the newest commit of main the branch holds, which is what the branch lands onto. This is
 #     a run of a branch started by hand (`gh workflow run ci.yaml --ref <branch>`).
-#   For either merge base the script fetches the two histories deeper until git finds a commit
-#   both hold and every commit above it is fetched with its parents, so no newer one can hide
-#   past the fetch, and exits 2 when the whole of both shares none, or when git merge-base fails
-#   rather than answers.
+#   For either merge base, and for the keyed mode's --main-merge-base (below), the script fetches
+#   the two histories deeper until git finds a commit both hold and every commit above it is
+#   fetched with its parents, so no newer one can hide past the fetch, and exits 2 when the whole
+#   of both shares none, or when git merge-base fails rather than answers.
 #
 # Its inputs, from the step's env and the runner's:
 #   GITHUB_EVENT_NAME  the event, as Actions sets it.
@@ -56,7 +56,8 @@
 # clone, such as a developer's, it fetches with no depth, since a depth would make the clone
 # shallow and cut the history that every worktree of the clone reads.
 #
-# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
+# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor], or with
+# --main-merge-base in the keyed mode (below).
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
 # ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
 # until the registry's first-parent range has no shallow boundary.
@@ -66,6 +67,11 @@
 # read. The script fetches the commit where the checkout lacks it and prints it. With
 # --require-ancestor it also requires the commit to be an ancestor of HEAD and deepens HEAD until no
 # commit between them is a shallow one, so both of the registry check's modes can walk the range.
+# With --main-merge-base it prints instead the merge base of that commit with main, the newest
+# commit of main the base holds, found and fetched as a merge group's is. Rule 10 of
+# check-ci-images.sh judges the browser image's recipe against that commit, because the change
+# that reaches main is the whole stack a base off main sits on. Where CI_BASE_SHA is a commit of
+# main, that merge base is CI_BASE_SHA itself. --main-merge-base without CI_BASE_SHA exits 2.
 # An empty or non-commit CI_BASE_SHA is malformed and exits 2. A dispatch of main without a
 # migration-base never writes a shard plan: the changes job stops on the event mode's exit 2.
 # Its tests are in edited-migrations-base.test.sh.
@@ -75,8 +81,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 case "$#:${1:-}" in
-  0:|1:--require-ancestor) ;;
-  *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
+  0:|1:--require-ancestor|1:--main-merge-base) ;;
+  *) echo "usage: edited-migrations-base.sh [--require-ancestor | --main-merge-base]" >&2; exit 2 ;;
 esac
 
 # Retry only while the predicate says more history could answer the question.
@@ -130,10 +136,85 @@ ancestor_ready() {
   fi
 }
 
+# main_merge_base sets main_sha to main's tip and base to the merge base of tip with main, and
+# prints base. tip is the revision git merge-base reads (HEAD in the event mode, CI_BASE_SHA in the
+# keyed mode's --main-merge-base) and sha the commit it names, whose history the script fetches;
+# label names tip, and run, why and no_base name the run, in what it prints.
+#
+# The first pass fetches 64 commits of each history and each pass after it four times as many,
+# and a pass that reaches both roots leaves the repository whole, so the loop ends there at the
+# latest. In a whole clone the first fetch takes no depth and the repository stays whole, so the
+# loop ends at its first pass. The passes after the first name main's tip by its sha: git sends
+# no want for a refspec whose destination already holds the tip it would fetch, and main's history
+# would then stay 64 commits deep.
+#
+# The base git merge-base finds in the fetched commits is sure to be the merge base of the whole
+# histories when no commit above it was cut off. A branch can hold a newer commit of main only
+# along a path longer than the fetch (a merge of main far down the branch) beside a short path to
+# an older one (a merge, near its tip, of a branch built on an older commit of main): the fetch
+# then joins the branch to the older commit of main and not to the newer, and git answers the
+# older. So the loop takes a base only when no commit that tip or main holds and the base does
+# not is a shallow commit, one the fetch left without its parents (git lists them in the shallow
+# file). Then every commit above the base is fetched with all its parents, so a common commit above
+# the base would be among them, and git would answer it instead. git rev-list counts the commits
+# above the base twice, the second time with every shallow commit after --not: git reads no
+# parents of a shallow commit, so that drops the shallow commit alone, and the two counts match
+# only when none of them is above the base.
+# The fetched commits cannot show that a commit cut off below a branch's fork point is under the
+# base too, so a branch that merged main far above its fork point is fetched deeper as well: that
+# costs time, not the answer.
+# git merge-base exits 1 when the two commits share no ancestor in what is fetched, and the loop
+# fetches deeper then too; any other code is a fault (git exits 128 on a missing or unreadable
+# object), not an answer, so the script prints git's message and exits 2 naming the code.
+main=refs/remotes/origin/main
+depth=64
+# On success, branch_base_ready sets base to the complete merge base.
+branch_base_ready() {
+  local found shallow_repo
+  if base=$(git merge-base "$tip" "$main_sha"); then
+    found=0
+  else
+    found=$?
+  fi
+  if [ "$found" -gt 1 ]; then
+    echo "::error::git merge-base $tip $main_sha exited $found, not 0 (a base) or 1 (no base), so $run could not tell its base; git's message is above" >&2
+    return 2
+  fi
+  if [ "$found" -eq 0 ]; then
+    no_shallow_commit_in "$tip" "$main_sha" "^$base"
+    return "$?"
+  fi
+  shallow_repo=$(git rev-parse --is-shallow-repository) || return 2
+  if [ "$shallow_repo" = false ]; then
+    echo "::error::$label $sha and main $main_sha share no commit, so $no_base" >&2
+    return 2
+  fi
+  return 1
+}
+main_merge_base() {
+  "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
+  main_sha=$(git rev-parse "$main")
+  deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
+  echo "edited-migrations base: $base, the merge base of $label $sha with main $main_sha: $why" >&2
+  echo "$base"
+}
+
 if [ "${CI_BASE_SHA+set}" = set ]; then
   if ! [[ $CI_BASE_SHA =~ ^[0-9a-f]{40}$ ]]; then
     echo "::error::CI_BASE_SHA is '$CI_BASE_SHA', not a whole commit id: the shard plan holds the commit this script printed in the changes job" >&2
     exit 2
+  fi
+  # --main-merge-base fetches the base with its history, so it comes before the fetch of the base
+  # alone, which would only repeat part of that.
+  if [ "${1:-}" = --main-merge-base ]; then
+    tip=$CI_BASE_SHA
+    label=CI_BASE_SHA
+    sha=$CI_BASE_SHA
+    run="this keyed run with --main-merge-base"
+    why="the newest commit of main that base holds, which --main-merge-base asks for"
+    no_base="no commit of main is under that base"
+    main_merge_base
+    exit 0
   fi
   if ! git cat-file -e "$CI_BASE_SHA^{commit}" 2>/dev/null; then
     "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$CI_BASE_SHA" >&2
@@ -146,6 +227,10 @@ if [ "${CI_BASE_SHA+set}" = set ]; then
   echo "edited-migrations base: $CI_BASE_SHA, the base the shard plan names (CI_BASE_SHA)" >&2
   echo "$CI_BASE_SHA"
   exit 0
+fi
+if [ "${1:-}" = --main-merge-base ]; then
+  echo "::error::--main-merge-base prints the merge base of CI_BASE_SHA with main, and this run sets no CI_BASE_SHA" >&2
+  exit 2
 fi
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
@@ -160,7 +245,7 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
 fi
 
 # A merge group, and a dispatch of a branch that names no migration-base, take the merge base of
-# HEAD with main, below; run, why and remedy name the run in what the script prints there.
+# HEAD with main, at the end; run, why and remedy name the run in what the script prints there.
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
   why="a merge group lands onto main, and from there it checks every entry ahead of it in the queue too"
@@ -207,58 +292,7 @@ if [ "$event" = workflow_dispatch ] && [ "$ref" = refs/heads/main ]; then
   exit 2
 fi
 
-# The first pass fetches 64 commits of each history and each pass after it four times as many,
-# and a pass that reaches both roots leaves the repository whole, so the loop ends there at the
-# latest. In a whole clone the first fetch takes no depth and the repository stays whole, so the
-# loop ends at its first pass. The passes after the first name main's tip by its sha: git sends
-# no want for a refspec whose destination already holds the tip it would fetch, and main's history
-# would then stay 64 commits deep.
-#
-# The base git merge-base finds in the fetched commits is sure to be the merge base of the whole
-# histories when no commit above it was cut off. A branch can hold a newer commit of main only
-# along a path longer than the fetch (a merge of main far down the branch) beside a short path to
-# an older one (a merge, near its tip, of a branch built on an older commit of main): the fetch
-# then joins the branch to the older commit of main and not to the newer, and git answers the
-# older. So the loop takes a base only when no commit that HEAD or main holds and the base does
-# not is a shallow commit, one the fetch left without its parents (git lists them in the shallow
-# file). Then every commit above the base is fetched with all its parents, so a common commit above
-# the base would be among them, and git would answer it instead. git rev-list counts the commits
-# above the base twice, the second time with every shallow commit after --not: git reads no
-# parents of a shallow commit, so that drops the shallow commit alone, and the two counts match
-# only when none of them is above the base.
-# The fetched commits cannot show that a commit cut off below a branch's fork point is under the
-# base too, so a branch that merged main far above its fork point is fetched deeper as well: that
-# costs time, not the answer.
-# git merge-base exits 1 when the two commits share no ancestor in what is fetched, and the loop
-# fetches deeper then too; any other code is a fault (git exits 128 on a missing or unreadable
-# object), not an answer, so the script prints git's message and exits 2 naming the code.
-main=refs/remotes/origin/main
-depth=64
-"$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
-main_sha=$(git rev-parse "$main")
-# On success, branch_base_ready sets base to the complete merge base.
-branch_base_ready() {
-  local found shallow_repo
-  if base=$(git merge-base HEAD "$main_sha"); then
-    found=0
-  else
-    found=$?
-  fi
-  if [ "$found" -gt 1 ]; then
-    echo "::error::git merge-base HEAD $main_sha exited $found, not 0 (a base) or 1 (no base), so $run could not tell its base; git's message is above" >&2
-    return 2
-  fi
-  if [ "$found" -eq 0 ]; then
-    no_shallow_commit_in HEAD "$main_sha" "^$base"
-    return "$?"
-  fi
-  shallow_repo=$(git rev-parse --is-shallow-repository) || return 2
-  if [ "$shallow_repo" = false ]; then
-    echo "::error::HEAD $sha and main $main_sha share no commit, so $run has no base to compare its migrations with$remedy" >&2
-    return 2
-  fi
-  return 1
-}
-deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
-echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: $why" >&2
-echo "$base"
+tip=HEAD
+label=HEAD
+no_base="$run has no base to compare its migrations with$remedy"
+main_merge_base

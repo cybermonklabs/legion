@@ -86,18 +86,3 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
-
-# Non-test Go files read by //packages/envoy/internal/dispatch/api (legion_board_read_path_test.go).
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)

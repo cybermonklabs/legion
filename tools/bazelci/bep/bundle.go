@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // BundleInput is what Bundle reads and where it writes, after one invocation.
@@ -22,14 +25,57 @@ type BundleInput struct {
 	// (--nobuild_event_json_file_path_conversion), so each names a file on the runner.
 	BEP     string
 	ExecLog string
-	// DiskCache is the job's --disk_cache directory, whose ac/ and cas/ go to cache/bazel-new/;
-	// empty for a run with no disk cache, whose cache artifact holds invocation-id.txt alone.
+	// DiskCache is the job's --disk_cache directory, whose ac/ and cas/ go to cache/bazel-new/, as
+	// much of them as Scope takes; empty for a run with no disk cache, whose cache artifact holds
+	// invocation-id.txt alone.
 	DiskCache string
+	// Scope is what the cache directory takes of the disk cache: every entry, the zero value, or
+	// the entries of the test actions the invocation executed. CacheScopeOf gives a CI job's.
+	Scope CacheScope
 	// Origin is the run's; Bundle sets its BazelUUID from the build events.
 	Origin Origin
 	// Results and Cache are the two directories Bundle writes; each must be missing or empty.
 	Results string
 	Cache   string
+}
+
+// CacheScope is what a cache directory takes of the job's disk cache.
+type CacheScope int
+
+const (
+	// CacheEverything takes the disk cache's ac/ and cas/ whole: build actions' entries, and
+	// those an earlier invocation of the job wrote, among them.
+	CacheEverything CacheScope = iota
+	// CacheTestEntries takes the entries of the test actions the invocation executed and the
+	// blobs they name alone (copyTestEntries).
+	CacheTestEntries
+)
+
+// String names the scope, as a log line says what a cache directory took.
+func (s CacheScope) String() string {
+	if s == CacheTestEntries {
+		return "the entries of the test actions it executed"
+	}
+	return "every entry"
+}
+
+// CacheScopeOf is the cache scope of a CI job's invocation in a run of the event on the full ref,
+// the job's GITHUB_EVENT_NAME and GITHUB_REF: every entry for a merge group's run, a push,
+// scheduled or dispatched run of refs/heads/main and a dispatched run of a refs/heads/scratch/
+// branch, whose upload takes every entry, and the test entries alone for every other run, a pull
+// request's run, the merge bot's staging run of an automation/merge-bot/* branch and any other run
+// of a branch's own code, whose upload takes those alone. A run of a tag named main
+// (refs/tags/main) or of a branch scratch-x is no such run. The scope sizes the cache artifact and
+// grants nothing: the upload reads each run's scope from GitHub's record of it and applies it to
+// whatever the artifact holds.
+func CacheScopeOf(event, ref string) CacheScope {
+	switch {
+	case event == "merge_group",
+		ref == "refs/heads/main" && (event == "push" || event == "schedule" || event == "workflow_dispatch"),
+		event == "workflow_dispatch" && strings.HasPrefix(ref, "refs/heads/scratch/"):
+		return CacheEverything
+	}
+	return CacheTestEntries
 }
 
 // reference is one testActionOutput reference that Bundle copies.
@@ -58,7 +104,8 @@ type plannedDir struct {
 // copies the two native files unchanged, copies each report a TestResult references and each
 // testlogs directory that holds a test.log it references (each source once, a symlink kept as a
 // symlink and not followed, inline contents written as a file), writes manifest.json, and
-// writes invocation-id.txt and the disk cache's ac/ and cas/. It reads no action digest, so a
+// writes invocation-id.txt and the disk cache's ac/ and cas/, as much of them as in.Scope takes.
+// Its results do not depend on the scope. It reads no action digest for the results, so a
 // result whose spawn has none (the uncached audit) is collected like any other. A compact log cut
 // short, and a reference whose file is unavailable, are errors, after which no manifest.json is
 // written.
@@ -147,7 +194,13 @@ func Bundle(in BundleInput) (*Manifest, error) {
 	if err := os.WriteFile(filepath.Join(in.Cache, "invocation-id.txt"), []byte(origin.BazelUUID+"\n"), 0o644); err != nil {
 		return nil, err
 	}
-	if in.DiskCache != "" {
+	switch {
+	case in.DiskCache == "":
+	case in.Scope == CacheTestEntries:
+		if err := copyTestEntries(log, in.DiskCache, filepath.Join(in.Cache, "bazel-new")); err != nil {
+			return nil, err
+		}
+	default:
 		for _, kind := range []string{"ac", "cas"} {
 			src := filepath.Join(in.DiskCache, kind)
 			if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
@@ -160,6 +213,106 @@ func Bundle(in BundleInput) (*Manifest, error) {
 		}
 	}
 	return m, nil
+}
+
+// copyTestEntries copies from the disk cache disk into dst, in the disk cache's layout, the entry of
+// each test spawn the log records as executed with an action digest, a test's own and its test.xml
+// generation's, and each blob the entry names: each output file's not held inline, its standard
+// output's and error's, and each output directory's Tree, root Directory and every file of the Tree,
+// but the empty blob. It copies an entry only where the disk cache holds it and every blob it names
+// and where it is a test action's entry of its spawn (bucket.NotTestEntry): a spawn with no entry,
+// as a failure has, and an entry that does not parse or is not whole give no payload, as a job with
+// no disk cache gives none. A cached spawn's entry, and any entry no executed spawn of the log
+// names, an earlier invocation's of the job among them, are not copied. Each file is copied once.
+func copyTestEntries(log *execlog.Log, disk, dst string) error {
+	done := map[string]bool{}
+	for i := range log.Spawns {
+		s := &log.Spawns[i]
+		if s.CacheHit || s.Mnemonic != execlog.TestRunnerMnemonic || s.Digest == nil {
+			continue
+		}
+		entry := cachePath("ac", s.Digest.Hash)
+		if done[entry] {
+			continue
+		}
+		done[entry] = true
+		blobs, whole, err := entryBlobs(s, disk, entry)
+		if err != nil {
+			return err
+		}
+		if !whole {
+			continue
+		}
+		for _, blob := range blobs {
+			if done[blob] {
+				continue
+			}
+			done[blob] = true
+			if _, err := copyFile(filepath.Join(disk, blob), filepath.Join(dst, blob), nil); err != nil {
+				return err
+			}
+		}
+		// The entry last, after every blob it names.
+		if _, err := copyFile(filepath.Join(disk, entry), filepath.Join(dst, entry), nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// entryBlobs reads the entry of the test spawn s at the disk cache's path entry, and answers the
+// paths of the blobs it names, less the empty blob, and whether it is whole: a test action's entry
+// of s that the disk cache holds with each blob it names. It answers an error only where the disk
+// failed.
+func entryBlobs(s *execlog.Spawn, disk, entry string) ([]string, bool, error) {
+	data, err := os.ReadFile(filepath.Join(disk, entry))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	a, err := bucket.ParseActionResult(data)
+	if err != nil || bucket.NotTestEntry(s, a) != "" {
+		return nil, false, nil
+	}
+	digests := a.Blobs()
+	for _, dir := range a.Directories {
+		tree, err := os.ReadFile(filepath.Join(disk, cachePath("cas", dir.TreeDigest.Hash)))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		files, err := bucket.TreeFiles(tree)
+		if err != nil {
+			return nil, false, nil
+		}
+		digests = append(digests, files...)
+	}
+	blobs := make([]string, 0, len(digests))
+	for _, d := range digests {
+		if bucket.IsEmptyBlob(d) {
+			continue
+		}
+		blob := cachePath("cas", d.Hash)
+		switch _, err := os.Stat(filepath.Join(disk, blob)); {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, false, nil
+		case err != nil:
+			return nil, false, err
+		}
+		blobs = append(blobs, blob)
+	}
+	return blobs, true, nil
+}
+
+// cachePath is the path of an entry (kind ac) or a blob (kind cas) in a disk cache, relative to
+// its root: <kind>/<the hash's first two digits>/<hash>. Each hash it is given is a lower-case
+// hex SHA-256, as readWholeLog and bucket.ParseActionResult check, so the path stays inside.
+func cachePath(kind, hash string) string {
+	return filepath.Join(kind, hash[:2], hash)
 }
 
 func referenceText(f File) string {

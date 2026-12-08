@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // fakeBazel records each command's arguments, working directory and declared base/registry inputs,
@@ -109,6 +111,7 @@ func newRunFixture(t *testing.T, previous *previousBuild, shapeNames ...string) 
 	}
 	t.Setenv("GITHUB_REPOSITORY", "example/legion")
 	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	t.Setenv("GITHUB_REF", "refs/pull/7/merge")
 	t.Setenv("GITHUB_RUN_ID", "7")
 	t.Setenv("GITHUB_RUN_ATTEMPT", "2")
 	if err := os.MkdirAll(filepath.Join(f.root, "packages/envoy/scripts"), 0o755); err != nil {
@@ -345,5 +348,71 @@ func TestRunCollectionFailureStillRunsLaterGroups(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.results, "x86-64-race-900-0000", "manifest.json")); !os.IsNotExist(err) {
 		t.Fatal("incomplete invocation received a valid-looking manifest")
+	}
+}
+
+// cacheEntries are the names of the action-cache entries under dir/ac, sorted.
+func cacheEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(filepath.Join(dir, "ac"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, d.Name())
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Each group's cache directory takes the scope bep.CacheScopeOf gives the job's GITHUB_EVENT_NAME
+// and GITHUB_REF: a pull request's run and a push of a tag named main take the entries of the test
+// actions the invocation executed alone, and a merge group's run the disk cache whole, the
+// Genrule's entry among them. A failed command's invocation is collected in its scope too.
+func TestRunTakesTheCacheScopeOfItsRun(t *testing.T) {
+	for _, c := range []struct {
+		name, event, ref string
+		every            bool
+	}{
+		{"a pull request's run", "pull_request", "refs/pull/7/merge", false},
+		{"a push of a tag named main", "push", "refs/tags/main", false},
+		{"a merge group's run", "merge_group", "refs/heads/gh-readonly-queue/main/pr-7-0123456789abcdef0123456789abcdef01234567", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRunFixture(t, nil)
+			t.Setenv("GITHUB_EVENT_NAME", c.event)
+			t.Setenv("GITHUB_REF", c.ref)
+			if err := os.WriteFile(filepath.Join(f.state, "exit.0"), []byte("3\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if status, stdout, stderr := f.run(); status != 1 {
+				t.Fatalf("exit %d, want 1 for the failed group: %s%s", status, stdout, stderr)
+			}
+			log, err := execlog.ReadFile(filepath.Join(f.state, "native", "execution-log.binpb.zst"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			for i := range log.Spawns {
+				if s := &log.Spawns[i]; !s.CacheHit && s.Mnemonic == execlog.TestRunnerMnemonic && s.Digest != nil {
+					want = append(want, s.Digest.Hash)
+				}
+			}
+			slices.Sort(want)
+			want = slices.Compact(want)
+			if every := cacheEntries(t, f.disk); c.every {
+				want = every
+			} else if len(every) <= len(want) {
+				t.Fatalf("the disk cache holds the entries %v, and the case needs a build action's beside the tests' %v", every, want)
+			}
+			for _, token := range []string{"x86-64-race-900-0000", "x86-64-build-0000"} {
+				if got := cacheEntries(t, filepath.Join(f.cache, token, "bazel-new")); !slices.Equal(got, want) {
+					t.Errorf("%s's cache directory holds the entries\n%v\nwant\n%v", token, got, want)
+				}
+			}
+		})
 	}
 }

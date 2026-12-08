@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apply.go",
         "main.go",
+        "specifiers.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/moves/cmd/legion-carry",
     visibility = ["//visibility:private"],
@@ -15,6 +16,7 @@ go_library(
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/transform",
+        "//tools/moves/internal/tsbridge",
         "//tools/moves/internal/vcs",
         "@com_github_spf13_cobra//:cobra",
     ],
@@ -31,8 +33,26 @@ go_test(
     srcs = [
         "jj_immutable_test.go",
         "main_test.go",
+        "specifiers_test.go",
+    ],
+    # Bazel supplies the signal/cleanup test's prebuilt :legion-carry through LEGION_CARRY_BIN.
+    # The specifier tests copy their fixture from ../../internal/transform/testdata/specifiers.
+    data = [
+        "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
     embed = [":legion-carry_lib"],
+    # The TypeScript bridge runs `bun install --frozen-lockfile` from npm's registry, so it
+    # needs network access and a writable cache outside the sandbox's read-only HOME.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    # The tree's Bun and jj (bazel/tools/defs.bzl's _GO_TOOLS), each first on PATH.
+    tools = [
+        "bun",
+        "jj",
+        "legion_carry",
+    ],
     deps = [
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",

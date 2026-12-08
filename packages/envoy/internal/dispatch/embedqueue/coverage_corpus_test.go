@@ -57,10 +57,9 @@ const coverageVisibleShare = `select case when relpages > 0 then relallvisible::
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap are not made unless
 // their statistics record at least this share. The planner prices an index-only scan's heap
 // fetches by that record, so on such a table it takes that share of a window index's rows to be
-// read from the index alone, where every one is fetched from the heap. An earlier version of this
-// statement read each window half by an index-only scan of its own index from this share up, and
-// on such a table fetched every window row from the heap one at a time (planCoverage gives its
-// times, dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
+// read from the index alone, where every one is fetched from the heap. An index-only scan of
+// each window half's own index from this share up fetches every window row from the heap one at
+// a time (planCoverage gives the times).
 const laggingVisibleShare = 0.3
 
 // repositoryProse is the English prose the corpus's texts are cut from: every markdown file

@@ -7,7 +7,7 @@
 // ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
 // ($BUILD_WORKING_DIRECTORY):
 //
-//	bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n>
+//	bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n>
 //	                  --shards-arm64 <n> --out <file> --base <commit>
 //	                  --registry-mode <head|merged-range> [--event-name <event>]
 //	                  [--event-path <payload>] [--summary <file>]
@@ -17,13 +17,14 @@
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
-//	bazel-shards report-skips --plan <file> --configurations <file> --results <dir>
+//	bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir>
 //	                  [--root <checkout>]
 //
 // # plan
 //
-// plan reads the configuration file (.github/ci/configurations.json), applies the run policy
-// below, queries each nonempty configuration and writes the shard plan and each query's timing.
+// plan reads the configuration file (.github/ci/configurations.json) and the workflow (--workflow),
+// applies the run policy below, queries each nonempty configuration and writes the shard plan and
+// each query's timing.
 // Each configuration's query is tests() of its targets for a test configuration, and its targets
 // themselves for a build configuration. A target tagged manual is left out unless a pattern of its
 // configuration names it, as bazel test and bazel build leave out a manual target a wildcard
@@ -34,17 +35,15 @@
 // With --event-name=pull_request, the payload's lane:<suffix> labels enable only their suites;
 // the other held-back pattern sets are omitted before querying. A pull_request_review must be a
 // trusted approval of a non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests
-// every held-back suite. Neither event requests the worker image's pattern set,
-// worker-image/worker-image (//packages/daemon:worker_image and
-// //.github/ci/jobs:worker-image_steps, in the configuration x86-64-worker-image): it is no
-// held-back suite, and no label, lane or approval adds it. Merge groups, schedules, dispatches
-// and local plans with no event name request all targets, the worker image's among them, but a
-// workflow_dispatch whose payload's input formal-models-deep is true (a JSON true or "true";
-// another value but false, "false" or null is refused), which requests none: such a run runs the
-// formal models alone at the depth deep, in ci.yaml's formal-models-deep job, and its shard,
-// browser and lint jobs skip. The event and payload are explicit flags: no changed path selects a
-// target. Run policy changes membership alone, never the flags or tagged filter of a target that
-// remains requested.
+// every held-back suite. Neither event requests a pattern set that declares full_runs_only: no
+// label, lane or approval adds one, and none is a held-back suite's. Merge groups, schedules,
+// dispatches and local plans with no event name request all targets, those of the full_runs_only
+// sets among them, but a workflow_dispatch whose payload's input formal-models-deep is true (a
+// JSON true or "true"; another value but false, "false" or null is refused), which requests none:
+// such a run runs the formal models alone at the depth deep, in ci.yaml's formal-models-deep job,
+// and its shard, browser and lint jobs skip. The event and payload are explicit flags: no changed
+// path selects a target. Run policy changes membership alone, never the flags or tagged filter of
+// a target that remains requested.
 //
 // The shard configurations' labels of one architecture, as (configuration, label) items, are
 // placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
@@ -93,6 +92,9 @@
 //	  "flags": [...],              the flags after --config=ci, which the job puts first
 //	  "tag": "memory",             optional: a Go build tag whose tests alone run (tagged-tests below)
 //	  "run_under": "<path>",       optional: a wrapper each test runs under, from the checkout's root
+//	  "git_reads": ["order"],      optional: what its tests read of git that a depth-1 checkout lacks
+//	  "restores": ["airlock-fuzz"], optional, on a shard: the Actions caches its shard entry restores
+//	  "database_skips": "broker",  optional: the database skip report of its Go tests (report-skips)
 //	  "pattern_sets": [{"from": "<job>/<unit>", "patterns": ["//a/...", "-//a/b:all"]}, ...]
 //	}
 //
@@ -104,10 +106,38 @@
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
 // tag is refused). Each shard configuration states --test_timeout, one whole number of seconds or
-// Bazel's four comma-separated ones (short, moderate, long, eternal), each under 3600, the shard
-// job's timeout-minutes of 60, so Bazel ends a hung test before the runner ends the job: a shard
-// configuration that states none, whose eternal tests would take Bazel's default of 3600, one with
-// a value of 3600 or more, and one with a value that is no whole number are refused.
+// Bazel's four comma-separated ones (short, moderate, long, eternal), each under the shard job's
+// `timeout-minutes` in the supplied workflow, converted to seconds, so Bazel ends a hung test before
+// the runner ends the job. A shard configuration that states none, has a value at or above that
+// bound, or has a value that is no whole number is refused.
+//
+// A configuration states what its tests need besides their targets and flags in fields it
+// declares, so no shared step or script names a configuration or a unit:
+//
+//   - git_reads names, each once, order, the checked-out commit's whole history and main's,
+//     which the daemon API's contract entries' merge order reads, and stamp, that order as
+//     scripts/daemon-contract-order.sh --stamp prints it from the history order fetches. Each
+//     group of the configuration carries it into the shard plan, where ci.yaml's history step
+//     (.github/scripts/ci-entry-history.sh) reads it beside the groups' flags.
+//   - restores names, each once, on a shard configuration, the Actions cache restores of ci.yaml's
+//     shard job that its tests read: airlock-fuzz, the airlock model's Go fuzz corpus, which the
+//     job restores before Bazel runs. Each shard entry that holds a group of the configuration
+//     carries it once, where the shard job reads it off the entry's matrix entry: the job's setup
+//     step runs before the plan is downloaded. An entry whose restores name no airlock-fuzz
+//     restores no fuzz corpus.
+//   - database_skips names the report of report-skips (below) that reads the configuration's Go
+//     test logs, broker or dispatch-api, on a shard configuration, and each report on one
+//     configuration at most.
+//   - A pattern set's "full_runs_only": true leaves the set out of every pull request's plan (the
+//     run policy above); the set of a held-back suite's source job is never full-runs-only, since
+//     a lane enables such a set on a pull request.
+//   - A pattern set's "dispatch_admission": true makes its tests part of the Dispatch
+//     compatibility suite, which the shard plan records as dispatch_admission (below).
+//
+// A git read, a restore or a report of any other name, a git read or a restore named twice, the
+// git read stamp without order, a restore or database_skips on a browser or lint configuration,
+// database_skips on two configurations of one report, and full_runs_only on a held-back suite's
+// set are refused.
 //
 // # The cold-seconds file
 //
@@ -140,10 +170,11 @@
 //	  "lint": [<entry>, ...]
 //	}
 //
-// dispatch_admission is present when the configuration sources include the Dispatch compatibility
-// suite. It records the full suite even when a pull request holds it back. Its inputs are Bazel's
-// source-file and build-file dependency closure, including the module definition and lock that
-// define external repositories. It selects no CI work and proves no test passed. In these plans,
+// dispatch_admission is present when a pattern set of the configuration file declares
+// dispatch_admission: of each configuration, the tests of those sets. It records the full suite
+// even when a pull request holds it back. Its inputs are Bazel's source-file and build-file
+// dependency closure, including the module definition and lock that define external
+// repositories. It selects no CI work and proves no test passed. In these plans,
 // two_builds_previous records the effective previous build, from the dispatch input or the
 // checkout's pin. Older plans omit it unless --two-builds-previous was given. Each entry is one
 // job of a matrix:
@@ -152,12 +183,14 @@
 //	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or lint
 //	  "architecture": "x86-64",
 //	  "runs_on": "ubuntu-24.04",   the runner label: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64
+//	  "restores": [...],           a shard entry's: its groups' configurations' restores, once and sorted, absent for none
 //	  "groups": [{
 //	    "configuration": "<name>",
 //	    "command": "test",
 //	    "startup_flags": [...],
 //	    "flags": [...],            the configuration's flags, then a tag's --test_filter=<filter>
 //	    "run_under": "<path>",     absent for none
+//	    "git_reads": [...],        the configuration's git_reads, absent for none
 //	    "labels_file": "shard-plan-labels/x86-64-1/<name>.txt",
 //	    "count": <the number of labels>
 //	  }, ...]
@@ -182,7 +215,9 @@
 // <keep>/<configuration>-0000/ (bep.json and execution-log.binpb.zst: the invocation token, the
 // group's configuration and its one command's ordinal), so no invocation replaces another's.
 // After each command, including a failure, bep.Bundle collects its native files, report
-// associations and local disk cache into <results>/<token> and <cache>/<token>.
+// associations and local disk cache into <results>/<token> and <cache>/<token>, as much of the
+// disk cache as bep.CacheScopeOf gives the run's GITHUB_EVENT_NAME and GITHUB_REF: the whole of it,
+// or the entries of the test actions the invocation executed and the blobs they name.
 // A job uploads those two parent directories once each. Its S3 request record belongs only at
 // the results root, not in any invocation. A collection error fails the job but leaves later
 // groups to run. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
@@ -213,12 +248,13 @@
 //
 // report-skips runs the two database skip reports that the envoy-go and envoy-go-race-api jobs
 // ran before the shard plan, each with packages/envoy/scripts/database-skips.sh --report, the
-// module's one skip counter, and runs no test. envoy-go's report reads the Go test logs of the
-// configuration arm64-envoy in internal/cipher and every package under it, cmd/cipherd and
-// internal/holdrecord, and hands the counter each package that has one, as ./<dir>.
-// envoy-go-race-api's reads arm64-race-3000's logs in internal/dispatch/api, and hands it
-// ./internal/dispatch/api/. Each report runs on its own, and a failure of one leaves the other to
-// run.
+// module's one skip counter, and runs no test. Each report reads the Go test logs of the shard
+// configuration whose database_skips names it, and fails where no configuration names it. The
+// broker report, envoy-go's before the plan, reads them in internal/cipher and every package
+// under it, cmd/cipherd and internal/holdrecord, and hands the counter each package that has one,
+// as ./<dir>. The dispatch-api report, envoy-go-race-api's before the plan, reads them in
+// internal/dispatch/api, and hands it ./internal/dispatch/api/. Each report runs on its own, and
+// a failure of one leaves the other to run.
 //
 // --results is the directory the shard jobs' results artifacts were downloaded into. With several
 // matches, each artifact is in a directory of its name, bazel-results-shard-<entry>-<attempt>.
@@ -241,9 +277,9 @@
 // Bazel's last message, and where the counter refuses the count. A report whose group did not pass
 // counts nothing and passes: the shard job's own failure is the verdict, as the old reports ran
 // only after their legs passed. A report whose configuration no group of the plan runs passes only
-// where the configuration file names it as a shard configuration and holds back each of its
-// pattern sets, since the plan leaves out no other configuration a report reads. envoy-go's report
-// with no counted log prints database_skips=NONE; envoy-go-race-api's fails.
+// where the configuration file holds back each of that configuration's pattern sets, since the
+// plan leaves out no other configuration a report reads. The broker report with no counted log
+// prints database_skips=NONE; the dispatch-api report fails.
 //
 // The counter and go tool test2json run with the directory of each executable the binary's
 // LEGION_TOOL_PATH names first on PATH (bazel/tools/defs.bzl, //bazel/tools:with_tools): under
@@ -282,10 +318,10 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
-	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--root <checkout>]\n"
+	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	if len(args) == 0 {

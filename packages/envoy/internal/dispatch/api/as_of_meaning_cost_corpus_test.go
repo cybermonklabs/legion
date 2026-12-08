@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,25 +35,6 @@ const (
 	asOfSyntheticQueryEnv   = "DISPATCH_ASOF_SYNTHETIC_QUERY"
 	asOfSyntheticCutEnv     = "DISPATCH_ASOF_SYNTHETIC_CUT"
 )
-
-// asOfProductionCounts are production's counts, read on 2026-11-24: the windows from GET
-// /api/v1/search/coverage at 13:3xZ (current), every other count from a copy of production's event
-// log, 1,116,567 events from 2026-10-16T05:50:24.691734Z to 2026-11-24T13:41:25.812227Z, by the
-// type of its events. documents, files and images are the artifact.created events of each kind;
-// versions the artifact.version events, over versionedDocuments documents; asks the ask.opened
-// events; messageAnswers the message.answered events, each a reply message.
-var asOfProductionCounts = asOfSyntheticCounts{
-	projects: 22, issues: 13_493,
-	documents: 30_417, files: 29_870, images: 5_377,
-	versions: 321_077, versionedDocuments: 26_714,
-	issueComments: 146_936, documentComments: 861,
-	messages: 29_642, messageAnswers: 2_716,
-	asks: 10_388, askAnswers: 6_647, askEdits: 5_268, askResolutions: 3_613,
-	issueUpdates: 99_681, issueCloses: 10_585, issueClaims: 16_941, issueReleases: 7_222,
-	results: 209_287, childStatuses: 70_343, handoffs: 46_995,
-	issueWindows: 13_490, documentWindows: 1_280_668, commentWindows: 279_605,
-	messageWindows: 56_166, askWindows: 17_717,
-}
 
 // asOfSyntheticQueries are the queries the timed searches send: the plan's three, which
 // TestAsOfCostOnACorpusCopy sends too (asOfCostSearches), and a made-up word. The test refuses
@@ -76,18 +56,18 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // of events, the keyword table, embeddings and each of its HNSW indexes, and the time of each
 // build step.
 //
-// Why the data is synthetic: no text of production may leave production
-// (dispatch://INFRA-5539/spec#b-rd4-copy), and production's own embeddings cannot be copied, as
-// no dump of them exists. So every text of the corpus is made of a fixed vocabulary of made-up
-// words, every key, id and actor is made up, and each vector is random. Random vectors of 1,536
-// dimensions are near orthogonal: they spread pgvector's HNSW graph unlike production's
+// Why the data is synthetic: no text of production may leave production, and production's own
+// embeddings cannot be copied, as no dump of them exists. So every text of the corpus is made of
+// a fixed vocabulary of made-up words, every key, id and actor is made up, and each vector is
+// random. Random vectors of 1,536 dimensions are near orthogonal: they spread pgvector's HNSW
+// graph unlike production's
 // embeddings, which cluster by meaning, and no window scores above searchMeaningFloor against a
 // query. The figure is what these arms cost over a graph of production's size, and no measure of
 // what production's arms cost. Nor does the corpus hold what the event log does not give: the
 // graph's nodes, the blocks of a document and its text, as TestAsOfCostOnACorpusCopy's copy does
 // not.
 //
-// The counts are production's, read on 2026-11-24 (asOfProductionCounts), and the events are
+// The counts are production's (asOfProductionCounts), and the events are
 // spread over production's span as production's log grew (asOfProductionLog), so each cut holds
 // about the share of the log it holds in production. What the counts do not give is a choice of
 // this test, each named beside asOfSyntheticProjectShare, and the busy issues of
@@ -117,8 +97,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL and
 // on the benchdb tag, so CI never runs it, and it fails no bound.
 //
-// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
-// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// It is an opt-in measurement, as internal/dispatch/benchtime's DISPATCH_BENCH_DATABASE_URL is:
 // DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
 // the variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.
@@ -326,54 +305,4 @@ func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []st
 	if len(shared) > 0 {
 		t.Fatalf("a query shares a lexeme with a text of the corpus, so a keyword leg could match it: %s", strings.Join(shared, "; "))
 	}
-}
-
-// buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
-// the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings and builds each index of asOfSyntheticVectorIndexes. It
-// answers the time of each step.
-func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
-	t.Helper()
-	ctx := t.Context()
-	started := time.Now()
-	corpus := newAsOfSyntheticCorpus(t, counts)
-	corpus.copyEvents(t, database)
-	steps := []string{fmt.Sprintf("generation %v (%d events into corpus.events)", time.Since(started).Round(time.Millisecond), len(corpus.events))}
-
-	started = time.Now()
-	if derived, _ := deriveAsOfCorpus(t, database); !derived {
-		t.Fatalf("derived no present table from corpus.events")
-	}
-	// A session's answers are the ask.answered events whose published_destinations hold its
-	// topic, which the outbox records as it publishes each event to the ask's followers, of whom
-	// the session that opened the ask is one. No event of the log holds them, and the derivation
-	// writes none.
-	tag, err := database.Pool.Exec(ctx, `
-		update public.events e
-		   set published_destinations = array[$1 || (a.author->>'id')]
-		  from public.asks a
-		 where e.type = 'ask.answered' and e.payload->>'id' = a.id::text and a.author->>'kind' = 'session'`,
-		contracts.LegacyAgentSubject(""))
-	if err != nil {
-		t.Fatalf("record the destinations of the answers: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
-		t.Fatalf("vacuum the events: %v", err)
-	}
-	t.Logf("recorded the topic of the session that opened each ask as the published destination of its answer (%d events)",
-		tag.RowsAffected())
-	steps = append(steps, fmt.Sprintf("derivation %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
-	fillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_text_versions`); err != nil {
-		t.Fatalf("vacuum the keyword table: %v", err)
-	}
-	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
-	dropAsOfSyntheticVectorIndexes(t, database)
-	windows := corpus.loadEmbeddings(t, database)
-	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
-	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
