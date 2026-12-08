@@ -3,6 +3,10 @@ body: |-
   The merge bot runs print-only. `DISPATCH_MERGE_BOT_MODES` (`owner/name=<mode>`, each a
   repository of `DISPATCH_MERGE_WINDOW_REPOS`, each mode `off` or `print`) gives a repository its
   mode, and the `gcp:Dispatch` input `mergeBotModes` renders it; a repository with no entry is off.
+  `DISPATCH_MERGE_BOT_GROUP_SIZES` and the component's `mergeBotGroupSizes` set each
+  print-mode repository's fixed maximum N, 4 for cybermonklabs/legion. A missing N refuses boot.
+  The bot follows the shared delivery rank with no urgency jump, and neither GitHub's capacity
+  nor failed groups changes N.
   In `print` the merge window's evaluator hands each pass that judges the repository to the bot,
   which only keeps it, and the bot's own loop records the group of ready pull requests it would
   build where it differs from the last one, its issue results the gate's own answer at each head,

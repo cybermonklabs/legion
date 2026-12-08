@@ -89,12 +89,13 @@ const (
 // gate's own answer, api.GateResultsAt, which the results route's read makes too. Now is the bot's
 // time, time.Now when nil.
 type Bot struct {
-	Modes   Modes
-	Store   BotStore
-	GitHub  GitHubReads
-	Results func(ctx context.Context, issueKey, head string) (IssueResults, error)
-	Log     *slog.Logger
-	Now     func() time.Time
+	Modes      Modes
+	GroupSizes GroupSizes
+	Store      BotStore
+	GitHub     GitHubReads
+	Results    func(ctx context.Context, issueKey, head string) (IssueResults, error)
+	Log        *slog.Logger
+	Now        func() time.Time
 
 	once sync.Once
 	wake chan struct{}
@@ -244,23 +245,18 @@ func (b *Bot) Step(ctx context.Context) {
 }
 
 // recordGroup records the group seen, one evaluation of repo, builds (Build), with the results of
-// each issue it needs and the outcomes the group size is read from, where it differs from the last
+// each issue it needs and the configured maximum group size, where it differs from the last
 // group recorded of repo (sameGroup): a pass that changed nothing the group is made of records
 // none.
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
 	log := b.log().With("repo", repo)
-	outcomes, err := b.Store.LastOutcomes(ctx, repo, RateSample)
-	if err != nil {
-		log.Error("dispatch: merge bot: read the last outcomes", "error", err)
-		return false
-	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.at, Mode: b.Modes.Of(repo), Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, seen), Outcomes: outcomes})
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, seen), Size: b.GroupSizes[repo]})
 	last, held, err := b.Store.LastGroup(ctx, repo)
 	if err != nil {
 		log.Error("dispatch: merge bot: read the last group", "error", err)
@@ -278,7 +274,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		members[k] = m.Number
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
-		"members", members, "size", group.Size, "failure_rate", group.FailureRate, "sample", group.Sample, "left_out", len(group.LeftOut))
+		"members", members, "size", group.Size, "left_out", len(group.LeftOut))
 	return true
 }
 
@@ -313,8 +309,8 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 
 // sameGroup is whether a and b are one group: one mode, one base, one size, the same members at the
 // same heads in the same order, and the same pull requests left out in the same order for the same
-// reasons. Their ids, pass times and the failure rate and sample a size was read from are not what
-// a group is, nor is a rank a pull request is read at beside its place.
+// reasons. Their ids and pass times are not what a group is, nor is a rank a pull request is read
+// at beside its place.
 func sameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head }) &&

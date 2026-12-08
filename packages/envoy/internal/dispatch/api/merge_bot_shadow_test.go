@@ -207,9 +207,9 @@ func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t 
 	first, second := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	records := &shadowRecords{
 		groups: []mergebot.Group{
-			{Repo: shadowRepo, ID: first, PassAt: shadowAt(0, 30), BaseSHA: "base1", Size: 10, Sample: 0, Mode: mergebot.ModePrint,
+			{Repo: shadowRepo, ID: first, PassAt: shadowAt(0, 30), BaseSHA: "base1", Size: 4, Mode: mergebot.ModePrint,
 				Members: []mergebot.Member{{Number: 11, Head: "h11"}, {Number: 12, Head: "h12"}}, LeftOut: []mergebot.LeftOut{{Number: 13, Reason: mergebot.LeftOutNotApproved}}},
-			{Repo: shadowRepo, ID: second, PassAt: shadowAt(2, 30), BaseSHA: "base2", Size: 10, Mode: mergebot.ModePrint,
+			{Repo: shadowRepo, ID: second, PassAt: shadowAt(2, 30), BaseSHA: "base2", Size: 4, Mode: mergebot.ModePrint,
 				Members: []mergebot.Member{{Number: 13, Head: "h13"}, {Number: 14, Head: "h14"}}, LeftOut: []mergebot.LeftOut{}},
 		},
 		reads: []mergebot.QueueRead{

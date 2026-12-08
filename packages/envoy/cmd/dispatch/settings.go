@@ -283,6 +283,15 @@ func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	return modes, nil
 }
 
+// mergeBotGroupSizes requires a fixed N for each repository in print mode.
+func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
+	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return sizes, nil
+}
+
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 // DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both

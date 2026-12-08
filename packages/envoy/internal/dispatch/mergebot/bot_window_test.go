@@ -45,7 +45,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.Approve(1, w.head)
 	h.Settle(1, w.head)
 	h.Reconcile()
-	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
+	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
 		Results: func(_ context.Context, issue, head string) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -83,7 +83,7 @@ func (w *botWindow) requireHooked(t *testing.T, step string, n int32) {
 }
 
 // A pass of the window that judges the repository records one group: #1 at its head, in print
-// mode, on main's head, at the size of fewer than 100 ended heads. A bot whose hook is not set by
+// mode, on main's head, at the configured size N. A bot whose hook is not set by
 // the pass, or that records nothing at its step, fails.
 func TestMergeBotRecordsOneGroupForAPassThatJudges(t *testing.T) {
 	t.Parallel()
@@ -100,9 +100,9 @@ func TestMergeBotRecordsOneGroupForAPassThatJudges(t *testing.T) {
 	}
 	g := groups[0]
 	if !slices.Equal(botMembers(g), []int{1}) || g.Members[0].Head != w.head || g.Mode != mergebot.ModePrint ||
-		g.BaseSHA != w.h.Origin.SHA("main") || g.Size != mergebot.UnmeasuredSize || len(g.LeftOut) != 0 {
+		g.BaseSHA != w.h.Origin.SHA("main") || g.Size != 4 || len(g.LeftOut) != 0 {
 		t.Fatalf("the group recorded is %+v; want #1 at %s alone, print mode, on main's head %s, size %d, nothing left out",
-			g, w.head, w.h.Origin.SHA("main"), mergebot.UnmeasuredSize)
+			g, w.head, w.h.Origin.SHA("main"), 4)
 	}
 }
 

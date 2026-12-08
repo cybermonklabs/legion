@@ -38676,10 +38676,6 @@
           "base_sha": {
             "type": "string"
           },
-          "failure_rate": {
-            "format": "double",
-            "type": "number"
-          },
           "id": {
             "type": "string"
           },
@@ -38702,9 +38698,6 @@
             "format": "date-time",
             "type": "string"
           },
-          "sample": {
-            "type": "integer"
-          },
           "size": {
             "type": "integer"
           }
@@ -38715,8 +38708,6 @@
           "base_sha",
           "members",
           "size",
-          "failure_rate",
-          "sample",
           "left_out",
           "mode"
         ],

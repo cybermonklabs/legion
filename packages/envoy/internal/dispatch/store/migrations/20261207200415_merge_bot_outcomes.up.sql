@@ -15,7 +15,7 @@
 --              bot builds no group.
 --   run        the GitHub Actions run of that merge group that decided the outcome, null for none.
 --   test       the failed test whose cause names this pull request, null for none.
--- The index serves a repository's last heads that ended, newest first (mergebot.Store.LastOutcomes).
+-- The index bounds a repository's ended heads by time (mergebot.Store.OutcomesBetween).
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database

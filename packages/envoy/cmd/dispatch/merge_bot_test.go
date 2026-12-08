@@ -24,7 +24,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
-	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, database.Pool, nil, api.Deps{Store: database})
+	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, mergebot.GroupSizes{"acme/widgets": 4}, database.Pool, nil, api.Deps{Store: database})
 	evaluator := mergeWindowEvaluator(bootConfig{MergeWindowWorkerURL: "http://merge-window.example:8780"}, database.Pool, nil, repos, bot, delivery.NewAttributor(refs.Renames{}))
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations and lease-held passes")
@@ -42,8 +42,8 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 
 	records := mergebotstore.New(database.Pool)
 	group, held, err := records.LastGroup(t.Context(), "acme/widgets")
-	if err != nil || !held || len(group.Members) != 1 || group.Members[0].Number != 7 || group.Mode != mergebot.ModePrint {
-		t.Fatalf("the bot recorded %+v (%t, %v) for acme/widgets; want one group in print mode holding #7", group, held, err)
+	if err != nil || !held || len(group.Members) != 1 || group.Members[0].Number != 7 || group.Mode != mergebot.ModePrint || group.Size != 4 {
+		t.Fatalf("the bot recorded %+v (%t, %v) for acme/widgets; want one group in print mode holding #7 at N=4", group, held, err)
 	}
 	if group, held, err := records.LastGroup(t.Context(), "acme/gadgets"); err != nil || held {
 		t.Fatalf("the bot recorded %+v (%t, %v) for acme/gadgets, which is off; want nothing", group, held, err)

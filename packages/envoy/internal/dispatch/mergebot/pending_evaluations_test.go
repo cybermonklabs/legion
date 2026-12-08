@@ -13,8 +13,8 @@ func TestMergeBotRecordsEveryJudgedBaseInOrder(t *testing.T) {
 	t.Parallel()
 	s := mergebotstore.New(storetest.Open(t).Pool)
 	now := &clock{now: botPassAt}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: newFakeReads(t), Now: now.Now}
-	input := botInput(nil, nil)
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: newFakeReads(t), Now: now.Now}
+	input := botInput(nil, 4)
 	bot.OnEvaluation(t.Context(), botRepo, input.Snapshot, input.Evaluation)
 	now.set(botPassAt.Add(time.Second))
 	input.Snapshot.BaseSHA = "second-base"

@@ -49,9 +49,7 @@ const report: MergeBotShadowV2 = {
         },
         { number: 12, head: "h12", rank },
       ],
-      size: 13,
-      failure_rate: 0.05,
-      sample: 100,
+      size: 4,
       left_out: [
         { number: 13, reason: "check_not_passed", check: "e2e private-name", behind: 0, fact: "" },
         { number: 14, reason: "waits_for_layer", check: "", behind: 11, fact: "" },
@@ -168,7 +166,7 @@ async function cli(argv: readonly string[], answer: MergeBotShadowV2) {
 }
 
 // The command reads the one /api/v2 route and prints the day: each group with its members' ranks,
-// N and p, and each left-out pull request by its code (the lower pull request or the fact where
+// N, and each left-out pull request by its code (the lower pull request or the fact where
 // the code has one, never the check's name); each run with its members and outcomes, the bot's
 // group beside it, and its cause, a run whose failure names no member, a run whose members are
 // unknown; and the day's verdict. A command that printed the check's free text would print
@@ -184,7 +182,7 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
   ]);
   for (const line of [
     "Groups the bot recorded: 1",
-    "N=13, p=0.05 over 100 heads; #11 (ACME-1, P1, board rank a0), #12 (an issue you do not see)",
+    "N=4; #11 (ACME-1, P1, board rank a0), #12 (an issue you do not see)",
     "left out: #13 check_not_passed, #14 waits_for_layer #11, #15 fact_not_read reviews",
     "GitHub's merge-group runs: 3",
     "- run 101 at 2026-12-07T01:00:00Z, failure, merge group 111111111111",

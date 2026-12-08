@@ -113,7 +113,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			in := botInput([]mergewindow.PullRequest{readyPull(7, 1)}, landedOutcomes(100))
+			in := botInput([]mergewindow.PullRequest{readyPull(7, 1)}, 50)
 			row.change(&in.Snapshot.PullRequests[0], &in)
 			g := mergebot.Build(in)
 			if row.want == (mergebot.LeftOut{}) {
@@ -144,7 +144,7 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 		t.Fatalf("the window admits %+v, want none: #7 is in the merge queue", evaluation.Admissions)
 	}
 	g := mergebot.Build(mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: evaluation,
-		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Outcomes: landedOutcomes(100)})
+		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50})
 	if len(g.Members) != 0 || len(g.LeftOut) != 0 {
 		t.Fatalf("the group holds %v and leaves out %+v, want neither: #7 is in the merge queue", botMembers(g), g.LeftOut)
 	}
@@ -165,7 +165,7 @@ func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.
 		t.Fatalf("the window admits %+v, want #7 free with its merge-bot check failed", evaluation.Admissions)
 	}
 	in := mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: evaluation,
-		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Outcomes: landedOutcomes(100)}
+		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50}
 	g := mergebot.Build(in)
 	if members := botMembers(g); len(members) != 1 || members[0] != 7 {
 		t.Fatalf("the group holds %v, want #7; it left out %+v", members, g.LeftOut)
@@ -202,7 +202,7 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 		broken[number](&p)
 		prs = append(prs, p)
 	}
-	in := botInput(prs, landedOutcomes(50))
+	in := botInput(prs, 10)
 	kinds := map[int]mergewindow.VerdictKind{25: mergewindow.Held, 28: mergewindow.WaitsForLayer,
 		29: mergewindow.WaitsForCap, 30: mergewindow.NotJudged}
 	for i, a := range in.Evaluation.Admissions {
@@ -284,7 +284,7 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			in := botInput([]mergewindow.PullRequest{readyPull(7, 1)}, landedOutcomes(100))
+			in := botInput([]mergewindow.PullRequest{readyPull(7, 1)}, 50)
 			in.Snapshot.ApprovalCheck = check
 			in.Snapshot.RequiredChecks = append([]string{check.Name}, botRequired...)
 			p := &in.Snapshot.PullRequests[0]

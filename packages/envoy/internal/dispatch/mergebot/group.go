@@ -19,9 +19,8 @@ import (
 // is built on, the repository's required checks and each pull request's facts, and the evaluation
 // it gave, which carries the admission list and each head's verdict. Results are the issue check
 // results of each pull request of that list, by pull request number; one the map does not hold
-// was not read, and the bot takes no such pull request. Outcomes are the bot's records of the last
-// pull-request heads that ended, newest first (Store.LastOutcomes), which the group size is read
-// from.
+// was not read, and the bot takes no such pull request. Size is the repository's configured
+// maximum group size N for this pass.
 type Input struct {
 	Repo       string
 	ID         uuid.UUID
@@ -30,14 +29,14 @@ type Input struct {
 	Snapshot   mergewindow.Snapshot
 	Evaluation mergewindow.Evaluation
 	Results    map[int]IssueResults
-	Outcomes   []Outcome
+	Size       int
 }
 
 // Build is the group the bot would build at this pass: the first Size ready pull requests of the
 // window's admission list, in the order the group applies them (Order, R2), each ready by every
-// fact of R1 at its current head (Ready), with Size the group size the failure rate gives
-// (GroupSize, R4). Every other pull request of the admission list has one row in LeftOut, in the
-// order the bot judged them, with its rank and the code of the one fact that keeps it out: Ready's
+// fact of R1 at its current head (Ready), with Size the configured maximum N (R4). Every other
+// pull request of the admission list has one row in LeftOut, in judgement order, with its rank
+// and the code of the one fact that keeps it out: Ready's
 // code, LeftOutBeyondSize for a ready one after the first Size, and LeftOutWaitsForLayer for a
 // layer of a stack whose lower layer the group does not hold.
 //
@@ -55,10 +54,9 @@ type Input struct {
 // The group is a decision, not an action: in ModePrint the caller records it and does nothing
 // else, and no part of this answers for GitHub.
 func Build(in Input) Group {
-	rate, sample := FailureRate(in.Outcomes)
-	size := GroupSize(rate, sample)
+	size := in.Size
 	group := Group{Repo: in.Repo, ID: in.ID, PassAt: in.Now, BaseSHA: in.Snapshot.BaseSHA,
-		Size: size, FailureRate: rate, Sample: sample, Mode: in.Mode}
+		Size: size, Mode: in.Mode}
 	prs := make(map[int]mergewindow.PullRequest, len(in.Snapshot.PullRequests))
 	for _, p := range in.Snapshot.PullRequests {
 		prs[p.Number] = p
@@ -71,7 +69,7 @@ func Build(in Input) Group {
 	}
 	lowers := lowerLayers(in.Evaluation)
 	judged := make(map[int]bool, len(ordered))
-	member := make(map[int]bool, size)
+	member := make(map[int]bool, min(size, len(ordered)))
 	var judge func(admission mergewindow.Admission)
 	judge = func(admission mergewindow.Admission) {
 		if judged[admission.Number] {

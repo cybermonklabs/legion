@@ -37,7 +37,7 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		return mergebot.Group{
 			Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: passAt, BaseSHA: "base-1",
 			Members: []mergebot.Member{{Number: 7, Head: "head-7", Rank: private}},
-			Size:    10, FailureRate: 0.05, Sample: 100, Mode: mergebot.ModePrint,
+			Size:    4, Mode: mergebot.ModePrint,
 			LeftOut: []mergebot.LeftOut{{Number: 10, Rank: private, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-10"}},
 		}
 	}

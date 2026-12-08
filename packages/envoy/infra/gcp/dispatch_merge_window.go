@@ -112,6 +112,35 @@ func dispatchMergeBotModes(modes map[string]string) string {
 	return strings.Join(entries, ",")
 }
 
+// refuseDispatchMergeBotGroupSizes holds sizes to the app's repository and N rules,
+// and requires a size for every repository whose mode is print.
+func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]string, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(sizes)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case sizes[repo] < 1:
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] %d must be at least 1", repo, sizes[repo])
+		case named[lower]:
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	for _, repo := range slices.Sorted(maps.Keys(modes)) {
+		if modes[repo] == "print" && !named[strings.ToLower(repo)] {
+			return core.InputErrorf("mergeBotGroupSizes", "%s is in print mode but has no group size N", repo)
+		}
+	}
+	return nil
+}
+
+// dispatchMergeBotGroupSizes renders fixed sizes in the same form as queue caps.
+func dispatchMergeBotGroupSizes(sizes map[string]int) string {
+	return dispatchMergeWindowQueueCaps(sizes)
+}
+
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose

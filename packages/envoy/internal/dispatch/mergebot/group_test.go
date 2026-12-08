@@ -54,19 +54,23 @@ func botHead(number int) string {
 // freeAdmission is the window's admission of p at its head, which every rule of the window but
 // the queue cap frees.
 func freeAdmission(p mergewindow.PullRequest) mergewindow.Admission {
+	rank := "none"
+	if p.Rank.Priority != nil {
+		rank = "P" + fmt.Sprint(*p.Rank.Priority)
+	}
 	return mergewindow.Admission{Number: p.Number, Head: p.Head, Kind: mergewindow.Free,
-		Reason: botRepo + " has no queue cap", Rank: "P" + fmt.Sprint(*p.Rank.Priority), Readiness: "approved at " + p.Head[:7]}
+		Reason: botRepo + " has no queue cap", Rank: rank, Readiness: "approved at " + p.Head[:7]}
 }
 
 // botInput is one pass of the window as the bot reads it: prs with an admission each, every
-// issue's results passing, and the outcomes the group size is read from.
-func botInput(prs []mergewindow.PullRequest, outcomes []mergebot.Outcome) mergebot.Input {
+// issue's results passing, and the configured maximum group size.
+func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
 	in := mergebot.Input{
 		Repo: botRepo, ID: uuid.MustParse("019404f0-0000-7000-8000-00000000007a"), Now: botPassAt, Mode: mergebot.ModePrint,
 		Snapshot: mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
 			RequiredChecks: botRequired, PullRequests: prs},
-		Results:  map[int]mergebot.IssueResults{},
-		Outcomes: outcomes,
+		Results: map[int]mergebot.IssueResults{},
+		Size:    size,
 	}
 	for _, p := range prs {
 		in.Evaluation.Admissions = append(in.Evaluation.Admissions, freeAdmission(p))
@@ -120,27 +124,4 @@ func leftOutText(rows []mergebot.LeftOut) string {
 			r.Number, r.Reason, r.Check, r.Behind, r.Fact, r.Rank.Known, r.Rank.IssueKey, priority, r.Rank.BoardRank))
 	}
 	return strings.Join(lines, "\n")
-}
-
-// landedOutcomes is n pull-request heads that merged, newest first, numbered from 1000 so no
-// head of a group of these tests is among them.
-func landedOutcomes(n int) []mergebot.Outcome {
-	outcomes := make([]mergebot.Outcome, n)
-	for i := range outcomes {
-		number := 1000 + i
-		outcomes[i] = mergebot.Outcome{Repo: botRepo, Number: number, Head: botHead(number), Kind: mergebot.OutcomeLanded,
-			At: botPassAt.Add(-time.Duration(i+1) * time.Minute)}
-	}
-	return outcomes
-}
-
-// ownFailureOutcome is one pull-request head that a red group removed for a failure of its own,
-// recorded times times, as a head held in that many cumulative merge groups could be recorded.
-func ownFailureOutcome(number, times int) []mergebot.Outcome {
-	outcomes := make([]mergebot.Outcome, times)
-	for i := range outcomes {
-		outcomes[i] = mergebot.Outcome{Repo: botRepo, Number: number, Head: botHead(number), Kind: mergebot.OutcomeLeftOwnFailure,
-			At: botPassAt.Add(-time.Duration(i+1) * time.Second), Test: "e2e/rich-list-tab.e2e.ts:30"}
-	}
-	return outcomes
 }

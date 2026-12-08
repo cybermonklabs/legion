@@ -42,7 +42,7 @@ func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 		t.Fatalf("the change read of #3 is %+v, %v; want %s in Files and in Added, and the list whole", change, err, added)
 	}
 
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: reads, Now: func() time.Time { return botPassAt },
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: reads, Now: func() time.Time { return botPassAt },
 		Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}

@@ -43,12 +43,13 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 // App's client (mergebotgithub), which hold no write, and each issue's results the gate's own
 // answer at a pull request's head, the read the results route makes (api.GateReader on the API's
 // Deps). Its loop (mergebot.Bot.Run) reads GitHub outside the window's passes.
-func newMergeBot(modes mergebot.Modes, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps) *mergebot.Bot {
+func newMergeBot(modes mergebot.Modes, sizes mergebot.GroupSizes, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps) *mergebot.Bot {
 	gate := api.NewGateReader(deps)
 	return &mergebot.Bot{
-		Modes:  modes,
-		Store:  mergebotstore.New(pool),
-		GitHub: mergebotgithub.New(gitHub),
+		Modes:      modes,
+		GroupSizes: sizes,
+		Store:      mergebotstore.New(pool),
+		GitHub:     mergebotgithub.New(gitHub),
 		Results: func(ctx context.Context, issueKey, head string) (mergebot.IssueResults, error) {
 			return gate.ResultsAt(ctx, issueKey, head)
 		},

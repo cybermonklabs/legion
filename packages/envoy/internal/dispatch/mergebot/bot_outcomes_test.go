@@ -207,7 +207,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
 	now := &clock{now: botPassAt}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: gh, Now: now.Now,
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
 		Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
@@ -271,7 +271,7 @@ func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
 	now := &clock{now: botPassAt}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: gh, Now: now.Now,
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
 		Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}

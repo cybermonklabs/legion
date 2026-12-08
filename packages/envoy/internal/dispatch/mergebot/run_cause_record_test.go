@@ -64,7 +64,7 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 			if row.unexplained {
 				gh.files[21] = append(gh.files[21], nil)
 			}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled, unread: row.unread}, Now: func() time.Time { return botPassAt }}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled, unread: row.unread}, Now: func() time.Time { return botPassAt }}
 			evaluate(bot)
 			bot.Step(t.Context())
 			got, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
@@ -102,7 +102,7 @@ func TestFailedRunCauseRecordRetriesBeforeItsOutcome(t *testing.T) {
 	gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-31 * time.Minute)}}
 	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 	gh.changes[1] = change(1, "a/a.go")
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: &failCauseOnce{BotStore: s, fail: true}, GitHub: gh, Now: func() time.Time { return botPassAt }}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: &failCauseOnce{BotStore: s, fail: true}, GitHub: gh, Now: func() time.Time { return botPassAt }}
 	evaluate(bot)
 	bot.Step(t.Context())
 	if got := recordedOutcomes(t, s); len(got) != 0 {

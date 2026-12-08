@@ -41,22 +41,19 @@ const (
 // window that judged it, recorded once (Store.RecordGroup). ID is the group's own id, a UUIDv7,
 // and PassAt the time of that pass. BaseSHA is the head of the default branch the group is built
 // on, the snapshot's base. Members are the pull requests the group holds, in the order the group
-// applies them, the window's admission order. Size is the group size the rule gave at that pass
-// (N), FailureRate the share of own failures it read (p), and Sample how many ended pull-request
-// heads FailureRate was read over. LeftOut are the pull requests of the window's admission list
+// applies them, the window's admission order. Size is the configured maximum N at that pass.
+// LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
 // (ModePrint).
 type Group struct {
-	Repo        string
-	ID          uuid.UUID
-	PassAt      time.Time
-	BaseSHA     string
-	Members     []Member
-	Size        int
-	FailureRate float64
-	Sample      int
-	LeftOut     []LeftOut
-	Mode        string
+	Repo    string
+	ID      uuid.UUID
+	PassAt  time.Time
+	BaseSHA string
+	Members []Member
+	Size    int
+	LeftOut []LeftOut
+	Mode    string
 }
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
@@ -210,9 +207,6 @@ type Store interface {
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
 	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
-	// LastOutcomes answers the outcomes of the last n pull-request heads of repo that ended, by At,
-	// newest first.
-	LastOutcomes(ctx context.Context, repo string, n int) ([]Outcome, error)
 	// OutcomesBetween answers the outcomes of repo whose At falls in [from, to), in At order,
 	// oldest first.
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)

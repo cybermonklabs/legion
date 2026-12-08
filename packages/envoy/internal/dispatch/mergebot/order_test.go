@@ -18,7 +18,7 @@ func TestMergeBotOrderTakesThemByDeliveryRank(t *testing.T) {
 	t.Parallel()
 	// #11 is P3, #12 P1 and #13 P2, and the window lists them in number order, which is the
 	// order they became ready in.
-	in := botInput([]mergewindow.PullRequest{readyPull(11, 3), readyPull(12, 1), readyPull(13, 2)}, landedOutcomes(100))
+	in := botInput([]mergewindow.PullRequest{readyPull(11, 3), readyPull(12, 1), readyPull(13, 2)}, 50)
 	g := mergebot.Build(in)
 	if want := []int{12, 13, 11}; !slices.Equal(botMembers(g), want) {
 		t.Fatalf("the group applies %v, want %v: the highest delivery rank first", botMembers(g), want)
@@ -39,7 +39,7 @@ func TestMergeBotOrderBreaksTiesByBoardRankThenNumber(t *testing.T) {
 	equalOne, equalTwo := readyPull(23, 1), readyPull(24, 1)
 	equalOne.Rank.Project, equalTwo.Rank.Project = "OTHER", "OTHER"
 	equalOne.Rank.BoardRank, equalTwo.Rank.BoardRank = "z", "z"
-	in := botInput([]mergewindow.PullRequest{equalTwo, high, low, equalOne}, landedOutcomes(100))
+	in := botInput([]mergewindow.PullRequest{equalTwo, high, low, equalOne}, 50)
 	g := mergebot.Build(in)
 	members := botMembers(g)
 	if want := []int{22, 21}; !slices.Equal(members[:2], want) {
@@ -69,7 +69,7 @@ func TestMergeBotOrderBreaksEqualRanksByEarliestReadiness(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			one, two := readyPull(1, 1), readyPull(2, 1)
 			one.Rank.BoardRank, two.Rank.BoardRank = "a", "a"
-			in := botInput([]mergewindow.PullRequest{two, one}, landedOutcomes(100))
+			in := botInput([]mergewindow.PullRequest{two, one}, 50)
 			for i := range in.Evaluation.Admissions {
 				if in.Evaluation.Admissions[i].Number == 1 {
 					in.Evaluation.Admissions[i].Since = tc.first
@@ -88,7 +88,7 @@ func TestMergeBotOrderBreaksEqualRanksByEarliestReadiness(t *testing.T) {
 // why by its code, beside its rank (R2; R8's words on the issue come later).
 func TestMergeBotOrderLeavesOutWhatTheWindowHolds(t *testing.T) {
 	t.Parallel()
-	in := botInput([]mergewindow.PullRequest{readyPull(31, 1), readyPull(32, 2)}, landedOutcomes(100))
+	in := botInput([]mergewindow.PullRequest{readyPull(31, 1), readyPull(32, 2)}, 50)
 	in.Evaluation.Admissions[0].Kind = mergewindow.Held
 	in.Evaluation.Admissions[0].Reason = "its merge would add a conflict to #30"
 	g := mergebot.Build(in)
@@ -143,7 +143,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 				Question: q, Verdict: conflicts.VerdictClean, Method: conflicts.MethodVersion}
 		}
 		in := mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: mergewindow.Evaluate(s, answers),
-			Results: map[int]mergebot.IssueResults{30: {Read: true}, 31: {Read: true}, 40: {Read: true}}, Outcomes: landedOutcomes(100)}
+			Results: map[int]mergebot.IssueResults{30: {Read: true}, 31: {Read: true}, 40: {Read: true}}, Size: 50}
 		g := mergebot.Build(in)
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
@@ -158,7 +158,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		t.Parallel()
 		running := bottom
 		running.SuccessfulChecks = []string{"pr-title", "legion-verdict"}
-		g := mergebot.Build(botInput([]mergewindow.PullRequest{running, top, other}, landedOutcomes(100)))
+		g := mergebot.Build(botInput([]mergewindow.PullRequest{running, top, other}, 50))
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v: the top has no bottom to stand on", botMembers(g), want)
 		}
@@ -173,7 +173,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 
 	t.Run("a ready top takes its bottom in at its own rank", func(t *testing.T) {
 		t.Parallel()
-		g := mergebot.Build(botInput([]mergewindow.PullRequest{bottom, top, other}, landedOutcomes(100)))
+		g := mergebot.Build(botInput([]mergewindow.PullRequest{bottom, top, other}, 50))
 		// The top is P1 at the board rank of #31, above #40's; the bottom is P2 and comes in
 		// right before the top.
 		if want := []int{30, 31, 40}; !slices.Equal(botMembers(g), want) || len(g.LeftOut) != 0 {
@@ -187,7 +187,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		for number := 1; number <= 9; number++ {
 			prs = append(prs, readyPull(number, 0))
 		}
-		g := mergebot.Build(botInput(append(prs, bottom, top), landedOutcomes(50)))
+		g := mergebot.Build(botInput(append(prs, bottom, top), 10))
 		if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 30}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
 		}
@@ -201,7 +201,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		t.Parallel()
 		lost := top
 		lost.BaseRef = "branch-gone"
-		g := mergebot.Build(botInput([]mergewindow.PullRequest{lost, other}, landedOutcomes(100)))
+		g := mergebot.Build(botInput([]mergewindow.PullRequest{lost, other}, 50))
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
 		}

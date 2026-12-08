@@ -42,6 +42,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}

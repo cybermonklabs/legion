@@ -9,9 +9,7 @@
 --   members       the pull requests the group holds, in the order it applies them, as a JSON
 --                 array: each one's number, the head the group holds it at, and its delivery rank
 --                 as the window read it.
---   size          the group size the rule gave at that pass (N).
---   failure_rate  the share of own failures the rule read (p).
---   sample        how many ended pull-request heads failure_rate was read over.
+--   size          the configured maximum group size at that pass (N).
 --   left_out      the pull requests of the window's admission list the group does not hold, as a
 --                 JSON array (mergebot.LeftOut): each one's number; its delivery rank as the
 --                 window read it, which tells a read whether its caller may see the pull
@@ -34,8 +32,6 @@ create table merge_bot_groups (
     base_sha text not null,
     members jsonb not null,
     size integer not null,
-    failure_rate double precision not null,
-    sample integer not null,
     left_out jsonb not null,
     mode text not null,
     primary key (repo, id)

@@ -38,8 +38,7 @@ function groupLines(group: MergeBotGroupV2): string[] {
       ? "no member"
       : group.members.map((member) => `#${member.number} (${rankText(member.rank)})`).join(", ");
   const lines = [
-    `- group ${group.id} at ${group.pass_at} on ${group.base_sha.slice(0, 12)}, ${group.mode}: N=${group.size}, ` +
-      `p=${group.failure_rate} over ${group.sample} heads; ${members}`,
+    `- group ${group.id} at ${group.pass_at} on ${group.base_sha.slice(0, 12)}, ${group.mode}: N=${group.size}; ${members}`,
   ];
   if (group.left_out.length > 0)
     lines.push(`  left out: ${group.left_out.map(leftOutText).join(", ")}`);

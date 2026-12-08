@@ -48,15 +48,13 @@ type mergeBotShadowV2 struct {
 
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
 type mergeBotGroupV2 struct {
-	ID          string              `json:"id"`
-	PassAt      time.Time           `json:"pass_at"`
-	BaseSHA     string              `json:"base_sha"`
-	Members     []mergeBotMemberV2  `json:"members" nullable:"false"`
-	Size        int                 `json:"size"`
-	FailureRate float64             `json:"failure_rate"`
-	Sample      int                 `json:"sample"`
-	LeftOut     []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
-	Mode        string              `json:"mode"`
+	ID      string              `json:"id"`
+	PassAt  time.Time           `json:"pass_at"`
+	BaseSHA string              `json:"base_sha"`
+	Members []mergeBotMemberV2  `json:"members" nullable:"false"`
+	Size    int                 `json:"size"`
+	LeftOut []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
+	Mode    string              `json:"mode"`
 }
 
 // mergeBotMemberV2 is one mergebot.Member: a pull request of a group, at the head the group holds
@@ -182,7 +180,7 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	}
 	return mergeBotGroupV2{
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
-		FailureRate: group.FailureRate, Sample: group.Sample, LeftOut: leftOut, Mode: group.Mode,
+		LeftOut: leftOut, Mode: group.Mode,
 	}
 }
 

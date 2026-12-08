@@ -846,6 +846,11 @@ The value is read at boot, so a new value takes effect at the evaluator's first 
 
 `DISPATCH_MERGE_BOT_MODES` gives repositories of that list a merge bot mode: comma-separated `owner/name=<mode>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each mode `off` or `print`, such as `example/repo=print`.
 A repository with no entry is off.
+`DISPATCH_MERGE_BOT_GROUP_SIZES` sets each repository's fixed maximum N as comma-separated `owner/name=<N>` entries, for example `cybermonklabs/legion=4`.
+Each name is trimmed, lowercased, in `DISPATCH_MERGE_WINDOW_REPOS` and named once; N is a whole number of at least 1.
+Each repository in print mode needs N; a blank setting is allowed while none is in print mode.
+The bot takes at most N compatible ready heads in the shared delivery rank, with no jump for a label, numeric level or fix of `main`.
+GitHub's queue capacity and the bot's recorded outcomes do not change N.
 In `print` the merge bot records, at each pass of the evaluator that judges the repository, the group of ready pull requests it would build where it differs from the last (`merge_bot_groups`), and how each pull-request head that leaves the merge queue ended, from the queue reads and GitHub's merge-group runs (`merge_bot_outcomes`); it reads GitHub in its own loop outside the evaluator's passes, and writes nothing to GitHub.
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 

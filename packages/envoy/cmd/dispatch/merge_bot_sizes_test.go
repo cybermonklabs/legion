@@ -1,0 +1,47 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestMergeBotGroupSizesSetting(t *testing.T) {
+	t.Parallel()
+	t.Run("normalized sizes reach boot", func(t *testing.T) {
+		boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+			"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets,acme/gadgets",
+			"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+			"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=print,acme/gadgets=print",
+			"DISPATCH_MERGE_BOT_GROUP_SIZES":   " Acme/Widgets = 4 , acme/gadgets=1 ",
+		}))
+		if err != nil || boot.MergeBotGroupSizes["acme/widgets"] != 4 || boot.MergeBotGroupSizes["acme/gadgets"] != 1 {
+			t.Fatalf("boot sizes = %v, %v; want widgets=4, gadgets=1", boot.MergeBotGroupSizes, err)
+		}
+	})
+	for _, row := range []struct{ name, modes, sizes, refusal string }{
+		{name: "off permits blank"},
+		{name: "print without N", modes: "acme/widgets=print", refusal: "acme/widgets is in print mode but has no group size N"},
+		{name: "outside window", sizes: "acme/other=4", refusal: `entry "acme/other=4": acme/other is not one of the merge window's repositories`},
+		{name: "repeated repository", sizes: "acme/widgets=4,ACME/Widgets=5", refusal: `entry "ACME/Widgets=5": acme/widgets is named twice`},
+		{name: "zero", sizes: "acme/widgets=0", refusal: `entry "acme/widgets=0": N must be a whole number of at least 1`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_MODES":         row.modes,
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   row.sizes,
+			}))
+			if row.refusal == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_GROUP_SIZES: "+row.refusal) {
+				t.Fatalf("boot error = %v; want group-size refusal %q", err, row.refusal)
+			}
+			t.Log(err)
+		})
+	}
+}

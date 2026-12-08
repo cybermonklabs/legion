@@ -22,6 +22,8 @@ With the list empty, neither starts, so the window reads nothing from GitHub and
 The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
 `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a merge queue cap, which the boot validates against the list and hands the evaluator (`mergewindow.QueueCaps`) and the API, and the component's `mergeWindowQueueCaps` renders; the read-only subcommand `merge-window-tail` prints the one removal of a queue's tail a new cap calls for (`mergewindow.TailRemovals`), and the read-only route `GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan, both from one read (`delivery.ReadWindowTail`).
 `DISPATCH_MERGE_BOT_MODES` gives repositories of that list a merge bot mode, `off` or `print`, which the boot validates against the list (`mergebot.ParseModes`) and the component's `mergeBotModes` renders; the boot sets the evaluator's hook (`Evaluator.OnEvaluation`) to the merge bot and runs its loop beside the window's.
+`DISPATCH_MERGE_BOT_GROUP_SIZES` gives each print-mode repository its fixed maximum N (4 for cybermonklabs/legion), validated by `mergebot.ParseGroupSizes` and rendered by the component's `mergeBotGroupSizes`.
+The bot follows `mergewindow.CompareRank` with no urgency jump of its own; GitHub's maximum entries and recorded failures do not resize groups.
 
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.

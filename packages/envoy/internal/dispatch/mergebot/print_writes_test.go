@@ -264,7 +264,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 	}{{
 		name: "the group a pass records",
 		setup: func(t *testing.T, g *recordingGitHub, _ func(time.Duration, ...mergebot.QueueGroup)) (mergewindow.Snapshot, mergewindow.Evaluation) {
-			in := botInput([]mergewindow.PullRequest{readyPull(4, 1)}, nil)
+			in := botInput([]mergewindow.PullRequest{readyPull(4, 1)}, 4)
 			return in.Snapshot, in.Evaluation
 		},
 		reached: func(t *testing.T, s *mergebotstore.Store) {
@@ -320,7 +320,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 				queueRead(t, pool, botRepo, botPassAt.Add(at), groups...)
 			}
 			snapshot, evaluation := row.setup(t, g, queue)
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: mergebotgithub.New(client),
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: mergebotgithub.New(client),
 				Now: func() time.Time { return botPassAt },
 				Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil

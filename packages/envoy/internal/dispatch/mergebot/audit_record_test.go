@@ -61,8 +61,8 @@ func TestMergeBotKeepsEveryPendingEvaluationUntilRecorded(t *testing.T) {
 	s := mergebotstore.New(storetest.Open(t).Pool)
 	now := &clock{now: botPassAt}
 	failing := &failGroupOnce{BotStore: s, fail: true}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: failing, GitHub: newFakeReads(t), Now: now.Now}
-	input := botInput(nil, nil)
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: failing, GitHub: newFakeReads(t), Now: now.Now}
+	input := botInput(nil, 4)
 	bot.OnEvaluation(t.Context(), botRepo, input.Snapshot, input.Evaluation)
 	input.Snapshot.BaseSHA = "second-base"
 	now.set(botPassAt.Add(time.Second))
@@ -94,7 +94,7 @@ func TestMergeBotNewestRunControlsOutcomeWithoutAgeGuess(t *testing.T) {
 			pool := storetest.Open(t).Pool
 			s := mergebotstore.New(pool)
 			gh := newFakeReads(t)
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }}
 			queueRead(t, pool, botRepo, botPassAt.Add(-9*time.Hour), group("g", 1, 1))
 			queueRead(t, pool, botRepo, botPassAt.Add(-8*time.Hour))
 			gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1)}
@@ -104,7 +104,7 @@ func TestMergeBotNewestRunControlsOutcomeWithoutAgeGuess(t *testing.T) {
 			}
 			evaluate(bot)
 			bot.Step(t.Context())
-			got, err := s.LastOutcomes(t.Context(), botRepo, 10)
+			got, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-24*time.Hour), botPassAt.Add(time.Hour))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +124,7 @@ func TestMergeBotRecordsFailedRunsWhileMembersRemainQueued(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }}
 	queueRead(t, pool, botRepo, botPassAt.Add(-time.Hour), group("g", 1, 1))
 	gh.runs["g"] = []mergebot.GroupRun{
 		{ID: 11, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-50 * time.Minute)},

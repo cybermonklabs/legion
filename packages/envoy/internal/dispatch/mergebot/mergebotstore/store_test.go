@@ -55,7 +55,7 @@ func group(t *testing.T, repo string, passAt time.Time) mergebot.Group {
 			{Number: 8, Head: "head-8", Rank: mergewindow.DeliveryRank{Known: true}},
 			{Number: 9, Head: "head-9", Rank: mergewindow.DeliveryRank{Unread: "the issue of #9"}},
 		},
-		Size: 13, FailureRate: 0.05, Sample: 100,
+		Size: 4,
 		LeftOut: []mergebot.LeftOut{
 			{Number: 10, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "ACME-10", Project: "ACME", BoardRank: "a1"}, Reason: mergebot.LeftOutCheckNotPassed, Check: "lint"},
 			{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutWaitsForLayer, Behind: 10},
@@ -149,12 +149,9 @@ func TestLastGroupAnswersTheNewestGroupByPassTime(t *testing.T) {
 	}
 }
 
-// LastOutcomes answers the newest n pull-request heads of a repository that ended, newest first,
-// one row for each head: an outcome recorded again for a head keeps the first, and two heads of
-// one pull request are two heads. Another repository's newer heads are not read, an outcome's
-// empty fields read back empty, and n of 0 reads none. A read in the wrong order, one that names
-// no limit, one that crosses repositories, or a record that replaced a head's outcome, fails.
-func TestLastOutcomesAnswersTheNewestHeadsThatEndedOneRowEach(t *testing.T) {
+// Each head keeps its first outcome, including two heads of one pull request. A bounded
+// repository read preserves every outcome field and excludes other repositories.
+func TestOutcomesBetweenKeepsTheFirstOutcomeOfEachHead(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
 	groupID := newID(t)
@@ -178,28 +175,25 @@ func TestLastOutcomesAnswersTheNewestHeadsThatEndedOneRowEach(t *testing.T) {
 	if err := s.RecordOutcomes(t.Context(), nil); err != nil {
 		t.Fatalf("RecordOutcomes of none = %v; want it to write nothing and succeed", err)
 	}
-	got, err := s.LastOutcomes(t.Context(), "cybermonklabs/legion", 3)
+	got, err := s.OutcomesBetween(t.Context(), "cybermonklabs/legion", at(10), at(40))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []mergebot.Outcome{other, own, landed}
+	want := []mergebot.Outcome{landed, own, other}
 	if len(got) != len(want) {
-		t.Fatalf("LastOutcomes(3) = %+v; want %+v", got, want)
+		t.Fatalf("OutcomesBetween = %+v; want %+v", got, want)
 	}
 	for k := range want {
 		if !got[k].At.Equal(want[k].At) {
-			t.Fatalf("LastOutcomes(3)[%d] ended at %s; want %s", k, got[k].At, want[k].At)
+			t.Fatalf("OutcomesBetween[%d] ended at %s; want %s", k, got[k].At, want[k].At)
 		}
 		got[k].At, want[k].At = time.Time{}, time.Time{}
 		if got[k] != want[k] {
-			t.Fatalf("LastOutcomes(3)[%d] = %+v; want %+v", k, got[k], want[k])
+			t.Fatalf("OutcomesBetween[%d] = %+v; want %+v", k, got[k], want[k])
 		}
 	}
-	if none, err := s.LastOutcomes(t.Context(), "cybermonklabs/legion", 0); err != nil || len(none) != 0 {
-		t.Fatalf("LastOutcomes(0) = %+v, %v; want none", none, err)
-	}
-	if all, err := s.LastOutcomes(t.Context(), "cybermonklabs/legion", 100); err != nil || len(all) != 4 {
-		t.Fatalf("LastOutcomes(100) = %+v, %v; want the 4 heads of the repository", all, err)
+	if all, err := s.OutcomesBetween(t.Context(), "cybermonklabs/legion", day, day.Add(24*time.Hour)); err != nil || len(all) != 4 {
+		t.Fatalf("OutcomesBetween for the day = %+v, %v; want the 4 heads of the repository", all, err)
 	}
 }
 

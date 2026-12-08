@@ -284,6 +284,7 @@ func TestMergeBotModesRender(t *testing.T) {
 					modes[repo] = property.New(mode)
 				}
 				inputs["mergeBotModes"] = property.New(property.NewMap(modes))
+				inputs["mergeBotGroupSizes"] = property.New(property.NewMap(map[string]property.Value{"owner-a/repo-a": property.New(float64(4))}))
 			}
 			m, _, err := constructDispatch(t, inputs, false)
 			if row.wantError != "" {

@@ -105,10 +105,10 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		leftOut[k] = leftOutRow{Number: l.Number, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
 	tag, err := s.pool.Exec(ctx, `
-		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, failure_rate, sample, left_out, mode)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		on conflict (repo, id) do nothing`,
-		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, g.FailureRate, g.Sample, leftOut, g.Mode)
+		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode)
 	if err != nil {
 		return false, err
 	}
@@ -116,7 +116,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 }
 
 // groupColumns are the columns scanGroup reads, in its order.
-const groupColumns = `repo, id, pass_at, base_sha, members, size, failure_rate, sample, left_out, mode`
+const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode`
 
 // scanGroup reads one row of groupColumns.
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
@@ -125,7 +125,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 		members []memberRow
 		leftOut []leftOutRow
 	)
-	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &g.FailureRate, &g.Sample, &leftOut, &g.Mode); err != nil {
+	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode); err != nil {
 		return mergebot.Group{}, err
 	}
 	g.PassAt = g.PassAt.UTC()
@@ -244,16 +244,6 @@ func collectOutcomes(rows pgx.Rows, err error) ([]mergebot.Outcome, error) {
 		outcomes = []mergebot.Outcome{}
 	}
 	return outcomes, nil
-}
-
-// LastOutcomes answers the outcomes of repo's n pull-request heads that ended last, newest first
-// (ended_at, then number and head), and none for an n below 1.
-func (s *Store) LastOutcomes(ctx context.Context, repo string, n int) ([]mergebot.Outcome, error) {
-	if n < 1 {
-		return []mergebot.Outcome{}, nil
-	}
-	return collectOutcomes(s.pool.Query(ctx, outcomeSelect+` where repo = $1
-		order by ended_at desc, number desc, head desc limit $2`, repo, n))
 }
 
 // OutcomesBetween answers the outcomes of repo that ended in [from, to), oldest first (ended_at,

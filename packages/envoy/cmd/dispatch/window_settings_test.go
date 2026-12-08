@@ -155,6 +155,7 @@ func TestMergeBotModesSetting(t *testing.T) {
 				"DISPATCH_MERGE_WINDOW_REPOS":      row.repos,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_BOT_MODES":         row.value,
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
 			}))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
