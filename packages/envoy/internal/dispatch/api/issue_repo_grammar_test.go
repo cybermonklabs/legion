@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // An issue's own repository is any `owner/name` GitHub could hold, and nothing else. Since

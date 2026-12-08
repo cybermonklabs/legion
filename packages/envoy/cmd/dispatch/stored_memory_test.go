@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 // storedMemoryRun advances before HeaviestStored's rows start, so -count measures each run's

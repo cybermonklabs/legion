@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 // dispatchPodGolden is the pod that envoy-infra's gcp:Dispatch component renders for the app

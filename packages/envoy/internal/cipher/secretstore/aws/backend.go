@@ -9,10 +9,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
-	"github.com/sjawhar/envoy/awsbody"
-	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/awssdk"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )
 
 // Backend is the AWS store's registry entry.

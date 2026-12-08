@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
 )
 
 // citationsJob is the job of the workflow that runs citations: the jobs it needs are the jobs whose

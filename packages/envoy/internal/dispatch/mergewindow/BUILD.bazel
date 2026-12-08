@@ -15,7 +15,7 @@ go_library(
         "tail.go",
         "window.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",

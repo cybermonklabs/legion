@@ -6,7 +6,7 @@ go_library(
         "multipart.go",
         "role_file.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/files",

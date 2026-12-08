@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/selection"
 )
 
 // BuildGo builds the test binary of each Go test of the models as run builds it - in a scratch tree

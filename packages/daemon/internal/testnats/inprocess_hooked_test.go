@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsinprocess"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/testnatsinprocess"
 )
 
 // The daemon's forced-order tests hold the server StartInProcess runs, so its build must carry

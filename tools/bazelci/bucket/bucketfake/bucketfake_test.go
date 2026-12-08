@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket/bucketfake"
 )
 
 // A body in aws-chunked encoding is stored decoded, as S3 stores it: minio-go, the client of
