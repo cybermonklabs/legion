@@ -189,13 +189,16 @@
 # scratch tree under TMPDIR, this checkout's part-one driver copied into it, with a file of the
 # control's own for each seam the driver calls that the base lacks (control_compat), and part
 # one built and run there, daemon and Dispatch both of that commit; nothing of this checkout is
-# written. Either runs part one alone, since the control is part one's. The run must fail at
-# a2-the-reviewer-is-told-the-changed-sections, past that step's setup checks, on the one-approval
-# check after them, in that check's own words (control_failure below): the script reports the
-# control as biting then. It reports no control for a pass, a failure in an earlier check or step,
-# a build failure, a killed driver, a failure line that names no step, and a failure at that step
-# in other words, such as the line the driver prints when its harness fails because the base
-# daemon died.
+# written. Either runs part one alone, since the control is part one's. The control reaches A2
+# only at a base that holds #3730 (541c56f0b2e1), as the default base e3152081a4c3 does: at a base
+# without it, the base's Dispatch refuses an issue on a repository its project does not list, so
+# a run there stops at setup and the script reports no control. At a base that holds it, the run
+# must fail at a2-the-reviewer-is-told-the-changed-sections, past that step's setup checks, on the
+# one-approval check after them, in that check's own words (control_failure below): the script
+# reports the control as biting then. It reports no control for a pass, a failure in an earlier
+# check or step, a build failure, a killed driver, a failure line that names no step, and a
+# failure at that step in other words, such as the line the driver prints when its harness fails
+# because the base daemon died.
 #
 # Exit 0 is a pass, a control that bites, or a measurement that reached its end; exit 2 is an
 # input of the caller's the run refuses, here, in the plan check or in the lib's prerequisites;
