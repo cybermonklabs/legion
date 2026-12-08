@@ -701,6 +701,8 @@ harness_test(
 )
 
 # Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# The harness does not read the shared table. The table is an input so that a change to the
+# shared decision contract also runs these act-level compatibility checks.
 harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
