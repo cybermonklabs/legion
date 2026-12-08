@@ -1,0 +1,114 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The row whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
+
+go_library(
+    name = "cistore",
+    srcs = [
+        "cached.go",
+        "cistore.go",
+        "combine.go",
+        "loop.go",
+        "marks.go",
+        "read_requests.go",
+        "reader.go",
+        "render.go",
+        "verify.go",
+        "verify_watch.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cistore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/metrics",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "cistore_test",
+    srcs = [
+        "burst_test.go",
+        "cistore_test.go",
+        "e2e_test.go",
+        "empty_suite_test.go",
+        "expiry_test.go",
+        "failed_checks_running_test.go",
+        "grant_test.go",
+        "heap_bound_test.go",
+        "held_head_test.go",
+        "legacy_test.go",
+        "loop_test.go",
+        "marks_test.go",
+        "read_requests_test.go",
+        "record_bound_test.go",
+        "record_runs_test.go",
+        "render_test.go",
+        "rewatch_bench_test.go",
+        "settlement_fixture_test.go",
+        "settlement_size_test.go",
+        "stale_copy_test.go",
+        "status_event_test.go",
+        "statuses_test.go",
+        "suite_request_test.go",
+        "summary_bench_test.go",
+        "summary_helpers_test.go",
+        "summary_loop_test.go",
+        "verdict_app_suite_test.go",
+        "verify_suite_test.go",
+        "verify_test.go",
+        "verify_watch_listing_test.go",
+        "verify_watch_stall_test.go",
+        "verify_watch_test.go",
+        "whole_reads_test.go",
+        "writer_test.go",
+    ],
+    # The skip takes only the untagged alone row.
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = [
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
+    ],
+    embed = [":cistore"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "cistore_alone_test",
+    of = "cistore_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
+)

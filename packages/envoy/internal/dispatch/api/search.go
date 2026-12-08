@@ -1042,16 +1042,14 @@ const searchTimeoutFallbackBudget = time.Second
 // beside it (server.searchCutKeywordBudget, splitSearchStatementsAtACut).
 const searchKeywordBudgetAtACut = 6 * time.Second
 
-// searchBoundsAtACut splits s's bound on a search statement (statementBound) between a
-// search at a cut's meaning statement and the keyword statement its timeout falls back to: the
-// keyword statement keeps s's budget at a cut, searchKeywordBudgetAtACut unless a test set its own
-// (server.searchCutKeywordBudget), and the meaning statement has the rest, so a search whose
-// meaning statement runs out answers its keyword hits with its two statements together within
-// the bound. A bound no longer than the budget, which only a test sets, is split in half, which
-// keeps both statements inside it: the budget would give the keyword statement more than the
-// whole bound and leave the meaning statement none.
+// searchBoundsAtACut splits s's whole bound at a cut (server.cutStatementBound, or statementBound
+// when unset) between its meaning statement and the keyword statement its timeout falls back to.
+// The keyword statement keeps s's budget at a cut, searchKeywordBudgetAtACut unless a test set its
+// own (server.searchCutKeywordBudget), and the meaning statement has the rest, so the two statements
+// together stay within the bound. A bound no longer than the keyword budget, which only a test
+// sets, is split in half so both statements keep a share.
 func (s *server) searchBoundsAtACut() (meaning, keyword time.Duration) {
-	bound := s.statementBound()
+	bound := cmp.Or(s.cutStatementBound, s.statementBound())
 	keyword = cmp.Or(s.searchCutKeywordBudget, searchKeywordBudgetAtACut)
 	if keyword >= bound {
 		keyword = bound / 2
@@ -1060,9 +1058,9 @@ func (s *server) searchBoundsAtACut() (meaning, keyword time.Duration) {
 }
 
 // searchBounds is the bound of a search's meaning statement on s and the budget of the keyword
-// statement its timeout falls back to: at a cut the two shares of s's bound (searchBoundsAtACut),
-// and at the present the whole bound and the server's fallback allowance
-// (searchFallbackAllowance).
+// statement its timeout falls back to: at a cut the two shares of s's cut-specific bound, or its
+// regular bound when unset (searchBoundsAtACut), and at the present the regular bound and the
+// server's fallback allowance (searchFallbackAllowance).
 func (s *server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return s.searchBoundsAtACut()

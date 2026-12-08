@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, error) {
@@ -84,6 +87,11 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound)
 	}
+	budget, err := testHookPoolBudget(env, boot.TestHooksEnabled)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.PoolBudget = budget
 	return boot, nil
 }
 
@@ -108,6 +116,31 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
 	}
 	*target = value
+	return nil
+}
+
+// testHookURL reads the test-only URL setting name into target, leaving target as it is when the
+// setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any value
+// that is not an absolute http or https URL with a host and no query or fragment: a test process
+// reaches its stand-ins over plain HTTP, which only the hooks allow. A value that can carry a
+// credential is refused by the setting alone (credentialURLRefusal), and the shape refusal names
+// the value through redact.URL, as a model group's endpoint is named (resolveModelGroup).
+func testHookURL(env settingValues, name string, testHooksEnabled bool, target *string) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	if err := credentialURLRefusal(name, "a stand-in's URL", raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, redact.URL(raw))
+	}
+	*target = raw
 	return nil
 }
 
@@ -143,4 +176,25 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	}
 	*target = value
 	return nil
+}
+
+// testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
+// to Postgres in all, which its pools scale to (store.OpenWithin); zero when it is unset, which
+// keeps production's sizes. Like every test-only setting it is refused without
+// DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least
+// store.MinBudget.
+func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
+	const name = "DISPATCH_TEST_POOL_BUDGET"
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return 0, nil
+	}
+	if !testHooksEnabled {
+		return 0, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	budget, err := strconv.Atoi(raw)
+	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
+		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
+	}
+	return budget, nil
 }

@@ -79,6 +79,91 @@ func splitSearchStatementsAtACut(t *testing.T, served *server, meaning, keyword 
 	endSearchStatementsAt(t, served, meaning+keyword)
 }
 
+// Regular and at-cut searches keep independent whole bounds and fallback budgets on each server.
+// A cut-specific whole bound takes precedence, while an unset one uses that server's regular
+// bound. A keyword share that would consume the whole cut bound is clamped to half.
+func TestSearchBoundsPreservePerServerAndCutOverrides(t *testing.T) {
+	t.Parallel()
+	cut, err := asof.ParseCut("2026-01-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	present := context.Background()
+	atCut := asof.WithCut(present, cut)
+	for _, row := range []struct {
+		name                            string
+		regular, cut, keyword, fallback time.Duration
+		wantRegular, wantFallback       time.Duration
+		wantCutMeaning, wantCutKeyword  time.Duration
+	}{
+		{name: "production zero values",
+			wantRegular: 15 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 9 * time.Second, wantCutKeyword: 6 * time.Second},
+		{name: "regular bound also supplies an unset cut bound", regular: 20 * time.Second,
+			wantRegular: 20 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 14 * time.Second, wantCutKeyword: 6 * time.Second},
+		{name: "keyword override leaves the present alone", keyword: 2 * time.Second,
+			wantRegular: 15 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 13 * time.Second, wantCutKeyword: 2 * time.Second},
+		{name: "present fallback override leaves the cut alone", fallback: 3 * time.Second,
+			wantRegular: 15 * time.Second, wantFallback: 3 * time.Second,
+			wantCutMeaning: 9 * time.Second, wantCutKeyword: 6 * time.Second},
+		{name: "routed cut bound leaves the present alone", cut: 66 * time.Second,
+			wantRegular: 15 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 60 * time.Second, wantCutKeyword: 6 * time.Second},
+		{name: "cut bound takes precedence over the regular bound", regular: 20 * time.Second, cut: 66 * time.Second,
+			wantRegular: 20 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 60 * time.Second, wantCutKeyword: 6 * time.Second},
+		{name: "whole bounds and budgets all overridden",
+			regular: 20 * time.Second, cut: 66 * time.Second, keyword: 4 * time.Second, fallback: 3 * time.Second,
+			wantRegular: 20 * time.Second, wantFallback: 3 * time.Second,
+			wantCutMeaning: 62 * time.Second, wantCutKeyword: 4 * time.Second},
+		{name: "degraded page control", cut: 6*time.Second + 100*time.Millisecond,
+			wantRegular: 15 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 100 * time.Millisecond, wantCutKeyword: 6 * time.Second},
+		{name: "regular bound clamps the default keyword share", regular: 4 * time.Second,
+			wantRegular: 4 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 2 * time.Second, wantCutKeyword: 2 * time.Second},
+		{name: "cut bound clamps the default keyword share", regular: 20 * time.Second, cut: 4 * time.Second,
+			wantRegular: 20 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 2 * time.Second, wantCutKeyword: 2 * time.Second},
+		{name: "keyword budget equal to the cut bound is clamped",
+			regular: 20 * time.Second, cut: 8 * time.Second, keyword: 8 * time.Second,
+			wantRegular: 20 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 4 * time.Second, wantCutKeyword: 4 * time.Second},
+		{name: "keyword budget greater than the cut bound is clamped",
+			regular: 20 * time.Second, cut: 8 * time.Second, keyword: 9 * time.Second,
+			wantRegular: 20 * time.Second, wantFallback: time.Second,
+			wantCutMeaning: 4 * time.Second, wantCutKeyword: 4 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			served := &server{serverSearchState: serverSearchState{
+				searchBound: row.regular, cutStatementBound: row.cut,
+				searchCutKeywordBudget: row.keyword, searchFallbackBudget: row.fallback,
+			}}
+			if got := served.statementBound(); got != row.wantRegular {
+				t.Errorf("regular statement bound = %s, want %s", got, row.wantRegular)
+			}
+			if meaning, fallback := served.searchBounds(present); meaning != row.wantRegular || fallback != row.wantFallback {
+				t.Errorf("present bounds = (%s, %s), want (%s, %s)",
+					meaning, fallback, row.wantRegular, row.wantFallback)
+			}
+			if meaning, keyword := served.searchBounds(atCut); meaning != row.wantCutMeaning || keyword != row.wantCutKeyword {
+				t.Errorf("cut bounds = (%s, %s), want (%s, %s)",
+					meaning, keyword, row.wantCutMeaning, row.wantCutKeyword)
+			}
+			other := &server{}
+			if meaning, fallback := other.searchBounds(present); meaning != 15*time.Second || fallback != time.Second {
+				t.Errorf("another server's present bounds = (%s, %s), want (15s, 1s)", meaning, fallback)
+			}
+			if meaning, keyword := other.searchBounds(atCut); meaning != 9*time.Second || keyword != 6*time.Second {
+				t.Errorf("another server's cut bounds = (%s, %s), want (9s, 6s)", meaning, keyword)
+			}
+		})
+	}
+}
+
 // holdMeaningStatements locks embeddings, the table every meaning statement reads its vectors
 // from, in ACCESS EXCLUSIVE mode on a transaction of the test's own, and answers the function
 // that rolls that transaction back; the test's cleanup rolls it back too, should the test end
