@@ -289,6 +289,10 @@ const (
 	daemonClientWriteCallCount  = 17
 )
 
+// daemonClientTransports is the *HTTPClient methods through which the daemon's client sends a
+// request, whose bodies forward their callers' method and path.
+var daemonClientTransports = []string{"request", "requestKeyed", "call", "callKeyed"}
+
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the mounted route
 // that serves it, "<method> <pattern>", and how many concrete calls of the client's request,
 // requestKeyed, call or callKeyed methods name it.
@@ -332,8 +336,7 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 	total := 0
 	ast.Inspect(file, func(node ast.Node) bool {
 		if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil {
-			switch function.Name.Name {
-			case "request", "requestKeyed", "call", "callKeyed":
+			if slices.Contains(daemonClientTransports, function.Name.Name) {
 				// Transport implementations forward their callers' method and path.
 				return false
 			}
@@ -347,9 +350,7 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 			return true
 		}
 		name := selector.Sel.Name
-		switch name {
-		case "request", "requestKeyed", "call", "callKeyed":
-		default:
+		if !slices.Contains(daemonClientTransports, name) {
 			return true
 		}
 		if receiver, ok := selector.X.(*ast.Ident); !ok || receiver.Name != "c" {
