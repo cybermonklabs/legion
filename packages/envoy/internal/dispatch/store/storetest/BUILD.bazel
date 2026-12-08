@@ -65,6 +65,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "admin_late_test.go",
+        "built_test.go",
         "clones_test.go",
         "filled_test.go",
         "jit_test.go",
@@ -126,13 +127,17 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# A file the tests of another package read, named in the data of that test:
-# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text, which this package embeds, from its runfiles.
+# A file the tests of other packages read, named in the data of each test:
+# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store and
+# controls_test.go of //packages/envoy/cmd/dispatch-migration-locks read the migration's first
+# text, which this package embeds, from their runfiles.
 # keep
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch-migration-locks:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

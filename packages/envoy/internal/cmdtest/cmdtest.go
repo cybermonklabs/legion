@@ -47,6 +47,12 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }.
 // Before the tests, it removes the directories of builds that this user's ended test processes
 // left behind (removeBuildsOfEndedProcesses).
+// When the working directory is inside TEST_SRCDIR/_main, before run it copies that tree's
+// declared runfiles with links dereferenced into its directory of builds and changes to the
+// corresponding working directory there. Native go builds can then embed those regular files,
+// and run can derive overlays against the same tree. It restores the working directory before
+// removing the copy. Outside that tree, including host go tests that inherit TEST_SRCDIR from a
+// Bazel checkout or copy harness, it leaves the working directory unchanged.
 func Run(run func() int) int {
 	removeBuildsOfEndedProcesses()
 	dir, release, err := makeProcessDir()
@@ -54,9 +60,25 @@ func Run(run func() int) int {
 		fmt.Fprintf(os.Stderr, "cmdtest: make the directory the tests' binaries go into: %v\n", err)
 		return 1
 	}
-	builds = dir
-	code := run()
-	builds = ""
+	previousDir, err := materializeBazelSources(dir)
+	code := 1
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cmdtest: prepare the tests' working directory: %v\n", err)
+	} else {
+		builds = dir
+		code = run()
+		builds = ""
+	}
+	if previousDir != "" {
+		if err := os.Chdir(previousDir); err != nil {
+			fmt.Fprintf(os.Stderr, "cmdtest: restore the tests' working directory, keeping %s: %v\n", dir, err)
+			release()
+			if code == 0 {
+				code = 1
+			}
+			return code
+		}
+	}
 	err = os.RemoveAll(dir)
 	release()
 	if err != nil {
@@ -66,6 +88,42 @@ func Run(run func() int) int {
 		}
 	}
 	return code
+}
+
+// materializeBazelSources copies only the workspace's declared runfiles, as bazel/sh/harness.sh
+// does, when the working directory is inside TEST_SRCDIR/_main, and changes to the same package
+// in the copy. It leaves host builds outside that tree unchanged, even if they inherit TEST_SRCDIR.
+// It returns the working directory to restore, empty when no change was needed or preparation
+// failed without changing it.
+func materializeBazelSources(dir string) (string, error) {
+	sourceDir := os.Getenv("TEST_SRCDIR")
+	if sourceDir == "" {
+		return "", nil
+	}
+	previousDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	source := filepath.Join(sourceDir, "_main")
+	relative, err := filepath.Rel(source, previousDir)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsLocal(relative) {
+		return "", nil
+	}
+	root := filepath.Join(dir, "runfiles")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return "", err
+	}
+	cp := exec.Command("cp", "-RL", source+string(filepath.Separator)+".", root)
+	if out, err := cp.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("copy declared workspace runfiles: %w\n%s", err, out)
+	}
+	if err := os.Chdir(filepath.Join(root, relative)); err != nil {
+		return "", err
+	}
+	return previousDir, nil
 }
 
 // Build builds the main package in the test's working directory, its own command's, into a binary
