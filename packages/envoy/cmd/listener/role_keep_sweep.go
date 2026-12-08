@@ -20,6 +20,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -162,12 +163,13 @@ func newKeptRoleSweep() *keptRoleSweep {
 //
 // The lanes of one role with copies left are handed over in a goroutine of their own, under the
 // guard and the slot the sweep took. Each lane's handover reads its head again rather than taking
-// this one, as each of its passes opens by reading it (keptLaneHandover.pass). The role's handover runs
-// within roleKeepHandoverWindow, a deadline on the real clock (handOverSweptRole). The goroutine
-// gives the role's guard back once its handover has ended, and only then reads each waiting lane
-// for the role's wake report, which it raises again when a handover found no live holder
-// (raiseKeptRoleWake): each read, of up to roleKeepDrainWindow, and the report's publish hold no guard, so a handover of the role
-// that the claim route, a keep or a registration started waits for the sweep's handover alone.
+// this one, as each of its passes opens by reading it (keptLaneHandover.pass). The role's handover
+// runs within roleKeepHandoverWindow on the listener's clock (cfg.clk(), handOverSweptRole). The
+// goroutine gives the role's guard back once its handover has ended, and only then reads each
+// waiting lane for the role's wake report, which it raises again when a handover found no live
+// holder (raiseKeptRoleWake): each read, of up to roleKeepDrainWindow, and the report's publish
+// hold no guard, so a handover of the role that the claim route, a keep or a registration started
+// waits for the sweep's handover alone.
 // The goroutine gives its slot back last, after the wake read and the report: the pool bounds the
 // sweep's own work, the wake read included, and a pass that has every slot of its pool back knows
 // that every handover it started, and every wake report behind one, has ended. Where the next walk
@@ -519,22 +521,22 @@ type keptLaneWait struct {
 }
 
 // handOverSweptRole is one handover the sweep started, for a caller holding role's guard: it
-// hands over the lanes with copies left within roleKeepHandoverWindow, a deadline on the real
-// clock (context.WithTimeout), after the passes of records, the role's takeover records that are
-// not finished as the sweep listed them. It discovers the role's lanes again only if a takeover
-// pass may have stored a copy on a lane the sweep did not read. If discovery fails, it walks
-// the lanes the sweep already found, adding the default lane first if it is missing, since a
-// takeover pass can have stored a copy there. It logs failures (reportKeptRoleDrain) and returns
-// each lane's sequence to start reading for the role's wake (raiseKeptRoleWake), only for the lanes that stopped at a copy inside its window after a
-// resolution found no live holder - roles.Unclaimed or roles.Lapsed (roleKeepable).
-// A resolution that did not answer raises none, since it says nothing about whether the role
-// has a live holder; the handovers the claim route, a keep and a registration start raise none
-// either, so the reports that follow the one a keep raises are the sweep's alone, one for each
-// interval. It makes no read for the wake itself: its caller gives the role's guard back first,
-// so no handover of the role waits on that read, and keeps its sweep slot through the read and
-// gives it back after it (sweepKeptRoleLanes).
+// hands over the lanes with copies left within roleKeepHandoverWindow on the listener's clock
+// (cfg.clk()), after the passes of records, the role's takeover records that are not finished as
+// the sweep listed them. It discovers the role's lanes again only if a takeover pass may have
+// stored a copy on a lane the sweep did not read. If discovery fails, it walks the lanes the sweep
+// already found, adding the default lane first if it is missing, since a takeover pass can have
+// stored a copy there. It logs failures (reportKeptRoleDrain) and returns each lane's sequence to
+// start reading for the role's wake (raiseKeptRoleWake), only for the lanes that stopped at a copy
+// inside its window after a resolution found no live holder - roles.Unclaimed or roles.Lapsed
+// (roleKeepable). A resolution that did not answer raises none, since it says nothing about whether
+// the role has a live holder; the handovers the claim route, a keep and a registration start raise
+// none either, so the reports that follow the one a keep raises are the sweep's alone, one for each
+// interval. It makes no read for the wake itself: its caller gives the role's guard back first, so
+// no handover of the role waits on that read, and keeps its sweep slot through the read and gives
+// it back after it (sweepKeptRoleLanes).
 func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, lanes []keptLane) []keptLaneWait {
-	handoverCtx, cancel := context.WithTimeout(ctx, roleKeepHandoverWindow)
+	handoverCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
 	if runTakeoverPasses(handoverCtx, cfg, records) {
 		discovered, err := keptRoleLanes(handoverCtx, cfg, role)
@@ -599,6 +601,8 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		if ctx.Err() != nil {
 			return
 		}
+		// On the machine's clock: the read stays inside the span the server's clock measures
+		// (roleKeepDrainWindow's doc says why).
 		readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
 		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg.client, wait.lane, wait.from, now, cfg.keptScanBound())
 		cancel()
