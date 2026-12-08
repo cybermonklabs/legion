@@ -91,6 +91,17 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // VerifyLease (VerifyLeases; a Reconciler with none, a test's, answers them with no lease), the
 // verify requests first, since a listener holds a settlement on each.
 //
+// The verify requests are answered in two groups, each oldest first (answerVerify): first every
+// request of a head that is the current head of an open pull request by Dispatch's own row of it,
+// then every request of a head that row says merged, closed or moved on to another head commit
+// (closedHeads). A listener that restarts asks about every head of every record it holds, most of
+// them heads no one waits on any more, and a pass that answered them oldest first kept the open
+// pull requests' current heads waiting behind them for as long as the backlog took. A head
+// Dispatch holds no row of, or whose row it cannot read, counts as open. Every request of either
+// group is still answered with a whole GitHub read, as below: a listener holds a settlement on
+// each. A request written while the pass answers the second group is listed before the next read
+// of that group, and answered first where its head is open.
+//
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
 // and its check suites, and of its commit statuses where the token holds Commit statuses,
 // unconditionally (readWhole) -- writes what it read by the record's own rules (record), and then
@@ -173,22 +184,187 @@ func (r *Reconciler) forgetVerifyFailures() {
 	}
 }
 
-// answer answers the verify requests and then the read requests in turn (verify, read), until the
-// pass's end or a limit on the App's budget.
+// answer answers the verify requests (answerVerify) and then the read requests in turn (read),
+// until the pass's end or a limit on the App's budget.
 func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
 	goOn := func() bool {
 		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
 	}
-	for _, request := range requests {
-		if !goOn() || !r.verify(ctx, writer, request) {
-			return
-		}
+	if !r.answerVerify(ctx, writer, requests, goOn) {
+		return
 	}
 	for _, request := range reads {
 		if !goOn() || !r.read(ctx, writer, request) {
 			return
 		}
 	}
+}
+
+// verifyTaken is a verify request as a pass remembers it took it up: its head and the revision it
+// was listed at.
+type verifyTaken struct {
+	head     contracts.CIHead
+	revision uint64
+}
+
+// answerVerify answers requests, the verify requests the pass listed, oldest first, and reports
+// whether the pass goes on to the read requests: false when a limit on the App's budget stopped
+// it, or the pass ended (verify).
+//
+// It reads once which heads count as open (verifyGroups) and answers the requests of open heads
+// first, then the rest, each group oldest first. A pass with a backlog of the rest can run for
+// many minutes, so before each request of the rest, where the pass has read GitHub since it last
+// listed, it lists the requests again, an in-memory read of the process's watch of them, and
+// answers first the requests of open heads it has not taken up (openWritten): a head asked for
+// during the pass waits for the read under way, not for the backlog. Listing only after a GitHub
+// read keeps the listings to one for each request read, and none for a run of requests that wait
+// out their backoff. taken holds every request the pass has taken up, those it skipped for their
+// backoff among them, so no listing hands one of them back; a request of a head that is not open
+// written during the pass is left for the next pass. A listing that fails ends the listings of
+// the pass, which answers the rest of what it holds, so a watch that is down costs the pass one
+// listing's wait and no more.
+func (r *Reconciler) answerVerify(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, goOn func() bool) bool {
+	taken := make(map[verifyTaken]struct{}, len(requests))
+	for _, request := range requests {
+		taken[verifyTaken{head: request.Head, revision: request.Revision}] = struct{}{}
+	}
+	open, rest := r.verifyGroups(ctx, requests)
+	listAgain, readSinceListed := true, false
+	for len(open) > 0 || len(rest) > 0 {
+		var request contracts.CIVerifyRequest
+		if len(open) > 0 {
+			request, open = open[0], open[1:]
+		} else {
+			if listAgain && readSinceListed {
+				readSinceListed = false
+				written, err := r.openWritten(ctx, writer, taken)
+				if err != nil {
+					listAgain = false
+					r.Logger.Warn("ci verify did not list the verify requests again; it answers the rest of those it holds with no new listing", "error", err)
+				}
+				if len(written) > 0 {
+					open = written
+					continue
+				}
+			}
+			request, rest = rest[0], rest[1:]
+		}
+		if !goOn() {
+			return false
+		}
+		goesOn, read := r.verify(ctx, writer, request)
+		if !goesOn {
+			return false
+		}
+		readSinceListed = readSinceListed || read
+	}
+	return true
+}
+
+// openWritten lists the verify requests again and answers, oldest first, those of open heads
+// (verifyGroups) among the requests the pass has not taken up, and adds every request it found to
+// taken: an open one for the pass to answer now, and any other for the next pass.
+func (r *Reconciler) openWritten(ctx context.Context, writer Writer, taken map[verifyTaken]struct{}) ([]contracts.CIVerifyRequest, error) {
+	listed, err := writer.VerifyRequests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	written := listed[:0]
+	for _, request := range listed {
+		key := verifyTaken{head: request.Head, revision: request.Revision}
+		if _, ok := taken[key]; ok {
+			continue
+		}
+		taken[key] = struct{}{}
+		written = append(written, request)
+	}
+	if len(written) == 0 {
+		return nil, nil
+	}
+	open, _ := r.verifyGroups(ctx, written)
+	return open, nil
+}
+
+// verifyGroups splits requests into those of heads that count as open and the rest, each in the
+// order requests holds them. A head counts as open unless Dispatch's own row of its pull request
+// says the pull request merged or closed, or holds another head commit (closedHeads): a head
+// Dispatch holds no row of counts as open, and so does every head where the rows cannot be read,
+// which the WARN names.
+func (r *Reconciler) verifyGroups(ctx context.Context, requests []contracts.CIVerifyRequest) (open, rest []contracts.CIVerifyRequest) {
+	closed, err := r.closedHeads(ctx, requests)
+	if err != nil {
+		r.Logger.Warn("ci verify did not read which requested heads are still open; it answers these requests as of open heads",
+			"requests", len(requests), "error", err)
+		return requests, nil
+	}
+	if closed == nil {
+		return requests, nil
+	}
+	for i, request := range requests {
+		if closed[i] {
+			rest = append(rest, request)
+		} else {
+			open = append(open, request)
+		}
+	}
+	return open, rest
+}
+
+// closedHeads reads, in one query, which of requests name a head Dispatch's own row says is no
+// longer the head of an open pull request: the row says the pull request merged or closed, or it
+// holds another head commit, whenever it learned it. It answers true at the index of each such
+// request, and nil where none can be. The row is taken as it stands, unlike a read request's
+// (openHead), which counts a head the row learned it moved past only after the request as open:
+// every verify request is answered with a whole read, so a row behind GitHub costs its head a
+// later place in the pass, never its answer. A pull request Dispatch holds no row of, and a
+// request whose number is no number, are not closed. The repository is compared without case, as
+// every row is keyed, and a head with rows under two casings of its repository is closed only
+// where every one of them says so. A Reconciler with no Pool, a test's, finds no head closed.
+func (r *Reconciler) closedHeads(ctx context.Context, requests []contracts.CIVerifyRequest) ([]bool, error) {
+	if r.Pool == nil {
+		return nil, nil
+	}
+	// at is the index in requests of each head the query is asked about, in the query's order.
+	at := make([]int, 0, len(requests))
+	repos := make([]string, 0, len(requests))
+	numbers := make([]int64, 0, len(requests))
+	shas := make([]string, 0, len(requests))
+	for i, request := range requests {
+		head := request.Head
+		number, err := strconv.ParseInt(head.Number, 10, 64)
+		if err != nil {
+			continue
+		}
+		at = append(at, i)
+		repos = append(repos, head.Owner+"/"+head.Repo)
+		numbers = append(numbers, number)
+		shas = append(shas, head.SHA)
+	}
+	if len(at) == 0 {
+		return nil, nil
+	}
+	rows, err := r.Pool.Query(ctx, `
+		select asked.position from unnest($1::text[], $2::bigint[], $3::text[]) with ordinality as asked (repo, number, sha, position)
+		join pull_request_heads h on lower(h.repo) = lower(asked.repo) and h.number = asked.number
+		group by asked.position
+		having bool_and(h.state <> 'open' or h.head_sha <> asked.sha)
+	`, repos, numbers, shas)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	closed := make([]bool, len(requests))
+	for rows.Next() {
+		var position int64
+		if err := rows.Scan(&position); err != nil {
+			return nil, err
+		}
+		closed[at[position-1]] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return closed, nil
 }
 
 // verifyHeadKey is the key the loop remembers head's failures under (pullHead.key).
@@ -259,8 +435,10 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 }
 
 // verify answers one verify request (Verify), and reports whether the pass goes on to the next:
-// false when a limit on the App's budget stopped it, or the pass ended.
-func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) bool {
+// false when a limit on the App's budget stopped it, or the pass ended; and whether it read the
+// head from GitHub for it (readRequested), which a request of an episode given up, or of a head
+// that waits out its backoff, is answered without.
+func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) (goOn, read bool) {
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
 	failed, held := r.verifyFailed[key]
@@ -270,12 +448,12 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	if held && failed.gaveUp {
 		r.doneVerifying(ctx, writer, request)
-		return true
+		return true, false
 	}
 	if held && now.Before(failed.retryAt) && (failed.failures > 0 || failed.revision == request.Revision) {
 		// A failed head waits out its backoff, whichever request of the episode asks; a head whose
 		// answer was held (runningSuite) is read at once when its request is written again.
-		return true
+		return true, false
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 	fail := func(what string, err error) {
@@ -290,13 +468,13 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
 	}
 	var c counts
-	answer, what, err, stopped, goOn := r.readRequested(ctx, writer, head, &c)
+	answer, what, err, stopped, goesOn := r.readRequested(ctx, writer, head, &c)
 	if stopped {
-		return goOn
+		return goesOn, true
 	}
 	if err != nil {
 		fail(what, err)
-		return true
+		return true, true
 	}
 	if suite := runningSuite(answer.suites); suite != "" {
 		// GitHub is still filling the head: a suite with runs in it has not completed, as an
@@ -309,15 +487,15 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		failed.retryAt = now.Add(verifyRetry)
 		remember(&r.verifyFailed, key, failed)
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head", append(fields, "suite", suite)...)
-		return true
+		return true, true
 	}
 	if _, err := writer.MarkVerified(ctx, head, request.Revision, request.Stream); err != nil {
 		fail("the answer was not written", err)
-		return true
+		return true, true
 	}
 	delete(r.verifyFailed, key)
 	r.doneVerifying(ctx, writer, request)
-	return true
+	return true, true
 }
 
 // read answers one read request (Verify), and reports whether the pass goes on to the next: false

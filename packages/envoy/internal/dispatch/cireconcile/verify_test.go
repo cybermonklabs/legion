@@ -600,7 +600,7 @@ func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	}
 	before := h.github.count()
 
-	goesOn := h.reconciler.verify(h.ctx, writer, request)
+	goesOn, _ := h.reconciler.verify(h.ctx, writer, request)
 
 	if asked := h.github.sincePath(before, checkRunsPath); len(asked) == 0 {
 		t.Fatal("the verify read never met the limit: it did not ask for the head's check runs")
