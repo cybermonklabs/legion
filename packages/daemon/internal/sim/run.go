@@ -1515,9 +1515,10 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	if gateHolds && !met {
 		return WaitGate, gateSince
 	}
-	// No link holds an issue standing past its review under a rule that binds a slot there
-	// (slotRule.linkWaitHolds).
-	if !r.shaped || r.rule.linkWaitHolds(iss.standsAt()) {
+	// Every rule reads links at admitted, including after the architect has run but before
+	// the first worker phase. Past admitted, only a rule whose link wait gives the slot back
+	// reads them (blockers' waitsOf). Opaque callers and past-review exemptions stay unchanged.
+	if !r.shaped || (admitted || r.rule.linkWaitGivesBack) && r.rule.linkWaitHolds(iss.standsAt()) {
 		facts := iss.factsAt(r.now)
 		for _, link := range iss.in.BlockedBy {
 			if standing(link.From, link.To, facts) && !r.finished(link.Blocker) {

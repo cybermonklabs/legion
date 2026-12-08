@@ -558,6 +558,9 @@ A rule's name carries its parameters, as `main+cap=150+p0bound=20`.
 - `main` is the daemon's own rule, read from the value the daemon is built with.
 
 - `legion-v19.57.3` is release 19.57.3: a slot kept in every phase until the merger's ready mark, no wait giving it back, red checks for a conflicting head.
+  An unfinished `blocked_by` link holds an issue at `admitted`, including its first worker start after the architect's work.
+  It holds no later phase start, including a send-back to implementing.
+  Measured link waits remain independent of this start eligibility.
 
 - `legion-v20.42.5` is releases 20.25.1 and 20.42.5: no slot past the review, a link or children wait giving it back, a conflicting head moved back to implementing.
 

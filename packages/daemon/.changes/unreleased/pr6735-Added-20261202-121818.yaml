@@ -27,6 +27,11 @@ body: |-
     a Dispatch-only park reversed by active work in the same generation does not split its wait.
     Runs carry pre-window link waits through accepting, keep historical arrivals when an issue is
     reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
+    Under a built-in rule whose link wait keeps the slot, an unfinished link holds no later
+    phase start once worker phases have begun, including a send-back from accepting to
+    implementing. Links still hold an issue at admitted before its first worker phase, even
+    after its architect has run. Opaque caller rules, recorded due offsets and measured link
+    waits keep their existing behavior.
     Stages read exits from their generation's entry, not their first recorded work segment.
     Late admitted housekeeping after an unreversed exit starts no stage and cannot readmit
     the tree; a genuine new entry can return it, including a generation with no recorded work.
