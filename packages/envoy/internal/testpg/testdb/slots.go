@@ -30,8 +30,10 @@ import (
 // envoy-go leg 3 (cmd/dispatch with up to 8 Dispatch processes beside
 // internal/dispatch/legion and 30 more packages under -p 4) peaked at 205. A Dispatch process
 // that cmd/dispatch starts is one slot too, as one api test is one Dispatch server on a test
-// database, not store.ConnectionsPerProcess's 120; each leg's sampler prints its peak against
-// max_connections, which is what watches that count.
+// database, not store.ConnectionsPerTestProcess; on smaller servers testlimits.PoolBudget scales
+// a test Dispatch process's pools down to as little as store.MinBudget() (20 connections,
+// matching SlotConnections). Each leg's sampler prints its peak against max_connections, which
+// is what watches that count.
 const SlotConnections = 20
 
 // OtherClients is the connections no test binary makes that the slot count leaves for: CI's
@@ -351,11 +353,11 @@ func slotsOverride() (int, error) {
 // serverSlots reads the slot count of server and its system identifier, which names its slot
 // directory, in one statement on one connection to its postgres database, closed before any wait.
 // The count is max_connections less superuser_reserved_connections, reserved_connections and
-// OtherClients, over SlotConnections, and at least 1: 50 for CI's max_connections 1015.
-// reserved_connections is PostgreSQL 16's; current_setting's missing_ok answers null for it on a
-// server before 16, which reserves none. pg_control_system() needs no superuser. The connect is
-// bounded as a TestMain's are (WithConnectEnd with testwait.MainGiveUpAt), and the read by the
-// same end.
+// OtherClients, over SlotConnections, and at least 1: 51 for CI's max_connections 1030, and 50
+// for a pod's legion-testpg at 1015. reserved_connections is PostgreSQL 16's; current_setting's
+// missing_ok answers null for it on a server before 16, which reserves none. pg_control_system()
+// needs no superuser. The connect is bounded as a TestMain's are (WithConnectEnd with
+// testwait.MainGiveUpAt), and the read by the same end.
 func serverSlots(server url.URL) (int, string, error) {
 	end, bounded := testwait.MainGiveUpAt()
 	admin, err := WithConnectEnd(DatabaseURL(server, "postgres"), end, bounded)
