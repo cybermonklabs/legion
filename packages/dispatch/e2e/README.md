@@ -472,6 +472,31 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
 
+## The Issues list's quiet-event check
+
+`e2e/issues-list-events.e2e.ts` is check c-quiet of the Issues list contract (Verification v19).
+Its approved file/project selection remains `e2e/issues-list-events.e2e.ts --project=chromium`; it is not a clock spec and has not moved to a `-alone` project.
+The full lane runs that file exactly once in the existing alone job's `chromium` leg, with an explicit file filter, one worker and no sharding.
+The full lane's shared shards exclude only that file through their positional file filter.
+Every other full-lane row, the pull-request and references selections, and browser project membership stay unchanged.
+
+From this package, over built contracts and dashboard assets, the isolated CI invocation's selection and retry policy are:
+
+```bash
+bunx playwright test --config e2e/playwright.config.ts e2e/issues-list-events.e2e.ts --project=chromium --workers=1 --retries=0
+```
+
+Ordinary Chromium rows get one whole-test retry on CI; this isolated invocation explicitly gets zero, like the existing isolated projects.
+That policy does not change the spec's three internal tries to send a write whose event arrives in time.
+The new leg has a derived 40-minute browser-step guard: the declared 1,954 s passing row budget plus 446 s for the harness and teardown.
+Its derived 55-minute job guard adds the old alone job's 888 s non-browser allowance: 2,400 + 888 = 3,288 s, rounded up.
+These are not measured CI p90 values or guarantees.
+Ordinary shards keep their limits, and the old alone legs keep their 3-minute browser-step and 18-minute job limits.
+`.github/ci-notes/dispatch-browser.md` records the routing and guard derivations.
+
+`bun test e2e/__tests__/pull-request-lane.test.ts` lists the former full selection and the combined shared-plus-isolated selections with Playwright, compares every row including duplicates, and checks that c-quiet is absent from shared shards and present once in its Chromium leg.
+The same test keeps the pull-request subset and row-budget checks.
+
 ## The Issues list's speed check
 
 `e2e/issues-list-speed.e2e.ts` is check c-fast of the Issues list at `/issues`:

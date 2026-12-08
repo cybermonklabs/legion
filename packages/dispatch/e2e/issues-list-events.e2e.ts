@@ -960,13 +960,19 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await home.eventsDelivered();
           await home.enter("3 opens triage");
           await home.enter("3b");
-          await home.write("3b", triaging(() => [targets.triagedInC], saved));
+          await home.write(
+            "3b",
+            triaging(() => [targets.triagedInC], saved)
+          );
           await home.eventsDelivered();
         });
 
         await test.step("baseline step 4: an arrival in triage and a move in the first page", async () => {
           await home.enter("4a");
-          await home.write("4a", triaging(() => targets.arriving, saved));
+          await home.write(
+            "4a",
+            triaging(() => targets.arriving, saved)
+          );
           await home.eventsDelivered();
           await home.enter("4 opens all");
           const pairs = movePairs(await freshKeys(context.request, {}, 0), seed);
@@ -1075,7 +1081,10 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
 
         let triage = "";
         await test.step("step 3: a retitle in C, then in the view triage an issue of C set to triage", async () => {
-          await list.write("3a", retitling(() => [targets.retitledInC], "Cellar row retitled"));
+          await list.write(
+            "3a",
+            retitling(() => [targets.retitledInC], "Cellar row retitled")
+          );
           await list.eventsDelivered();
           await list.enter("3 opens triage");
           expectNoListRead(ledger, "3a");
@@ -1085,7 +1094,10 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await reads.settled();
           triage = reads.all.at(-1)?.list ?? "";
           await list.enter("3b");
-          await list.write("3b", triaging(() => [targets.triagedInC]));
+          await list.write(
+            "3b",
+            triaging(() => [targets.triagedInC])
+          );
           await list.eventsDelivered();
           await list.enter("4a");
           expectNoListRead(ledger, "3b");
