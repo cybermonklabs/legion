@@ -14,18 +14,23 @@ Where the command line names no `-parallel`, a binary counts at most `testdb.Tes
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: CI's connection sampler and its health check), over `SlotConnections`.
 That is 50 slots on CI's Postgres services and on a pod's `legion-testpg`, both at `max_connections=1015`.
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
-The slots are files in `<os.TempDir()>/dispatch-test-slots/<system_identifier>`, where `system_identifier` is the server's (`pg_control_system()`).
-Two URLs of one server share its budget when their binaries use the same temporary directory, and two servers on one machine have one budget each.
-The two directory levels are made at mode 1777, as `/tmp` is, and the files at 0666, whatever the umask, so every account that can reach that temporary directory shares the budget.
+`DISPATCH_TEST_SLOTS_DIR` sets the budget root, with `<os.TempDir()>/dispatch-test-slots` as the default when unset or empty.
+A separate budget root lets Bazel actions share slots without sharing their temporary files.
+The slots are files in `<budget-root>/<system_identifier>`, where `system_identifier` is the server's (`pg_control_system()`).
+Two URLs of one server share its budget when their binaries use the same budget root.
+Two servers on one machine have one budget each.
+The two directory levels are made at mode 1777, as `/tmp` is, and the files at 0666, whatever the umask.
+Every account that can reach the budget root shares the budget.
 Each binary holds its slot files with `flock` for as long as it runs, and the kernel frees a binary's slots when it ends, a crash or a `SIGKILL` included.
 In an issue pod every role's tests share one budget, since every role's `$TMPDIR` is the same directory and every role runs against the same `legion-testpg`.
 
 Bazel runs Go tests as separate test actions, not as one host `go test` command.
 The actions of each CI job share that job's Postgres service; Bazel's separate sandbox `/tmp` directories must not give each action a budget of its own.
-For a test run with `DISPATCH_TEST_DATABASE_URL` set, `.github/actions/bazel-test` creates `$RUNNER_TEMP/dispatch-test-tmp`, passes it as `TMPDIR` through `--test_env`, and makes it writable in every action through `--sandbox_writable_path`.
+For a test run with `DISPATCH_TEST_DATABASE_URL` set, `.github/actions/bazel-test` creates `$RUNNER_TEMP/dispatch-test-slots`.
+It passes that path as `DISPATCH_TEST_SLOTS_DIR` through `--test_env` and makes it writable through `--sandbox_writable_path`.
 This uses the same shared-runner-directory convention as the action's CPU record, in a separate directory that is not uploaded with that record.
 It covers the race jobs too, which do not request the CPU record.
-Every other action keeps Bazel's temporary directory.
+Every action keeps Bazel's private temporary directory, so fixed-name temporary files cannot collide across actions.
 
 A binary whose slots are all held waits, and writes one line to stderr when its wait begins: `testdb: waiting for <k> of <n> test connection slots on <host:port> in <dir>; held by pid <p> (<binary>) x<j>, …`.
 It writes `testdb: took <k> of <n> test connection slots on <host:port> after <d>` once it holds them.

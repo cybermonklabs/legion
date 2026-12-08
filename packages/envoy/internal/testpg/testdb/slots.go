@@ -45,6 +45,9 @@ const TestsAtWork = 8
 const (
 	// SlotsEnv names a slot count in place of the server's: a positive integer.
 	SlotsEnv = "DISPATCH_TEST_SLOTS"
+	// SlotsDirEnv names the budget root, defaulting to os.TempDir()/dispatch-test-slots when empty.
+	// Bazel actions share this root instead of TMPDIR to keep their temporary files private.
+	SlotsDirEnv = "DISPATCH_TEST_SLOTS_DIR"
 	// SlotHolderEnv is the pid of the binary that holds slots, which it sets for its copies: a
 	// test binary it runs inherits it and takes none (copyOf).
 	SlotHolderEnv = "DISPATCH_TEST_SLOT_HOLDER"
@@ -92,12 +95,11 @@ var heldSlots []*os.File
 //
 // Every test binary on a machine shares its server's budget: the slot count, the server's
 // connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot files in one
-// directory per server, os.TempDir()/dispatch-test-slots/<system_identifier>, each held by a
-// flock of the binary that took it. Both levels of that directory are mode 1777, as /tmp is, and
-// its gate and slot files 0666, set so after they are made whatever the umask, so every account on
-// the machine shares the one budget; the take follows no symlink there (shareDir, openShared).
-// Bazel actions sharing a server must also share TMPDIR: the CI bazel-test action exposes one
-// runner directory to their sandboxes rather than keeping separate slot files in each /tmp.
+// directory per server, <budget root>/<system_identifier>, each held by a flock of the binary
+// that took it. SlotsDirEnv sets the root, defaulting to os.TempDir()/dispatch-test-slots.
+// Both levels of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set
+// so after they are made whatever the umask, so every account on the machine shares the one
+// budget; the take follows no symlink there (shareDir, openShared).
 // A binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
 // command line names none: testsAtWork), one for its harness, and one for each Dispatch process;
 // takeSlotsIn takes them, waits while the budget is spent, and lowers -test.parallel and the
@@ -161,7 +163,10 @@ func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	if override > 0 {
 		count = override
 	}
-	shared := filepath.Join(os.TempDir(), "dispatch-test-slots")
+	shared := os.Getenv(SlotsDirEnv)
+	if shared == "" {
+		shared = filepath.Join(os.TempDir(), "dispatch-test-slots")
+	}
 	dir := filepath.Join(shared, id)
 	for _, level := range []string{shared, dir} {
 		if err := shareDir(level); err != nil {
