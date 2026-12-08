@@ -341,7 +341,7 @@ banner_value() { # <log> <exported name>
 	sed -n "s/^  export $2=\(.*\)\$/\1/p" "$1" | tail -n1
 }
 logged_value() { # <log> <sed -E pattern with one group>
-	sed -nE "s/$2/\1/p" "$1" | head -n1
+	sed -nE "s|$2|\1|p" "$1" | head -n1
 }
 # with_banner runs a command with every export a launcher's ready banner printed, as its header
 # tells a second shell to.
