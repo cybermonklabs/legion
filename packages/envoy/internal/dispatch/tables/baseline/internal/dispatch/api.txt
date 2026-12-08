@@ -191,7 +191,7 @@ owner func refreshSearchTermStats sites=3 writes=search_term_queue,search_term_s
 owner func renameAcceptedVersion sites=1 writes=artifact_versions
 owner func server.acceptDeliveryAs sites=1 writes=message_deliveries
 owner func server.answerCommentDelivery sites=3 writes=comment_deliveries,comments
-owner func server.answerMessageDelivery sites=2 writes=message_deliveries
+owner func server.answerMessageDelivery sites=3 writes=message_deliveries
 owner func server.awaitMentionRoleHolder sites=1 writes=comment_deliveries
 owner func server.claimRequestKey sites=4 writes=request_keys
 owner func server.clearDeletedPostBody sites=3 writes=comments,messages
@@ -283,9 +283,11 @@ place decl artifactSlugTakenSQL sites=1 writes=
 place decl artifactVersionsStatement sites=1 writes=
 place decl askBlockQuery sites=1 writes=
 place decl askMarksQuery sites=1 writes=
+place decl askOwnerForTransitionQuery sites=1 writes=
 place decl askProjectRead sites=1 writes=
 place decl askThreadRowsQuery sites=1 writes=
 place decl blockIndexAtTheCutStatement sites=1 writes=
+place decl commentSideTablesQuery sites=1 writes=
 place decl commentThreadPageQuery sites=1 writes=
 place decl controllerP0Select sites=1 writes=
 place decl definitionJoinsQuery sites=1 writes=
@@ -594,7 +596,7 @@ place func server.allowedLogin sites=1 writes=
 place func server.answerArtifactList sites=2 writes=
 place func server.answerCommentDelivery sites=6 writes=comment_deliveries,comments
 place func server.answerEndedByDelete sites=1 writes=
-place func server.answerMessageDelivery sites=4 writes=message_deliveries
+place func server.answerMessageDelivery sites=5 writes=message_deliveries
 place func server.asOfGate sites=1 writes=
 place func server.askKind sites=1 writes=
 place func server.askV2Rows sites=2 writes=
@@ -658,6 +660,7 @@ place func server.handBackApprovalAsk sites=1 writes=asks
 place func server.highestEventID sites=1 writes=
 place func server.holdCommentDeliveryClaim sites=1 writes=comment_deliveries
 place func server.holdMessageDeliveryClaim sites=1 writes=message_deliveries
+place func server.hydrateCommentSideTables sites=1 writes=
 place func server.idsReadAtTheCut sites=1 writes=
 place func server.inJITOffRead sites=1 writes=
 place func server.insertMessageDeliveryAttempt sites=1 writes=message_deliveries
@@ -704,15 +707,14 @@ place func server.loadArtifacts sites=1 writes=
 place func server.loadArtifactsByRefKey sites=2 writes=
 place func server.loadAsk sites=2 writes=
 place func server.loadAskAnchorArtifact sites=1 writes=
-place func server.loadAskAnswersByAsk sites=1 writes=
+place func server.loadAskAnswersByAsk sites=2 writes=
 place func server.loadAskEditsByAsk sites=1 writes=
 place func server.loadAskOwner sites=1 writes=
 place func server.loadAskOwnerAndScope sites=1 writes=
+place func server.loadAskOwnerForTransition sites=1 writes=
 place func server.loadBroadcastRecipients sites=1 writes=
 place func server.loadComment sites=1 writes=
 place func server.loadCommentCreatedEvent sites=1 writes=
-place func server.loadCommentDeliveries sites=1 writes=
-place func server.loadCommentMentions sites=1 writes=
 place func server.loadDocumentReferences sites=3 writes=
 place func server.loadInboxAskFollowers sites=1 writes=
 place func server.loadInboxAskReplyChains sites=1 writes=

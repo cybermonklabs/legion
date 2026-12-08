@@ -132,7 +132,9 @@ Table records, the census, and the tests for any named contract release still ap
 When you merge `main` forward into one of these pull requests, save the repository-relative paths that the pull request itself adds or changes to a file, one path per line.
 For example, from the repository root, run `git diff --name-only --diff-filter=AMRC origin/main...HEAD > /path/to/pr-files.txt`.
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline-add-files /path/to/pr-files.txt` and include the changed SQL baseline files and `.golangci-boundaries.yml` in the pull request.
-The command adds new lines and globs only for the named files; it does not increase an existing SQL count.
+The command adds new lines and globs only for the named files.
+It keeps an existing line whose writes are unchanged, count and all, and writes again at the head's count a line of a named file's holder whose writes changed.
+So a holder that gained a site and no new write keeps its old count, and its `sites=` is raised by hand to the scanner's count.
 
 The baseline step refuses exact pgx globs for files that do not exist or import no pgx.
 Remove the glob in the same change that removes the file or its last pgx import.

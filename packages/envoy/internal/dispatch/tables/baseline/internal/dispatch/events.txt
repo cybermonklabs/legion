@@ -10,6 +10,7 @@ place decl oldestEventWriterSQL sites=1 writes=
 place decl openedEventIDsStatement sites=1 writes=
 place decl persistHorizonSQL sites=1 writes=event_horizon
 place decl persistedHorizonSQL sites=1 writes=
+place func AskOpenedEventIDSQL sites=1 writes=
 place func Broker.QueueAppendWithLogins sites=2 writes=events
 place func EventCursorCheck sites=1 writes=
 place func Horizon.Mark sites=4 writes=
