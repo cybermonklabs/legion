@@ -1,0 +1,127 @@
+name: zz prove pr7766 offline
+
+# Part of the ephemeral proof of pull request #7766, at the delivery's head H: the nofetch group's
+# c-no-fetch cases, after the lint job's own preparation. check:fast and ci:lint run with every
+# outbound connection cut, first with the preparation whole and then with a tool, node_modules,
+# the Go module cache or the comparison base's blob taken away. No other case of the proof runs
+# here. It runs on a draft pull request whose one commit, made on H, adds this file and
+# .github/proof-pr7766/. It never merges and goes on no plant branch. `heads` holds the commit's
+# parent to H and its change to the proof's own files. prove copies the proof drivers out of that
+# commit, then checks out H, tests H alone, never the proof commit, and keeps its raw output as an
+# artifact, whatever its outcome.
+#
+# H is the delivery's pushed head and M the main commit it merges, both fixed here.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PROOF_H: b6dbee0536a958662c861b4906e2400ed779dbfa
+  PROOF_M: b187459fa44e9a6d4629ae8b374318b5514a06ef
+  # The lint job's own GOPROXY (.github/workflows/ci-job-lint.yaml).
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  heads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: The proof commit's parent is H, it changes only the proof's files, and M is the main commit H merges
+        env:
+          PROOF_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q heads
+          cd heads
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --filter=tree:0 origin "$PROOF_COMMIT" +refs/heads/main:refs/remotes/origin/main
+          parents=$(git rev-list --parents -n 1 "$PROOF_COMMIT")
+          echo "proof commit and parents: $parents"
+          [ "$parents" = "$PROOF_COMMIT $PROOF_H" ] || { echo "::error::the proof commit's one parent is not H $PROOF_H"; exit 1; }
+          changed=$(git diff --name-only "$PROOF_H" "$PROOF_COMMIT")
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -v -E '^(\.github/proof-pr7766/[^/]+|\.github/workflows/zz-prove-pr7766\.yaml)$'; then
+            echo "::error::the proof commit changes a file outside the proof's own"
+            exit 1
+          fi
+          base=$(git merge-base "$PROOF_H" origin/main)
+          echo "merge base of H and main: $base"
+          [ "$base" = "$PROOF_M" ] || { echo "::error::M $PROOF_M is not the main commit H merges ($base)"; exit 1; }
+
+  # The lint job's runner, checkout, base fetch, mode, blob, setup-go, go-notices restore, module
+  # step and install-mise with `tools: locked` (prepare-lint.sh runs the `run:` steps out of H's
+  # ci-job-lint.yaml and holds the `uses:` steps below to it), then one group of cases.
+  prove:
+    name: prove ${{ matrix.group }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [nofetch]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: proof-src
+          sparse-checkout: .github/proof-pr7766
+          persist-credentials: false
+      - name: Copy the proof drivers out of the checkout
+        run: cp -R proof-src/.github/proof-pr7766 "$RUNNER_TEMP/pr7766" && rm -rf proof-src && mkdir -p "$RUNNER_TEMP/pr7766-out" && printf 'PROOF_DIR=%s\nPROOF_OUT_ROOT=%s\n' "$RUNNER_TEMP/pr7766" "$RUNNER_TEMP/pr7766-out" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - id: prep
+        name: The lint job's install, base fetch, mode and blob steps, from H's ci-job-lint.yaml
+        run: '"$PROOF_DIR/prepare-lint.sh" before-go'
+
+      - id: setup-go
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/legion
+          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-notices-{0}-{1}-', runner.arch, runner.os) }}
+
+      - name: The lint job's module step, from H's ci-job-lint.yaml
+        run: '"$PROOF_DIR/prepare-lint.sh" modules'
+
+      - uses: ./.github/actions/install-mise
+        with:
+          tools: locked
+
+      - name: Run the proof group
+        env:
+          GROUP: ${{ matrix.group }}
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+          DISPATCH_MODULES_MODE: ${{ steps.prep.outputs.mode }}
+        run: '"$PROOF_DIR/linux.sh" "$GROUP"'
+
+      - name: Keep the raw output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-prove-${{ matrix.group }}
+          path: ${{ runner.temp }}/pr7766-out
+          if-no-files-found: error
