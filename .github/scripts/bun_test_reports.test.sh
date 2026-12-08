@@ -1174,10 +1174,16 @@ read_bazel() { # read_bazel <store> [reader argument]...: the reader on the stor
   set -e
 }
 bz_xml="bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test/test.xml"
+# The Bazel fixtures need both reports bun_xml has the real bun write: a missing or empty one stops
+# the harness here, before any Bazel reader check runs.
+for bz_report in "$testlogs/packages/bz/bun_test/test.xml" "$testlogs/scripts/bz/bun_test/test.xml"; do
+  if [ ! -s "$bz_report" ]; then
+    echo "setup error: the real bun wrote no report, or an empty one, at $bz_report" >&2
+    exit 1
+  fi
+done
 
 echo "case: a Bazel bun_test target's test.xml reads into the rows a wrapper's report gives, its files from the directory bun ran in"
-check "bun wrote both reports" \
-  "$([ -s "$testlogs/packages/bz/bun_test/test.xml" ] && [ -s "$testlogs/scripts/bz/bun_test/test.xml" ] && echo true || echo false)"
 bazel_store "$work/s-bazel" //packages/bz:bun_test=FAILED //packages/bz:typecheck=PASSED //scripts/bz:bun_test=PASSED
 read_bazel "$work/s-bazel" --require-file packages/bz/src/a.test.ts --require-file ./packages/bz/src/b.test.ts \
   --require-file scripts/bz/c.test.ts
