@@ -1626,7 +1626,7 @@ session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
 A token exchange under that name is also refused, unless its entry fixes the name or an account
 pair or declared handover admits it (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
-(`packages/envoy/internal/cipher/oauthstore/exchange.go`, `ErrSessionHeld` and `SessionRetention`).
+(`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
 under the name, running as the same account, is not refused it: its grants follow another pair,
 so it is admitted under the name and takes none of what the session holds (`enroll.go`, `adopt`).
@@ -1642,7 +1642,7 @@ account to the other ([Operate](/legion/broker/operate/#what-to-run)).
 A pod's principal is the account its projected token proves, so without the pair a role's next
 pod, on the new account, is refused its own session name, and what the name carries stays behind.
 With the pair, the claim takes the name, whether an enrollment or a token exchange makes it
-(`oauthstore/exchange.go`, `BindSession`).
+(`oauthstore/session_bindings.go`, `BindSession`).
 An enrollment under the name then takes what the other account's enrollments of it still hold, by
 the rule above for a successor under the same principal: the grants, the pending requests and the
 withheld names (`enroll.go`, `adopt`).

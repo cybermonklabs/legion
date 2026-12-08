@@ -14316,7 +14316,7 @@ A committed handover logs at INFO as `broker: the token exchange handed a sessio
 The line names the session, the replaced principal and the new principal.
 
 A claim holds the name for `oauthstore.SessionRetention`, 90 days past the issued token's expiry.
-This also applies to a pair's take and a handover (`BindSession`, `BindExchangeSession`, `packages/envoy/internal/cipher/oauthstore/exchange.go`).
+This also applies to a pair's take and a handover (`BindSession`, `BindExchangeSession`, `packages/envoy/internal/cipher/oauthstore/session_bindings.go`).
 A name an entry fixes is held for that entry with no expiry.
 The broker reserves it for the entry unless another principal holds it (`ReserveSessions`, the same file).
 The entry's own exchange takes it from any other holder.
