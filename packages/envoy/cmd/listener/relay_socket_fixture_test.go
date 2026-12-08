@@ -699,6 +699,7 @@ func relayFrameReceipt(session string) string {
 func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) *natsgo.Msg {
 	t.Helper()
 	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
 	if header == nil {
 		header = natsgo.Header{}
 	}

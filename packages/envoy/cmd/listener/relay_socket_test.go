@@ -84,6 +84,7 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 		t.Fatalf("the socket sent %s, want a msg", frame.raw)
 	}
 	watcher := testnats.Connect(t, rig.owner.url)
+	t.Cleanup(watcher.Close)
 	heard, err := watcher.SubscribeSync(frame.Reply)
 	if err != nil {
 		t.Fatalf("watch %s: %v", frame.Reply, err)
@@ -138,6 +139,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 		t.Errorf("the replica holds %d subscriptions after two refused subs, want the %d it held before", now, held)
 	}
 	publisher := testnats.Connect(t, rig.owner.url)
+	t.Cleanup(publisher.Close)
 	// The frame names an event of the token's project, which the edge's rule passes to this
 	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
 	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
@@ -155,6 +157,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	}
 
 	watcher := testnats.Connect(t, rig.owner.url)
+	t.Cleanup(watcher.Close)
 	never := bus.RelayReplyPrefix + "never.forwarded"
 	heard, err := watcher.SubscribeSync(never)
 	if err != nil {
@@ -562,9 +565,10 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	}
 }
 
-// dialSubscribedContext is dialSubscribed under ctx: dialer dials with DialContext(ctx, …), so an
-// upgrade that never answers fails the row at ctx's end, and the replica's socket and its
-// subscription are each waited for until they come, bounded by the test's give-up.
+// dialSubscribedContext is dialSubscribed with DialContext(ctx, …).
+// Gorilla forwards the context to the dial and copies any deadline to the connection for the
+// handshake, after applying HandshakeTimeout. Cancellation after dialing does not itself
+// interrupt the HTTP upgrade. Socket and subscription readiness use the test's shared give-up.
 func (rig *relaySocketRig) dialSubscribedContext(ctx context.Context, t *testing.T, session, token string, dialer *websocket.Dialer) (*websocket.Conn, *relaySocket) {
 	t.Helper()
 	conn, response, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(rig.server.URL, "http")+relaySocketPath(session), rig.upgradeHeader(t, session, token))
