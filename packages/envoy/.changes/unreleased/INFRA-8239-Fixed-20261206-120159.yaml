@@ -16,6 +16,14 @@ body: |-
   It settles that marker under the document owner's lock with no read of the document's text, so no outcome of that read, newer content included, can keep the marker.
   The reference forms drains settle a retired document's rows without owing it a block index.
   The reference excerpt reconciliation now leaves a retired document out of its batches, its retry timer and its marking of stale excerpts at a process start, rather than reading its typing and deferring it for ever, and the reconciliation's record and the marking read the retirement again under the document owner's lock, so they write nothing for a document retired after they listed it.
+  The decisions step now repairs a retired decisions document's block index during the restore.
+  It clears the retirement and indexes the document in the same transaction, before it reads block rows.
+  If settlement writes a version, that write indexes the document.
+  Otherwise, the restore indexes the latest version from the text that settlement read.
+  The block index still does not index retired documents.
+  The restore settles rollback edits with or without conversion.
+  Other documents that owe their block index still leave the issue for a later pass.
+  If the decisions document cannot be read, the restore fails and rolls back its changes.
 time: 2026-12-06T12:01:59Z
 custom:
     Issue: INFRA-8239

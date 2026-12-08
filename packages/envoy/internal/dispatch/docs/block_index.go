@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -637,10 +639,12 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // This arm windows a retired document (artifactOwner.Retired, read beside the owner's lock) that
 // holds block rows or an indexed version as it windows any, from its latest version. A retired
 // document that holds neither, which the listing lists for this (refs.DocumentsOwedWindows),
-// owes no windows, since a retired document takes no new text and no pass indexes it. The pass
-// settles it before any read of its text, so no outcome of that read can keep its marker: under
-// the owner's lock its marker is settled and nothing else is written for it, no window row and no
-// stamp (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
+// owes no windows, since a retired document takes no new text and no pass of the block index
+// indexes it: only the decisions step's restore indexes a retired decisions document, in the
+// transaction that takes it out of its retirement (restoreIssueDecisions). The pass settles it
+// before any read of its text, so no outcome of that read can keep its marker: under the owner's
+// lock its marker is settled and nothing else is written for it, no window row and no stamp
+// (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
 // unlocked read of the retirement only chooses whether that settle is tried: the settle and the
 // write's transaction each read the retirement and both conditions again under the lock, and the
 // write's transaction settles the marker alone where the document is retired and holds neither
@@ -949,12 +953,13 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // owes: the block index's owed-document pass leaves it out and writes nothing for it
 // (indexOwedDocument, which reads the retirement again under the owner's lock for one that commits
 // after this read), so any debt its document_block_versions row holds stays there, where no reader
-// of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts). The window pass
-// windows a retired document that holds block rows or an indexed version, from its latest
-// version, and settles the window marker of one with neither, writing nothing else for it
-// (windowDocument, refs.DocumentsOwedWindows). Each arm reads the retirement as one keyed probe
-// of artifact_retirements' primary key for each row it takes (refs.DocumentNotRetired), so each
-// still walks its partial index in key order.
+// of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts), until the decisions
+// step's restore ends it in the transaction that takes the document out of its retirement
+// (restoreIssueDecisions). The window pass windows a retired document that holds block rows or an
+// indexed version, from its latest version, and settles the window marker of one with neither,
+// writing nothing else for it (windowDocument, refs.DocumentsOwedWindows). Each arm reads the
+// retirement as one keyed probe of artifact_retirements' primary key for each row it takes
+// (refs.DocumentNotRetired), so each still walks its partial index in key order.
 //
 // A document is owed in either of two ways, and each is read through its own partial index in key
 // order before the two are merged: its version is null (document_block_versions_owed), which every
@@ -1161,6 +1166,10 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 	return nil
 }
 
+// owedBlockIndexCondition is the debt the owed-document pass and the decisions step's restore
+// read from document_block_versions b, at the marking rule $2 (refs.OwedMarkListed).
+var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
+
 // indexOwedDocument indexes one owed document at its latest version with the full version index
 // (indexRenderedVersion): references, excerpts recorded by the record rule (refs.RecordExcerpts),
 // blocks, block texts and the indexed version. It reads the document the server serves
@@ -1208,13 +1217,19 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // row keeps any debt it holds, a null version or this build's mark (store_owed_at), and no reader
 // of the backlog counts it (owedDocuments, ReconcileBlockIndex, refs.OwedBlockIndexDebts),
 // drainOwedDocument's and reindexScope's included: neither calls this pass, and each owes a
-// document an index (oweDocumentIndex), which may mark a retired document's row. The check stands
-// right after the owner's lock, before any other read under it (the document's text is read
-// before the lock), so it holds for both of its callers: the tick (ReconcileBlockIndex), whose
-// listing leaves a retired document out and which reaches this check only for a retirement that
-// commits after its listing; and the forms drain (drainFormsDocument), which settles a retired
-// document's row itself and reaches this check only for a retirement that commits after its own
-// read, whose row then stays owed for a later pass to settle.
+// document an index (oweDocumentIndex), which may mark a retired document's row. No pass of the
+// block index ends that debt while the document stays retired. The decisions step's restore, the
+// one writer that takes a document out of its retirement (restoreIssueDecisions,
+// clearRetirement), ends it in the transaction that clears the retirement, before it reads any
+// block row: the version its settlement writes indexes the document, and where that settlement
+// writes none, the restore indexes the latest version from the text the settlement compared, with
+// this pass's write steps (indexStoredVersion). The check stands right after the owner's lock,
+// before any other read under it (the document's text is read before the lock), so it holds for
+// both of its callers: the tick (ReconcileBlockIndex), whose listing leaves a retired document out
+// and which reaches this check only for a retirement that commits after its listing; and the
+// forms drain (drainFormsDocument), which settles a retired document's row itself and reaches this
+// check only for a retirement that commits after its own read, whose row then stays owed for a
+// later pass to settle.
 //
 // A pair the index inserts takes the version's created_at, and the source_seq of the event that
 // recorded the version (stampVersionEvent), queued in the step that appends the pass's facts.
@@ -1289,7 +1304,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
 		select v.number, v.markdown, v.renderer_version, v.created_at,
-		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
+		       `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
@@ -1328,27 +1343,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	// The event that recorded this version is read before the index pass: it is the cause every
-	// node and tuple of the pass carries, and on this path it already exists, while on the
-	// request path it does not and the pass's facts travel to the caller instead
-	// (graphstore.Uncaused). A version no event recorded leaves the sentinel, and the rows the
-	// pass writes keep no source_seq either.
-	eventID, err := versionEventID(queued, tx, owner, document.id, version)
-	if err != nil {
-		return false, false, err
-	}
-	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, nil, nil)
-	if err != nil {
-		return false, false, err
-	}
-	// The stamp goes in the step that appends the pass's facts under the same event: a block_refs
-	// row's source_seq is the legacy_source_seq of the tuple it projects (graphstore.UncausedTuple's
-	// LegacyFromCause), so the row learns it beside the store write that states it.
-	if err := write(queued, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, stated, eventID)
-		stampVersionEvent(b, document.id, version, versionAt, eventID)
-		return nil
-	}); err != nil {
+	if err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil); err != nil {
 		return false, false, err
 	}
 	if err := ledger.runQueue(ctx, nil); err != nil {
@@ -1363,6 +1358,41 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	return true, false, nil
+}
+
+// indexStoredVersion indexes version, written at versionAt and stored already, in tx, which holds
+// the document owner's lock, from a read of artifactID that holds that version's text: markdown,
+// its blocks, and tree, the tree markdown was rendered from, nil where the caller holds none
+// (indexRenderedVersion). It states what the index pass states under the event that recorded the
+// version (versionEventID), and stamps that event on the edges the pass inserted
+// (stampVersionEvent). Every write goes through write: a caller that queues its writes
+// (queueWrites) runs them in its write phase, and one joined with its writes run at once
+// (joinAtOnce) runs them in tx as they are made. Its callers are the block index's pass over an
+// owed document (indexOwedDocument) and the decisions step's restore of a retired decisions
+// document whose settlement writes no version (issueRestore.indexHeldVersion); each makes its own
+// checks first.
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) error {
+	// The event that recorded this version is read before the index pass: it is the cause every
+	// node and tuple of the pass carries, and on this path it already exists, while on the
+	// request path it does not and the pass's facts travel to the caller instead
+	// (graphstore.Uncaused). A version no event recorded leaves the sentinel, and the rows the
+	// pass writes keep no source_seq either.
+	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
+	if err != nil {
+		return err
+	}
+	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil)
+	if err != nil {
+		return err
+	}
+	// The stamp goes in the step that appends the pass's facts under the same event: a block_refs
+	// row's source_seq is the legacy_source_seq of the tuple it projects (graphstore.UncausedTuple's
+	// LegacyFromCause), so the row learns it beside the store write that states it.
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, stated, eventID)
+		stampVersionEvent(b, artifactID, version, versionAt, eventID)
+		return nil
+	})
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for
@@ -1402,7 +1432,7 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 // block pairs it created at this version, and the document's references it dated versionAt - so
 // an edge rebuild-refs inserted keeps no source_seq. With no such event the edges keep none and
 // nothing is queued. The event is read where it is called, and b is the step that appends the
-// pass's facts under it (indexOwedDocument).
+// pass's facts under it (indexStoredVersion).
 func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64) {
 	if eventID == graphstore.NoEvent {
 		return

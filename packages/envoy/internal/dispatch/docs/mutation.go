@@ -1953,6 +1953,8 @@ func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor mo
 // snapshotVersion is SnapshotVersion, and SettleVersion where settles is set. steps names the
 // phases of the decisions step whose own write the version is (versionWrite.steps): the step's own
 // version write passes them (issueRestore.writeVersion), and every other caller the zero value.
+// Where it writes no version, because the latest version holds the live document, it answers the
+// rendering of the live document it compared with that version (VersionResult.held).
 func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
@@ -1968,7 +1970,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		return VersionResult{}, err
 	}
 	if latest.holds(rendered.markdown) {
-		return VersionResult{Version: latest.Version}, nil
+		return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
 	}
 	// A latest version another renderer version wrote holds that renderer's spelling of the
 	// document: during a release two builds serve one database, and a renderer change
@@ -1986,7 +1988,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 			return VersionResult{}, err
 		}
 		if !changed && readsAs(latest.markdown, rendered.markdown) {
-			return VersionResult{Version: latest.Version}, nil
+			return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
 		}
 	}
 	mergeAuthor(capture.authors, actor)

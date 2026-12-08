@@ -103,6 +103,7 @@
   - TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock  # 1.1 s
   - TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor  # 0.6 s
   - TestARepeatedBlockIDWritesPointersOnlyFromItsNode  # 1.2 s
+  - TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored
   - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog
   - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass
   - TestARetirementLeavesTheMarkOfASettlementRoomStillLoading  # 0.5 s
