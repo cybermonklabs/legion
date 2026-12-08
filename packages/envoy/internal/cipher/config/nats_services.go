@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -243,7 +242,7 @@ func parseNATSService(text string) (NATSService, error) {
 	if err != nil {
 		return NATSService{}, err
 	}
-	if entry.Kind == NATSProofFrontier && parsed.Kind != kubernetes.Kind {
+	if entry.Kind == NATSProofFrontier && !boot.IsPodKind(parsed.Kind) {
 		return NATSService{}, fmt.Errorf("%s entry %q must name a Kubernetes ServiceAccount", NATSServicesVariable, text)
 	}
 	entry.Account = parsed

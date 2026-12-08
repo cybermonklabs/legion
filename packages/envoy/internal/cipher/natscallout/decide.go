@@ -28,7 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -413,7 +413,8 @@ const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClo
 // One account may be named in a stepdown entry and in an entry of another kind, and each
 // connection is answered one entry's grant, never both; a token whose account has no entry for
 // the user sent is refused service_not_listed, whatever other entry its account has. A
-// proof-frontier entry admits only a verified Kubernetes ServiceAccount.
+// proof-frontier entry admits only a verified Kubernetes ServiceAccount, an account of the pod
+// provider's kind (boot.IsPodKind).
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
@@ -438,7 +439,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
-	if entry == nil || (entry.Kind == config.NATSProofFrontier && caller.Account.Kind != kubernetes.Kind) {
+	if entry == nil || (entry.Kind == config.NATSProofFrontier && !boot.IsPodKind(caller.Account.Kind)) {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User
