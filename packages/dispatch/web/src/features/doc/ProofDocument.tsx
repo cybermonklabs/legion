@@ -1557,12 +1557,16 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionMarkdown === undefined ? (
+      ) : versionQuery.isPending ? (
         <p>Loading version…</p>
-      ) : showDiff ? (
+      ) : showDiff && versionMarkdown !== undefined ? (
         // The exact characters a change swaps: the reading list's `change-view-diff`.
         <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
+        // A version answered with no text, a stored file's bytes that a document keeps from the
+        // file it was before a Markdown upload made it one, has finished loading: `VersionView`
+        // reads the same answer and says it is no document version, where waiting on its
+        // markdown would say "Loading" for good.
         <div data-testid="version-view">
           <VersionView
             artifactId={artifact.id}
