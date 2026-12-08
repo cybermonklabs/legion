@@ -1,5 +1,5 @@
 kind: Fixed
-body: Fleet-announcement tests drive the real publish deadline with the shared fake clock and force concurrent announcement and publication overlap with events instead of repeated database passes. The production ten-second publish bound and announcement assertions are unchanged.
+body: Slow leg-3 Go tests across startup, sessionanswers, architecture, dispatch-modules, processes, and cmd/dispatch now eliminate avoidable wait, build, fixture, and cold-template overhead at their causes without weakening assertions, and storetest supports eager FromEmpty Built templates while excerpt-writes.sh runs its registration check in one psql session.
 time: 2026-12-08T19:06:34Z
 custom:
     Issue: INFRA-6318
