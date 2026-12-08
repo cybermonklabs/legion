@@ -184,6 +184,66 @@ module faults_test {
   action versionCiPassed(t) = if (vwcr::state.ci.get(t) == "pass")
     all { vwcr::state' = vwcr::state, vwcr::viol' = vwcr::viol } else vwcr::ciReport(t, "pass")
 
+  // Keep the membership-checked continuations shallow enough for the Rust evaluator's JSON reader.
+  action startNeedsPartChild = rp::endMerger(0)
+    .expect(rp::enabledWork(rp::state).contains(("nextChange", rp::arg(-2))))
+    .then(rp::nextChange(-2))
+    .expect(rp::mergeIssue(rp::state, 4) == -2 and
+      rp::enabledWork(rp::state).contains(("startTask", rp::arg(4))))
+    .then(rp::startTask(4))
+    .expect(rp::enabledWork(rp::state).contains(("acquire", rp::arg(5)))).then(rp::acquire(5))
+    .expect(rp::enabledWork(rp::state).contains(("pass", rp::arg(5)))).then(rp::pass(5, false))
+    .expect(rp::enabledWork(rp::state).contains(("settle", rp::arg(4)))).then(rp::settle(4))
+    .expect(rp::enabledWork(rp::state).contains(("acquire", rp::arg(6)))).then(rp::acquire(6))
+    .expect(rp::enabledWork(rp::state).contains(("pass", rp::arg(6).with("push", true)))).then(rp::pass(6, true))
+    .expect(rp::enabledWork(rp::state).contains(("settle", rp::arg(4)))).then(rp::settle(4))
+    .expect(rp::enabledWork(rp::state).contains(("acquire", rp::arg(7))))
+  action finishNeedsPartChild = rp::acquire(7)
+    .expect(rp::enabledWork(rp::state).contains(("acquire", rp::arg(8)))).then(rp::acquire(8))
+    .expect(rp::enabledWork(rp::state).contains(("pass", rp::arg(7)))).then(rp::pass(7, false))
+    .expect(rp::enabledWork(rp::state).contains(("pass", rp::arg(8)))).then(rp::pass(8, false))
+    .expect(rp::enabledWork(rp::state).contains(("settle", rp::arg(4)))).then(rp::settle(4))
+    .expect(rp::enabledWork(rp::state).contains(("tellAttested", rp::arg(4)))).then(rp::tellAttested(4))
+    .expect(rp::enabledWork(rp::state).contains(("acquire", rp::arg(9)))).then(rp::acquire(9))
+    .expect(rp::enabledWork(rp::state).contains(("pass", rp::arg(9)))).then(rp::pass(9, false))
+    .expect(rp::enabledWork(rp::state).contains(("settle", rp::arg(4)))).then(rp::settle(4))
+    .expect(rp::enabledWork(rp::state).contains(("lastDone", rp::arg(4)))).then(rp::lastDone(4))
+    .then(if (rp::state.ci.get(4) == "pass") all { rp::state' = rp::state, rp::viol' = rp::viol } else all {
+      rp::enabledWork(rp::state).contains(("ciReport", rp::arg(4).with("res", "pass"))),
+      rp::ciReport(4, "pass")
+    })
+    .expect(rp::enabledWork(rp::state).contains(("merge", rp::arg(4)))).then(rp::merge(4))
+    .expect(rp::enabledWork(rp::state).contains(("close", rp::arg(-2)))).then(rp::close(-2))
+  action startNeedsPartChildReduced = rpr::endMerger(0)
+    .expect(rpr::enabledWork(rpr::state).contains(("nextChange", rpr::arg(-2))))
+    .then(rpr::nextChange(-2))
+    .expect(rpr::mergeIssue(rpr::state, 4) == -2 and
+      rpr::enabledWork(rpr::state).contains(("startTask", rpr::arg(4))))
+    .then(rpr::startTask(4))
+    .expect(rpr::enabledWork(rpr::state).contains(("acquire", rpr::arg(5)))).then(rpr::acquire(5))
+    .expect(rpr::enabledWork(rpr::state).contains(("pass", rpr::arg(5)))).then(rpr::pass(5, false))
+    .expect(rpr::enabledWork(rpr::state).contains(("settle", rpr::arg(4)))).then(rpr::settle(4))
+    .expect(rpr::enabledWork(rpr::state).contains(("acquire", rpr::arg(6)))).then(rpr::acquire(6))
+    .expect(rpr::enabledWork(rpr::state).contains(("pass", rpr::arg(6).with("push", true)))).then(rpr::pass(6, true))
+    .expect(rpr::enabledWork(rpr::state).contains(("settle", rpr::arg(4)))).then(rpr::settle(4))
+    .expect(rpr::enabledWork(rpr::state).contains(("acquire", rpr::arg(7))))
+  action finishNeedsPartChildReduced = rpr::acquire(7)
+    .expect(rpr::enabledWork(rpr::state).contains(("acquire", rpr::arg(8)))).then(rpr::acquire(8))
+    .expect(rpr::enabledWork(rpr::state).contains(("pass", rpr::arg(7)))).then(rpr::pass(7, false))
+    .expect(rpr::enabledWork(rpr::state).contains(("pass", rpr::arg(8)))).then(rpr::pass(8, false))
+    .expect(rpr::enabledWork(rpr::state).contains(("settle", rpr::arg(4)))).then(rpr::settle(4))
+    .expect(rpr::enabledWork(rpr::state).contains(("tellAttested", rpr::arg(4)))).then(rpr::tellAttested(4))
+    .expect(rpr::enabledWork(rpr::state).contains(("acquire", rpr::arg(9)))).then(rpr::acquire(9))
+    .expect(rpr::enabledWork(rpr::state).contains(("pass", rpr::arg(9)))).then(rpr::pass(9, false))
+    .expect(rpr::enabledWork(rpr::state).contains(("settle", rpr::arg(4)))).then(rpr::settle(4))
+    .expect(rpr::enabledWork(rpr::state).contains(("lastDone", rpr::arg(4)))).then(rpr::lastDone(4))
+    .then(if (rpr::state.ci.get(4) == "pass") all { rpr::state' = rpr::state, rpr::viol' = rpr::viol } else all {
+      rpr::enabledWork(rpr::state).contains(("ciReport", rpr::arg(4).with("res", "pass"))),
+      rpr::ciReport(4, "pass")
+    })
+    .expect(rpr::enabledWork(rpr::state).contains(("merge", rpr::arg(4)))).then(rpr::merge(4))
+    .expect(rpr::enabledWork(rpr::state).contains(("close", rpr::arg(-2)))).then(rpr::close(-2))
+
   run startNeedsTest = sn::initPlan(earlyPlan).then(sn::startTask(1)).expect(sn::viol.contains("startOrder"))
   run startNeedsReducedTest = snr::initPlan(earlyPlan).then(snr::startTask(1)).expect(snr::viol.contains("startOrder"))
 
@@ -280,14 +340,17 @@ module faults_test {
     .then(nfr::runFix(0)).then(nfr::settle(1)).then(nfr::acquire(3)).then(nfr::endFix(0, true)).then(nfr::afterFix(0))
     .expect(nfr::viol.contains("doneStays"))
 
+  // With current-ci dropped, task 0 merges with no CI result. The defect after its merge starts the next change,
+  // whose default steps (task 1, steps 1 to 5) run and merge; then the issue waits for task 0's CI pass, which no act
+  // can bring.
   run currentCiTest = cc::initPlan(stopped).then(cc::startTask(0)).then(cc::acquire(0)).then(cc::stop(0))
     .then(cc::restart(0)).then(cc::startTask(0)).then(cc::acquire(0)).then(cc::pass(0, false)).then(cc::settle(0))
-    .then(cc::lastDone(0)).then(cc::reportDefect(0)).then(cc::merge(0)).then(cc::nextChange)
-    .expect(not(cc::completion))
+    .then(cc::lastDone(0)).then(cc::reportDefect(0)).then(cc::merge(0)).then(cc::endMerger(0)).then(cc::nextChange)
+    .then(cc::runDefaultChange(1, 1)).expect(not(cc::completion))
   run currentCiReducedTest = ccr::initPlan(stopped).then(ccr::startTask(0)).then(ccr::acquire(0)).then(ccr::stop(0))
     .then(ccr::restart(0)).then(ccr::startTask(0)).then(ccr::acquire(0)).then(ccr::pass(0, false)).then(ccr::settle(0))
-    .then(ccr::lastDone(0)).then(ccr::reportDefect(0)).then(ccr::merge(0)).then(ccr::nextChange)
-    .expect(not(ccr::completion))
+    .then(ccr::lastDone(0)).then(ccr::reportDefect(0)).then(ccr::merge(0)).then(ccr::endMerger(0)).then(ccr::nextChange)
+    .then(ccr::runDefaultChange(1, 1)).expect(not(ccr::completion))
 
   // Task 1's tester passes task 0 and Legion tells task 0's new attested head; task 0 merges though it does not merge
   // by itself. Task 1's last step starts its merger (merger-at-attested), and with the rule dropped so does task 0's.
@@ -578,12 +641,29 @@ module faults_test {
     .then(rp::acquire(0)).then(rp::stop(3)).then(rp::restart(3)).then(rp::pass(0, true)).then(rp::settle(1))
     .then(rp::acquire(1)).then(rp::pass(1, false)).then(rp::settle(1)).then(rp::tellAttested(1))
     .then(rp::ciReport(1, "pass")).then(rp::lastDone(1)).then(rp::subReport(0)).then(rp::lastDone(0))
-    .then(rp::ciReport(0, "pass")).then(rp::merge(0)).then(rp::reportDefect(0)).expect(not(rp::completion))
+    .then(rp::ciReport(0, "pass")).then(rp::merge(0)).then(rp::reportDefect(0))
+    .expect(rp::mergeIssue(rp::state, 0) == -2 and
+      rp::enabledWork(rp::state).contains(("endMerger", rp::arg(0))))
+    .then(startNeedsPartChild).then(finishNeedsPartChild)
+    .expect(rp::state.closed.contains(-2) and rp::state.phase.get(3) == rp::Wait and
+      not(rp::canStartTask(rp::state, 3)) and not(rp::state.closed.contains(0)))
+    .expect(not(rp::completion))
+  // Under REDUCE_ALL, report before the CI pass: after the merge, Legion closes child -2 first.
   run refuseNeedsPartReducedTest = rpr::initPlan(needsAddedPart).then(rpr::startTask(0)).then(rpr::startTask(1))
     .then(rpr::acquire(0)).then(rpr::stop(3)).then(rpr::restart(3)).then(rpr::pass(0, true)).then(rpr::settle(1))
     .then(rpr::acquire(1)).then(rpr::pass(1, false)).then(rpr::settle(1)).then(rpr::tellAttested(1))
     .then(rpr::ciReport(1, "pass")).then(rpr::lastDone(1)).then(rpr::subReport(0)).then(rpr::lastDone(0))
-    .then(rpr::ciReport(0, "pass")).then(rpr::merge(0)).then(rpr::reportDefect(0)).expect(not(rpr::completion))
+    .expect(rpr::enabledWork(rpr::state).contains(("reportDefect", rpr::arg(0))))
+    .then(rpr::reportDefect(0))
+    .expect(rpr::state.defects == Set({ id: 0, issue: -2, kind: "role", task: 0, runId: 0,
+      check: (-1, -1), by: "role", state: "waiting", at: -1, work: Map() }))
+    .then(rpr::ciReport(0, "pass")).then(rpr::merge(0))
+    .expect(rpr::mergeIssue(rpr::state, 0) == -2 and
+      rpr::enabledWork(rpr::state).contains(("endMerger", rpr::arg(0))))
+    .then(startNeedsPartChildReduced).then(finishNeedsPartChildReduced)
+    .expect(rpr::state.closed.contains(-2) and rpr::state.phase.get(3) == rpr::Wait and
+      not(rpr::canStartTask(rpr::state, 3)) and not(rpr::state.closed.contains(0)))
+    .expect(not(rpr::completion))
 
   run refuseStepsAndOwnerTest = ro::initPlan(ownerAndImplementation).then(ro::startTask(0)).then(ro::stop(0))
     .then(ro::restart(0)).then(ro::startTask(0)).then(ro::subReport(0)).then(ro::ciReport(0, "pass"))

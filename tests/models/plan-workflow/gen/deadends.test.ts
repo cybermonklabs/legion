@@ -1,9 +1,9 @@
-import { processRunning } from "@legion/test-fixtures/process-end";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
 import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { processRunning } from "@legion/test-fixtures/process-end";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import {
   CONFIGS,
   deadendsModule,

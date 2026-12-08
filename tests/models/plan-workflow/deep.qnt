@@ -45,6 +45,13 @@ module deep {
   val versionEditable = wf::versionEditable
   val versionOwned = wf::versionOwned
   val versionReferences = wf::versionReferences
+  val identity = wf::identity
+  val composedWaits = wf::composedWaits
+  val handoverAndClaims = wf::handoverAndClaims
+  val childWaitsAndReadiness = wf::childWaitsAndReadiness
+  val dispositionRetained = wf::dispositionRetained
+  val returnAccounting = wf::returnAccounting
+  val verificationLifecycle = wf::verificationLifecycle
 
   val didMerge = wf::didMerge
   val didReturnAfterAttestation = wf::didReturnAfterAttestation
@@ -70,4 +77,20 @@ module deep {
   val didConfirm = wf::didConfirm
   val didLateDefect = wf::didLateDefect
   val didVersion = wf::didVersion
+  val didCancellation = wf::didCancellation
+  val didDispositionRefused = wf::didDispositionRefused
+  val didQualifiedNeed = wf::didQualifiedNeed
+  val didCompositionRefused = wf::didCompositionRefused
+  val didHandover = wf::didHandover
+  val didSubsetClaim = wf::didSubsetClaim
+  val didCanonicalAdmission = wf::didCanonicalAdmission
+  val didChildBoundary = wf::didChildBoundary
+  val didReadyBeforeVerification = wf::didReadyBeforeVerification
+  val didLegacyScoped = wf::didLegacyScoped
+  val didCanonicalPart = wf::didCanonicalPart
+  val didManualClose = wf::didManualClose
+  val didSessionReplacement = wf::didSessionReplacement
+  val didCanonicalize = wf::didCanonicalize
+  val didOwnerOnly = wf::didOwnerOnly
+  val didTransfer = wf::didTransfer
 }

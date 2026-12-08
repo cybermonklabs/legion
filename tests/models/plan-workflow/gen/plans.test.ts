@@ -1,7 +1,7 @@
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   CORPUS_DIR,
   checkPlans,
@@ -89,7 +89,15 @@ test("a task block with neither steps nor owner gets R5's default steps", () => 
 });
 
 test("unknown deployment roles, including prototype names, are Other", () => {
-  const roles = ["implementer", "tester", "reviewer", "constructor", "toString", "__proto__", "planner"];
+  const roles = [
+    "implementer",
+    "tester",
+    "reviewer",
+    "constructor",
+    "toString",
+    "__proto__",
+    "planner",
+  ];
   const p = planOf("roles", `:::plan_task{#a steps="${roles.join(" ")}"}`);
   expect(p.steps.map((s) => s.role)).toEqual([
     "Impl",

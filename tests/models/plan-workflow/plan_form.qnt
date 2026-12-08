@@ -9,17 +9,79 @@ module plan_form {
   type Plan = { name: str, tasks: int -> TaskDef, steps: int -> StepDef }
   // A bounded later version, given by its owner. `present` is the candidate's current task graph, separate from
   // the dormant R10 parts that its plan may reserve. Initial admission never reads the proposed graph.
-  type Proposal = { owner: int, plan: Plan, present: Set[int] }
+  type WorkRef = { from: int, issue: int, block: int }
+  type Disposition = { kind: str, reason: str, repository: int, head: Set[int], tag: int, binding: int }
+  // `fence` is the management fence of the proposing owner's authority when it wrote the version (R30: a delayed
+  // plan of an earlier manager is refused). `releases` names legacy compatibility waits that this explicit
+  // selection replaces by its declared dependencies (R31, Design). `takes` names each waiting defect that a task
+  // this version selects takes, which withdraws that defect (Design, "When an issue is done").
+  type Proposal = {
+    owner: int, plan: Plan, present: Set[int], dispositions: int -> Disposition, refs: Set[WorkRef], fence: int,
+    releases: Set[Boundary], takes: int -> int
+  }
+  // A composition decorates existing Plan slots; it never copies their executable records.
+  // Negative issue IDs are the canonical child views of inline sub-owner tasks.
+  // `approved` is false while the source issue's required approval is pending; `denied` names the actors that lack
+  // execution access to its work (R30, v-partial-work-claim). `parent` is the issue that contains an unbound filed
+  // issue (0, the root, by default).
+  type IssueDef = {
+    view: int, repository: int, accessible: bool, manager: int, live: bool, checks: Set[int],
+    filed: bool, production: bool, approved: bool, denied: Set[int], parent: int
+  }
+  type QueuedStart = { task: int, producer: int, fence: int }
+  // `parent` is the containing issue that a takeover requests for the workflow, -1 for no change (R30).
+  type Takeover = { issue: int, requester: int, fence: int, parent: int }
+  type SubsetClaim = { requester: int, tasks: Set[int] }
+  type Boundary = { task: int, child: int, at: int }
+  type RoleDef = { kind: Role, model: int }
+  // A management command that an earlier manager sent and that Legion delivers late (R30, v-workflow-handover).
+  type Command = { kind: str, task: int, actor: int, fence: int }
+  type Request = { id: int, by: str, issue: int, labelled: bool, active: bool }
+  pure def requestDef(by: str): Request = { id: 0, by: by, issue: 0, labelled: true, active: true }
+  // `ciChecks` names each CI check beyond the one check of each task: its id, which no task id takes, and its task.
+  // `ownerKeys` names each step whose key is `owner` (R6): its agent is the task's owner when it first runs.
+  // `observations` bounds the authoritative evidence observations other than a first pass: a failed or invalidated
+  // check, a failed or unobserved production look, a child whose readiness is invalidated and a failed result
+  // after the close. `reminders` bounds periodic reminders. Each request has a target and authoritative tree state.
+  // `nextWork` is the only continuation definition: canonical issue -> ordered owner tasks, then default slots.
+  // `closes` bounds explicit personal closes in addition to the original root `personClose` input.
+  // `sources` qualifies original default work selected for an issue whose plan was absent.
+  // `initialClosed` is the authoritative status of an already closed issue, not a close produced by this run.
+  type Composition = {
+    issues: int -> IssueDef, blocks: int -> int, aliases: (int, int) -> (int, int),
+    elements: Set[(int, int)], refs: Set[WorkRef], keys: int -> (int, int), sessions: (int, int) -> int,
+    starts: Set[QueuedStart], takeovers: Set[Takeover], claims: Set[SubsetClaim],
+    legacy: Set[Boundary], archives: int, personClose: bool,
+    roleIds: int -> int, roles: int -> RoleDef, models: Set[int], experiment: int, losses: int, cutovers: int,
+    unplanned: Set[int], defaultIntegration: bool,
+    ciChecks: int -> int, ownerKeys: Set[int], commands: Set[Command], observations: int, reminders: int,
+    requests: Set[Request], nextWork: int -> List[int], parkable: Set[int], closes: int -> int, sources: int -> int,
+    initialClosed: Set[int]
+  }
+  pure val noComposition: Composition = {
+    issues: Map(), blocks: Map(), aliases: Map(), elements: Set(), refs: Set(), keys: Map(), sessions: Map(),
+    starts: Set(), takeovers: Set(), claims: Set(), legacy: Set(), archives: 0, personClose: false,
+    roleIds: Map(), roles: Map(), models: Set(), experiment: 0, losses: 0, cutovers: 0, unplanned: Set(),
+    defaultIntegration: false,
+    ciChecks: Map(), ownerKeys: Set(), commands: Set(), observations: 0, reminders: 0, requests: Set(),
+    nextWork: Map(), parkable: Set(), closes: Map(), sources: Map(), initialClosed: Set()
+  }
+  pure def issueDef(view: int, manager: int): IssueDef = {
+    view: view, repository: 0, accessible: true, manager: manager, live: true, checks: Set(),
+    filed: true, production: false, approved: true, denied: Set(), parent: 0
+  }
   type Shape = {
     tasks: int, parts: int, depth: int, steps: int, sharedKeys: int,
     separateMerges: int, longestChain: int
   }
   // A run's bounds (workflow.qnt): failed reports per step (`k`), failed CI results per task of
   // `ciTasks` (the others' CI passes), cleanup commits per attesting step, refused merges per task,
-  // and the owner's stops, the owner's later versions and the defects, per issue.
+  // and the owner's stops, the owner's later versions and the defects, per issue. `reviewCap` and `hookEvery` are the
+  // deployment's two settings of R7 and the Design's "Returns": `review_round_cap` (3 by default) and the hooks'
+  // period (each fifth return by default); 0 turns a setting off.
   type Bounds = {
     k: int, ciFails: int, ciTasks: Set[int], cleanups: int, mergeRefusals: int,
-    stops: int, versions: int, defects: int
+    stops: int, versions: int, defects: int, reviewCap: int, hookEvery: int
   }
   // A setup of the model: its name (workflow.qnt, `FOCUS`; "" for a plan of `PLANS`), a plan, the
   // text that runs it, its bounds and whether Legion's moves run to quiescence first, all but those of
@@ -27,7 +89,8 @@ module plan_form {
   // twin (workflow.qnt, `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES` names them,
   // a plan of `PLANS` and a setup of `WITNESSES` none.
   type Setup = {
-    name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str], proposals: List[Proposal]
+    name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str],
+    proposals: List[Proposal], composition: Composition
   }
   // The two scopes of the reduction (workflow.qnt, `REDUCE_OUTSIDE`; README.md, "Reductions"): the moves
   // of Legion, by name, that an act of an agent, the environment or the owner may come before; every
@@ -94,6 +157,90 @@ module plan_form {
   pure def restrict(p: Plan, ts: Set[int]): Plan = p.with("tasks", ts.mapBy(t => p.tasks.get(t)))
     .with("steps", stepIds(p).filter(s => ts.contains(p.steps.get(s).task)).mapBy(s => p.steps.get(s)))
 
+  pure def listSet(l: List[int]): Set[int] = l.foldl(Set(), (s, x) => s.union(Set(x)))
+  pure def allNext(c: Composition): Set[int] = c.nextWork.keys().map(i => listSet(c.nextWork.get(i))).flatten()
+  pure def allNextWork(p: Plan, c: Composition): Set[int] = allNext(c).union(
+    allNext(c).intersect(taskIds(p)).map(t => subtree(p, t)).flatten())
+  pure def childIssue(c: Composition, t: int): int = {
+    val bound = c.issues.keys().filter(i => c.issues.get(i).view == t)
+    if (bound == Set()) -2 - t else bound.fold(0, (a, i) => a + i)
+  }
+  pure def sourceIssue(p: Plan, c: Composition, t: int): int = {
+    val continuations = c.nextWork.keys().filter(i => listSet(c.nextWork.get(i)).contains(t))
+    val parent = p.tasks.get(t).parent
+    if (continuations != Set()) continuations.getOnlyElement()
+    else if (c.sources.keys().contains(t)) c.sources.get(t)
+    else if (parent == -1) 0 else childIssue(c, parent)
+  }
+  pure def original(p: Plan, c: Composition, t: int): (int, int) =
+    (sourceIssue(p, c, t), if (c.blocks.keys().contains(t)) c.blocks.get(t) else t)
+  pure def issueDefs(p: Plan, c: Composition): int -> IssueDef = {
+    val inline = taskIds(p).filter(t => p.tasks.get(t).sub)
+      .mapBy(t => issueDef(t, p.tasks.get(t).subAgent))
+    val defaults = inline.keys().map(t => childIssue(c, t)).mapBy(i =>
+      inline.get(taskIds(p).filter(t => p.tasks.get(t).sub and childIssue(c, t) == i).getOnlyElement()))
+      .put(0, issueDef(-1, 0).with("parent", -1))
+    c.issues.keys().fold(defaults, (m, i) => m.put(i, c.issues.get(i)))
+  }
+  pure def workIssue(p: Plan, c: Composition, t: int): int =
+    if (p.tasks.get(t).sub) childIssue(c, t) else sourceIssue(p, c, t)
+  pure def workRepository(p: Plan, c: Composition, t: int): int =
+    issueDefs(p, c).get(workIssue(p, c, t)).repository
+  // A foreign consumer reads a revision; it cannot carry the producer's Git history.
+  pure def repositoryMerges(p: Plan, c: Composition, t: int): bool = {
+    val parent = p.tasks.get(t).parent
+    p.tasks.get(t).merges or
+      ((parent == -1 or (taskIds(p).contains(parent) and
+        workRepository(p, c, parent) != workRepository(p, c, t))) and
+        taskIds(p).forall(j => not(p.tasks.get(j).needs.contains(t)) or
+          workRepository(p, c, j) != workRepository(p, c, t)))
+  }
+  pure def repositoryPlan(p: Plan, c: Composition): Plan =
+    p.with("tasks", taskIds(p).mapBy(t =>
+      p.tasks.get(t).with("merges", repositoryMerges(p, c, t))))
+  type WaitContext = {
+    repositories: int -> int, starts: int -> int, needs: Set[(int, int)], parts: Set[(int, int)],
+    holds: Set[(int, int, int)], attesters: Set[(int, int)], inputs: int -> Set[int], done: Set[int],
+    merges: int -> bool, historical: Set[WorkRef]
+  }
+  pure val noWaitContext: WaitContext = {
+    repositories: Map(), starts: Map(), needs: Set(), parts: Set(), holds: Set(), attesters: Set(), inputs: Map(), done: Set(),
+    merges: Map(), historical: Set()
+  }
+  pure def repositoryContext(p: Plan, c: Composition): WaitContext =
+    noWaitContext.with("repositories", taskIds(p).mapBy(t => workRepository(p, c, t)))
+      .with("merges", taskIds(p).mapBy(t => repositoryMerges(p, c, t)))
+  pure def resolveAlias(c: Composition, ref: (int, int)): (int, int) =
+    c.aliases.keys().fold(ref, (at, _) => if (c.aliases.keys().contains(at)) c.aliases.get(at) else at)
+  pure def resolveWork(p: Plan, c: Composition, ref: WorkRef): Set[int] = {
+    val endpoint = resolveAlias(c, (ref.issue, ref.block))
+    taskIds(p).filter(t => original(p, c, t) == endpoint)
+  }
+  // Qualified endpoints survive refusal, including inaccessible and non-executable references.
+  type Refusal = { reason: str, from: (int, int), to: (int, int) }
+  pure def unresolved(p: Plan, c: Composition, present: Set[int]): Set[Refusal] = {
+    val issues = issueDefs(p, c)
+    c.refs.map(r => {
+      val endpoint = resolveAlias(c, (r.issue, r.block))
+      val found = resolveWork(p, c, r).intersect(present)
+      val aliasCycle = if (not(c.aliases.keys().contains(endpoint))) false else c.aliases.get(endpoint) != endpoint
+      val reason = if (aliasCycle) "alias-cycle" else if (not(issues.keys().contains(endpoint._1))) "independent-group"
+        else if (not(issues.get(endpoint._1).accessible)) "inaccessible"
+        else if (c.elements.contains(endpoint)) "non-executable"
+        else if (found.size() != 1 or not(present.contains(r.from))) "missing" else ""
+      { reason: reason, from: if (taskIds(p).contains(r.from)) original(p, c, r.from) else (0, r.from), to: endpoint }
+    }).filter(r => r.reason != "")
+  }
+  pure def composedPlan(p: Plan, c: Composition): Plan = if (c.refs == Set() and c.keys == Map()) p else
+    p.with("tasks", taskIds(p).mapBy(t =>
+    p.tasks.get(t).with("needs", p.tasks.get(t).needs.union(
+      c.refs.filter(r => r.from == t).map(r => resolveWork(p, c, r)).flatten()))))
+    .with("steps", stepIds(p).mapBy(s => p.steps.get(s).with("agent",
+      if (c.keys.keys().contains(s)) c.sessions.get(c.keys.get(s)) else p.steps.get(s).agent)))
+  // A containing merge also waits for external inputs consumed by its parts.
+  pure def mergeInputs(p: Plan, t: int): Set[int] =
+    needsOf(p, t).union(subtree(p, t).map(j => needsOf(p, j)).flatten().exclude(subtree(p, t)))
+
   // R16's finite universe reserves at most one additional task and all StepDefs named by the input proposals.
   // Each step ID keeps its first declared definition. The initial plan may omit reserved steps on an existing
   // task; a candidate contains every reserved step of each task it retains. Such additions are task changes
@@ -112,7 +259,12 @@ module plan_form {
   // F-D: the early-start arm of first/fixes.go:waitCycle. Its L(t) is the
   // last-group report barrier, and its M(t) is finalization (including merge).
   // Separate starts, and extend the same edges to parents, parts, and merges.
-  pure def waitCycle(p: Plan): bool = {
+  // R29, R31: `holds` adds each child-boundary wait of the complete composition, as (task, boundary, view): the
+  // boundary of the task (`at`: 0 its start, a group its reports, one past its groups the pass of its last step,
+  // beyond that its finish) waits for the readiness of the child workflow whose sub-owner task is `view`, which is
+  // that task's last pass and its attesters' reports. A child with no task in the plan adds no edge here.
+  // The events that wait for themselves, or for such an event, through these waits; none where there is no cycle.
+  pure def blockedEvents(p: Plan, holds: Set[(int, int, int)], context: WaitContext): Set[(str, int)] = {
     val ts = taskIds(p)
     val ss = stepIds(p)
     pure def start(t) = ("start", t)
@@ -120,39 +272,57 @@ module plan_form {
     pure def finish(t) = ("finish", t)
     pure def merged(t) = ("merge", t)
     pure def report(s) = ("report", s)
-    pure def done(t) = if (mergesBy(p, t)) merged(t) else finish(t)
-    pure def prereqs(t, j) = if (mergesBy(p, j) and not(taskAttests(p, t, j)))
-      Set(merged(j)) else Set(last(j))
+    pure def merges(t) = if (context.merges.keys().contains(t)) context.merges.get(t) else mergesBy(p, t)
+    pure def done(t) = if (merges(t)) merged(t) else finish(t)
+    pure def foreign(t, j) = context.repositories.keys().contains(t) and context.repositories.keys().contains(j) and
+      context.repositories.get(t) != context.repositories.get(j)
+    pure def attesters(t) = attestersOf(p, t).filter(s => not(context.attesters.contains((t, s))))
+    pure def prereqs(t, j) = if (foreign(t, j) and not(taskAttests(p, t, j)))
+      Set(last(j)).union(attesters(j).map(report))
+      else if (merges(j) and not(taskAttests(p, t, j))) Set(merged(j)) else Set(last(j))
+    pure def inputs(t) = if (context.inputs.keys().contains(t)) context.inputs.get(t).intersect(ts) else Set()
     pure def nodeDeps(tag, t) = {
       if (tag == "report") {
         val s = p.steps.get(t)
-        if (s.pos == 0) Set(start(s.task)) else group(p, s.task, s.pos - 1).map(report)
-      } else if (tag == "start") {
-        val parent = p.tasks.get(t).parent
-        needsOf(p, t).intersect(ts).map(j => prereqs(t, j)).flatten()
+        if (context.done.contains(s.task)) Set()
+        else if (s.pos == 0) Set(start(s.task)) else group(p, s.task, s.pos - 1).map(report)
+      } else if (context.done.contains(t)) Set()
+      else if (tag == "start") {
+        val parent = if (context.starts.keys().contains(t)) context.starts.get(t) else p.tasks.get(t).parent
+        needsOf(p, t).intersect(ts).filter(j => not(context.needs.contains((t, j)))).map(j => prereqs(t, j)).flatten()
           .union(if (ts.contains(parent)) Set(start(parent)) else Set())
       } else if (tag == "last") {
         if (p.tasks.get(t).sub) Set(start(t)).union(partsOf(p, t)
-          .filter(j => not(p.tasks.get(j).added)).map(done))
+          .filter(j => not(p.tasks.get(j).added) and not(context.parts.contains((t, j)))).map(done))
         else if (groups(p, t) == 0) Set(start(t))
         else group(p, t, groups(p, t) - 1).map(report)
       } else if (tag == "merge") {
-        Set(finish(t)).union(needsOf(p, t).intersect(ts).map(done))
+        Set(finish(t)).union(mergeInputs(p, t).intersect(ts).union(inputs(t))
+          .filter(j => not(context.needs.contains((t, j)))).map(done))
       } else {
-        Set(last(t)).union(attestersOf(p, t).map(report))
-          .union(upstream(p, t).map(j => attestersOf(p, j).map(report)).flatten())
-          .union(ts.filter(j => j != t and taskAttests(p, t, j)).map(done))
+        Set(last(t)).union(attesters(t).map(report))
+          .union(upstream(p, t).union(inputs(t)).filter(j => not(context.needs.contains((t, j))))
+            .map(j => attesters(j).map(report)).flatten())
+          .union(ts.filter(j => j != t and taskAttests(p, t, j) and not(context.needs.contains((t, j)))).map(done))
       }
     }
+    pure def heldAt(t, at) = if (at <= 0) Set(start(t))
+      else if (at < groups(p, t)) group(p, t, at).map(report)
+      else if (at == groups(p, t) and groups(p, t) > 0) Set(last(t)) else Set(finish(t))
+    val holdEdges = holds.filter(h => ts.contains(h._1) and ts.contains(h._3) and not(context.holds.contains(h))).map(h =>
+      heldAt(h._1, h._2).map(e => (e, Set(last(h._3)).union(attestersOf(p, h._3).map(report))))).flatten()
     val events = ts.map(t => Set(start(t), last(t), finish(t))
-      .union(if (mergesBy(p, t)) Set(merged(t)) else Set())).flatten().union(ss.map(report))
-    val deps = events.mapBy(e => nodeDeps(e._1, e._2))
+      .union(if (merges(t)) Set(merged(t)) else Set())).flatten().union(ss.map(report))
+    val deps = events.mapBy(e => nodeDeps(e._1, e._2)
+      .union(holdEdges.filter(h => h._1 == e).map(h => h._2).flatten()))
     val released = events.fold(Set(), (seen, _) => seen.union(events.filter(e => deps.get(e).subseteq(seen))))
-    released != events
+    events.exclude(released)
   }
+  pure def waitCycleWith(p: Plan, holds: Set[(int, int, int)]): bool = blockedEvents(p, holds, noWaitContext) != Set()
+  pure def waitCycle(p: Plan): bool = waitCycleWith(p, Set())
 
-  // The text of a run (workflow.qnt, `v40`): `approved` states dispatch://INFRA-3570/spec at version 40, with every
-  // rule of workflow.qnt's RULES and the refusals below; `v37` states version 37, which only the tests of findings 1
+  // The text of a run (workflow.qnt, `v40`): `approved` states dispatch://INFRA-3570/spec at version 44, retaining
+  // every rule of workflow.qnt's RULES and the refusals below; `v37` states version 37, which only the tests of findings 1
   // to 7 run (workflow_test.qnt; README.md, "Findings").
   pure def isV40(text: str): bool = text == "approved"
 

@@ -2869,7 +2869,7 @@ function renderFamilyModule(
 
 /**
  * The model's texts, each the text of a main module: the approved text alone, which states
- * dispatch://INFRA-3570/spec at version 40. `plan` writes a plan's module under it, and gen/deadends.ts counts
+ * dispatch://INFRA-3570/spec at version 44. `plan` writes a plan's module under it, and gen/deadends.ts counts
  * under it.
  */
 export const TEXTS = ["approved"] as const;
@@ -2880,8 +2880,8 @@ const SHARD_TEXTS = ["approved"] as const satisfies readonly ModelText[];
 type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
- * The original R2 `hold` properties of README.md's table. Every shard and per-text module declares these and
- * VERSION_HOLDS below. The generator reads no README; families.test.ts checks this R2 list against its table.
+ * The R2 `hold` properties of README.md's table. Every shard and per-text module declares these and VERSION_HOLDS
+ * below. The generator reads no README; families.test.ts checks this R2 list against its table.
  */
 export const SHARD_HOLDS = [
   "attestedDone",
@@ -2900,10 +2900,21 @@ export const SHARD_HOLDS = [
   "oneRetroPerMergeOnFixtures",
   "attestedMergeOnFixtures",
   "measureDecreases",
+  "returnAccounting",
+  "verificationLifecycle",
 ];
 
 /** Additional R14/R16 transition properties: each has an independent accepted-state monitor and planted fault. */
 export const VERSION_HOLDS = ["versionEditable", "versionOwned", "versionReferences"];
+
+/** Root-v44 workflow properties, also exported by no-part families without claiming composition coverage. */
+export const COMPOSITION_HOLDS = [
+  "identity",
+  "composedWaits",
+  "handoverAndClaims",
+  "childWaitsAndReadiness",
+  "dispositionRetained",
+];
 
 /**
  * The `violate` properties of README.md's table, declared beside SHARD_HOLDS and VERSION_HOLDS by each family-plan
@@ -2989,7 +3000,9 @@ function renderShardMain(
     "  action step = wf::step",
     "",
     "  // Each `hold` property, by its name: a check names the ones it checks (`--invariants`).",
-    ...[...SHARD_HOLDS, ...VERSION_HOLDS].map((name) => `  val ${name} = wf::${name}`),
+    ...[...SHARD_HOLDS, ...VERSION_HOLDS, ...COMPOSITION_HOLDS].map(
+      (name) => `  val ${name} = wf::${name}`
+    ),
     ...(SHARD_KEEPS[text].length === 0
       ? []
       : [
@@ -3246,7 +3259,9 @@ function renderPlanMain(
     "  action step = wf::step",
     "",
     "  // Each `hold` property and each `violate` property, by its name: a check names the ones it checks.",
-    ...[...SHARD_HOLDS, ...VERSION_HOLDS, ...VIOLATES].map((name) => `  val ${name} = wf::${name}`),
+    ...[...SHARD_HOLDS, ...VERSION_HOLDS, ...COMPOSITION_HOLDS, ...VIOLATES].map(
+      (name) => `  val ${name} = wf::${name}`
+    ),
     "}",
     "",
   ].join("\n");

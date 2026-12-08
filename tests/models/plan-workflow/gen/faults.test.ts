@@ -197,15 +197,35 @@ test("each test of faults_test.qnt runs a fault that breaks a property, and chec
   }
 });
 
+test("each v44 fault test drops one runtime rule and checks its declared property", async () => {
+  const { tests, aliases } = await faultTests("faults_v44_test.qnt");
+  for (const alias of aliases) {
+    expect(tests.filter((t) => t.alias === alias)).toHaveLength(1);
+  }
+  for (const { run, fault, breaks } of tests) {
+    const property = breaking.get(fault)?.breaks;
+    expect({ run, fault, checks: property !== undefined && breaks.includes(property) }).toEqual({
+      run,
+      fault,
+      checks: true,
+    });
+  }
+});
+
 test("each fault that breaks a property has one test in faults_deep_test.qnt, or else tests in faults_test.qnt", async () => {
   const { twinOf } = await properties();
   const deep = (await faultTests("faults_deep_test.qnt")).tests;
   const plain = (await faultTests("faults_test.qnt")).tests;
+  const composed = (await faultTests("faults_v44_test.qnt")).tests;
   for (const [fault, { breaks: property = "" }] of breaking) {
     const inDeep = deep.filter((t) => t.fault === fault).length;
     const want = twinOf.get(property) ?? property;
     const inPlain = plain.filter((t) => t.fault === fault && t.breaks.includes(want)).length;
-    expect({ fault, tested: inDeep === 1 || (inDeep === 0 && inPlain > 0) }).toEqual({
+    const inComposed = composed.filter((t) => t.fault === fault && t.breaks.includes(want)).length;
+    expect({
+      fault,
+      tested: inDeep === 1 || (inDeep === 0 && (inPlain > 0 || inComposed === 1)),
+    }).toEqual({
       fault,
       tested: true,
     });

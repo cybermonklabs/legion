@@ -1,17 +1,29 @@
 /**
  * The per-text modules of the plan-workflow model: each module that a part of the deep run checks for one plan alone
- * at the family's bounds (README.md, "The deep run's parts"). The main modules plan_workflow.qnt, deep.qnt and
- * sim_deep.qnt bind the approved text alone, so they are the approved text's fast, setups and simulator modules.
+ * at the family's bounds (README.md, "The deep run's parts"), and each module of the fast check that samples one
+ * fixture of examples.qnt alone (README.md, "Run it"). The main modules plan_workflow.qnt, deep.qnt and sim_deep.qnt
+ * bind the approved text alone, so they are the approved text's fast, setups and simulator modules.
  *
  *   bun tests/models/plan-workflow/gen/texts.ts write [<out dir>]
  *     writes into the model's directory, or into <out dir>, for each text of TEXTS (gen/families.ts):
  *     family_1232_<text>.qnt, and corpus_<plan>_<text>.qnt for each plan of CORPUS_PARTS: the corpus plan alone,
- *     bound as a shard's main module is (`shardMainImports` of gen/families.ts). Each declares every property,
- *     SHARD_HOLDS, VERSION_HOLDS and VIOLATES of gen/families.ts, by its own name.
+ *     bound as a shard's main module is (`shardMainImports` of gen/families.ts); and fixture_<fixture>_<text>.qnt,
+ *     the fixture's name with each - an _, for each fixture of FIXTURE_FACADES: that setup of examples.qnt's FIXTURES
+ *     alone, at its own bounds. Each declares every property, SHARD_HOLDS, VERSION_HOLDS, COMPOSITION_HOLDS and
+ *     VIOLATES of gen/families.ts, by its own name. A fixture module's init fails each run where FIXTURES holds no
+ *     setup of the fixture's name or Legion refuses it, so no run checks an empty set of setups.
  *
  * gen/texts.test.ts fails where a committed module differs from what this writes.
  */
-import { type ModelText, SHARD_HOLDS, shardMainImports, TEXTS, VERSION_HOLDS, VIOLATES } from "./families";
+import {
+  COMPOSITION_HOLDS,
+  type ModelText,
+  SHARD_HOLDS,
+  shardMainImports,
+  TEXTS,
+  VERSION_HOLDS,
+  VIOLATES,
+} from "./families";
 import { MODEL_DIR } from "./faults";
 import { writeFiles } from "./plans";
 
@@ -24,10 +36,25 @@ const WIDTH = 118;
  * The corpus plans other than INFRA-1232 normal that have a corpus part of the deep run in each text, alone at the
  * family's bounds (README.md, "The deep run's parts").
  */
-export const CORPUS_PARTS = [
-  "INFRA-4681-normal",
-  "INFRA-3193-normal",
-  "INFRA-3585-normal",
+const CORPUS_PARTS = ["INFRA-4681-normal", "INFRA-3193-normal", "INFRA-3585-normal"] as const;
+
+/**
+ * The disposition and composition fixtures of examples.qnt's FIXTURES that the fast check samples each alone, in a
+ * module of its own, rather than through a draw of plan_workflow.qnt's init among every setup (README.md, "Run it").
+ */
+const FIXTURE_FACADES = [
+  "disposition-cancel",
+  "disposition-invalid",
+  "disposition-check",
+  "composition-needs",
+  "composition-cycle",
+  "composition-missing",
+  "composition-handover",
+  "composition-subset",
+  "composition-views",
+  "composition-default-child",
+  "composition-readiness",
+  "composition-legacy",
 ] as const;
 
 /** How a header names each text. */
@@ -41,9 +68,20 @@ const TLC_NOTE = [
   "  // its tlc kind).",
 ];
 
+/** The note before the properties of a module that the simulator checks. */
+const SIMULATOR_NOTE = [
+  "  // Every property, by its name: a hold run names the ones it checks (.github/scripts/quint-check.sh, its hold",
+  "  // kind).",
+];
+
 /** The lines of a per-text module that declare every property by its own name, after `note`. */
 function properties(...note: string[]): string[] {
-  return [...note, ...[...SHARD_HOLDS, ...VERSION_HOLDS, ...VIOLATES].map((name) => `  val ${name} = wf::${name}`)];
+  return [
+    ...note,
+    ...[...SHARD_HOLDS, ...VERSION_HOLDS, ...COMPOSITION_HOLDS, ...VIOLATES].map(
+      (name) => `  val ${name} = wf::${name}`
+    ),
+  ];
 }
 
 /**
@@ -84,6 +122,39 @@ function planModule(name: string, plan: string, text: ModelText, description: st
   ].join("\n");
 }
 
+/**
+ * The module `name`, after a header of `description`: the setup `fixture` of examples.qnt's FIXTURES alone under
+ * `text`, with its own bounds, proposals and reduction, each move of Legion to quiescence where the setup reduces
+ * (REDUCE_ALL), the witness flags, no plan of PLANS and no fault. Its init starts from the one setup that Legion
+ * admits, and fails a run where Legion admits none of that name or more than one.
+ */
+function fixtureModule(
+  name: string,
+  fixture: string,
+  text: ModelText,
+  description: string
+): string {
+  return [
+    ...header(description),
+    `module ${name} {`,
+    '  import plan_form.REDUCE_ALL from "./plan_form"',
+    '  import examples.FIXTURES from "./examples"',
+    `  import workflow(PLANS = [], TEXTS = Set("${text}"),`,
+    `    SETUPS = FIXTURES.select(r => r.name == "${fixture}"), DROP = "", FOCUS = "", REDUCE = true,`,
+    "    REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,",
+    '    DEFECTS = 0, WITNESS_FLAGS = true) as wf from "./workflow"',
+    "",
+    "  // getOnlyElement fails each run where FIXTURES holds no setup of this name or Legion refuses it, so that no",
+    "  // run checks an empty set of setups.",
+    "  action init = wf::initSetup(wf::setups.getOnlyElement())",
+    "  action step = wf::step",
+    "",
+    ...properties(...SIMULATOR_NOTE),
+    "}",
+    "",
+  ].join("\n");
+}
+
 /** Every per-text module, by its file name. */
 export function renderTextModules(): Map<string, string> {
   const files = new Map<string, string>();
@@ -117,6 +188,23 @@ export function renderTextModules(): Map<string, string> {
             "no other act of the environment or the owner, under the deep run's reduction (REDUCE, the scope " +
             "`chains+uncoded`), with no setup and no witness, bound as a shard's main module of the family is " +
             "(gen/families.ts, shardMainImports)."
+        )
+      );
+    }
+    for (const fixture of FIXTURE_FACADES) {
+      const module = `fixture_${fixture.replaceAll("-", "_")}_${text}`;
+      files.set(
+        `${module}.qnt`,
+        fixtureModule(
+          module,
+          fixture,
+          text,
+          `The fast check's run of the fixture ${fixture} alone under ${name} (R2 and R4 of the issue's spec; ` +
+            `README.md, "Run it"): that one setup of examples.qnt's FIXTURES, at its own bounds and with its own ` +
+            "proposals, under its own reduction, in which each move of Legion runs to quiescence (REDUCE_OUTSIDE, " +
+            'the scope `all`), with the witness flags, no plan of PLANS and no fault (DROP and FOCUS ""). The counts ' +
+            "K to DEFECTS bind only the plans of PLANS, so each is 0. The fast check samples this module alone, so " +
+            "that its result for the fixture rests on no draw of plan_workflow.qnt's init among every setup."
         )
       );
     }

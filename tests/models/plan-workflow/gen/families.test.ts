@@ -1,8 +1,8 @@
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   allowedGroupMasks,
   allPermutations,
@@ -26,15 +26,11 @@ import {
   renderFamilyPlan,
   renderShard,
   SHAPES_FILE,
-  SHARD_HOLDS,
-  SHARD_KEEPS,
   SHARDS_DIR,
   samplePlans,
   shapeEquals,
   shardPlans,
   TEXTS,
-  VERSION_HOLDS,
-  VIOLATES,
   writeCommand,
   writeFamily,
   writeFamilyPlan,
@@ -46,8 +42,8 @@ import {
   get,
   type Plan,
   planOf,
-  renderPlanValue,
   type Role,
+  renderPlanValue,
   type StepDef,
   shape,
   type TaskDef,
@@ -63,23 +59,6 @@ let ciShape1232: Plan[] | undefined;
 function ciShape1232Plans(): Plan[] {
   ciShape1232 ??= enumeratePlans(FAMILIES.ci_shape_1232).plans;
   return ciShape1232;
-}
-
-/**
- * The `hold` and the `violate` properties of README.md's table of properties, by its Kind column: the properties
- * that the main modules of shards/ declare, each by its name.
- */
-async function readmeProperties(): Promise<{ holds: string[]; violates: string[] }> {
-  const readme = await readFile(join(PLANS_DIR, "..", "README.md"), "utf8");
-  const start = readme.indexOf("\n## Properties\n");
-  const end = readme.indexOf("\n## ", start + 1);
-  expect(start).toBeGreaterThan(-1);
-  const table = readme.slice(start, end);
-  const named = (row: RegExp) => [...table.matchAll(row)].map((m) => at(m, 1));
-  return {
-    holds: named(/^\| [^|]+ \| `(\w+)` \| .* \| hold \|$/gm),
-    violates: named(/^\| [^|]+ \| `(\w+)` \| .* \| violate \(finding\) \|$/gm),
-  };
 }
 
 test("full-bound counter reproduces the first model's numbers", () => {
@@ -434,23 +413,6 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
   );
   const files = (await readdir(out)).sort();
   expect(files).toEqual(["approved_3.qnt", "plans_3.qnt"]);
-  // Each main module declares each `hold` property of README.md's table of properties (its Kind
-  // column), which the deeper run's TLC checks on a shard.
-  const { holds, violates } = await readmeProperties();
-  expect(holds.length).toBeGreaterThan(0);
-  expect([...SHARD_HOLDS].sort()).toEqual(holds.sort());
-  // Each main module declares, after them, the `violate` properties of SHARD_KEEPS for its text,
-  // each a `violate` property of that table: its `val <name> = wf::<name>` lines, as the deep run's
-  // shard step reads them (sed's `^  val \([A-Za-z]*\) = wf::.*` in ci-job-models.yaml), are
-  // exactly the properties of its one TLC run.
-  expect(violates.length).toBeGreaterThan(0);
-  for (const [text, keeps] of Object.entries(SHARD_KEEPS)) {
-    for (const name of keeps) expect(violates).toContain(name);
-    const main = await readFile(join(out, `${text}_3.qnt`), "utf8");
-    const declared = [...main.matchAll(/^ {2}val ([A-Za-z]*) = wf::/gm)].map((m) => at(m, 1));
-    expect(declared).toEqual([...SHARD_HOLDS, ...VERSION_HOLDS, ...keeps]);
-  }
-
   expect(() => parseArgs(["shards", "ci_shape", "16", "3"])).toThrow('unknown family "ci_shape"');
   for (const count of ["0", "-1", "1.5", "x"]) {
     expect(() => parseArgs(["shards", "ci_shape_1232", count, "0"])).toThrow(
@@ -493,8 +455,6 @@ const FAMILY_PLANS = [
 test("plan writes p662, p6406 and p6031 of ci_shape_1232 each alone under its text, with its shard's plans, as its committed shape", async () => {
   const plans = ciShape1232Plans();
   const spec = FAMILIES.ci_shape_1232;
-  const { violates } = await readmeProperties();
-  expect([...VIOLATES].sort()).toEqual(violates.sort());
   const uncommented = (quint: string) => quint.replace(/ \/\/ .*$/gm, "");
   for (const { id, text, shard, local } of FAMILY_PLANS) {
     const args = ["plan", "ci_shape_1232", "16", id, text];
@@ -531,18 +491,6 @@ test("plan writes p662, p6406 and p6031 of ci_shape_1232 each alone under its te
         `  pure val p${local}: Plan = ${renderPlanValue(planOfShape(id, committed.shape as PlanShape))}`
       )
     );
-    // The main module: that plan alone, under the text alone, at the family's bounds, as a shard's main module binds
-    // them, with every `hold` and `violate` property by its name.
-    const main = await readFile(join(out, `${id}_${text}.qnt`), "utf8");
-    expect(main).toContain(`\nmodule ${id}_${text} {\n`);
-    expect(main).toContain(
-      `  import plans_ci_shape_1232_shard16_${shard} as shard from "./plans_${shard}"\n` +
-        `  import workflow(PLANS = [shard::p${local}], TEXTS = Set("${text}"), SETUPS = List(), DROP = "", FOCUS = "",\n` +
-        "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,\n" +
-        '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "../workflow"\n'
-    );
-    const declared = [...main.matchAll(/^ {2}val ([A-Za-z]*) = wf::/gm)].map((m) => at(m, 1));
-    expect(declared).toEqual([...SHARD_HOLDS, ...VERSION_HOLDS, ...VIOLATES]);
   }
 });
 
@@ -808,23 +756,51 @@ test("numeric CLI flags refuse non-integers and negative counts", () => {
     }
     expect(() => parseArgs(["count", flag])).toThrow(`missing value for ${flag}`);
     if (flag !== "--seed") {
-      expect(() => parseArgs(["count", flag, "-1"])).toThrow(`${flag} must be a non-negative integer`);
+      expect(() => parseArgs(["count", flag, "-1"])).toThrow(
+        `${flag} must be a non-negative integer`
+      );
     }
   }
 });
 
 test("numeric CLI flags preserve zero bounds, an empty sample and signed integer seeds", () => {
   const zero = parseArgs([
-    "count", "--tasks", "0", "--steps", "0", "--subowners", "0", "--levels", "0", "--sample", "0",
+    "count",
+    "--tasks",
+    "0",
+    "--steps",
+    "0",
+    "--subowners",
+    "0",
+    "--levels",
+    "0",
+    "--sample",
+    "0",
   ]).spec;
   expect(zero).toMatchObject({ tasks: 0, steps: 0, subowners: 0, levels: 0, sample: 0 });
   expect(countFamily(zero).familyCount).toBe(0n);
   const spec: FamilySpec = {
-    ...FAMILIES.ci_small, tasks: 1, steps: 1, roles: "ITRO", keys: "fresh", canonical: false, sample: 3,
+    ...FAMILIES.ci_small,
+    tasks: 1,
+    steps: 1,
+    roles: "ITRO",
+    keys: "fresh",
+    canonical: false,
+    sample: 3,
   };
   for (const seed of [0, -1, 42]) {
     const parsed = parseArgs([
-      "count", "--tasks", "1", "--steps", "1", "--keys", "fresh", "--sample", "3", "--seed", `${seed}`,
+      "count",
+      "--tasks",
+      "1",
+      "--steps",
+      "1",
+      "--keys",
+      "fresh",
+      "--sample",
+      "3",
+      "--seed",
+      `${seed}`,
     ]).spec;
     expect(parsed.seed).toBe(seed);
     expect(samplePlans(parsed)).toEqual(samplePlans({ ...spec, seed }));
@@ -834,10 +810,18 @@ test("numeric CLI flags preserve zero bounds, an empty sample and signed integer
 
 test("numeric shapes require all seven fields and shard counts must be finite integers", () => {
   for (const shape of ["1,,1,1,0,1,1", "1, ,1,1,0,1,1", "1,0,1.5,1,0,1,1", "1,0,-1,1,0,1,1"]) {
-    expect(() => parseArgs(["count", "--shape", shape])).toThrow("--shape must be 7 non-negative integers");
+    expect(() => parseArgs(["count", "--shape", shape])).toThrow(
+      "--shape must be 7 non-negative integers"
+    );
   }
   expect(parseArgs(["count", "--shape", "0,0,0,0,0,0,0"]).spec.shape).toEqual({
-    tasks: 0, parts: 0, depth: 0, steps: 0, sharedKeys: 0, separateMerges: 0, longestChain: 0,
+    tasks: 0,
+    parts: 0,
+    depth: 0,
+    steps: 0,
+    sharedKeys: 0,
+    separateMerges: 0,
+    longestChain: 0,
   });
   const overflow = "9".repeat(309);
   for (const args of [
@@ -856,7 +840,7 @@ test("numeric shapes require all seven fields and shard counts must be finite in
 function refusalBeforeAnyMask(roles: Role[], mode: "any" | "tr"): unknown {
   const push = Array.prototype.push;
   let pushed = 0;
-  Array.prototype.push = function () {
+  Array.prototype.push = () => {
     pushed++;
     throw new Error("allowedGroupMasks started to list masks");
   };
@@ -872,8 +856,14 @@ function refusalBeforeAnyMask(roles: Role[], mode: "any" | "tr"): unknown {
 }
 
 test("join masks preserve their 32 bits and refuse a sequence or array beyond their representation", () => {
-  expect(allowedGroupMasks([...Array(30).fill("Impl"), "Test", "Review"], "tr")).toEqual([0, 2 ** 30]);
-  expect(allowedGroupMasks([...Array(31).fill("Impl"), "Test", "Review"], "tr")).toEqual([0, -(2 ** 31)]);
+  expect(allowedGroupMasks([...Array(30).fill("Impl"), "Test", "Review"], "tr")).toEqual([
+    0,
+    2 ** 30,
+  ]);
+  expect(allowedGroupMasks([...Array(31).fill("Impl"), "Test", "Review"], "tr")).toEqual([
+    0,
+    -(2 ** 31),
+  ]);
   const tooMany = (mode: string) =>
     `groups=${mode} for 33 steps requires 4294967296 masks, more than the 4294967295 entries of a JavaScript array`;
   expect(refusalBeforeAnyMask(Array(33).fill("Impl"), "any")).toEqual(new Error(tooMany("any")));

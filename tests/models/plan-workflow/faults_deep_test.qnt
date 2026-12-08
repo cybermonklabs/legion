@@ -53,8 +53,8 @@ module deep_fault {
     else if (name == "restart") wf::doRestart(a.id)
     else if (name == "proposeVersion") wf::doProposeVersion
     else if (name == "reportDefect") wf::doReportDefect(a.id)
-    else if (name == "nextChange") wf::nextChange
-    else wf::close
+    else if (name == "nextChange") wf::nextChange(a.id)
+    else wf::close(a.id)
   }
 
   action startTask(t) = act("startTask", wf::arg(t))
@@ -80,10 +80,15 @@ module deep_fault {
   action restart(t) = act("restart", wf::arg(t))
   action proposeVersion = act("proposeVersion", wf::arg(-1))
   action reportDefect(t) = act("reportDefect", wf::arg(t))
-  action close = act("close", wf::arg(-1))
+  action close = act("close", wf::arg(0))
   // Under reduction R1 (`ciPassOnly`), settling a task to `Last` may set its CI pass at once or leave it `"none"`.
   action ciPassed(t) = if (wf::state.ci.get(t) == "pass") all { wf::state' = wf::state, wf::viol' = wf::viol }
     else ciReport(t, "pass")
+
+  val state = wf::state
+  val Wait = wf::Wait
+  pure def arg(t) = wf::arg(t)
+  pure def canStartTask(w, t) = wf::canStartTask(w, t)
 
   // Forward the properties that the faults break and the witness that action-subReport checks.
   val attestedDone = wf::attestedDone
@@ -373,7 +378,11 @@ module faults_deep_test {
   run refuseNeedsPartDeepTest = rp::init.then(rp::startTask(0)).then(rp::startTask(1)).then(rp::acquire(0))
     .then(rp::pass(0, true)).then(rp::settle(1)).then(rp::acquire(1)).then(rp::pass(1, false)).then(rp::settle(1))
     .then(rp::tellAttested(1)).then(rp::ciPassed(1)).then(rp::lastDone(1)).then(rp::subReport(0))
-    .then(rp::ciPassed(0)).then(rp::lastDone(0)).then(rp::merge(0)).expect(not(rp::completionOnFixtures))
+    .then(rp::ciPassed(0)).then(rp::lastDone(0)).then(rp::merge(0))
+    .then(rp::act("close", rp::arg(-2)))
+    .expect(rp::state.closed.contains(-2) and rp::state.phase.get(3) == rp::Wait and
+      not(rp::canStartTask(rp::state, 3)) and not(rp::state.closed.contains(0)))
+    .expect(not(rp::completionOnFixtures))
 
   run refuseStepsAndOwnerDeepTest = ro::init.then(ro::startTask(0)).then(ro::subReport(0))
     .then(ro::ciPassed(0)).expect(not(ro::completionOnFixtures))

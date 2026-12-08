@@ -1,5 +1,5 @@
 // The fast check's module (R4 of the issue's spec; README.md, "Run it"): the approved text, which states
-// dispatch://INFRA-3570/spec at version 40, every move of Legion to quiescence (REDUCE, with the scope `all`:
+// dispatch://INFRA-3570/spec at version 44, every move of Legion to quiescence (REDUCE, with the scope `all`:
 // REDUCE_ALL), the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds, and the corpus plan
 // INFRA-1232 normal with one failed report per step and no other act of the environment or the owner. It drops no
 // fault (DROP and FOCUS ""). TLC runs each module alone in its file: `quint verify` writes the types of every module
@@ -66,6 +66,13 @@ module plan_workflow {
   val versionEditable = wf::versionEditable
   val versionOwned = wf::versionOwned
   val versionReferences = wf::versionReferences
+  val identity = wf::identity
+  val composedWaits = wf::composedWaits
+  val handoverAndClaims = wf::handoverAndClaims
+  val childWaitsAndReadiness = wf::childWaitsAndReadiness
+  val dispositionRetained = wf::dispositionRetained
+  val returnAccounting = wf::returnAccounting
+  val verificationLifecycle = wf::verificationLifecycle
 
   val didMerge = wf::didMerge
   val didReturnAfterAttestation = wf::didReturnAfterAttestation
@@ -91,4 +98,20 @@ module plan_workflow {
   val didConfirm = wf::didConfirm
   val didLateDefect = wf::didLateDefect
   val didVersion = wf::didVersion
+  val didCancellation = wf::didCancellation
+  val didDispositionRefused = wf::didDispositionRefused
+  val didQualifiedNeed = wf::didQualifiedNeed
+  val didCompositionRefused = wf::didCompositionRefused
+  val didHandover = wf::didHandover
+  val didSubsetClaim = wf::didSubsetClaim
+  val didCanonicalAdmission = wf::didCanonicalAdmission
+  val didChildBoundary = wf::didChildBoundary
+  val didReadyBeforeVerification = wf::didReadyBeforeVerification
+  val didLegacyScoped = wf::didLegacyScoped
+  val didCanonicalPart = wf::didCanonicalPart
+  val didManualClose = wf::didManualClose
+  val didSessionReplacement = wf::didSessionReplacement
+  val didCanonicalize = wf::didCanonicalize
+  val didOwnerOnly = wf::didOwnerOnly
+  val didTransfer = wf::didTransfer
 }

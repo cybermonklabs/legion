@@ -38,7 +38,7 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 ## The modules that check each plan, and its last measured run
 
-The model runs only `approved`, which states root spec version 40.
+The current model targets root spec version 44 and runs only `approved`.
 The Modules column names current modules and parts in `.github/workflows/ci-job-models.yaml`.
 INFRA-1232 normal is in `plan_workflow.qnt` and `deep.qnt`.
 The `checks` leg of `model-plan-workflow` also runs its `shapeTest`.
@@ -53,6 +53,61 @@ The exhaustive results, elapsed times and measured bounds remain pending for all
 Current corpus placement is provisional until those measurements complete.
 The historical 1,800-second and 27,000-second runs do not establish the new model's corpus cutoff.
 A pending measurement is neither a pass nor a negative result.
+
+Three completed standalone runs of the root-version-40 model at
+`6afc436aeeaf1d0c091e9b3eadbe3f6a15d80cdf` checked all 24 properties together:
+
+| Plan | Method | Distinct states | Queue at end | TLC time | Whole checker time | Last line | Retained log |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| INFRA-4681 normal | Exhaustive TLC, exit 0 | 325,972 | Empty | 2,812 s | 2,910 s | `== RESULT corpus-INFRA-4681_normal rc=0 seconds=2910` | dispatch://INFRA-6542/artifact/plan-workflow-corpus-4681-normal-6afc436a-log |
+| INFRA-3193 normal | Exhaustive TLC, exit 0 | 474,067 | Empty | 4,923 s | 5,030 s | `== RESULT corpus-INFRA-3193_normal rc=0 seconds=5030` | dispatch://INFRA-6542/artifact/plan-workflow-corpus-3193-normal-6afc436a-log |
+| INFRA-3585 normal | Exhaustive TLC, exit 0 | 21,567,090 | Empty | 21,625 s | 21,649 s | `== RESULT corpus-INFRA-3585_normal rc=0 seconds=21649` | dispatch://INFRA-6542/artifact/plan-workflow-corpus-3585-normal-6afc436a-log |
+
+Each used one failed report per step, other counts zero, `chains+uncoded`, a 12 GiB heap and four TLC workers in a 4-CPU build Job.
+These are completed individual results, not a success rate over the other searches.
+They neither establish version 44's composition properties nor replace a result at its final head.
+
+The source manifests, logs and exact index are in dispatch://INFRA-6542/artifact/plan-workflow-corrected-v40-corpus-parts-tar-gz.
+The index is also available at dispatch://INFRA-6542/artifact/plan-workflow-corrected-v40-corpus-index-json.
+The INFRA-3585 normal checker reported 21,649 s, 49 s beyond six hours on that build surface.
+That is not a hosted-runner measurement or a limit for the changed v44 model.
+Final-head GitHub measurements must determine the configured parts and their timeouts.
+
+### Earlier v40 corpus measurements
+
+The thirteen runs at `81e94ca571abe0917354629dbc3679a3a8d0b8fb` checked the 21 properties listed in their logs.
+Each used one failed report per step, other counts zero, `chains+uncoded`, four TLC workers and a 12 GiB heap.
+The build containers had four CPUs and 19 GiB of memory under gVisor.
+These are build-Job times, not GitHub runner times.
+They establish no version-44 composition result or final-head result.
+
+The complete logs, source manifests and digest index are retained in:
+
+- dispatch://INFRA-6542/artifact/plan-workflow-v40-corpus-terminal-records-tar-gz
+- dispatch://INFRA-6542/artifact/plan-workflow-v40-corpus-terminal-index-json
+
+| Plan | Observed result | TLC time | Last line of the checker log |
+| --- | --- | --- | --- |
+| INFRA-4681 normal | TLC exit 0; 325,972 distinct states; queue empty | 1,455 s | `== RESULT corpus-INFRA-4681_normal rc=0 seconds=1515` |
+| INFRA-3193 normal | TLC exit 0; 474,067 distinct states; queue empty | 1,078 s | `== RESULT corpus-INFRA-3193_normal rc=0 seconds=1133` |
+| INFRA-3585 normal | TLC exit 0; 21,567,090 distinct states; queue empty | 19,237 s | `== RESULT corpus-INFRA-3585_normal rc=0 seconds=19267` |
+| INFRA-1042 normal | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-1042_normal rc=124 seconds=27001` |
+| INFRA-1042 speed | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-1042_speed rc=124 seconds=27000` |
+| INFRA-1702 speed | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-1702_speed rc=124 seconds=27000` |
+| INFRA-1742 normal | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-1742_normal rc=124 seconds=27001` |
+| INFRA-2043 speed | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-2043_speed rc=124 seconds=27001` |
+| INFRA-3348 speed | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-3348_speed rc=124 seconds=27001` |
+| INFRA-4681 speed | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-4681_speed rc=124 seconds=27000` |
+| INFRA-479 normal | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-479_normal rc=124 seconds=27000` |
+| INFRA-57 normal | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-57_normal rc=124 seconds=27002` |
+| INFRA-988 speed | Exhaustive search did not finish within the 27,000 s bound | — | `== RESULT corpus-INFRA-988_speed rc=124 seconds=27002` |
+
+Every timed-out run remains in the table.
+No timeout supplies an exhaustive hold verdict.
+Three initially incomplete log files were recovered from Cloud Logging without rerunning a checker.
+The successful rows require the retained TLC exit and empty queue, not the Job's terminal condition alone.
+
+### Older variant measurements
 
 The result columns below are historical.
 Their `approved` text was root version 37, not the current approved model.

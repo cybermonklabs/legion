@@ -1,15 +1,19 @@
 name: CI job models
 
-# The checks of the formal models, one job per caller, each called by a ci.yaml job of its own and
-# keyed by that job's id, with no `name:`, so its check run is `<id> / <id>`:
+# The checks of the formal models, each called by a ci.yaml job of its own and keyed by that job's
+# id: a job here of a caller's id carries no `name:`, so its check run is `<id> / <id>`:
 # `.github/workflows/ci.yaml#model-fixture` runs the fast check of the fixture Quint model
 # (tests/models/fixture), `.github/workflows/ci.yaml#model-airlock` the fast check of the Lean model
 # of the airlock (packages/envoy/internal/cipher/proxyrules/lean), `.github/workflows/ci.yaml#model-plan-workflow`
 # the fast check of the plan-workflow Quint model (tests/models/plan-workflow), and
 # `.github/workflows/ci.yaml#formal-models-deep` every model's deep parts, each a leg of its matrix.
+# The plan-workflow fast check needs more than one job's five minutes, so eight jobs run for its caller: the
+# job of the caller's id, in three legs, `model-plan-workflow-tests`, `model-plan-workflow-composition-tests`,
+# `model-plan-workflow-witnesses-1` to `-4`, and `model-plan-workflow-fixtures`, in a leg for each fixture, with
+# the check run `model-plan-workflow / <job id>`, and a leg's with ` (<leg>)` after it.
 # Each caller passes its own id as `job`, and keeps `needs: changes` and the whole `if:` that
-# decides whether its steps run, so the `if:` each job here carries only picks the job named for the
-# caller. The jobs share a file because ci.yaml may call no more reusable workflows
+# decides whether its steps run, so the `if:` each job here carries only picks the jobs that run for
+# the caller. The jobs share a file because ci.yaml may call no more reusable workflows
 # (.github/scripts/check-workflow-files.sh, rule 5), and a new model adds its fast job here under a
 # ci.yaml job of its own, and its deep parts as legs of formal-models-deep
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
@@ -24,7 +28,7 @@ name: CI job models
 # and whose test.job names the job's check run with no leg. Each job ends with two steps, before a
 # fast job's ci-ok report: the step outcomes, .github/scripts/model-outcomes.sh, which reads the
 # job's steps and writes one line `<check id>=<outcome>` for each check step (with --leg, for the
-# leg's own, and with --suffix, the leg's text, shard or plan appended to each id) and fails the
+# leg's own, and with --suffix, the leg's text, shard, plan or fixture appended to each id) and fails the
 # job where a check step that ran has no check or a check has no step; and
 # .github/actions/dispatch-results, which writes the result of each line to Dispatch
 # (.github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
@@ -40,8 +44,8 @@ on:
       job:
         description: >-
           The id of ci.yaml's job that calls this file: `model-fixture`, `model-airlock`,
-          `model-plan-workflow` or `formal-models-deep`. This file's job of that id runs, and the
-          others are skipped.
+          `model-plan-workflow` or `formal-models-deep`. This file's jobs for that caller run, and
+          the others are skipped.
         type: string
         required: true
       ci-ok-changes:
@@ -337,33 +341,40 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The plan-workflow model's fast check (tests/models/plan-workflow/README.md, "Run it"). A check step runs
-  # after a failed check too, and only once its leg's tools are installed: one that could not run reads skipped.
+  # The plan-workflow model's fast check (tests/models/plan-workflow/README.md, "Run it") is this job's three legs and
+  # the seven jobs after it, each a check run of its own whose checker steps have five minutes. All eight run for the
+  # one caller, and each check's declaration names the job that holds its step, so a job lists its own checks alone.
+  # A check step runs after a failed check too, and only once its job's tools are installed: one that could not run
+  # reads skipped.
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow:
     if: inputs.job == 'model-plan-workflow'
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        leg: [checks, approved, witnesses, gen]
-    # These limits are provisional until a run measures the approved text at the final head. The approved and
-    # witnesses legs install Java and can run TLC, so they share the one limit.
-    timeout-minutes: ${{ fromJSON('{"checks":6,"approved":10,"witnesses":10,"gen":5}')[matrix.leg] }}
-    env:
+        leg: [checks, approved, gen]
+    # These limits are provisional until a run measures the approved text at the final head. No leg installs Java, so
+    # the two Quint legs share the one limit.
+    timeout-minutes: ${{ fromJSON('{"checks":6,"approved":6,"gen":5}')[matrix.leg] }}
+    # The caller's one unit, which each of its eight jobs writes the same way: Bazel selects the fast check whole.
+    env: &fast-unit
       BAZEL_UNIT: model-plan-workflow/model-plan-workflow
       BAZEL_TARGETS: >-
         //tests/models:bun_test_plan_workflow_gen
         //tests/models:typecheck_plan_workflow_gen
         //.github/ci/jobs:model-plan-workflow_steps
-    defaults:
+    defaults: &fast-directory
       run:
         working-directory: tests/models/plan-workflow
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &fast-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The outcomes and results steps at the end build their commands with the Go that packages/envoy/go.mod names.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - &fast-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -373,11 +384,6 @@ jobs:
         name: Install the pinned model tools
         if: matrix.leg != 'gen'
         uses: ./.github/actions/install-model-tools
-        with:
-          java: ${{ matrix.leg == 'approved' || matrix.leg == 'witnesses' }}
-      - name: Start the pinned Apalache server
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (matrix.leg == 'approved' || matrix.leg == 'witnesses') }}
-        run: *apalache-server
 
       - id: check-plan-workflow-checks-typecheck-plan-workflow
         name: Typecheck plan_workflow.qnt
@@ -391,10 +397,23 @@ jobs:
         name: Typecheck sim_deep.qnt
         if: *fast-checks
         run: ../../../.github/scripts/quint-check.sh typecheck sim_deep.qnt
-      - id: check-plan-workflow-checks-test-workflow
-        name: Test workflow_test.qnt, the plan form, the witnesses and the findings
+      # The family module and the three corpus modules of the deep run.
+      - id: check-plan-workflow-checks-typecheck-family-infra1232-normal-approved
+        name: Typecheck family_1232_approved.qnt
         if: *fast-checks
-        run: ../../../.github/scripts/quint-check.sh test workflow_test.qnt --seed 0x6542 --samples 1
+        run: ../../../.github/scripts/quint-check.sh typecheck family_1232_approved.qnt
+      - id: check-plan-workflow-checks-typecheck-corpus-infra4681-normal-approved
+        name: Typecheck corpus_INFRA_4681_normal_approved.qnt
+        if: *fast-checks
+        run: ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_4681_normal_approved.qnt
+      - id: check-plan-workflow-checks-typecheck-corpus-infra3193-normal-approved
+        name: Typecheck corpus_INFRA_3193_normal_approved.qnt
+        if: *fast-checks
+        run: ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_3193_normal_approved.qnt
+      - id: check-plan-workflow-checks-typecheck-corpus-infra3585-normal-approved
+        name: Typecheck corpus_INFRA_3585_normal_approved.qnt
+        if: *fast-checks
+        run: ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_3585_normal_approved.qnt
       - id: check-plan-workflow-checks-test-faults
         name: Test faults_test.qnt, the planted faults
         if: *fast-checks
@@ -408,19 +427,11 @@ jobs:
         if: *fast-checks
         run: ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 
-      # noLostWork breaks in the approved text where a later version removes a stopped task that wrote (README.md, "Lost
-      # work after a version removes a stopped task"), and this module's fixture version-slot reaches that removal. So the
-      # hold run checks the other 23 properties, and noLostWork runs alone, as a property that must break, with TLC where
-      # the simulator finds no trace.
       - id: check-plan-workflow-approved-hold
-        name: Hold the 23 properties other than noLostWork in the approved text
-        if: &fast-approved ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
-      - id: check-plan-workflow-approved-no-lost-work
-        name: Break noLostWork in the approved text
-        if: *fast-approved
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 noLostWork
-      # The traces quint-check.sh keeps for the leg: noLostWork's, which a pass keeps too, and a broken hold run's.
+        name: Hold all 31 properties in the approved text
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
+        run: ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle versionEditable versionOwned versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
+      # The trace quint-check.sh keeps where the hold run breaks a property.
       - name: Keep the approved leg's traces
         if: ${{ !cancelled() && matrix.leg == 'approved' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -428,127 +439,6 @@ jobs:
           name: trace-plan-workflow-approved-${{ github.run_attempt }}
           path: ${{ runner.temp }}/traces/
           if-no-files-found: ignore
-
-      - id: check-plan-workflow-witnesses-did-merge
-        name: Reach didMerge
-        if: &fast-witnesses ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        env: {WITNESS: didMerge}
-        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 "not($WITNESS)"
-      - id: check-plan-workflow-witnesses-did-return-after-attestation
-        name: Reach didReturnAfterAttestation
-        if: *fast-witnesses
-        env: {WITNESS: didReturnAfterAttestation}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-fix
-        name: Reach didFix
-        if: *fast-witnesses
-        env: {WITNESS: didFix}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-fix-no-commit
-        name: Reach didFixNoCommit
-        if: *fast-witnesses
-        env: {WITNESS: didFixNoCommit}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-stale-pass
-        name: Reach didStalePass
-        if: *fast-witnesses
-        env: {WITNESS: didStalePass}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-sub-report
-        name: Reach didSubReport
-        if: *fast-witnesses
-        env: {WITNESS: didSubReport}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-add-part
-        name: Reach didAddPart
-        if: *fast-witnesses
-        env: {WITNESS: didAddPart}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-stop-and-restart
-        name: Reach didStopAndRestart
-        if: *fast-witnesses
-        env: {WITNESS: didStopAndRestart}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-version
-        name: Reach didVersion
-        if: *fast-witnesses
-        env: {WITNESS: didVersion}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-restarted-done
-        name: Reach didRestartedDone
-        if: *fast-witnesses
-        env: {WITNESS: didRestartedDone}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-close
-        name: Reach didClose
-        if: *fast-witnesses
-        env: {WITNESS: didClose}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-notice-failed
-        name: Reach didNoticeFailed
-        if: *fast-witnesses
-        env: {WITNESS: didNoticeFailed}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-take-head
-        name: Reach didTakeHead
-        if: *fast-witnesses
-        env: {WITNESS: didTakeHead}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-agent-wait
-        name: Reach didAgentWait
-        if: *fast-witnesses
-        env: {WITNESS: didAgentWait}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-retro
-        name: Reach didRetro
-        if: *fast-witnesses
-        env: {WITNESS: didRetro}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-merge-refused
-        name: Reach didMergeRefused
-        if: *fast-witnesses
-        env: {WITNESS: didMergeRefused}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-defect
-        name: Reach didDefect
-        if: *fast-witnesses
-        env: {WITNESS: didDefect}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-next-change
-        name: Reach didNextChange
-        if: *fast-witnesses
-        env: {WITNESS: didNextChange}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-stop-no-return
-        name: Reach didStopNoReturn
-        if: *fast-witnesses
-        env: {WITNESS: didStopNoReturn}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-early-start
-        name: Reach didEarlyStart
-        if: *fast-witnesses
-        env: {WITNESS: didEarlyStart}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-joined-return
-        name: Reach didJoinedReturn
-        if: *fast-witnesses
-        env: {WITNESS: didJoinedReturn}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-substitute
-        name: Reach didSubstitute
-        if: *fast-witnesses
-        env: {WITNESS: didSubstitute}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-confirm
-        name: Reach didConfirm
-        if: *fast-witnesses
-        env: {WITNESS: didConfirm}
-        run: *witness
-      - id: check-plan-workflow-witnesses-did-late-defect
-        name: Reach didLateDefect
-        if: *fast-witnesses
-        env: {WITNESS: didLateDefect}
-        run: *witness
 
       - if: matrix.leg == 'gen'
         uses: ./.github/actions/setup-bun
@@ -579,20 +469,434 @@ jobs:
         env:
           STEPS: ${{ toJSON(steps) }}
         run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow' --leg 'plan-workflow-${{ matrix.leg }}'
-      - name: Report the results of this job's spec checks
+      - &fast-results
+        name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
           outcomes: ${{ steps.outcomes.outputs.outcomes }}
-      - name: Report ci-ok when this job decides a merge-group run
+      - &fast-ci-ok
+        name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
         with:
           job: model-plan-workflow
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # workflow_test.qnt has a job of its own: with the checks leg's steps it would take more than five minutes.
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
+  model-plan-workflow-tests:
+    if: inputs.job == 'model-plan-workflow'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 6 # provisional, as the checks leg's
+    env: *fast-unit
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - &fast-tools
+        id: tools
+        name: Install the pinned model tools
+        uses: ./.github/actions/install-model-tools
+      - id: check-plan-workflow-checks-test-workflow
+        name: Test workflow_test.qnt, the plan form, the witnesses and the findings
+        if: &fast-ready ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: ../../../.github/scripts/quint-check.sh test workflow_test.qnt --seed 0x6542 --samples 1
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-tests'
+      - *fast-results
+      - *fast-ci-ok
+
+  # The tests and planted faults of the root spec version 44's rules.
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
+  model-plan-workflow-composition-tests:
+    if: inputs.job == 'model-plan-workflow'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 6 # provisional, as the checks leg's
+    env: *fast-unit
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - *fast-tools
+      - id: check-plan-workflow-composition-test-workflow
+        name: Test v44_test.qnt, the disposition and composition fixtures
+        if: *fast-ready
+        run: ../../../.github/scripts/quint-check.sh test v44_test.qnt --seed 0x6542 --samples 1
+      - id: check-plan-workflow-composition-test-faults
+        name: Test faults_v44_test.qnt, the planted faults of the version 44 rules
+        if: *fast-ready
+        run: ../../../.github/scripts/quint-check.sh test faults_v44_test.qnt --seed 0x6542 --samples 1
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-composition-tests'
+      - *fast-results
+      - *fast-ci-ok
+
+  # The 24 witnesses, twelve a job: their ids share one prefix, which no leg of one job divides, and together they
+  # need more than one job's five minutes. Each step runs its witness's negation, which must break, with TLC where the simulator
+  # finds no trace, so these two jobs install Java and start the Apalache server.
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
+  model-plan-workflow-witnesses-1:
+    if: inputs.job == 'model-plan-workflow'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10 # provisional, the limit of a job that can run TLC
+    env: *fast-unit
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - &fast-java-tools
+        id: tools
+        name: Install the pinned Quint, Java and Apalache
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'true'
+      - &fast-apalache
+        name: Start the pinned Apalache server
+        if: *fast-ready
+        run: *apalache-server
+      - id: check-plan-workflow-witnesses-did-merge
+        name: Reach didMerge
+        if: *fast-ready
+        env: {WITNESS: didMerge}
+        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 "not($WITNESS)"
+      - id: check-plan-workflow-witnesses-did-return-after-attestation
+        name: Reach didReturnAfterAttestation
+        if: *fast-ready
+        env: {WITNESS: didReturnAfterAttestation}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-fix
+        name: Reach didFix
+        if: *fast-ready
+        env: {WITNESS: didFix}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-fix-no-commit
+        name: Reach didFixNoCommit
+        if: *fast-ready
+        env: {WITNESS: didFixNoCommit}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-stale-pass
+        name: Reach didStalePass
+        if: *fast-ready
+        env: {WITNESS: didStalePass}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-sub-report
+        name: Reach didSubReport
+        if: *fast-ready
+        env: {WITNESS: didSubReport}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-add-part
+        name: Reach didAddPart
+        if: *fast-ready
+        env: {WITNESS: didAddPart}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-stop-and-restart
+        name: Reach didStopAndRestart
+        if: *fast-ready
+        env: {WITNESS: didStopAndRestart}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-version
+        name: Reach didVersion
+        if: *fast-ready
+        env: {WITNESS: didVersion}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-restarted-done
+        name: Reach didRestartedDone
+        if: *fast-ready
+        env: {WITNESS: didRestartedDone}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-close
+        name: Reach didClose
+        if: *fast-ready
+        env: {WITNESS: didClose}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-notice-failed
+        name: Reach didNoticeFailed
+        if: *fast-ready
+        env: {WITNESS: didNoticeFailed}
+        run: *witness
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-witnesses-1'
+      - *fast-results
+      - *fast-ci-ok
+
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
+  model-plan-workflow-witnesses-2:
+    if: inputs.job == 'model-plan-workflow'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10 # provisional, the limit of a job that can run TLC
+    env: *fast-unit
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - *fast-java-tools
+      - *fast-apalache
+      - id: check-plan-workflow-witnesses-did-take-head
+        name: Reach didTakeHead
+        if: *fast-ready
+        env: {WITNESS: didTakeHead}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-agent-wait
+        name: Reach didAgentWait
+        if: *fast-ready
+        env: {WITNESS: didAgentWait}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-retro
+        name: Reach didRetro
+        if: *fast-ready
+        env: {WITNESS: didRetro}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-merge-refused
+        name: Reach didMergeRefused
+        if: *fast-ready
+        env: {WITNESS: didMergeRefused}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-defect
+        name: Reach didDefect
+        if: *fast-ready
+        env: {WITNESS: didDefect}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-next-change
+        name: Reach didNextChange
+        if: *fast-ready
+        env: {WITNESS: didNextChange}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-stop-no-return
+        name: Reach didStopNoReturn
+        if: *fast-ready
+        env: {WITNESS: didStopNoReturn}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-early-start
+        name: Reach didEarlyStart
+        if: *fast-ready
+        env: {WITNESS: didEarlyStart}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-joined-return
+        name: Reach didJoinedReturn
+        if: *fast-ready
+        env: {WITNESS: didJoinedReturn}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-substitute
+        name: Reach didSubstitute
+        if: *fast-ready
+        env: {WITNESS: didSubstitute}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-confirm
+        name: Reach didConfirm
+        if: *fast-ready
+        env: {WITNESS: didConfirm}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-late-defect
+        name: Reach didLateDefect
+        if: *fast-ready
+        env: {WITNESS: didLateDefect}
+        run: *witness
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-witnesses-2'
+      - *fast-results
+      - *fast-ci-ok
+
+  # The 16 witnesses of root spec version 44, eight a job, as the 24 before them.
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
+  model-plan-workflow-witnesses-3:
+    if: inputs.job == 'model-plan-workflow'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10 # provisional, the limit of a job that can run TLC
+    env: *fast-unit
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - *fast-java-tools
+      - *fast-apalache
+      - id: check-plan-workflow-witnesses-did-cancellation
+        name: Reach didCancellation
+        if: *fast-ready
+        env: {WITNESS: didCancellation}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-disposition-refused
+        name: Reach didDispositionRefused
+        if: *fast-ready
+        env: {WITNESS: didDispositionRefused}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-qualified-need
+        name: Reach didQualifiedNeed
+        if: *fast-ready
+        env: {WITNESS: didQualifiedNeed}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-composition-refused
+        name: Reach didCompositionRefused
+        if: *fast-ready
+        env: {WITNESS: didCompositionRefused}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-handover
+        name: Reach didHandover
+        if: *fast-ready
+        env: {WITNESS: didHandover}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-subset-claim
+        name: Reach didSubsetClaim
+        if: *fast-ready
+        env: {WITNESS: didSubsetClaim}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-canonical-admission
+        name: Reach didCanonicalAdmission
+        if: *fast-ready
+        env: {WITNESS: didCanonicalAdmission}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-child-boundary
+        name: Reach didChildBoundary
+        if: *fast-ready
+        env: {WITNESS: didChildBoundary}
+        run: *witness
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-witnesses-3'
+      - *fast-results
+      - *fast-ci-ok
+
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
+  model-plan-workflow-witnesses-4:
+    if: inputs.job == 'model-plan-workflow'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10 # provisional, the limit of a job that can run TLC
+    env: *fast-unit
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - *fast-java-tools
+      - *fast-apalache
+      - id: check-plan-workflow-witnesses-did-ready-before-verification
+        name: Reach didReadyBeforeVerification
+        if: *fast-ready
+        env: {WITNESS: didReadyBeforeVerification}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-legacy-scoped
+        name: Reach didLegacyScoped
+        if: *fast-ready
+        env: {WITNESS: didLegacyScoped}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-canonical-part
+        name: Reach didCanonicalPart
+        if: *fast-ready
+        env: {WITNESS: didCanonicalPart}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-manual-close
+        name: Reach didManualClose
+        if: *fast-ready
+        env: {WITNESS: didManualClose}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-session-replacement
+        name: Reach didSessionReplacement
+        if: *fast-ready
+        env: {WITNESS: didSessionReplacement}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-canonicalize
+        name: Reach didCanonicalize
+        if: *fast-ready
+        env: {WITNESS: didCanonicalize}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-owner-only
+        name: Reach didOwnerOnly
+        if: *fast-ready
+        env: {WITNESS: didOwnerOnly}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-transfer
+        name: Reach didTransfer
+        if: *fast-ready
+        env: {WITNESS: didTransfer}
+        run: *witness
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-witnesses-4'
+      - *fast-results
+      - *fast-ci-ok
+
+  # Each fixture alone, from the main module gen/texts.ts writes for it, not a draw of plan_workflow.qnt's init. Its
+  # check ids are its steps' ids with the fixture appended (--suffix).
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
+  model-plan-workflow-fixtures:
+    if: inputs.job == 'model-plan-workflow'
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle,
+          composition-missing, composition-handover, composition-subset, composition-views, composition-default-child,
+          composition-readiness, composition-legacy]
+    timeout-minutes: 6 # provisional, as the checks leg's
+    env: *fast-unit
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - *fast-tools
+      - id: check-plan-workflow-fixtures-typecheck
+        name: Typecheck the fixture's main module
+        if: *fast-ready
+        env: &fixture {FIXTURE: '${{ matrix.fixture }}'}
+        run: ../../../.github/scripts/quint-check.sh typecheck "fixture_${FIXTURE//-/_}_approved.qnt"
+      - id: check-plan-workflow-fixtures-hold
+        name: Hold all 31 properties on the fixture alone
+        if: *fast-ready
+        env: *fixture
+        run: ../../../.github/scripts/quint-check.sh hold "fixture_${FIXTURE//-/_}_approved.qnt" --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle versionEditable versionOwned versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
+      - name: Keep the fixture leg's traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trace-plan-workflow-fixtures-${{ matrix.fixture }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/traces/
+          if-no-files-found: ignore
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-fixtures' --leg plan-workflow-fixtures --suffix '-${{ matrix.fixture }}'
+      - *fast-results
+      - *fast-ci-ok
 
   # Every model's deep parts, each a leg of this job's matrix, whose check run is
   # `formal-models-deep / formal-models-deep (<part>)`. Each model's README names its parts and gives
@@ -631,8 +935,7 @@ jobs:
     # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
     # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
     # Approved-only property lists and limits are provisional until a deep dispatch measures each part. Each
-    # plan-workflow part takes 360 minutes, the simulator's too: its run of noLostWork falls back to TLC where the
-    # simulator finds no trace.
+    # plan-workflow part takes 360 minutes.
     timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] || startsWith(matrix.part, 'plan-workflow-') && 360 }}
     env:
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
@@ -753,29 +1056,28 @@ jobs:
       # plan-workflow's parts (tests/models/plan-workflow/README.md, "The deep run's parts").
       - id: tools
         if: startsWith(matrix.part, 'plan-workflow-')
-        name: Install the pinned Quint, Java and Apalache
+        name: Install pinned Quint and the exhaustive tools where needed
         uses: ./.github/actions/install-model-tools
         with:
-          java: 'true'
+          java: ${{ !startsWith(matrix.part, 'plan-workflow-simulator-') }}
       # The part's text, shard and plan, off its name; its kind, empty where the install failed; the outcomes step's
       # model id, leg and suffix (OUTCOMES_*); and plan-workflow's properties, each list in this one place (its README,
-      # "The deep run's parts"). HOLDS is the 18 hold properties that every hold run checks. noLostWork breaks in a
-      # run that reaches a later version's removal of a stopped task that wrote (the README's "Lost work after a version
-      # removes a stopped task"): deep.qnt and sim_deep.qnt reach it through the fixture version-slot, so their parts
-      # run it alone, and the family and corpus modules, which have no later version, keep it in FAMILY_KEEPS and
-      # CORPUS_KEEPS. All five formerly violate properties are kept provisionally in the approved text.
+      # "The deep run's parts"). HOLDS is the 26 hold properties that every hold run checks, noLostWork among them.
+      # All five formerly violate properties are kept provisionally in the approved text. No composition or disposition
+      # claim rests on the family, shard or corpus runs, which have no composition input and no later version.
       - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
         name: Read the plan-workflow part's kind, text, shard, plan and properties
         env:
           PART: ${{ matrix.part }}
           TOOLS: ${{ steps.tools.outcome }}
           HOLDS: >-
-            attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays oneFixPerHead fixAlone
+            attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
             closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures
-            attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences
+            attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle versionEditable versionOwned
+            versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained
           DEEP_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-          FAMILY_KEEPS: '{"approved":"noLostWork attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-          CORPUS_KEEPS: '{"approved":"noLostWork attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+          FAMILY_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+          CORPUS_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
           SIM_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
         run: |
           part=${PART#plan-workflow-} && kind=${part%%-*} && part=${part#*-}
@@ -798,7 +1100,7 @@ jobs:
         if: env.KIND == 'shard'
         name: Write the shard
         run: bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 "$SHARD"
-      - if: env.KIND != ''
+      - if: env.KIND != '' && env.KIND != 'simulator'
         name: Start the pinned Apalache server
         run: *apalache-server
       - id: check-plan-workflow-setups-deep-hold
@@ -806,12 +1108,6 @@ jobs:
         if: ${{ !cancelled() && env.KIND == 'setups' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.DEEP_KEEPS }}
-      # noLostWork alone, which must break: TLC's run ends at the first violation and keeps its trace.
-      - id: check-plan-workflow-setups-deep-no-lost-work
-        name: Break noLostWork in deep.qnt
-        if: ${{ !cancelled() && env.KIND == 'setups' }}
-        working-directory: tests/models/plan-workflow
-        run: ../../../.github/scripts/quint-check.sh tlc violation deep.qnt "$RUNNER_TEMP/traces/deep-violate-noLostWork-$TEXT.json" noLostWork
       - id: check-plan-workflow-setups-family-hold
         name: Hold HOLDS and FAMILY_KEEPS in family_1232_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' }}
@@ -835,14 +1131,7 @@ jobs:
         if: ${{ !cancelled() && env.KIND == 'simulator' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh hold sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 ${{ env.HOLDS }} ${{ env.SIM_KEEPS }}
-      # noLostWork alone, which must break, with TLC where the simulator finds no trace.
-      - id: check-plan-workflow-simulator-no-lost-work
-        name: Break noLostWork in sim_deep.qnt
-        if: ${{ !cancelled() && env.KIND == 'simulator' }}
-        working-directory: tests/models/plan-workflow
-        run: ../../../.github/scripts/quint-check.sh violate sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 --tlc-fallback noLostWork
-      # The traces quint-check.sh keeps where a run broke a property, those of the runs that must break included, in one
-      # artifact for the leg and attempt.
+      # The traces quint-check.sh keeps where a run broke a property, in one artifact for the leg and attempt.
       - name: Keep the leg's traces
         if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

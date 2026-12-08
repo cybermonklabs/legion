@@ -998,7 +998,10 @@ job_steps_test(
     ],
 )
 
-# model-plan-workflow: ordinary Quint and Bun steps; the Bun test and typecheck have their own targets.
+# model-plan-workflow: the ordinary Quint and Bun steps of the eight jobs ci-job-models.yaml runs for that caller
+# (the caller's own, -tests, -composition-tests, -witnesses-1 to -4 and -fixtures), which all write its one unit;
+# the Bun test and typecheck have their own targets. //tests/models:plan-workflow holds every module those steps
+# read, the committed fixture main modules that gen/texts.ts writes among them.
 job_steps_test(
     name = "model-plan-workflow_steps",
     data = [

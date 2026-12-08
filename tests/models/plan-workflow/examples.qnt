@@ -170,7 +170,10 @@ module examples {
     .setBy(3, t => t.with("needs", Set(1)).with("merges", true)))
   pure val versionValid = versionBase.with("tasks", versionBase.tasks.setBy(2, t => t.with("needs", Set(0, 1))))
   pure val versionCycle = versionValid.with("tasks", versionValid.tasks.setBy(3, t => t.with("needs", Set(0, 1))))
-  pure def proposal(by: int, p: Plan): Proposal = { owner: by, plan: p, present: initialTasks(p) }
+  pure def proposal(by: int, p: Plan): Proposal =
+    { owner: by, plan: p, present: initialTasks(p), refs: Set(), fence: 0, releases: Set(), takes: Map(),
+      dispositions: to(0, taskIds(p).fold(0, (n, t) => maxInt(n, t)) + 1).exclude(taskIds(p))
+        .mapBy(_ => cancelled(Set(), -1)) }
 
   // One additional reserved task. The acyclic earlier plan can run task 0's implementation before delivery.
   // Adding task 4 alone creates the same cross-merge cycle: task 1's finish now also needs task 4's review, whose
@@ -203,9 +206,11 @@ module examples {
     twowatch, needsPart, stepsAndOwner, ownerAndImplementation, shared, earlyChain, reviewByImplementer,
     laterImplementation, sharedImplementer)
 
-  // No failed report, CI failure, cleanup, refused merge, stop, later version or defect.
+  // No failed report, CI failure, cleanup, refused merge, stop, later version or defect; the deployment's notice
+  // settings of R7 at their defaults (`review_round_cap` 3, a hook at each fifth return).
   pure val noBounds: Bounds = {
-    k: 0, ciFails: 0, ciTasks: Set(), cleanups: 0, mergeRefusals: 0, stops: 0, versions: 0, defects: 0
+    k: 0, ciFails: 0, ciTasks: Set(), cleanups: 0, mergeRefusals: 0, stops: 0, versions: 0, defects: 0,
+    reviewCap: 3, hookEvery: 5
   }
   // One failed report per step, and one stop and one later version of the owner (finding 7).
   pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
@@ -215,7 +220,8 @@ module examples {
   // Its name is what a fault's test in faults_deep_test.qnt names (`FIXTURE`; the fault's `fixture` in
   // gen/faults.ts).
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
-    { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, proposals: [] }
+    { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, proposals: [],
+      composition: noComposition }
 
   // The setup of each fault test of faults_test.qnt: its plan and text, and the bounds that its
   // counterexample uses, without a stop, a later version or a defect that only spends the owner's
@@ -224,6 +230,186 @@ module examples {
   // the faults of each setup; where random runs seldom break it with the test's bounds, the comment
   // says what the setup adds, and where the test runs another plan, which. The setup at the end
   // holds finding 7, and is the fixture of action-restart too.
+  // R16/R22: the original reserved-task stop/remove/close path, with explicit retention.
+  pure def cancelled(retainedHead: Set[int], tag: int): Disposition =
+    { kind: "cancel", reason: "owner cancels this work", repository: 0, head: retainedHead, tag: tag, binding: -1 }
+  pure val removeWithArchive = proposal(0, versionSlotBase)
+    .with("dispositions", Map(2 -> cancelled(Set(21), 2)))
+  pure val transferOriginal = proposal(0, versionSlotBase).with("dispositions",
+    Map(2 -> cancelled(Set(21), -1).with("kind", "transfer").with("reason", "owner transfers original work").with("binding", 1)))
+  pure val dispositionInputs = noComposition.with("archives", 1)
+  pure val lastCancelled = proposal(0, restrict(independent, Set()))
+    .with("dispositions", Map(0 -> cancelled(Set(1), 0)))
+  pure val agreedInputs = dispositionInputs.with("issues",
+    Map(0 -> issueDef(-1, 0).with("checks", Set(0)).with("production", true)))
+
+  // One selected parent-child graph. Block 10 occurs in both source issues.
+  // Task 3 needs child task 1; child task 2 needs parent task 4; task 5 is unrelated.
+  pure val compositionPlan = example("composition",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
+      1 -> td(Set()).with("parent", 0), 2 -> td(Set()).with("parent", 0),
+      3 -> td(Set()), 4 -> td(Set()).with("merges", true), 5 -> td(Set())),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2),
+      2 -> sd(2, 0, Other, 3), 3 -> sd(3, 0, Other, 4),
+      4 -> sd(4, 0, Impl, 5), 5 -> sd(4, 1, Review, 6), 6 -> sd(5, 0, Other, 8)))
+  pure val compositionRefs: Set[WorkRef] = Set(
+    { from: 3, issue: 1, block: 11 }, { from: 2, issue: 0, block: 40 })
+  pure val compositionInputs = noComposition
+    .with("issues", Map(0 -> issueDef(-1, 0), 1 -> issueDef(0, 7).with("repository", 1)))
+    .with("blocks", Map(0 -> 0, 1 -> 10, 2 -> 20, 3 -> 10, 4 -> 40, 5 -> 50))
+    .with("aliases", Map((1, 11) -> (1, 10))).with("refs", compositionRefs)
+    .with("keys", Map(0 -> (1, 1), 4 -> (0, 1)))
+    .with("sessions", Map((1, 1) -> 1, (0, 1) -> 5))
+  pure val readySubjectPlan = compositionPlan.with("tasks", compositionPlan.tasks.setBy(4, t => t.with("merges", false)))
+  pure val readySubjectBounds = noBounds.with("ciFails", 1).with("ciTasks", Set(4))
+  pure val qualifiedAttesterPlan = compositionPlan.with("steps",
+    stepIds(compositionPlan).exclude(Set(1)).mapBy(s => compositionPlan.steps.get(s))
+      .setBy(3, s => s.with("role", Tester).with("agent", 1)))
+  pure val qualifiedAttesterInputs = compositionInputs.with("keys", compositionInputs.keys.put(3, (0, 1)))
+  pure val doneAttesterBase = independent.with("tasks", independent.tasks.setBy(0, t => t.with("merges", true)))
+  pure val doneAttesterAdded = doneAttesterBase.with("tasks", doneAttesterBase.tasks.put(1, td(Set(0))))
+    .with("steps", doneAttesterBase.steps.put(2, sd(1, 0, Tester, 3)))
+  pure val compositionCycle = proposal(0, compositionPlan).with("refs",
+    compositionRefs.union(Set({ from: 4, issue: 1, block: 20 })))
+  pure val compositionMissing = proposal(0, compositionPlan).with("refs", compositionRefs.union(Set(
+    { from: 3, issue: 1, block: 999 }, { from: 4, issue: 2, block: 0 })))
+  pure val inaccessibleInputs = compositionInputs.with("issues", compositionInputs.issues
+    .put(2, issueDef(-1, -1).with("accessible", false)))
+  pure val takeoverInputs = noComposition.with("issues", Map(1 -> issueDef(0, 7)))
+    .with("takeovers", Set({ issue: 1, requester: 8, fence: 0, parent: -1 }, { issue: 1, requester: 9, fence: 0, parent: -1 }))
+    .with("starts", Set({ task: 2, producer: 7, fence: 0 }))
+  pure val claimPlan = example("subset-claim",
+    Map(0 -> td(Set()), 1 -> td(Set()), 2 -> td(Set())),
+    Map(0 -> sd(0, 0, Other, 1), 1 -> sd(1, 0, Other, 2), 2 -> sd(2, 0, Other, 3)))
+  pure val claimInputs = noComposition.with("claims",
+    Set({ requester: 8, tasks: Set(0, 1) }, { requester: 9, tasks: Set(1) }))
+  pure val aliasPlan = example("queued-views",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7), 1 -> td(Set()).with("parent", 0)),
+    Map(0 -> sd(1, 0, Other, 1)))
+  pure val aliasInputs = noComposition.with("issues", Map(1 -> issueDef(0, -1).with("live", false)))
+    .with("starts", Set({ task: 0, producer: 8, fence: 0 }, { task: 0, producer: 9, fence: 0 }))
+    .with("takeovers", Set({ issue: 1, requester: 8, fence: 0, parent: -1 }))
+  pure val childInputs = noComposition.with("issues",
+    Map(1 -> issueDef(-1, 0).with("filed", false))).with("defaultIntegration", true)
+  pure val defaultAdded = defaultPlan.with("tasks", defaultPlan.tasks.put(1, td(Set())))
+    .with("steps", defaultPlan.steps.put(5, sd(1, 0, Other, 5)))
+  pure val readinessPlan = example("child-readiness",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
+      1 -> td(Set()).with("parent", 0), 2 -> td(Set(0))),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(2, 0, Other, 3)))
+  pure val readinessInputs = noComposition.with("issues",
+    Map(1 -> issueDef(0, 7).with("checks", Set(0)))).with("personClose", true)
+  pure val cancelledChildView = restrict(readinessPlan, Set(2))
+    .with("tasks", Map(2 -> readinessPlan.tasks.get(2).with("needs", Set())))
+  pure val legacyInputs = noComposition.with("issues", Map(1 -> issueDef(-1, 0)))
+    .with("legacy", Set({ task: 0, child: 1, at: 0 }))
+  pure val legacyAdded = shared.with("tasks", shared.tasks.put(2, td(Set())))
+    .with("steps", shared.steps.put(2, sd(2, 0, Other, 2)))
+
+  pure val sessionInputs = noComposition.with("losses", 1).with("cutovers", 1)
+  pure val declarationInputs = noComposition.with("roleIds", Map(0 -> 10, 1 -> 11))
+    .with("roles", Map(10 -> { kind: Other, model: 0 }, 11 -> { kind: Other, model: 0 }))
+    .with("models", Set(0))
+  pure val ownerOnly = example("owner-only", Map(0 -> td(Set())), Map(0 -> sd(0, 0, Impl, 0)))
+  pure val unplannedBase = example("unplanned-child",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7)), Map())
+  pure val unplannedSelected = unplannedBase.with("tasks", unplannedBase.tasks.put(1, td(Set()).with("parent", 0)))
+    .with("steps", Map(0 -> sd(1, 0, Other, 1)))
+  pure val unplannedInputs = noComposition.with("issues", Map(1 -> issueDef(0, -1).with("live", false)))
+    .with("unplanned", Set(1)).with("takeovers", Set({ issue: 1, requester: 8, fence: 0, parent: -1 }))
+  // R6, R24, R26: the implementer's session of task 0 is lost before its write. Its fresh session writes task 0 and
+  // holds the review of task 1, whose change holds that write, so that review gets another fresh agent.
+  pure val resubstituteInputs = noComposition.with("losses", 1)
+  pure val zeroReviewPlan = oldinput.with("steps", oldinput.steps
+    .set(0, oldinput.steps.get(3)).set(3, oldinput.steps.get(0)))
+  // R7a, R25: task 1's joined external reports reach task 0's open fix before that fix settles.
+  pure val deferredReviewPlan = example("deferred-review",
+    Map(0 -> td(Set()), 1 -> td(Set(0))),
+    Map(0 -> sd(0, 0, Impl, 1), 2 -> sd(1, 0, Tester, 3), 3 -> sd(1, 0, Review, 4)))
+  pure val selectedReparentInputs = noComposition.with("issues",
+    Map(1 -> issueDef(0, 7), 2 -> issueDef(-1, 9)))
+    .with("takeovers", Set({ issue: 1, requester: 8, fence: 0, parent: 2 },
+      { issue: 2, requester: 8, fence: 0, parent: 1 }))
+  // R7a, v-fix: task 0 has two CI checks, its own (0) and check 100.
+  pure val twoChecksInputs = noComposition.with("ciChecks", Map(100 -> 0))
+  // R13, R22 and the Design: task 0 merges under an agreed check and a production check of the issue. Task 1 is the
+  // owner's plan of the first next change; a second one runs the default steps.
+  pure val nextChangePlan = independent.with("name", "next-change")
+    .with("tasks", independent.tasks.put(1, td(Set())))
+    .with("steps", independent.steps.put(2, sd(1, 0, Impl, 3)).put(3, sd(1, 1, Review, 4)))
+  pure val evidenceInputs = noComposition
+    .with("issues", Map(0 -> issueDef(-1, 0).with("checks", Set(0)).with("production", true)))
+    .with("observations", 2).with("reminders", 1).with("nextWork", Map(0 -> [1]))
+  pure val requestInputs = noComposition.with("requests", Set(requestDef("person"))).with("nextWork", Map(0 -> [1]))
+  // The Design: a defect of task 0 waits while task 1 runs; the owner adds task 2, which takes it.
+  pure val withdrawBase = shared.with("name", "defect-withdrawn")
+  pure val withdrawAdded = withdrawBase.with("tasks", withdrawBase.tasks.put(2, td(Set())))
+    .with("steps", withdrawBase.steps.put(2, sd(2, 0, Other, 5)))
+  // R30, v-partial-work-claim: child 1's source approval is pending, and actor 8 has no execution access to the work
+  // of child 2.
+  pure val approvalPlan = example("approval",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7), 1 -> td(Set()).with("parent", 0),
+      2 -> td(Set()).with("sub", true).with("subAgent", 7), 3 -> td(Set()).with("parent", 2)),
+    Map(0 -> sd(1, 0, Other, 1), 1 -> sd(3, 0, Other, 2)))
+  pure val approvalInputs = noComposition
+    .with("issues", Map(1 -> issueDef(0, 7).with("approved", false), 2 -> issueDef(2, 7).with("denied", Set(8))))
+    .with("claims", Set({ requester: 8, tasks: Set(3) }))
+  // R29, R30: the owner takes over independent workflow 2, managed by 9, and includes it as its child; it then asks
+  // to move 2 under issue 4, which 2 contains. Issue 3 asks for a parent that the composition does not hold.
+  pure val reparentInputs = childInputs.with("issues", childInputs.issues
+      .put(2, issueDef(-1, 9).with("parent", -1)).put(3, issueDef(-1, 9).with("parent", -1))
+      .put(4, issueDef(-1, 9).with("parent", 2)))
+    .with("takeovers", Set({ issue: 2, requester: 0, fence: 0, parent: 0 }, { issue: 2, requester: 0, fence: 1, parent: 4 },
+      { issue: 3, requester: 0, fence: 0, parent: 7 }))
+  // R30, v-workflow-handover: management of child 1 moves from 7 to 8, and on to 9 or back to 7. 7's
+  // acknowledgement of 9 at fence 0, and its stop of task 1 and its plan, both written at fence 0, can come late.
+  pure val handoverChainInputs = noComposition.with("issues", Map(1 -> issueDef(0, 7)))
+    .with("takeovers", Set({ issue: 1, requester: 8, fence: 0, parent: -1 }, { issue: 1, requester: 9, fence: 0, parent: -1 },
+      { issue: 1, requester: 9, fence: 1, parent: -1 }, { issue: 1, requester: 7, fence: 1, parent: -1 },
+      { issue: 1, requester: 9, fence: 2, parent: -1 }))
+    .with("commands", Set({ kind: "stop", task: 1, actor: 7, fence: 0 }))
+  pure val handoverPlan = aliasPlan.with("tasks", aliasPlan.tasks.setBy(1, t => t.with("merges", true)))
+  // R6, R30: the owner of task 2, child 1's manager, does its review (the key `owner`); management moves to 8 first.
+  pure val ownerKeyInputs = noComposition.with("issues", Map(1 -> issueDef(0, 7)))
+    .with("takeovers", Set({ issue: 1, requester: 8, fence: 0, parent: -1 })).with("ownerKeys", Set(3))
+  // R29, R31: composition-needs without child part 2's need of task 4, and task 4's legacy wait for child 1. The
+  // later version that adds that need closes a cycle through the wait: task 4's start waits for child 1's readiness,
+  // which waits for part 2, which waits for task 4's merge.
+  pure val holdCycleLegacy: Set[Boundary] = Set({ task: 4, child: 1, at: 0 })
+  pure val holdCycleInputs = compositionInputs.with("refs", Set({ from: 3, issue: 1, block: 11 }))
+    .with("legacy", holdCycleLegacy)
+  // R31, Design: task 3's legacy wait for child 1, which a selection replaces by task 3's declared need of task 0,
+  // the child's sub-owner task. Task 0 merges explicitly, so the new need changes no merge choice.
+  pure val replaceBase = compositionPlan.with("name", "legacy-replace")
+    .with("tasks", compositionPlan.tasks.setBy(0, t => t.with("merges", true)))
+  pure val replacedPlan = replaceBase.with("tasks", replaceBase.tasks.setBy(3, t => t.with("needs", Set(0))))
+  pure val replacedWait: Boundary = { task: 3, child: 1, at: 0 }
+  pure val replaceInputs = compositionInputs.with("legacy", Set(replacedWait))
+  // Design: child 1, which the owner files and may park, has an agreed check.
+  pure val parkInputs = childInputs.with("issues", Map(1 -> issueDef(-1, 0).with("filed", false).with("checks", Set(0))))
+    .with("parkable", Set(1))
+  pure val invalidateInputs = legacyInputs.with("observations", 1)
+  // Child 1's own continuation runs beside root task 2; only consumer 3 needs the child's work.
+  pure val issueContinuationPlan = example("issue-continuation",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
+      1 -> td(Set()).with("parent", 0), 2 -> td(Set()), 3 -> td(Set(0)), 4 -> td(Set())),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(2, 0, Other, 3),
+      3 -> sd(3, 0, Other, 4), 4 -> sd(4, 0, Impl, 5), 5 -> sd(4, 1, Review, 6)))
+  pure val issueContinuationInputs = noComposition.with("issues",
+    Map(1 -> issueDef(0, 7).with("checks", Set(0)).with("repository", 1)))
+    .with("nextWork", Map(1 -> [4])).with("observations", 2)
+  pure val cancelledContinuation = proposal(0, restrict(nextChangePlan, Set(0)))
+    .with("dispositions", Map(1 -> cancelled(Set(), 1)))
+  pure val ordinaryRootInputs = resubstituteInputs.with("losses", 0).with("personClose", true)
+    .with("requests", Set(requestDef("person")))
+  pure val ordinaryChildPlan = example("ordinary-child",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7), 1 -> td(Set()).with("parent", 0),
+      2 -> td(Set()).with("sub", true).with("subAgent", 8), 3 -> td(Set()).with("parent", 2), 4 -> td(Set())),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(3, 0, Other, 3), 3 -> sd(4, 0, Other, 4)))
+  pure val childRequest = requestDef("person").with("issue", 1)
+  pure val ordinaryChildInputs = noComposition.with("issues", Map(1 -> issueDef(0, 7), 2 -> issueDef(2, 8)))
+    .with("personClose", true).with("closes", Map(1 -> 1)).with("requests", Set(childRequest))
+  pure val emptySelected = example("empty-selected", Map(), Map())
   pure val FIXTURES: List[Setup] = [
     // start-needs, merge-needs
     fixture("early", earlyPlan, "approved", noBounds, Set()),
@@ -276,7 +462,7 @@ module examples {
       .with("reduce", false),
     // v-confirm-stale
     fixture("stale", stale, "approved", noBounds, Set("completion")),
-    // rerun-failure-goes-on, which breaks no property (gen/faults.ts): two failed reports of the test, which comes
+    // rerun-failure-goes-on, detected by returnAccounting: two failed reports of the test, which comes
     // before the implementation, so that the test fails again when it runs again after the implementation.
     fixture("stale-twice", stale, "approved", noBounds.with("k", 2), Set()),
     // v-substitute
@@ -347,7 +533,133 @@ module examples {
     // task 0 loses the tester's pass. The approved text keeps a done task's verdicts (v-late-defect),
     // and the setup names attestedMerge, whose twin checks that it holds. action-restart: the owner
     // stops a task with a later version left, and no restart is offered.
-    fixture("done-target-restart", doneTargetRestart, "approved", restartOnce, Set("attestedMerge"))
+    fixture("done-target-restart", doneTargetRestart, "approved", restartOnce, Set("attestedMerge")),
+    fixture("disposition-cancel", versionSlotBase, "approved",
+      noBounds.with("versions", 2).with("stops", 1), Set())
+      .with("composition", dispositionInputs)
+      .with("proposals", [proposal(0, versionSlotAdded), removeWithArchive]),
+    fixture("disposition-invalid", versionSlotBase, "approved",
+      noBounds.with("versions", 2).with("stops", 1).with("cleanups", 1), Set())
+      .with("composition", dispositionInputs)
+      .with("proposals", [proposal(0, versionSlotAdded), removeWithArchive]),
+    fixture("disposition-check", independent, "approved", noBounds.with("versions", 1).with("stops", 1), Set())
+      .with("composition", agreedInputs).with("proposals", [lastCancelled]),
+    fixture("composition-needs", compositionPlan, "approved", noBounds, Set())
+      .with("composition", compositionInputs),
+    fixture("composition-cycle", compositionPlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", compositionInputs).with("proposals", [compositionCycle]),
+    fixture("composition-missing", compositionPlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", inaccessibleInputs).with("proposals", [compositionMissing]),
+    fixture("composition-handover", nested, "approved", noBounds, Set())
+      .with("composition", takeoverInputs),
+    fixture("composition-subset", claimPlan, "approved", noBounds, Set())
+      .with("composition", claimInputs),
+    fixture("composition-views", aliasPlan, "approved", noBounds, Set())
+      .with("composition", aliasInputs),
+    fixture("composition-default-child", defaultPlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", childInputs).with("proposals", [proposal(0, defaultAdded)]),
+    fixture("composition-readiness", readinessPlan, "approved", noBounds, Set())
+      .with("composition", readinessInputs),
+    fixture("composition-legacy", shared, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", legacyInputs).with("proposals", [proposal(0, legacyAdded)]),
+    fixture("session-loss", independent, "approved", noBounds, Set()).with("composition", sessionInputs),
+    fixture("role-declarations", serialClean, "approved", noBounds, Set()).with("composition", declarationInputs),
+    fixture("experiment-default", defaultPlan, "approved", noBounds, Set())
+      .with("composition", noComposition.with("experiment", 1)),
+    fixture("experiment-owner", ownerOnly, "approved", noBounds, Set())
+      .with("composition", noComposition.with("experiment", 2)),
+    // R30: 8 writes the child's plan after its takeover, at the child's management fence 1.
+    fixture("composition-unplanned", unplannedBase, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", unplannedInputs).with("proposals", [proposal(8, unplannedSelected).with("fence", 1)]),
+    fixture("composition-explicit-child", defaultPlan, "approved", noBounds, Set())
+      .with("composition", childInputs.with("defaultIntegration", false)),
+    fixture("composition-current-owner-pass", readySubjectPlan, "approved", readySubjectBounds, Set())
+      .with("composition", compositionInputs),
+    fixture("composition-qualified-attester", qualifiedAttesterPlan, "approved", noBounds, Set())
+      .with("composition", qualifiedAttesterInputs),
+    fixture("version-done-attester", doneAttesterBase, "approved", noBounds.with("versions", 1), Set())
+      .with("proposals", [proposal(0, doneAttesterAdded)]),
+    fixture("disposition-transfer", versionSlotBase, "approved",
+      noBounds.with("versions", 3).with("stops", 1), Set())
+      .with("composition", noComposition.with("issues", Map(1 -> issueDef(-1, 8))))
+      .with("proposals", [proposal(0, versionSlotAdded), transferOriginal]),
+    fixture("composition-composite-subset", readinessPlan, "approved", noBounds, Set())
+      .with("composition", noComposition.with("issues", Map(1 -> issueDef(0, 7)))
+        .with("claims", Set({ requester: 8, tasks: Set(0) }))),
+    fixture("composition-cancelled-view", readinessPlan, "approved",
+      noBounds.with("stops", 1).with("versions", 1), Set())
+      .with("composition", noComposition.with("issues", Map(1 -> issueDef(0, 0).with("checks", Set(0)))))
+      .with("proposals", [proposal(0, cancelledChildView)]),
+    // R6, R24, R26: resubstitute-current.
+    fixture("session-resubstitute", oldinput, "approved", noBounds, Set()).with("composition", resubstituteInputs),
+    // R7a, v-fix: two checks fail at one head; the second while the fix waits for its agent (fix-delivers).
+    fixture("ci-two-checks", sharedImplementer, "approved", noBounds.with("ciFails", 3).with("ciTasks", Set(0)), Set())
+      .with("composition", twoChecksInputs),
+    // R7a, v-fix: the fix itself fails and names an earlier step (fix-failure).
+    fixture("fix-failure", defaultPlan, "approved",
+      noBounds.with("k", 1).with("ciFails", 1).with("ciTasks", Set(0)), Set()),
+    // R7, R25: a joined return of the tester and the reviewer counts once, as a review round, with each notice at a
+    // count of 1 (return-counts, returns-never-stop).
+    fixture("returns-counted", defaultPlan, "approved",
+      noBounds.with("k", 1).with("reviewCap", 1).with("hookEvery", 1), Set()),
+    // R13, R22, R23: failed and missing evidence after the merge, the next change and its end, reminders, the close,
+    // and a failed result after it (check-failure-next, evidence-invalidates, production-look, post-close-notifies,
+    // next-change-work, next-change-done).
+    fixture("evidence-lifecycle", nextChangePlan, "approved", noBounds.with("reviewCap", 1), Set())
+      .with("composition", evidenceInputs),
+    // R22: a person's request for new work on the closed issue whose work merged.
+    fixture("new-work-request", nextChangePlan, "approved", noBounds, Set()).with("composition", requestInputs),
+    // R13, R23 and the Design: the merger's return carries a waiting defect (defect-exclusive); the retro's findings
+    // after the close go to the controller.
+    fixture("defect-returned", independent, "approved", noBounds.with("defects", 1).with("mergeRefusals", 1), Set()),
+    // The Design: the owner adds a task for a waiting defect and withdraws it.
+    fixture("defect-withdrawn", withdrawBase, "approved", noBounds.with("defects", 1).with("versions", 1), Set())
+      .with("proposals", [proposal(0, withdrawAdded).with("takes", Map(0 -> 2))]),
+    // R30: pending source approval and denied execution access (source-approval, execution-access).
+    fixture("composition-approval", approvalPlan, "approved", noBounds, Set()).with("composition", approvalInputs),
+    // R29, R30: a takeover with a requested parent (reparent-supported).
+    fixture("composition-reparent", defaultPlan, "approved", noBounds, Set()).with("composition", reparentInputs),
+    // R30: consecutive handovers, and late acknowledgements, commands and plans (ack-current).
+    fixture("composition-handover-chain", aliasPlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", handoverChainInputs).with("proposals", [proposal(7, handoverPlan)]),
+    // R6, R30: an owner-keyed step after a management handover (owner-key-current).
+    fixture("composition-owner-key", nested, "approved", noBounds, Set()).with("composition", ownerKeyInputs),
+    // R29, R31: child 1's manager 7 gives part 2 its need of task 4, which closes a cycle through a legacy wait
+    // (composition-holds).
+    fixture("composition-hold-cycle", compositionPlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", holdCycleInputs).with("proposals", [proposal(7, compositionPlan).with("refs", compositionRefs)]),
+    // R31, Design: an explicit selection replaces a legacy wait by a declared dependency.
+    fixture("composition-legacy-replace", replaceBase, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", replaceInputs).with("proposals", [proposal(0, replacedPlan).with("refs", compositionRefs)
+        .with("releases", Set(replacedWait))]),
+    // Design: a parked child releases its hold, not its check (park-keeps-verification).
+    fixture("composition-park", defaultPlan, "approved", noBounds, Set()).with("composition", parkInputs),
+    // Design: an invalidated child readiness holds only the work that consumes it (invalidation-scoped).
+    fixture("composition-invalidate", shared, "approved", noBounds, Set()).with("composition", invalidateInputs),
+    fixture("session-zero-review", zeroReviewPlan, "approved", noBounds, Set()).with("composition", resubstituteInputs),
+    fixture("deferred-review", deferredReviewPlan, "approved",
+      noBounds.with("k", 1).with("ciFails", 1).with("ciTasks", Set(0)).with("reviewCap", 1), Set()),
+    fixture("selected-reparent", nested, "approved", noBounds, Set()).with("composition", selectedReparentInputs),
+    fixture("legacy-part-replace", replaceBase, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", replaceInputs).with("proposals",
+        [proposal(0, replaceBase).with("refs", compositionRefs).with("releases", Set(replacedWait))]),
+    fixture("issue-continuation", issueContinuationPlan, "approved", noBounds, Set())
+      .with("composition", issueContinuationInputs),
+    fixture("request-cancel", nextChangePlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", requestInputs).with("proposals", [cancelledContinuation]),
+    fixture("controller-cancel", nextChangePlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", requestInputs.with("requests", Set(requestDef("controller"))))
+      .with("proposals", [cancelledContinuation]),
+    fixture("ordinary-root", oldinput, "approved", noBounds, Set()).with("composition", ordinaryRootInputs),
+    fixture("ordinary-child", ordinaryChildPlan, "approved", noBounds, Set()).with("composition", ordinaryChildInputs),
+    fixture("detached-child", ordinaryChildPlan, "approved", noBounds, Set())
+      .with("composition", ordinaryChildInputs.with("requests", Set(childRequest.with("active", false)))),
+    fixture("request-empty-selected", emptySelected, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", noComposition.with("requests", Set(requestDef("person"))))
+      .with("proposals", [proposal(0, independent)]),
+    fixture("request-absent-plan", emptySelected, "approved", noBounds, Set())
+      .with("composition", noComposition.with("unplanned", Set(0)).with("initialClosed", Set(0))
+        .with("requests", Set(requestDef("controller"))))
   ]
 
   // late-return with one more step after the test: either later step can send the test back to run
@@ -401,5 +713,10 @@ module examples {
     // above); the approved text keeps a done task's verdicts (v-late-defect).
     fixture("done-target-refused", doneTargetRefused, "approved",
       noBounds.with("k", 1).with("mergeRefusals", 1).with("versions", 2), Set())
-  ]
+  ].concat(FIXTURES.select(r => Set("disposition-cancel", "disposition-invalid", "disposition-check",
+    "composition-needs", "composition-cycle", "composition-missing", "composition-handover", "composition-subset",
+    "composition-views", "composition-default-child", "composition-readiness", "composition-legacy",
+    "session-loss", "role-declarations", "experiment-default", "experiment-owner", "composition-unplanned",
+    "composition-explicit-child", "composition-current-owner-pass", "composition-qualified-attester",
+    "version-done-attester", "disposition-transfer", "composition-composite-subset", "composition-cancelled-view").contains(r.name)))
 }

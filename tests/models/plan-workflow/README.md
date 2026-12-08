@@ -573,25 +573,26 @@ The two step-change fault tests are in `workflow_test.qnt`, under `REDUCE_CHAINS
 
 ### Lost work after a version removes a stopped task
 
-The approved text has a `noLostWork` finding: version 40 permits removal of a stopped task whose implementation commit never reaches main.
-This is a finding of the approved protocol, not a failed regression test or permission to ignore removed tasks.
-The owner decides cancellation in dispatch://INFRA-3570/ask/1eda906c-aae9-4ed4-847d-fb0631c4bdbe.
-Until that decision, version 40's removal rule and the unconditional Work property stay unchanged.
-The direction to retain this counterexample is dispatch://INFRA-6542/comment/85debfe3-9bac-4190-aeaf-740cb41ff267.
+The model of root spec version 40 has a `noLostWork` finding: it permits removal of a stopped task whose implementation commit never reaches main.
+This section keeps that finding of the text before version 44, not permission to ignore removed tasks.
+The owner approved root spec version 44 in dispatch://INFRA-3570/ask/f5bc1abb-8287-4c3b-a2df-466a3c8e612c.
+R16 now requires an explicit disposition, including a pushed archival tag that reaches an unmerged implementation head before cancellation removes it.
+R22 takes no check pass from cancellation.
+The earlier direction in dispatch://INFRA-6542/comment/85debfe3-9bac-4190-aeaf-740cb41ff267 kept version 40's removal and its unconditional Work property unchanged until that decision.
 The finding was reported in dispatch://INFRA-6542/comment/72907790-4797-4b7b-989e-e4474f215047.
 
-The monitor fix is local measured commit `8761faa2077f2ceb161556ca5a1fe872a7a05792`.
-`broken` now audits every key in the retained `writes` map at closure, with retained role metadata, not only steps in the accepted plan.
-For each implementation step that wrote, its latest commit must be on main.
-This is the unchanged Work property: each implementation commit is on main, or a later commit of that same step is.
-An accepted removal neither merges nor replaces the removed step's work.
+The monitor fix was measured at commit `8761faa2077f2ceb161556ca5a1fe872a7a05792`.
+There, `broken` audited every key in the retained `writes` map at closure, with retained role metadata, not only steps in the accepted plan.
+For each implementation step that wrote, that text required its latest commit on main.
+Each earlier commit of the same step was accounted for by its later commit on that branch.
+Version 40's accepted removal neither merged nor replaced the removed step's work.
 Earlier 24-property green runs predate this corrected audit and do not establish this case.
 
-The plan is `examples.qnt::versionSlotBase`, with proposals `versionSlotAdded` and then `versionSlotBase`.
-The base has tasks 0 and 1, each with one `Other` step, sharing agent 1.
-The first proposal adds task 2, implementation step 2 with agent 2 and review step 3 with agent 3.
-The fixture `version-slot` has `versions=2`, `stops=1`, every other fixture bound zero and no dropped rule.
-`workflow_test.qnt::versionStoppedRemovalTest` uses that fixture with `reduce=false` and these fixed actions:
+The fixed-action case at `8761faa2` used `examples.qnt::versionSlotBase`, with proposals `versionSlotAdded` and then `versionSlotBase`.
+The base had tasks 0 and 1, each with one `Other` step, sharing agent 1.
+The first proposal added task 2, implementation step 2 with agent 2 and review step 3 with agent 3.
+Its fixture `version-slot` had `versions=2`, `stops=1`, every other fixture bound zero and no dropped rule.
+There, `workflow_test.qnt::versionStoppedRemovalTest` used that fixture with `reduce=false` and these fixed actions:
 
 1. Initialize `VERSION_SLOT`, then `startTask(0)` and `acquire(0)`.
 2. Accept `versionSlotAdded` with `proposeVersion`.
@@ -604,7 +605,7 @@ The fixture `version-slot` has `versions=2`, `stops=1`, every other fixture boun
 The retained final state has `writes[2]=1`, `head[2]={21}`, accepted steps `{0,1}`, `mainSet={}` and `closed=true`.
 Only `noLostWork` is in `viol`.
 The independently retained 23-state ITF trace is dispatch://INFRA-6542/artifact/plan-workflow-removed-work-8761faa2-itf-json.
-That fixed-action trace is not a future TLC trace or a whole-module simulator trace.
+That fixed-action trace is distinct from the whole-module TLC traces below.
 
 The original fixed-action test alone does not establish reachability under a CI module's reduction.
 `fixture` sets `reduce=true`, while `VERSION_SLOT` in the test explicitly sets it false.
@@ -619,12 +620,12 @@ Both probe modules, both traces and their final-state summaries are in dispatch:
 These are separate from the original 23-state unreduced regression trace.
 They establish an admitted fixed path under each actual reduction, not a sampled or exhaustive whole-module result.
 
-`plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt` all include the original fixture with its own version and stop budgets.
-The global `VERSIONS=0` and `STOPS=0` in the first two modules do not override that fixture.
-The first and third use `REDUCE_ALL` for it, and `deep.qnt` uses `REDUCE_CHAINS_UNCODED`.
-Those scopes check `noLostWork` alone as an expected violation, with a retained trace.
-The version-free family, shard and standalone corpus modules contain neither that fixture nor later proposals.
-They retain `noLostWork` in their all-24 hold conjunction.
+At `fa042e4e`, `plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt` included the original fixture with its own version and stop budgets.
+The global `VERSIONS=0` and `STOPS=0` in the first two modules did not override that fixture.
+The first and third used `REDUCE_ALL` for it, and `deep.qnt` used `REDUCE_CHAINS_UNCODED`.
+Those scopes checked `noLostWork` alone as an expected violation, with a retained trace.
+The version-free family, shard and standalone corpus modules contained neither that fixture nor later proposals.
+They kept `noLostWork` in their all-24 hold conjunction.
 
 The unchanged fast sampler at `8761faa2`, without fallback, was measured with this command:
 
@@ -635,12 +636,31 @@ The unchanged fast sampler at `8761faa2`, without fallback, was measured with th
 The Quint run took 43 seconds and returned `status: ok`, with no sampled counterexample.
 The expected-violation check exited 1 because that command had no fallback.
 This is not evidence that no counterexample exists.
-The configured fast check therefore keeps the same sampler and enables TLC fallback.
+That version of the fast check kept the same sampler and enabled TLC fallback.
 At `7d5e5c66`, the simulator's standalone call at seed `0x6542`, 2,000 samples and 60 steps stopped at a 300-second tool deadline.
-It produced no verdict, so it establishes neither a pass nor a property violation.
-Its configured check also enables TLC fallback if the sampler finishes with `ok`.
-New whole-module TLC traces, completed simulator results, exhaustive passes and runner timings remain unmeasured.
-Any such trace is separate from the retained 23-state fixed-action trace above.
+It produced no verdict, so it established neither a pass nor a property violation.
+The later whole-module results at `fa042e4e131506de530b9a1a58ff113a5cfd8c85` are:
+
+| Scope and method | Checked properties | Result | Distinct states | TLC time | Whole checker time | Retained log |
+| --- | --- | --- | --- | --- | --- | --- |
+| `deep.qnt`, exhaustive TLC | Other 23 properties together | TLC exit 0, queue empty | 503,525 | 1,683 s | 1,789 s | dispatch://INFRA-6542/artifact/plan-workflow-deep-hold-fa042e4e-log |
+| `deep.qnt`, exhaustive TLC | `noLostWork` alone | TLC exit 12, 21-state loss trace | 87,662 | 210 s | 299 s | dispatch://INFRA-6542/artifact/plan-workflow-deep-loss-fa042e4e-log |
+| `family_1232_approved.qnt`, exhaustive TLC | All 24 properties on INFRA-1232 normal at the family bounds | TLC exit 0, queue empty | 33,528 | 79 s | 162 s | dispatch://INFRA-6542/artifact/plan-workflow-family-hold-fa042e4e-log |
+| `plan_workflow.qnt`, direct exhaustive TLC | `noLostWork` alone | TLC exit 12, 22-state loss trace | 63,683 | 534 s | 644 s | dispatch://INFRA-6542/artifact/plan-workflow-fast-loss-fa042e4e-log |
+| `sim_deep.qnt`, simulator then required TLC fallback | `noLostWork` alone, seed `0x6542`, 2,000 samples, 60 steps | Sampler `ok` after 526 s; fallback stopped in Quint's flattener with QNT404, before TLC | No TLC result | Not run | No successful checker verdict | dispatch://INFRA-6542/artifact/plan-workflow-sim-fallback-failure-fa042e4e-log |
+
+Both whole-module loss traces end closed with the removed step's commit 21 outside the merged work.
+They are separate from the retained 23-state fixed-action trace and the two 24-state guarded traces.
+The first three TLC rows used a 12 GiB heap and four workers in 4-CPU, 19 GiB build containers under gVisor.
+The direct fast TLC row used a 2 GiB heap and one worker.
+These are build-Job timings, not GitHub runner timings or complete timings for the multi-check setups part.
+They concern root version 40 and prove no composition case of version 44.
+The simulator's fallback error named the shared `Test` constructor alias through multiple corpus namespaces; it was neither an invariant violation nor a TLC pass.
+
+Version 44 ends the approved-text expected-loss instruction.
+The recorded task decision is dispatch://INFRA-6542/comment/8d81493c-34a0-44cb-81e2-35804b7b965d:
+`noLostWork` belongs in each full hold run, and the three obsolete expected-violation steps leave with their declarations.
+The guard-off retained-domain test and its removed-step monitor control retain the loss case.
 
 
 
@@ -992,7 +1012,12 @@ Restoring the dropped rule must invalidate their distinguishing expectation.
 
 A run has the `Bounds` of `plan_form.qnt`: `k` failures per step, `ciFails` per named task, `cleanups` per attester,
 `mergeRefusals` per task, and issue-wide `stops`, `versions` and `defects`.
-`MAX_RUNS` is 9, and `commitOf` encodes the step and run in each commit.
+`MAX_RUNS` is 9. It bounds one step's writes in one execution, including optional pushes during stale-pass replays.
+An ordinary new run gets fresh capacity. Its earlier writes and authors remain in the lifetime records.
+Run 0 keeps commit numbers `s * 10 + n`. Run `r` adds `r * W`, where `W` is ten times the lifetime step-domain width.
+The commit potential counts written commits and remaining capacity. The request term precedes it and pays for fresh capacity.
+If the bound prevents a required push, completion reports a counterexample with that step's write count at the limit.
+No result below establishes that the final approved model avoids this boundary.
 `versions` bounds both unchanged-plan restarts and delivery of `Setup.proposals`.
 The proposal structure has the separate `versionShape` input bound described above.
 Where `measureDecreases` holds, each action lowers the finite completion measure.

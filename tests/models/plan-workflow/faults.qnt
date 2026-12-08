@@ -41,6 +41,13 @@ module fault_basis {
   action reportDefect(t) = wf::reportDefect(t)
   action tellAttested(t) = wf::tellAttested(t)
   action takeHead(t) = wf::takeHead(t)
-  action nextChange = wf::nextChange
-  action close = wf::close
+  action endMerger(t) = wf::endMerger(t)
+  action nextChange = wf::nextChange(0)
+  action close = wf::close(0)
+  // R22 and the Design: the default steps of a next change's task t, from its first step s0 (workflow.qnt,
+  // `defaultNextWork`), up to its merge, in an order that the reduction allows.
+  action runDefaultChange(t, s0) = startTask(t).then(acquire(s0)).then(pass(s0, false)).then(settle(t))
+    .then(acquire(s0 + 1)).then(pass(s0 + 1, true)).then(settle(t)).then(acquire(s0 + 2)).then(acquire(s0 + 3))
+    .then(pass(s0 + 2, false)).then(pass(s0 + 3, false)).then(settle(t)).then(tellAttested(t)).then(acquire(s0 + 4))
+    .then(pass(s0 + 4, false)).then(settle(t)).then(lastDone(t)).then(merge(t))
 }

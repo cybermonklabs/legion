@@ -11,42 +11,44 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 
 ## The plan-workflow model
 
-Every production check runs only the approved text, which states root spec version 40.
-The fast job's four legs are `checks`, `approved`, `witnesses` and `gen`.
-They typecheck the main modules, run the model tests, check all 24 properties, reach all 24 witnesses, and test and typecheck the generators.
-The approved leg holds 23 properties together and checks `noLostWork` alone as an expected violation with a retained trace.
-The fast simulator and witness calls use seed 0x6542, 2,000 samples and 30 steps.
-The `approved` and `witnesses` legs install pinned Java and Apalache and start the shared server.
-Where an expected-violation sampler finishes with `ok`, TLC checks the same invariant.
-The four leg limits are provisionally 6, 10, 10 and 5 minutes, pending a measurement at the final head.
+Every production check runs only the approved text, which states root spec version 44.
+The fast check is eight jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks`, `approved` and `gen`, the ordinary jobs `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and `model-plan-workflow-witnesses-1` to `model-plan-workflow-witnesses-4`, and `model-plan-workflow-fixtures` with a leg for each of twelve fixtures.
+They typecheck every main module, run the model tests, hold all 31 properties, reach all 40 witnesses, and test and typecheck the generators.
+The approved leg holds all 31 properties together, `noLostWork` among them, and no fast step expects an R2 property of the approved text to break.
+`model-plan-workflow-tests` runs `workflow_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt` and `faults_v44_test.qnt`, the tests and planted faults of the root spec version 44's rules.
+The first two witness jobs run twelve witnesses each, and the last two the sixteen witnesses of root spec version 44, eight each.
+Each leg of `model-plan-workflow-fixtures` typechecks the main module of one disposition or composition fixture alone, `fixture_<fixture>_approved.qnt`, and holds all 31 properties there, so no fixture's result rests on a draw of `plan_workflow.qnt`'s init among every setup.
+`gen/texts.ts write` writes those modules, and each module's init fails every run, with Quint's status error, where Legion admits no setup of the fixture's name or more than one.
+The fast simulator, fixture and witness calls use seed 0x6542, 2,000 samples and 30 steps.
+Only the four witness jobs install pinned Java and Apalache and start the shared server.
+Where a witness's sampler finishes with `ok`, TLC checks the same invariant.
+The limits are provisionally 6 minutes for the `checks` leg, the `approved` leg, `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and each fixture leg, 5 for the `gen` leg and 10 for each witness job.
+No run has measured this layout: a run at the final head measures each job, whose checker steps must end within 5 minutes.
+The times of one earlier run, which [`.github/ci-notes/ci.md`](../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives, cover only the first six check runs, at an earlier layout.
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production executions; their measured results, plans, traces and commits remain historical evidence in the model's README.
 
-Bazel selects the fast job through `model-plan-workflow/model-plan-workflow`, with `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
+Bazel selects the fast check through the one unit `model-plan-workflow/model-plan-workflow`, which each of the eight jobs writes the same way, with `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 The public filegroup `//tests/models:plan-workflow` holds the whole model directory.
 The Bun targets declare that filegroup, including their non-source reads of the model README, corpus README and source plans, committed Quint plans and generator fixtures.
 The steps target adds the tool installs, frozen Bun install inputs, report wrapper and upload, ci-ok reporting and shared model result reporting.
-The router reads the called job's Bazel metadata, with no model-specific path filter.
+The router reads the called jobs' Bazel metadata, with no model-specific path filter, and runs all eight jobs where it reaches a target of the unit.
 
 The deep run keeps 21 approved-only parts: the setups (`deep.qnt` and `family_1232_approved.qnt`), each of the 16 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, and the simulator (`sim_deep.qnt`).
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.
-The deep setups and simulator hold the other 23 properties and check `noLostWork` alone as an expected violation.
-The setups use TLC directly, while the simulator uses TLC fallback if sampling finishes with `ok`.
-Every plan-workflow part installs Java and Apalache and starts the shared server.
-The version-free family, shards and standalone corpus modules still hold all 24 properties, including `noLostWork`.
-All 21 parts now have provisional 360-minute limits, including the simulator part with its TLC fallback.
+The deep setups and simulator hold all 31 properties together, `noLostWork` among them, as the version-free family, shards and standalone corpus modules do; those three have no composition input, so no composition or disposition result rests on them.
+The setups part's one TLC run of `deep.qnt` checks each of the twelve disposition and composition fixtures exhaustively, each at its own bounds, and no check before the merge waits for it.
+The setups use TLC directly, and the simulator's one check runs in Quint's simulator alone.
+Only the exhaustive plan-workflow parts install Java and Apalache and start the shared server.
+All 21 parts have provisional 360-minute limits.
 The new whole-module results, exhaustive timings and runner budgets remain unmeasured.
 Old variant measurements do not prove these lists or limits.
-The approved-text finding removes a stopped task that wrote, then closes without merging or replacing its implementation commit.
-The unconditional Work property still audits removed steps, and root version 40's removal rule remains unchanged pending the cancellation decision.
-The model's README, "Lost work after a version removes a stopped task", gives the plan, fixed-action trace and pending ask.
 The family run at `81e94ca5` broke `onlyAllowedStarts` on fifteen shards, a model defect that commit `133718cd` fixes (the model's README, "Provisional v40 evidence before the final head").
 The setups part has no expected family-plan violation run.
 The retained parts keep their result ids and TLC trace uploads.
-The three new standalone checks each have their own declaration.
-The model has 35 fast checker steps and 24 deep checker steps, with 59 declarations in total.
-Expected violations keep their traces even when their checks pass, including the approved fast leg's trace upload.
-The shared outcomes/results steps read the declarations in [`.dispatch/spec/plan-workflow.yaml`](../../.dispatch/spec/plan-workflow.yaml), with job names that omit the matrix leg.
+The model has 80 fast checks and 22 deep checker steps, with 102 declarations in total; the fixture job's two checker steps report one check each for each fixture.
+The approved fast leg, each fixture leg and each deep part upload the traces that their runs keep.
+The shared outcomes/results steps read the declarations in [`.dispatch/spec/plan-workflow.yaml`](../../.dispatch/spec/plan-workflow.yaml), each under the check-run name of the job that holds its step, with no matrix leg.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds the model and the Bun setup that writes its shards.
 
 ## Run a model
@@ -87,6 +89,8 @@ CI runs each model's fast check in a job of its own: a job of [`ci.yaml`](../../
 Its check run is `model-<id> / model-<id>`.
 The router's `changes` job runs it where Bazel reaches a target of its unit: the Go comparison targets hold the closure of the code its README names, and `//.github/ci/jobs:model-<id>_steps` holds the model's directory, its scripts, actions, tool pins and the files its reporting steps read.
 The job ends with the outcomes step and the results step below, and then the `ci-ok-report` step, as every job of `ci.yaml` does, and its `timeout-minutes` is its limit: the model's checks end within 5 minutes on the CI runner, and a model whose checks do not fit runs them as legs of a matrix, each a job within that limit.
+Where the ids of checks that do not fit share a prefix, no leg can take part of them, since the outcomes step takes a leg's checks by the prefix of their ids.
+Those checks run in further jobs of `ci-job-models.yaml`, as plan-workflow's do: each has an id of its own, carries `if: inputs.job == 'model-<id>'`, writes the model's `BAZEL_UNIT` and `BAZEL_TARGETS` as its first job does, and has the check run `model-<id> / <job id>`.
 
 Each checker step has one `id:` of the form `check-<check id>`, where the check id is `<id>-<what it shows>`.
 It runs one checker command and reports one check result.
@@ -111,8 +115,8 @@ The model's README gives the same command line, and no other step's id begins `c
 
 Each check step is a check of `.dispatch/spec`: fixture and airlock use [models.yaml](../../.dispatch/spec/models.yaml), and plan-workflow uses [plan-workflow.yaml](../../.dispatch/spec/plan-workflow.yaml).
 Its `type: check` node serves the model's `type: requirement` node in that file, with `procedure: program`.
-Its `test: {runner: models, selector: "<id> <check id>", job: model-<id> / model-<id>}` names the job's check run without its matrix leg.
-The outcomes step, `id: outcomes` with `if: ${{ !cancelled() }}` and `env: STEPS: ${{ toJSON(steps) }}`, runs [`.github/scripts/model-outcomes.sh`](../../.github/scripts/model-outcomes.sh) `<id> 'model-<id> / model-<id>'`, whose header gives its rules: it writes one line, `<check id>=<outcome>`, for each check step, its outcome as GitHub gives it, and fails the job, after it writes them, where a check step that ran has no check there or a check there has no step.
+Its `test: {runner: models, selector: "<id> <check id>", job: model-<id> / model-<id>}` names the job's check run without its matrix leg, and a check of a further job names that job's check run, `model-<id> / <job id>`.
+The outcomes step, `id: outcomes` with `if: ${{ !cancelled() }}` and `env: STEPS: ${{ toJSON(steps) }}`, runs [`.github/scripts/model-outcomes.sh`](../../.github/scripts/model-outcomes.sh) `<id> 'model-<id> / model-<id>'`, or with a further job's own check-run name, whose header gives its rules: it writes one line, `<check id>=<outcome>`, for each check step, its outcome as GitHub gives it, and fails the job, after it writes them, where a check step that ran has no check there or a check there has no step.
 The results step, `Report the results of this job's spec checks`, runs [`.github/actions/dispatch-results`](../../.github/actions/dispatch-results/README.md) with `if: ${{ !cancelled() }}`, `continue-on-error: true` and `outcomes: ${{ steps.outcomes.outputs.outcomes }}`, so that Dispatch holds each check's result at the commit the job tested: a step's success is a pass, its failure a fail, and any other outcome, `skipped` and `cancelled` among them, a check that could not run.
 
 CI runs every model's deep parts in one job, `formal-models-deep` of `ci.yaml`, whose steps are the job `formal-models-deep` of `ci-job-models.yaml`, each part a leg of its matrix named `<id>-<part>`, with a `timeout-minutes` of its own of 360 or less.
