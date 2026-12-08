@@ -64,11 +64,10 @@ type PullRequestReview struct {
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
 // it is sorted, each name once. Mergeable is GitHub's mergeable answer for the head row's head
-// and base_ref as the newest read that answered either CONFLICTING or MERGEABLE gave it
-// (mergewindow.MergeableConflicting or mergewindow.MergeableYes, from conflicting_head and
-// mergeable_head with their base branches, WindowReconcile.writePull); it is
-// mergewindow.MergeableUnknown where no read has answered either for that pair, which an UNKNOWN
-// answer, an answer at another head or base, and a head no read has answered all leave.
+// and base_ref. A MERGEABLE answer counts only at MergeableBaseSHA, read as baseRefOid alongside
+// the head, while that commit is still the base branch's recorded head (ReadWindow). UNKNOWN or
+// no answer clears it. The window retains a known CONFLICTING answer while GitHub computes the
+// next one; it too keeps the bot not ready.
 type WindowFacts struct {
 	HeadSHA                    string
 	Draft                      *bool
@@ -82,6 +81,7 @@ type WindowFacts struct {
 	StackBaseRef               *string
 	Unread                     []string
 	Mergeable                  string
+	MergeableBaseSHA           string
 }
 
 // WindowRepository is a repository's row of merge_window_repositories: its default branch and
@@ -568,6 +568,17 @@ func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, e
 		if selected[i] {
 			layer, found := byHeadRef[p.Head.HeadRef]
 			p.SelectedLayer = found && layer == i
+			if p.Facts != nil && p.Facts.Mergeable == mergewindow.MergeableYes {
+				base := ""
+				if read.Repository != nil && p.Head.BaseRef == read.Repository.DefaultBranch {
+					base = read.Repository.BaseSHA
+				} else if below, ok := byHeadRef[p.Head.BaseRef]; ok {
+					base = all[below].Head.HeadSHA
+				}
+				if base == "" || p.Facts.MergeableBaseSHA != base {
+					p.Facts.Mergeable = mergewindow.MergeableUnknown
+				}
+			}
 			read.PullRequests = append(read.PullRequests, p)
 		}
 	}
@@ -693,6 +704,7 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end,
+			coalesce(f.mergeable_base_sha, ''),
 			c.head_sha, c.failed_checks, c.settlement, coalesce(c.unread, true)
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
@@ -714,7 +726,7 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable, &f.MergeableBaseSHA,
 			&checksHead, &failed, &settlement, &checksUnread); err != nil {
 			return p, err
 		}

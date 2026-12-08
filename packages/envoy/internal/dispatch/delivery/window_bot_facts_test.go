@@ -48,11 +48,9 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
-	// GitHub's mergeable answer is one of three values at the head row's head and base: its
-	// MERGEABLE answer there, its CONFLICTING answer there, and no answer for that pair, which is
-	// what an UNKNOWN answer, an answer at another head or base, and a head no read has answered
-	// all leave. Each answer replaces the one before it; UNKNOWN, or no mergeable at all, leaves
-	// the last answer standing while GitHub computes the next.
+	// An affirmative answer is current only at the recorded head and base commit. An UNKNOWN
+	// or absent answer clears it. The window separately retains a known conflict while GitHub
+	// computes the next answer; that remains not ready for the bot too.
 	t.Run("GitHub's mergeable answer at the head and base", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -60,6 +58,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		pass := func(step string, mergeable any) {
 			t.Helper()
 			pull := windowTestPull(7, "main")
+			pull["baseRefOid"] = "base"
 			if mergeable != nil {
 				pull["mergeable"] = mergeable
 			}
@@ -85,15 +84,75 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}{
 			{"GitHub's first answer holds no mergeable", nil, mergewindow.MergeableUnknown},
 			{"GitHub answers MERGEABLE", "MERGEABLE", mergewindow.MergeableYes},
-			{"GitHub answers UNKNOWN after MERGEABLE", "UNKNOWN", mergewindow.MergeableYes},
+			{"GitHub answers UNKNOWN after MERGEABLE", "UNKNOWN", mergewindow.MergeableUnknown},
 			{"GitHub answers CONFLICTING", "CONFLICTING", mergewindow.MergeableConflicting},
+			{"GitHub answers UNKNOWN after CONFLICTING", "UNKNOWN", mergewindow.MergeableConflicting},
 			{"GitHub's answer holds no mergeable", nil, mergewindow.MergeableConflicting},
 			{"GitHub answers MERGEABLE again", "MERGEABLE", mergewindow.MergeableYes},
+			{"GitHub's answer holds no mergeable after MERGEABLE", nil, mergewindow.MergeableUnknown},
 		} {
 			pass(step.name, step.mergeable)
 			if got := mergeable(step.name); got != step.want {
 				t.Errorf("after %s, #7's mergeable answer = %q, want %q", step.name, got, step.want)
 			}
+		}
+	})
+
+	t.Run("a MERGEABLE answer names the base commit", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		for _, tc := range []struct {
+			name, answerBase, currentBase, want string
+		}{
+			{"current base", "base", "base", mergewindow.MergeableYes},
+			{"base moved after the answer", "base", "base-next", mergewindow.MergeableUnknown},
+			{"answer for a different base", "base-other", "base", mergewindow.MergeableUnknown},
+			{"base commit absent", "", "base", mergewindow.MergeableUnknown},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pull := windowTestPull(7, "main")
+				pull["mergeable"], pull["baseRefOid"] = "MERGEABLE", tc.answerBase
+				fake.mu.Lock()
+				fake.pulls = []map[string]any{pull}
+				fake.mu.Unlock()
+				if err := r.Pass(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = $1 where repo = 'acme/widgets'`, tc.currentBase); err != nil {
+					t.Fatal(err)
+				}
+				if got := windowSnapshotPull(t, t.Context(), r.pool, 7).Mergeable; got != tc.want {
+					t.Fatalf("MERGEABLE at base %q with current base %q = %q, want %q", tc.answerBase, tc.currentBase, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("a stacked MERGEABLE answer names its lower layer's head", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "branch-7")
+		lower := windowTestPull(7, "main")
+		lower["mergeable"], lower["baseRefOid"] = "MERGEABLE", "base"
+		upper := windowTestPull(8, "branch-7")
+		upper["mergeable"], upper["baseRefOid"] = "MERGEABLE", "head-7"
+		for _, pull := range []map[string]any{lower, upper} {
+			pull["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+		}
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{lower, upper}
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
+			t.Fatalf("upper layer at its current lower head = %q, want MERGEABLE", got)
+		}
+		if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7-next' where repo = 'acme/widgets' and number = 7`); err != nil {
+			t.Fatal(err)
+		}
+		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableUnknown {
+			t.Fatalf("upper layer after its lower head moved = %q, want UNKNOWN", got)
 		}
 	})
 }

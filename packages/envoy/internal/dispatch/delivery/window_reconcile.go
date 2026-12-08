@@ -722,8 +722,8 @@ const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId stat
 
 // windowPullSelection is what the list and the direct read ask of each pull request.
 // GraphQL provides the stack membership, so no per-pull-request REST read is needed, and the
-// mergeable answer, whether the pull request's merge conflicts with its base (writePull).
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+// mergeable answer with the base commit it names, in the same response as the head (writePull).
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName baseRefOid isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 type windowPage struct {
 	HasNextPage bool   `json:"hasNextPage"`
@@ -777,6 +777,7 @@ type windowGitHubPull struct {
 	Head          string        `json:"headRefOid"`
 	HeadRef       string        `json:"headRefName"`
 	BaseRef       string        `json:"baseRefName"`
+	BaseSHA       string        `json:"baseRefOid"`
 	Cross         *bool         `json:"isCrossRepository"`
 	Draft         bool          `json:"isDraft"`
 	Mergeable     string        `json:"mergeable"`
@@ -1106,15 +1107,11 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 // row does not settle it (headRow): it writes nothing in pull_request_heads, and says nothing of
 // a merge.
 //
-// The read's mergeable answer goes in the same fenced write, as two pairs of a head and a base
-// branch: CONFLICTING records the pair it was answered at (conflicting_head,
-// conflicting_base_ref) and clears the mergeable pair, MERGEABLE records its own pair
-// (mergeable_head, mergeable_base_ref) and clears the conflicting pair, and UNKNOWN, or no
-// answer, leaves both as they are, so GitHub's last answer for a head and base stands while
-// GitHub computes the next one. The window reads each pair only at the head row's head and base
-// (readWindowPullRequests), so an answer at one head or base never holds another, and a head
-// neither pair names has no answer (mergewindow.MergeableUnknown), which is what the merge bot
-// reads where GitHub has not answered that it merges.
+// The read's mergeable answer goes in the same fenced write. CONFLICTING records its head and
+// base branch, MERGEABLE clears that conflict and records its head, base branch and base commit.
+// UNKNOWN or no answer clears the affirmative MERGEABLE record, but retains a known conflict
+// while GitHub computes the next answer. ReadWindow counts the affirmative answer only while
+// its base commit is still the repository's base or the selected lower layer's head.
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time) (wrote bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1193,11 +1190,12 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			closed_head = case when $14 then null else $3 end,
 			conflicting_head = case $15::text when 'CONFLICTING' then $3 when 'MERGEABLE' then null else conflicting_head end,
 			conflicting_base_ref = case $15::text when 'CONFLICTING' then $7 when 'MERGEABLE' then null else conflicting_base_ref end,
-			mergeable_head = case $15::text when 'MERGEABLE' then $3 when 'CONFLICTING' then null else mergeable_head end,
-			mergeable_base_ref = case $15::text when 'MERGEABLE' then $7 when 'CONFLICTING' then null else mergeable_base_ref end,
+			mergeable_head = case $15::text when 'MERGEABLE' then $3 else null end,
+			mergeable_base_ref = case $15::text when 'MERGEABLE' then $7 else null end,
+			mergeable_base_sha = case $15::text when 'MERGEABLE' then nullif($16::text, '') else null end,
 			unread = `+unreadEdit("$11", "$12")+`
 		where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable); err != nil {
+		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable, p.BaseSHA); err != nil {
 		return false, err
 	}
 	// A refresh may have checked for queue work before it saw the new base.
