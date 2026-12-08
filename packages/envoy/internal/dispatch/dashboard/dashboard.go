@@ -119,8 +119,8 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 		return Published{}, fmt.Errorf("begin the dashboard publish: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := advisorystore.LockDashboardAssets(advisorystore.Shared).Exec(ctx, tx); err != nil {
-		return Published{}, fmt.Errorf("lock the dashboard assets: %w", err)
+	if err := lockAssetsShared(ctx, tx); err != nil {
+		return Published{}, err
 	}
 	rows, err := tx.Query(ctx, `select path from dashboard_build_assets where build = $1`, build)
 	if err != nil {
@@ -315,8 +315,8 @@ func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error)
 		return Pruned{}, fmt.Errorf("begin the dashboard prune: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := advisorystore.LockDashboardAssets(advisorystore.Exclusive).Exec(ctx, tx); err != nil {
-		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
+	if err := lockAssets(ctx, tx); err != nil {
+		return Pruned{}, err
 	}
 	builds, err := tx.Exec(ctx, `
 		delete from dashboard_builds
@@ -336,6 +336,27 @@ func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error)
 		return Pruned{}, fmt.Errorf("commit the dashboard prune: %w", err)
 	}
 	return Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}, nil
+}
+
+// lockAssetsShared takes the dashboard assets lock shared in tx, as a publish holds it, a wait that
+// lifts the session's default statement_timeout and keeps any bound the transaction set of its own,
+// as every registry take that waits does (advisorystore's lockwait.go): a prune ahead holds the
+// lock through its whole transaction, which deletes every build and asset it prunes.
+func lockAssetsShared(ctx context.Context, tx pgx.Tx) error {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Shared).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("lock the dashboard assets: %w", err)
+	}
+	return nil
+}
+
+// lockAssets takes the dashboard assets lock exclusive in tx, as a prune holds it, a wait that
+// lifts the default as lockAssetsShared's does: each publish in flight holds the lock shared
+// through its whole transaction, which stores a build's every missing asset.
+func lockAssets(ctx context.Context, tx pgx.Tx) error {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Exclusive).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("lock the dashboard assets: %w", err)
+	}
+	return nil
 }
 
 // Store is the router's asset store (routes.AssetStore) over the published assets.

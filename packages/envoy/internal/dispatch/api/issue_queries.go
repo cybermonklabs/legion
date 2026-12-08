@@ -1658,6 +1658,8 @@ type issueDetail struct {
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
 	// has it.
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
+	// ApprovalGate lists this issue's document approvals in the order its project gates them.
+	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// CommentCount is how many comments the issue holds, each one its comment list (GET
 	// /api/v1/issues/{key}/comments) answers, so a reader of the issue alone knows it has comments
 	// to read. An issue with none leaves it out. It comes before the lists below, so a reader that
@@ -1707,13 +1709,13 @@ type issuePullRequest struct {
 // getIssueV2 does not name it, since issueReadV2 carries no pull request
 // (dispatch://INFRA-4071/spec R2).
 type issueReadParts struct {
-	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
 	artifacts: true, blocks: true, openAsks: true, children: true, commentCount: true, designGates: true,
-	referencedByCount: true, pullRequest: true,
+	referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
@@ -1730,6 +1732,7 @@ type issueRead struct {
 	children          []model.IssueChild
 	commentCount      int
 	designGates       []issueDesignGate
+	gatedSteps        []string
 	referencedByCount int
 	pullRequest       *issuePullRequest
 }
@@ -1747,8 +1750,7 @@ type issueRead struct {
 // It does not read the pull request either, since pull_request_heads keeps only the present
 // state of each pull request.
 //
-// One statement of the first batch has no sequential loader beside it: the issue's pull request
-// (issuePullRequestStatement), which this read alone answers.
+// The first batch also reads the project's gated steps and the issue's attributed pull request.
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool) (issueDetail, error) {
 	parts, err := s.readIssueParts(ctx, who, key, everyIssueReadPart)
 	if err != nil {
@@ -1758,6 +1760,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ReferencedByCount: parts.referencedByCount,
+		ApprovalGate:      issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	// The approvals are read by the second batch, so their reasons are registered after it,
 	// where the sequential loader read them after loadArtifacts. The reasons, the open asks'
@@ -1778,7 +1781,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 // that the issue's key alone addresses; the second, what only the first's answers name. The
 // issue's artifacts are read only where parts names them, so a read that names neither the
 // artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
-// carries answers pgx.ErrNoRows.
+// carries answers pgx.ErrNoRows. At a cut the first batch runs under a bound of its own
+// (boundIssueReadAtCut).
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -1786,6 +1790,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
+	boundIssueReadAtCut(ctx, first)
 	first.Queue(issueRowStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1849,6 +1854,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
+	if parts.approvalGate {
+		first.Queue(issueGatedStepsStatement, key).Query(func(rows pgx.Rows) error {
+			steps, err := scanIssueGatedSteps(rows)
+			read.gatedSteps = steps
+			return err
+		})
+	}
 	if parts.commentCount {
 		first.Queue(issueCommentCountStatement, key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.commentCount)
@@ -1872,6 +1884,21 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return issueRead{}, err
 	}
 	return read, nil
+}
+
+// issueReadAtCutStatementTimeout is the statement_timeout of each statement of the first batch of
+// an issue's read at a cut (boundIssueReadAtCut), past the role's default: at a cut each statement
+// reads the history the shadows put in front of the tables it names (asof.Bind).
+const issueReadAtCutStatementTimeout = 140 * time.Second // twice 67 s, the top of the band two of its statements' longest fell in (16.8 to 67 s; the third's, 43.5 s), rounded up to 10 s (Query Insights and pg_stat_statements)
+
+// boundIssueReadAtCut queues on b, the first batch of an issue's read, a `set local` of
+// issueReadAtCutStatementTimeout ahead of its statements where ctx carries a cut, and nothing
+// otherwise. At a cut the store runs the batch in a read-only transaction of its own
+// (store.Pool.SendBatch), so the bound holds the batch's statements and ends with it.
+func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		b.Queue(store.StatementTimeoutSetting(issueReadAtCutStatementTimeout))
+	}
 }
 
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled

@@ -126,7 +126,7 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 		return 0, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = advisorystore.LockMergeWindowPostBudget(installation).Exec(ctx, tx); err != nil {
+	if err = lockPostBudget(ctx, tx, installation); err != nil {
 		return 0, time.Time{}, err
 	}
 	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
@@ -161,6 +161,16 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 		return 0, time.Time{}, err
 	}
 	return id, time.Time{}, tx.Commit(ctx)
+}
+
+// lockPostBudget takes, for the rest of tx, the lock of installation's rolling post budget
+// (reservePost). Another reservation for that installation, by this process or another replica,
+// holds it to its commit. The wait lifts the session's default statement_timeout while keeping
+// any bound the transaction set of its own, as every registry take that waits does
+// (advisorystore's lockwait.go).
+func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
+	_, err := advisorystore.LockMergeWindowPostBudget(installation).Exec(ctx, tx)
+	return err
 }
 
 type repositoryToken struct {

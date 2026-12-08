@@ -279,6 +279,14 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 // connection holds it. key counts as held from before the statement, so a statement that fails
 // leaves release to unlock it, or to close the connection where Postgres does not answer that the
 // unlock freed it.
+//
+// A wait lifts the session's default statement_timeout while keeping any bound the session set of
+// its own: the lock's holder is another process running the step, a booting one among them, which
+// may rightly hold it past the role's default, and a wait that bound cut would fail this process's
+// boot during a roll. The take sends the statements around its wait and the lock as one pipeline
+// on a connection that holds no transaction (advisorystore's lockwait.go), so Postgres runs them
+// in one implicit transaction of their own, and the settings, transaction-local, end with the
+// wait: the connection's later statements run under the bound it had.
 // kept for one release: decisions-step
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key

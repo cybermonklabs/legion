@@ -10,16 +10,27 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Execer, RowSender and Querier are what a take's Exec, Scan and Query run on: a transaction, a
+// savepoint of one, a connection or a pool. Each also sends a batch (BatchSender), since a take
+// that waits goes out in one, between the statements around its wait (lockwait.go).
 type Execer interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	BatchSender
 }
 
+// RowQuerier is what a try and an unlock run on: neither waits, so each goes out alone.
 type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+type RowSender interface {
+	RowQuerier
+	BatchSender
+}
+
 type Querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
+	BatchSender
 }
 
 // Take is one fully bound statement. Its constructors supply the row identity independently of
@@ -33,6 +44,7 @@ type Take struct {
 	key       string
 	keys      []string
 	owners    bool
+	embedded  bool // Embed gave it a statement of the caller's
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -45,9 +57,12 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 }
 
 // Embed times a statement that uses the take's SQL as a fragment. Bind the full statement's args
-// in their original order. The fragment's keys, mode and scope must be unchanged.
+// in their original order. The fragment's keys, mode and scope must be unchanged. The statement
+// goes out alone, as the caller wrote it, under the statement_timeout in force: it does work of
+// its own beside the lock, or sets the bound its lock waits under, so its bound is the caller's,
+// and no statement of the registry's goes around it (Take.waits).
 func (t Take) Embed(sql string, args ...any) Take {
-	t.statement.sql, t.args = sql, args
+	t.statement.sql, t.args, t.embedded = sql, args, true
 	return t
 }
 
@@ -257,7 +272,18 @@ func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
 }
 
+// Exec runs the take. One that waits goes out in a batch of its own, between the statements
+// around its wait (lockwait.go), all in one round trip; a try, or a statement of the caller's
+// that embeds the take (Embed), goes out alone.
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
+	if t.waits() {
+		item, results := t.sendWaiting(ctx, q)
+		tag, err := item.Exec(results)
+		if err := closeResults(results, err); err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		return tag, nil
+	}
 	a := newAttempt(t)
 	tag, err := q.Exec(a.context(ctx), t.statement.sql, t.args...)
 	a.untraced()
@@ -265,11 +291,33 @@ func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 }
 
 // Scan consumes a blocking take's one-row result, or the other fields of a statement that embeds
-// a take. For a conditional take returning a boolean, call Try instead.
-func (t Take) Scan(ctx context.Context, q RowQuerier, dest ...any) error {
+// a take. For a conditional take returning a boolean, call Try instead. A take that waits goes out
+// as Exec sends it.
+func (t Take) Scan(ctx context.Context, q RowSender, dest ...any) error {
+	if t.waits() {
+		item, results := t.sendWaiting(ctx, q)
+		return closeResults(results, item.scan(results, dest...))
+	}
 	a := newAttempt(t)
 	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(dest...)
 	a.untraced()
+	return err
+}
+
+// sendWaiting sends t, a take that waits, in a batch of its own on q, and answers its item and the
+// batch's results, which the caller reads through the item and closes.
+func (t Take) sendWaiting(ctx context.Context, q BatchSender) (QueuedTake, pgx.BatchResults) {
+	var locks Batch
+	batch := &pgx.Batch{}
+	item := locks.Queue(batch, t)
+	return item, locks.Send(ctx, q, batch)
+}
+
+// closeResults closes results and answers err, or else Close's failure.
+func closeResults(results pgx.BatchResults, err error) error {
+	if closeErr := results.Close(); err == nil {
+		err = closeErr
+	}
 	return err
 }
 
@@ -303,8 +351,14 @@ func withOptions(options, args []any) []any {
 }
 
 // Query returns the owner statement's rows. Consume or close them as with pgx.Query. For a try,
-// the returned locked_key column tells the tracker which keys were granted.
+// the returned locked_key column tells the tracker which keys were granted. A take that waits goes
+// out as Exec sends it: its rows read the answer of the statement after it, and free the batch's
+// connection, once they end (Next or Close).
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
+	if t.waits() {
+		item, results := t.sendWaiting(ctx, q)
+		return item.query(results, true)
+	}
 	a := newAttempt(t)
 	rows, err := q.Query(a.context(ctx), t.statement.sql, t.args...)
 	if err != nil {

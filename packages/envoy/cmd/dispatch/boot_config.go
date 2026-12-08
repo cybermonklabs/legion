@@ -13,8 +13,14 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
+	// resolveConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
+	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
+	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
-	// token, the first the current one.
+	// token, the first the current one. Nil when the setting is unset or empty: the API then
+	// accepts no shared agent token.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
@@ -254,6 +260,12 @@ type bootConfig struct {
 	// (brokerTokenVerifier, proofOrigins).
 	ServedOrigins []string
 	FormerOrigins []string
+	// ConversationFrameOrigins is DISPATCH_CONVERSATION_FRAME_ORIGINS, the https origins that may
+	// frame an issue's conversation page, each as weborigin.Parse returns it; nil for none, which
+	// leaves that page with no frame protection (parseConversationFrameOrigins,
+	// checkConversationFrameOrigins). The router renders it (routes.AppContextOptions); every other
+	// page refuses every frame whatever it holds.
+	ConversationFrameOrigins []string
 	// TrustedProxyRanges is DISPATCH_TRUSTED_PROXY_RANGES, the proxies whose X-Forwarded-For
 	// Dispatch trusts (parseTrustedProxyRanges): the caller address the router resolves for every
 	// request is read under them (routes.AppContextOptions, auth.ResolveForwardedAddress), which

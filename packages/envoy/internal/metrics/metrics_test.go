@@ -165,3 +165,42 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
 	}
 }
+
+// A seconds counter renders each series it bound in seconds with three decimals, from the first
+// scrape on, as a counter: a series bound and never added to reads 0.000, 1500 milliseconds read
+// 1.500, a negative add is dropped, and an add to a bound series allocates nothing. A nil series
+// takes an add and counts nothing, as a nil counter does.
+func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
+	r := New()
+	charged := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges")
+	person := charged.Series([2]string{"caller_kind", "person"})
+	address := charged.Series([2]string{"caller_kind", "address"})
+	const header = "# HELP envoy_test_charged_seconds_total Seconds the test charges\n" +
+		"# TYPE envoy_test_charged_seconds_total counter\n"
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.000`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 0.000`+"\n"; body != want {
+		t.Fatalf("the first scrape reads %q; want %q", body, want)
+	}
+
+	person.AddMilliseconds(1500)
+	person.AddMilliseconds(-40)
+	address.AddMilliseconds(7)
+	if again := charged.Series([2]string{"caller_kind", "person"}); again != person {
+		t.Fatal("binding the person series again gave another series")
+	}
+	var unset *SecondsSeries
+	unset.AddMilliseconds(5)
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.007`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 1.500`+"\n"; body != want {
+		t.Fatalf("after 1500 ms to person, -40 ms to person and 7 ms to address, the scrape reads %q; want %q", body, want)
+	}
+	if text := string(r.Text("envoy_test_charged_seconds_total")); !strings.Contains(text, `{caller_kind="person"} 1.500`+"\n") {
+		t.Errorf("Text of the counter reads %q, want its person series at 1.500", text)
+	}
+
+	if allocations := testing.AllocsPerRun(100, func() { person.AddMilliseconds(3) }); allocations != 0 {
+		t.Errorf("an add to a bound series allocated %v times, want 0", allocations)
+	}
+}

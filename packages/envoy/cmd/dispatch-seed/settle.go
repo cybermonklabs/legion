@@ -75,20 +75,21 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	return r.checkKeywordFillCaughtUp(ctx)
 }
 
-// settleKeywordFill runs the server's own keyword fill (textversions.FillToHorizon) over the
-// seeded log once, to its safe horizon, from the empty cursor the migrations leave
-// (20261120021308), so search_text_versions holds the rows a server's fill writes of each seeded
-// event and the fill's cursor (search_text_versions_fill) stands at the newest one, where a
-// running server keeps it. A server runs this fill on its own from its boot (textversions.Run),
-// over every event above the cursor: on a seeded database with no cursor row it read the whole
-// log, about 1.34 million events at --scale 1, and wrote about 103,500 rows in its first 5
-// minutes, so a measurement taken then read a database the server was still writing. It is a step
-// of its own, after every step that writes an event and before the settle step's checks, so that
-// settleOwedWork's check (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than
-// fill it again.
+// settleKeywordFill runs the batches of the server's own keyword fill over the seeded log once, to
+// its safe horizon, from the empty cursor the migrations leave (20261120021308), with no rest
+// between them (textversions.FillToHorizonUnpaced): a server's fill rests after each batch as long
+// as it ran, to take at most half of one backend's time, and no server serves the seed's database.
+// So search_text_versions holds the rows a server's fill writes of each seeded event, and the
+// fill's cursor (search_text_versions_fill) stands at the newest one, where a running server keeps
+// it. A server runs this fill on its own from its boot (textversions.Run), over every event above
+// the cursor: on a seeded database with no cursor row it read the whole log, about 1.34 million
+// events at --scale 1, and wrote about 103,500 rows in its first 5 minutes, so a measurement taken
+// then read a database the server was still writing. It is a step of its own, after every step
+// that writes an event and before the settle step's checks, so that settleOwedWork's check
+// (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than fill it again.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -353,12 +354,21 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 // vacuum ends the run with `vacuum (analyze)`, not `analyze`. A freshly loaded table has no
 // all-visible pages, so the planner avoids an index-only scan on it however good the statistics
 // are, and a measurement taken there would read a plan production never chooses.
+// This database-wide bulk operation uses a disposable session with statement_timeout off.
+// The caller's context still cancels it, and no pooled session keeps the override.
 func (r *seedRun) vacuum(ctx context.Context) error {
-	connection, err := r.database.Pool.Acquire(ctx)
+	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
 	if err != nil {
 		return err
 	}
-	defer connection.Release()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
 	_, err = connection.Exec(ctx, `vacuum (analyze)`)
 	return err
 }

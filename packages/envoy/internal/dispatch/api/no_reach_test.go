@@ -700,6 +700,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
+	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
 	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
 	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
@@ -715,6 +716,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
@@ -764,6 +766,11 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+
+		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
+		// the relay, which this server has none of (routesNoSeedAnswers).
+		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 	}
 }
 
@@ -843,6 +850,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
 		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
+		{"/agents/{session_id}/stream/history", "/agents/" + plannerSessionID + "/stream/history"},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}
@@ -1445,14 +1453,15 @@ func olderBuildReadsTheGraph(t *testing.T) {
 }
 
 // readRelations are the tables each of the two reads touches, which is its plan as this test
-// holds it: a read that gained a join, lost an index or started reading the store would name a
+// holds it: a read that gained a join, lost an index or started reading another table would name a
 // different set. They are pinned rather than derived, because a derivation from the same
-// statement would move with it. One table is not the fork point's: artifact_retirements, which the
-// block read's read of its document (docs.ArtifactColumns) probes by its primary key, the
-// retirement read of this child (migration 20261117002045_artifact_retirements).
+// statement would move with it. GET /api/v1/artifacts/{id}/blocks loads the artifact through
+// loadArtifactDetails, whose pipeline reads artifact_versions, artifact_reviews and the open
+// approval asks' answer state in graph_tuples. Its document read also probes artifact_retirements
+// by primary key (docs.ArtifactColumns, migration 20261117002045_artifact_retirements).
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged
@@ -1732,8 +1741,9 @@ func (w *answerWalk) object(path string, object map[string]any, schema openAPISc
 	}
 }
 
-// statementRecorder keeps the statements one request issued. It records on the request's own
-// context alone, so the background work of a running server is no part of the record.
+// statementRecorder keeps the statements one request issued, a pipeline's one by one. It records
+// on the request's own context alone, so the background work of a running server is no part of the
+// record.
 type statementRecorder struct {
 	mu         sync.Mutex
 	statements []recordedStatement
@@ -1758,6 +1768,22 @@ func (r *statementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 }
 
 func (r *statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *statementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if ctx.Value(recordingKey{}) == nil {
+		return ctx
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		r.statements = append(r.statements, recordedStatement{SQL: queued.SQL, Args: queued.Arguments})
+	}
+	return ctx
+}
+
+func (*statementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*statementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // record runs read and answers the statements it issued.
 func (r *statementRecorder) record(read func()) []recordedStatement {

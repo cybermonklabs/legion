@@ -6,6 +6,13 @@ body: |-
   its row with the statement text and keys of the build before, so the two builds of a roll share
   every lock; a test refuses two rows with one key, a migration lock that no row names, and a
   `pg_advisory`/`pg_try_advisory` call outside the registry.
+  A take of the registry that waits for its lock lifts the session's default `statement_timeout`
+  for its wait alone and keeps a bound its transaction set of its own, as the server's other lock
+  waits do: it goes out between the statements that save the bound in force, lift the default
+  and give the saved bound back, in the take's round trip, whether it goes out alone, in a batch
+  beside other takes and the read they guard, or on a write phase's batch. A try, and a take a
+  statement of the caller's embeds, go out alone under the bound in force. A take behind a
+  statement that failed answers that failure and records no wait and no hold.
   `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
   `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
   50 ms among the buckets; the load test's report reads them from the server's own `/metrics`,

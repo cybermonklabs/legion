@@ -20,8 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
 			strconv.Itoa(int(searchRecordsWindowMax.Hours())) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
-			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
-			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
+			"search_id its answer carried), searched_at, source, the caller recorded for the search " +
+			"(caller_kind and caller_id; a broker token keeps its writer even when its access line names " +
+			"its proved session), its client (the User-Agent, and for an answerer search the asking " +
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
 			"page_limit and page_offset, total " +

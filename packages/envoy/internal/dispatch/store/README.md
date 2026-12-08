@@ -2,6 +2,7 @@
 
 `advisorystore` names and times the advisory locks Go takes, including the delivery change log's explicit take in a session-group write.
 The delivery triggers and outbox drain take that same key inside PostgreSQL; those takes and the SQL-only owner-lock gate are not timed.
+Each take that waits for its lock goes out between the statements that lift the session's default `statement_timeout` for its wait alone and give the bound in force back after it (`advisorystore/lockwait.go`), the statements `statement_timeout.go` re-exports for the waits on a row's or a table's lock.
 The key fixture records keys read from PostgreSQL at the registry's original base and names the capture commit for each row added later.
 
 `migrations/` holds every `<version>_<name>.up.sql` boot applies in version order, with the `<version>_<name>.census.sql` each one declares for the pre-deploy census.
@@ -117,7 +118,7 @@ Reads at a cut stay correct until then, and slower.
   A GIN index has no order by time, so the read takes every state event that names the target and drops those after the cut by `created_at`.
 
 - `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut (the `asks` shadow), and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
-  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'` (`asof.askEvents`, `asof.AskUnchangedAfter`), a test every event passes, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
+  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'` (`asof.askEvents`), a test every event passes, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 

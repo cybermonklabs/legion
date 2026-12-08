@@ -167,8 +167,10 @@ type OwnerLocker interface {
 // owner lock never queues behind an arrival, and an arrival waits only for the transactions that
 // held the gate when it asked for it.
 //
-// The write phase's statement (QueueLockOwner), which takes again a lock the transaction holds,
-// carries no fleet read and takes no gate: the transaction's read phase took both.
+// The write phase's statement (QueueLockOwner) carries no fleet read and takes no gate: a writer
+// that locked the owner in its read phase took both there and returns from this lock at once, and
+// any other waits on it past the role's default, as every registry take that waits does
+// (advisorystore's lockwait.go).
 
 // The head of each kind's row lock (ownerLockLevel.rowLocks): the rows of kind's owners named by
 // $1, each answering its key as text (an artifact's id canonical), whose `order by` takes them in
@@ -356,6 +358,10 @@ func noteOwnerLockMode(legacy bool) {
 // The statement after the lock takes a fresh snapshot, which holds every commit of that holder.
 // LockOwnerAndRead sends the two in one round trip.
 //
+// The lock's wait lifts the session's default statement_timeout while keeping any bound the
+// transaction set of its own, and the read after it runs under the bound in force before
+// (lockOwnersAt): the owner's writer may hold the lock past the role's default.
+//
 // A transaction that locks several owners takes them all through LockOwners. Taking the lock
 // again in the transaction that holds it returns at once.
 func LockOwner(ctx context.Context, q OwnerLocker, owner Owner) error {
@@ -381,6 +387,14 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 // never take the advisory lock. It answers the owners whose locks the transaction now holds -
 // all owners, or at a level that skips, those whose lock it took and whose row it took if needed -
 // and the combined fleet read. With no earlier build, the lock assigns no transaction id.
+//
+// At a level that waits, each lock statement lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own, for that statement alone and given back after
+// it in its round trip, as the registry sends every take that waits (advisorystore's
+// lockwait.go): the owner's writer may rightly hold the lock past the role's default - a
+// block-index pass over a large document holds it for tens of seconds - and a write that waited
+// for it would otherwise fail where it succeeds once the writer lets go. The read the lock guards
+// runs under the bound in force before. A try waits for nothing and runs alone, under that bound.
 //
 // Only a test reads the fleet read it answers: raceWriter (ownerlock_fleet_test.go), whose writers
 // in the owner lock's races run at once and so each need their own transaction's answer, which
@@ -427,7 +441,7 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 		for i, item := range items[:count] {
 			rows, err := item.Query(results)
 			if err := scan(rows, err, groups[i]); err != nil {
-				results.Close()
+				_ = results.Close()
 				return nil, false, level.failed(owners, err)
 			}
 		}
@@ -437,8 +451,8 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	}
 	if legacy && len(held) > 0 {
 		if results != nil {
-			// Close drains the batch, discarding the result of any read that ran before the
-			// row locks but keeping its failure. Run that read again behind the row locks.
+			// read ran ahead of the row locks: drop its answer (Close reads it and keeps only its
+			// failure) and run it again behind them.
 			if err := results.Close(); err != nil {
 				return nil, legacy, err
 			}
@@ -492,16 +506,20 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 }
 
 // QueueLockOwner queues owner's lock (LockOwner) on a write phase's batch, for a statement after it
-// in the same batch that the lock guards: a write that takes its owner's lock again where the
-// transaction took it in its read phase, which returns at once. It carries no fleet read: the
-// transaction's read phase made the one it acts on. Its failure is wrapped as LockOwner wraps it.
+// in the same batch that the lock guards. Where the transaction took the lock in its read phase it
+// returns at once; otherwise it lifts only the session's default statement_timeout for its wait and
+// keeps any bound the transaction set of its own, as the registry sends every take that waits
+// (advisorystore's lockwait.go). It carries no fleet read and takes no gate. Its failure is wrapped
+// as LockOwner wraps it.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.queueAdvisory(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), advisorystore.OwnerWrite(owner.LockKey()))
 }
 
-// QueueOwnerRow queues the event's advisory lock and then locks its owner row for no key update.
-// The row read has its own snapshot, taken after the lock is granted, and scans the owner's
-// project. It also takes the transaction ID before the event insert draws an event ID.
+// QueueOwnerRow queues the event's advisory lock (QueueLockOwner), which returns at once where the
+// transaction took it in its read phase and otherwise waits past the role's default while keeping
+// any bound the transaction set of its own, and then locks its owner row for no key update. The
+// row read has its own snapshot, taken after the lock is granted, and scans the owner's project.
+// It also takes the transaction ID before the event insert draws an event ID.
 func QueueOwnerRow(batch *WriteBatch, owner Owner, project *string) {
 	var what, row string
 	switch owner.Kind {
@@ -651,7 +669,10 @@ func (o Owner) rowKey() (string, bool) {
 // of an earlier build in it needs (ownerLockAdvisoryAndRow), since that build's writers serialise
 // on the row and never take the advisory lock. It answers the owners it holds: every one of owners,
 // or at a level that skips, in owners' order, those whose row it took, so an owner whose row a
-// writer of that build holds, or that has no row, is left out.
+// writer of that build holds, or that has no row, is left out. At a level that waits, the row
+// locks lift the session's default statement_timeout while keeping any bound the transaction set
+// of its own, as the advisory lock before them does (lockOwnersAt), and read runs under the bound
+// in force before them.
 func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	locks := ownerRowLocks(owners, level)
 	var taken map[Owner]bool
@@ -660,17 +681,35 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 	}
 	if len(locks) > 0 || read != nil {
 		batch := &pgx.Batch{}
+		waits := !level.skips && len(locks) > 0
+		restore := func() {}
+		if waits {
+			restore = QueueLiftDefaultStatementTimeout(batch)
+		}
 		for _, lock := range locks {
 			batch.Queue(lock.statement, lock.keys)
 		}
+		restore()
 		if read != nil {
 			batch.Queue(read.sql, read.args...)
 		}
 		results := q.SendBatch(ctx, batch)
+		if waits {
+			if err := readBeforeBound(results); err != nil {
+				_ = results.Close()
+				return nil, locks[0].failed(err)
+			}
+		}
 		for _, lock := range locks {
 			if err := lock.take(results, level, taken); err != nil {
-				results.Close()
+				_ = results.Close()
 				return nil, lock.failed(err)
+			}
+		}
+		if waits {
+			if _, err := results.Exec(); err != nil {
+				_ = results.Close()
+				return nil, locks[len(locks)-1].failed(err)
 			}
 		}
 		var err error

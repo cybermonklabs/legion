@@ -72,6 +72,12 @@ func (a *attempt) untraced() {
 	}
 }
 
+// abandon ends an attempt whose statement never answered, as one behind a statement of its batch
+// that failed: it timed no wait and took nothing, so nothing later may finish it.
+func (a *attempt) abandon() {
+	a.done = true
+}
+
 func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
 	if (!a.traced && a.metrics != nil) || (a.traced && a.take.owners && a.take.statement.Mode == Tried) {
 		return &watchedRows{Rows: rows, a: a}
@@ -518,8 +524,16 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	}
 }
 
-func (tracer) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
 	s := tracked(conn)
+	if b, _ := ctx.Value(batchKey{}).(*Batch); b != nil && s.batch != nil && s.batchIndex < s.batch.Len() {
+		// A take that has not answered by the batch's end never will: a statement before it failed.
+		for _, q := range s.batch.QueuedQueries[s.batchIndex:] {
+			if a := b.takes[q]; a != nil {
+				a.abandon()
+			}
+		}
+	}
 	s.batch = nil
 	s.reconcile(conn)
 }

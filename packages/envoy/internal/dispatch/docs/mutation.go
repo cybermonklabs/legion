@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -974,7 +975,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		type reanchor struct {
 			mark   anchoredMark
 			range_ pmdoc.Range
-			attrs  pmdoc.Attrs
+			attrs  pmdoc.MarkAttrs
 		}
 		reanchors := make([]reanchor, 0, len(anchors))
 		if !repairing {
@@ -1030,11 +1031,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 					if err != nil {
 						return reanchorError(reanchor.mark, err)
 					}
-					mark := MarkSpec{
-						Kind:  MarkKind(reanchor.mark.markType),
-						ID:    reanchor.mark.anchor.MarkID,
-						Attrs: reanchor.attrs,
-					}.pmMark()
+					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
 					// Every occurrence the schema refuses the mark on is kept, so a quote with
 					// nowhere left to stand names each place it stands, and how many places of each
 					// kind, rather than the last place tried, and one fix of the markdown resolves
@@ -1395,9 +1392,9 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string
 		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
 		  and (not $2 or exists (
 			select 1 from document_blocks b
-			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = 'ask'))
+			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = any($3::text[])))
 		order by k.block_id
-	`, artifactID, standing)
+	`, artifactID, standing, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read answered ask blocks: %w", err)
 	}
@@ -1436,8 +1433,8 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string
 		retyped[blockID] = ""
 	}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		if held, wanted := retyped[id]; wanted && held == "" && node.Type != "ask" {
+		id := node.ID()
+		if held, wanted := retyped[id]; wanted && held == "" && !pmdoc.TypeWaitsOnPerson(node.Type) {
 			retyped[id] = node.Type
 		}
 		return true
@@ -2481,12 +2478,12 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		tree := valid.Node()
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == *ask.BlockID {
+			if node.ID() == *ask.BlockID {
 				block = node
 			}
 			return block == nil
 		})
-		if block == nil || block.Type != "ask" {
+		if block == nil || !pmdoc.TypeWaitsOnPerson(block.Type) {
 			return nil
 		}
 		kept := attributesOf(block)
@@ -2506,9 +2503,10 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 				}
 			}
 		}
-		attributes := pmdoc.Attrs{}
-		for _, name := range storedAskAttributes() {
-			attributes[name] = kept.Attrs[name]
+		names := pmdoc.ServerAttributesInMarkdown(kept.Type)
+		attributes := make(pmdoc.BlockValues, len(names))
+		for _, name := range names {
+			attributes[name] = kept.Attrs.Block[name]
 		}
 		next, err := pmdoc.SetBlockAttributes(tree, *ask.BlockID, attributes)
 		if err != nil {
@@ -2816,7 +2814,7 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		taken := attributesOf(node)
 		strip := withoutStoredAskAttributes
 		// kept for one release: stored-ask-state
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); withAsk[id] {
+		if withAsk[node.ID()] {
 			strip = withoutUnkeptAskAttributes
 		}
 		if !strip(taken) {
@@ -2829,15 +2827,15 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 }
 
 // holdsStoredAskAttribute reports whether an ask block of tree holds an attribute a version can
-// store (storedAskAttributes): the one tree storableVersionTree reads the fleet for, since it
+// store (pmdoc.ServerAttributesInMarkdown): the one tree storableVersionTree reads the fleet for, since it
 // stores every other as it is.
 //
 // kept for one release: roll-window-attributes
 func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "ask" && slices.ContainsFunc(storedAskAttributes(), func(name string) bool {
-			_, present := node.Attrs[name]
+		held = pmdoc.TypeWaitsOnPerson(node.Type) && slices.ContainsFunc(pmdoc.ServerAttributesInMarkdown(node.Type), func(name string) bool {
+			_, present := node.Attrs.Block[name]
 			return present
 		})
 		return !held
@@ -2854,7 +2852,7 @@ func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (map[string]bool, error) {
 	kept := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		kept = node.Type == "ask" && holdsKeptAskAttribute(node)
+		kept = pmdoc.TypeWaitsOnPerson(node.Type) && holdsKeptAskAttribute(node)
 		return !kept
 	})
 	if !kept {
@@ -3206,6 +3204,11 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 // a document still standing there serves the stored markdown rather than rendering the document
 // again (storedText): the head and the transaction standing at it are read in the insert itself,
 // which the write phase runs after the appends this transaction queued before it.
+//
+// The insert runs under versionInsertStatementTimeout, set by a statement the step queues before
+// it and given back by one it queues after it (store.WriteBatch.QueueStatementTimeout), so the
+// transaction's other statements keep the bound they had. Every version write passes here
+// (queueVersionInsert).
 func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
@@ -3216,11 +3219,20 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
 	}
-	return version, execStep("write document version", RenderStampHead+`
+	return version, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
+		b.Queue("write document version", RenderStampHead+`
 		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
-	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer), nil
+	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer)
+		restore()
+		return nil
+	}, nil
 }
+
+// versionInsertStatementTimeout is the statement_timeout of a document version's insert
+// (versionInsert), past the role's default.
+const versionInsertStatementTimeout = 150 * time.Second // twice 73.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's
 // writes are queued on (Ledger.NextVersion), which counts the versions it has queued and not yet

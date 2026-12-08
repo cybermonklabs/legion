@@ -170,14 +170,8 @@ func (f *CursorFill) batch(ctx context.Context, s *Store, batchSize int) (int64,
 	}
 	defer tx.Rollback(ctx)
 
-	// Takes, exclusive, the one transaction-scoped advisory lock shared by the triggers of
-	// priority_members and issue_resolved and by every boot fill's batches
-	// (advisorystore.PriorityMembers), so a batch runs after every writer that held the lock before
-	// it and beside none (cmd/dispatch/README.md, "Database migrations", says which writer takes it
-	// in which mode). Migration 20261203101732's priority_members_lock spells the key, which both
-	// recompute functions take through the same function.
-	if _, err := advisorystore.LockPriorityMembers().Exec(ctx, tx); err != nil {
-		return 0, false, fmt.Errorf("take the priority_members lock: %w", err)
+	if err := lockPriorityMembers(ctx, tx); err != nil {
+		return 0, false, err
 	}
 	var cursor string
 	var done bool
@@ -225,4 +219,21 @@ func (f *CursorFill) batch(ctx context.Context, s *Store, batchSize int) (int64,
 		return 0, false, fmt.Errorf("commit %s %s fill batch: %w", f.article, f.name, err)
 	}
 	return int64(len(keys)), finished, nil
+}
+
+// lockPriorityMembers takes, exclusive, the one transaction-scoped advisory lock shared by the
+// triggers of priority_members and issue_resolved and by every boot fill's batches
+// (advisorystore.PriorityMembers), so a batch runs after every writer that held the lock before it
+// and beside none (cmd/dispatch/README.md, "Database migrations", says which writer takes it in
+// which mode). Migration 20261203101732's priority_members_lock spells the key, which both
+// recompute functions take through the same function. The wait lifts only the session's default
+// statement_timeout and keeps any bound the transaction set of its own, as every registry take
+// that waits does (advisorystore's lockwait.go): the triggers' recompute of priority_members and
+// issue_resolved, at the commit of a writer of a source row, and another fill batch hold it
+// through their whole transaction.
+func lockPriorityMembers(ctx context.Context, tx pgx.Tx) error {
+	if _, err := advisorystore.LockPriorityMembers().Exec(ctx, tx); err != nil {
+		return fmt.Errorf("take the priority_members lock: %w", err)
+	}
+	return nil
 }

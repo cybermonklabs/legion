@@ -122,6 +122,11 @@ const ChangesChannel = "delivery_changes"
 // No Legion facts or filings write takes it: their changes wait in the outbox
 // (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in
 // a short transaction of its own after they commit.
+//
+// The lock's wait lifts the session's default statement_timeout while keeping any bound the
+// transaction set of its own, and the statements after it run under the bound in force before, as
+// every registry take that waits does (advisorystore's lockwait.go): the drain or an intake line
+// ahead holds the lock to its commit.
 func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
 	take := advisorystore.LockDeliveryChangeLog()
 	sql, args := take.SQL()

@@ -58,8 +58,11 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 //
 // It first takes each person's session-owner lock (advisorystore.SessionOwner), exclusive, in login
 // order (advisorystore.LockSessionOwners), so two changes that lock the same people never wait on
-// each other in a cycle; it is the last advisory lock its callers take. A pair is written only
-// where no row holds it, as session_projects' are.
+// each other in a cycle; it is the last advisory lock its callers take. That wait lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own, as
+// every registry take that waits does: another change to one of those people's projects holds the
+// lock through its whole transaction. A pair is written only where no row holds it, as
+// session_projects' are.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil

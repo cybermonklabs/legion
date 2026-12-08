@@ -95,7 +95,11 @@ func MemberKind(ctx context.Context, q Querier, login string) (model.MemberKind,
 // takes the name and then the projects its delete sweeps; a write of a project's list that names a
 // group takes the same name before the project (LockForAccessWrite), so a delete of that group and
 // the write are ordered by the name: the delete waits for the write and then sweeps its row, or the
-// write, seeing the delete committed, finds no group.
+// write, seeing the delete committed, finds no group. Each lock of this package lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own, as
+// every registry take that waits does (advisorystore's lockwait.go), since its holder may rightly
+// hold it past the role's default, and the statements after it run under the bound in force
+// before.
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
@@ -699,8 +703,10 @@ end
 // already is not written again; a statement that writes one announces it on
 // events.SessionAccessChannel. It takes login's session-owner lock (advisorystore.SessionOwner)
 // shared for the statement, so it is ordered with a change that takes a project from that person
-// (store.RecordReachedProjects).
-func TieSession(ctx context.Context, q Querier, session, login string) error {
+// (store.RecordReachedProjects). The lock is a with ahead of the write it guards (Take.Embed), so
+// its wait runs under the statement_timeout in force, as the write does. q is a pool or a
+// transaction.
+func TieSession(ctx context.Context, q advisorystore.RowSender, session, login string) error {
 	var written int
 	lock := advisorystore.TieSession(session, login)
 	fragment, args := lock.SQL()

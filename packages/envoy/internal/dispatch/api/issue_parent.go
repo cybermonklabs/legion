@@ -157,7 +157,10 @@ func normalizeIssueBlockers(targets []string) ([]string, error) {
 // lock. The two-key namespace is separate from Dispatch's one-key rank, document and event locks.
 // It is the one statement of a project's dependency lock: lockIssueDependencyWrite takes each
 // project's lock through it, and its id is hashtext of the project key, so a caller holding
-// several takes them in docs.ProjectsInLockOrder's order.
+// several takes them in docs.ProjectsInLockOrder's order. Every dependency lock wait lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own, as
+// every registry take that waits does (advisorystore's lockwait.go), since another dependency
+// write holds it through its walk.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
