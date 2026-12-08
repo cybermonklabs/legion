@@ -128,22 +128,6 @@ func awaitHeartbeat(t *testing.T, client *socketClient, while string) {
 	}
 }
 
-// awaitReadLoopAnswers sends client's socket a subscribe of a view kind no socket serves, which its
-// read loop refuses itself, at once (INVALID_FRAME), and waits for that refusal, letting heartbeats
-// through: the read loop is reading. A socket whose read loop a subscription's start held, waiting
-// on the horizon, reads no pong either, and loses its page once the hold outlasts two heartbeats;
-// it sends no refusal until the hold ends, and the wait for it, the binary's (testwait.Receive),
-// fails by name. Any other frame fails at once: nothing else is owed while the horizon is held.
-func awaitReadLoopAnswers(t *testing.T, client *socketClient, while string) {
-	t.Helper()
-	const probe = "read-loop-probe"
-	client.sendText(t, []byte(`{"type":"subscribe","sub":"`+probe+`","view":{"kind":"forecast"}}`))
-	frame := client.next(t, "the read loop's refusal of a view no socket serves "+while)
-	if refusal, ok := frame.(LiveError); !ok || refusal.Sub != probe || refusal.Code != "INVALID_FRAME" {
-		t.Fatalf("the socket sent %+v %s, want the read loop's INVALID_FRAME for %s", frame, while, probe)
-	}
-}
-
 // relayRead is one read reported by eventStreamRelay.afterRead: the safe horizon the read read
 // through and the gap it left open above that horizon.
 type relayRead struct {
@@ -307,8 +291,10 @@ func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	sendEventsSubscribe(t, second, "events", &since)
 	beatPings(t, rig, pings, 2, "the next heartbeat of both sockets")
 	awaitHeartbeat(t, second, "while the first subscription waits on the held horizon")
-	awaitReadLoopAnswers(t, first, "while the horizon is held")
-	awaitReadLoopAnswers(t, second, "while the horizon is held")
+	// A heartbeat is the socket's writer's; the marker's refusal is its read loop's, which a
+	// subscription's start held on the horizon would not send until the hold ends.
+	sendMarker(t, first)
+	sendMarker(t, second)
 
 	renameIssue(t, rig.handler, issue, "Renamed while the horizon is held")
 	committed := eventHead(t, rig.database)
@@ -539,9 +525,11 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 
 // countEventsRead starts a count of the rows of events read, by a sequential scan of the table or
 // through its primary key: the cost of a read of the event log, whichever plan Postgres chose for
-// it. It answers the function that reads how many were read since the count began. Its connect and
-// statements run on testwait.Context(t), so one that stops answering fails the test by name at the
-// drain before the binary's deadline rather than holding it to the package's timeout.
+// it. It answers the function that reads how many were read since the count began. Its statements,
+// the count's first reads and the function's alike, run on testwait.Context(t), so one that stops
+// answering fails the test by name at the drain before the binary's deadline rather than holding it
+// to the package's timeout. Its connect runs on that context too, but the store's configuration it
+// copies already bounds a connect by a connect timeout of its own (testdb.WithConnectDeadline).
 //
 // A backend keeps its statistics until it has been idle for up to ten seconds or exits, so each
 // reading ends every other connection to this database, and waits through testwait.Until for each
