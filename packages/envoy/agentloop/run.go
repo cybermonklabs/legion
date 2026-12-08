@@ -413,7 +413,6 @@ type rawCall struct {
 // to the end whether or not the caller takes it, and after a callback has failed. The parts a
 // protocol reads its reply back out of are kept as they go by, because the stream is the only
 // place they are said.
-// The call waits for the snapshots' goroutine before returning.
 func (r *run) drain(stream *aisdk.StreamTextResult) {
 	var partials sync.WaitGroup
 	partials.Add(1)

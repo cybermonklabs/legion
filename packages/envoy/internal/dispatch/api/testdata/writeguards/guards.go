@@ -5,6 +5,8 @@ import (
 	"context"
 	"net/http"
 
+	aisdk "github.com/grafana/ai-sdk"
+	"github.com/grafana/ai-sdk/provider"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,6 +80,16 @@ func ExternalInTransaction(ctx context.Context, db *store.Pool, files files.Stor
 	return tx.Commit(ctx)
 }
 
+func StreamTextInTransaction(ctx context.Context, db *store.Pool, model provider.LanguageModel, opts ...aisdk.StreamOption) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_ = aisdk.StreamText(ctx, model, opts...)
+	return tx.Commit(ctx)
+}
+
 func BatchExternalInTransaction(ctx context.Context, db *store.Pool) error {
 	batch := &pgx.Batch{}
 	queued := batch.Queue("select 1")
@@ -121,6 +133,15 @@ func ReworkHandler(ctx context.Context, db *store.Pool) error {
 	}
 	defer tx.Rollback(ctx)
 	return tx.Commit(ctx)
+}
+
+// OutsideAttemptHandler begins transactions on contexts that carry no write attempt, which a new
+// attempt begins again.
+func OutsideAttemptHandler(ctx context.Context, db *store.Pool) error {
+	if err := pgx.BeginFunc(store.WithoutAttempt(ctx), db, func(pgx.Tx) error { return nil }); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(store.AsideFromAttempt(ctx), db, func(pgx.Tx) error { return nil })
 }
 
 func JoinedWorker() error {

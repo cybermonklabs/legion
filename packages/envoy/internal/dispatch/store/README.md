@@ -88,6 +88,8 @@ On the bare pool, a batch of `BEGIN`, reads or locks, and `COMMIT` is allowed fo
 
 `WithAttempt` starts a request's attempt record.
 The store records committed writes, commits whose answer it lost, bare writes, and the SQLSTATE and the place of each serialization failure or deadlock.
+`WithoutAttempt` derives a context with no attempt: a transaction begun on it marks no request key, makes nothing durable, and holds the request's next attempt for nothing it does.
+`AsideFromAttempt` derives one for work a request waits for that is not its own write, such as the settlement a close runs first: its transactions are outside the attempt in the same way, but a document room they fail still registers its recovery on the request's attempt (`RoomWaitAttempt`), so the next attempt waits for that room.
 `storetest.Run` checks committing transactions against a write oracle unless `DISPATCH_TEST_WRITE_ORACLE=off`.
 For a SQL census, set `DISPATCH_TEST_CLASSED_TEXTS` to an output directory.
 Set `DISPATCH_TEST_CLASSED_OBSERVE=1` as well to sample command tags, rows, transaction IDs, and locks while the statements run.

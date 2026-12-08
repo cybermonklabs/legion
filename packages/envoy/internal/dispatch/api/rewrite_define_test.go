@@ -188,13 +188,15 @@ func keptRewrite(t *testing.T) string {
 // rewriteRigOptions are what a rig is built with beside its defaults: the server's clock (nil is
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
 // share of the deployment's pacer the model group calls through (nil paces nothing) with its call
-// bound, and the stand-in's rules before its defaults.
+// bound, the stand-in's rules before its defaults, and whether the server mounts its test hooks
+// (the write-conflict hooks among them).
 type rewriteRigOptions struct {
-	clock   clock.Clock
-	settle  time.Duration
-	pace    *modelpace.Caller
-	timeout time.Duration
-	rules   []modeltest.Rule
+	clock     clock.Clock
+	settle    time.Duration
+	pace      *modelpace.Caller
+	timeout   time.Duration
+	rules     []modeltest.Rule
+	testHooks bool
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -220,6 +222,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		testHooks: options.testHooks,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key

@@ -2772,7 +2772,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// the lock first never reads a stored update as one still to store and stores it a second
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
-	ledger := &Ledger{service: s, ownTx: true, attempt: store.AttemptFrom(ctx)}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomWaitAttempt(ctx)}
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
 	if err != nil {

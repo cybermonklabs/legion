@@ -352,7 +352,7 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
-		s.failRoomForAttempt(artifactID, err, store.AttemptFrom(ctx))
+		s.failRoomForAttempt(artifactID, err, store.RoomWaitAttempt(ctx))
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if stamp.Version == 0 {

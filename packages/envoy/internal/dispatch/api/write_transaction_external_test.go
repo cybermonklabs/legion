@@ -33,6 +33,7 @@ func TestTheExternalCallCheckSeesWhatItGuards(t *testing.T) {
 		"writeguards.ExternalInTransaction: HTTP client net/http.Get",
 		"writeguards.ExternalInTransaction: file store (github.com/sjawhar/envoy/internal/dispatch/files.Store).Put",
 		"writeguards.externalReader.Fetch: HTTP client net/http.Get",
+		"writeguards.StreamTextInTransaction: model client github.com/grafana/ai-sdk.StreamText inside a write transaction",
 		"writeguards.BatchExternalInTransaction: HTTP client (*net/http.Client).Get")
 	for _, d := range got {
 		if d.fn.site == "writeguards.AfterTransaction" {
@@ -58,6 +59,8 @@ func outboundKind(f *types.Func) string {
 			return "model client"
 		}
 	case pkg == guardModule+"going" && name == "Chat":
+		return "model client"
+	case pkg == "github.com/grafana/ai-sdk" && receiver == "" && takesContext(f):
 		return "model client"
 	case strings.HasPrefix(pkg, "github.com/aws/aws-sdk-go-v2/service/bedrockruntime"),
 		strings.HasPrefix(pkg, "github.com/anthropics/anthropic-sdk-go"),

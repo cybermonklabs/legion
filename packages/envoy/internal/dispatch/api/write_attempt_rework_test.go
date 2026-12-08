@@ -45,6 +45,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.revokeSignInV2"}:                "The broker alone ends the identified sign-in, and the handler runs no transaction after the answer.",
 	{"api", "server.publishQueuedMessage"}:          "Publishes the already committed message using its stable event deduplication key.",
 	{"api", "server.logAgentStop"}:                  "Reads the session's plugin and version for the stop's log line; the read changes nothing at the listener, and the stop request's launch is recorded before it.",
+	{"api", "server.settleIssueBeforeClose"}:        "Settles the issue's documents aside from the attempt before the close's transaction; a second attempt settles nothing, because the first committed the settlement, and a room the settlement failed holds the next attempt until it has recovered.",
+	{"api", "detachedFrom"}:                         "Derives the context of work the request hands off, and each caller records that work's launch on the attempt before the work starts (goDetached, goReadWorker, the agent stop request), so no second attempt starts it.",
 	{"agentstream", "NATS.requestControl"}:          "Sends a session's stop request only after waitForAgentStop recorded it as a launch on the attempt, so no later attempt sends it again.",
 	{"architecture", "Importer.syncOnce"}:           "Reads the configured GitHub ref, tree and file bytes; it starts only in the recorded sync flight.",
 	{"architecture", "Importer.resolve"}:            "Reads the repository installation and gets its short-lived read token for the recorded sync flight.",
@@ -69,6 +71,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"specresults", "Reads.CheckRun"}:               "Reads the check run's immutable identity and latest state before recording its result.",
 	{"specresults", "Reads.FilesAt"}:                "Reads the tree and files of the same commit to verify the result's evidence.",
 	{"specresults", "Reads.workflowAt"}:             "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
+	{"store", "Store.InsertWritingCheckEvent"}:      "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so another attempt cannot repeat its audit row.",
+	{guardModule + "agentloop", "run.ask"}:          "A model call commits no Dispatch state. Define calls the model before it opens its write transaction, so a new attempt discards the refused attempt's reply and may call the model again and spend more tokens. A Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:              "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 }
 
@@ -114,14 +118,28 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 	s := newWriteGuardGraph(t)
 	got := s.attemptRework([]*lockFunction{
 		s.named["writeguards.ReworkHandler"], s.named["writeguards.JoinedWorker"], s.named["writeguards.SometimesJoinedWorker"],
+		s.named["writeguards.StreamTextInTransaction"],
 	}, nil)
 	assertGuardFinds(t, got,
 		"writeguards.ReworkHandler: missing retry reason for HTTP client net/http.Get",
 		"writeguards.ReworkHandler: go statement neither records a launch nor is joined",
+		"writeguards.StreamTextInTransaction: missing retry reason for model client github.com/grafana/ai-sdk.StreamText",
 		"writeguards.SometimesJoinedWorker: (*golang.org/x/sync/errgroup.Group).Go neither records a launch nor is joined")
 	for _, d := range got {
 		if d.fn.site == "writeguards.JoinedWorker" {
 			t.Errorf("joined worker was refused: %s", d.why)
+		}
+	}
+
+	// A transaction begun outside the request's attempt is work a new attempt begins again.
+	outside := []*lockFunction{s.named["writeguards.OutsideAttemptHandler"]}
+	assertGuardFinds(t, s.attemptRework(outside, nil),
+		"writeguards.OutsideAttemptHandler: missing retry reason for work outside the attempt (store.WithoutAttempt)",
+		"writeguards.OutsideAttemptHandler: missing retry reason for work outside the attempt (store.AsideFromAttempt)")
+	reasoned := map[guardSite]string{{"api/testdata/writeguards", "OutsideAttemptHandler"}: "The fixture's reason."}
+	for _, d := range s.attemptRework(outside, reasoned) {
+		if d.fn.site == "writeguards.OutsideAttemptHandler" {
+			t.Errorf("work outside the attempt with its reason was refused: %s", d.why)
 		}
 	}
 }
@@ -208,6 +226,9 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 			if s.roomNotify(call) {
 				why(call, "room-sync NOTIFY to another process")
 			}
+			if outside := s.outsideAttempt(call); outside != "" {
+				why(call, "work outside the attempt ("+outside+")")
+			}
 			if op, ok := s.sqlCall(call); ok {
 				if op.raw && op.method == "CopyFrom" {
 					why(call, "CopyFrom on a separate pool")
@@ -245,6 +266,18 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 		})
 	}
 	return out
+}
+
+// outsideAttempt names the store call that derives a context carrying no attempt
+// (store.WithoutAttempt, store.AsideFromAttempt), or "" for any other call. A transaction begun on
+// such a context neither marks the request's key nor makes its attempt durable, so a new attempt
+// does that work again.
+func (s *writeGuardGraph) outsideAttempt(call *ast.CallExpr) string {
+	f := s.called(call.Fun)
+	if guardPackage(f) != guardStore || guardReceiver(f) != "" || (f.Name() != "WithoutAttempt" && f.Name() != "AsideFromAttempt") {
+		return ""
+	}
+	return "store." + f.Name()
 }
 
 func (s *writeGuardGraph) roomNotify(call *ast.CallExpr) bool {

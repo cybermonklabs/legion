@@ -47,7 +47,7 @@ type WritingCheckEvent struct {
 // The row is the check's record of a write, and no part of the request's own write, so its
 // transaction carries no attempt (WithoutAttempt): the commit step a keyed request's context
 // carries marks the request's Idempotency-Key committed only for a transaction of its attempt,
-// which only the request's own write is, and the row's commit makes no work of the attempt
+// and the row's commit makes no work of the attempt
 // durable, so a conflict of the request's own write still runs again.
 func (s *Store) InsertWritingCheckEvent(ctx context.Context, event WritingCheckEvent) error {
 	rules, fields := event.Rules, event.Fields

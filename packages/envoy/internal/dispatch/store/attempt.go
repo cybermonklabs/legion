@@ -29,20 +29,51 @@ type Attempt struct {
 
 type attemptKey struct{}
 
+// roomWaitKey holds the request's attempt on a context AsideFromAttempt derived.
+type roomWaitKey struct{}
+
 // WithAttempt derives a context carrying a new attempt, independent of any parent attempt.
 func WithAttempt(ctx context.Context) (context.Context, *Attempt) {
 	a := new(Attempt)
 	return context.WithValue(ctx, attemptKey{}, a), a
 }
 
-// WithoutAttempt derives a context that carries no attempt.
+// WithoutAttempt derives a context that carries no attempt, not even for room recoveries
+// (RoomWaitAttempt): work on it is not the request's, and the runner waits for nothing it does.
 func WithoutAttempt(ctx context.Context) context.Context {
-	return context.WithValue(ctx, attemptKey{}, (*Attempt)(nil))
+	ctx = context.WithValue(ctx, attemptKey{}, (*Attempt)(nil))
+	if aside, _ := ctx.Value(roomWaitKey{}).(*Attempt); aside != nil {
+		ctx = context.WithValue(ctx, roomWaitKey{}, (*Attempt)(nil))
+	}
+	return ctx
+}
+
+// AsideFromAttempt derives a context for work a write handler runs that is not the request's own
+// write, though the request waits for it. Like WithoutAttempt's, it carries no attempt: a
+// transaction begun on it marks no request key, makes the attempt durable in nothing, records no
+// launch or refusal on the attempt and meets no conflict fault armed on it. It keeps the request's
+// attempt for room recoveries alone (RoomWaitAttempt): a document room the work fails registers
+// its recovery on that attempt, so the runner waits for the room, outside every transaction,
+// before it runs the request again.
+func AsideFromAttempt(ctx context.Context) context.Context {
+	request := RoomWaitAttempt(ctx)
+	return context.WithValue(context.WithValue(ctx, attemptKey{}, (*Attempt)(nil)), roomWaitKey{}, request)
 }
 
 // AttemptFrom returns the attempt on ctx, or nil outside an attempt.
 func AttemptFrom(ctx context.Context) *Attempt {
 	a, _ := ctx.Value(attemptKey{}).(*Attempt)
+	return a
+}
+
+// RoomWaitAttempt returns the attempt a document room that fails under ctx registers its recovery
+// on (Attempt.AddRoomWait): the attempt ctx carries, else the request's attempt AsideFromAttempt
+// kept, else nil.
+func RoomWaitAttempt(ctx context.Context) *Attempt {
+	if a := AttemptFrom(ctx); a != nil {
+		return a
+	}
+	a, _ := ctx.Value(roomWaitKey{}).(*Attempt)
 	return a
 }
 

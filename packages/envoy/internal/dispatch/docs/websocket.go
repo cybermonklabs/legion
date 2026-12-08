@@ -433,7 +433,7 @@ func (s *Service) appendFailed(ctx context.Context, room string, instance *roomI
 		s.refuseClosedIssueAppend(room, instance)
 		return nil
 	}
-	s.failRoomForAttempt(room, err, store.AttemptFrom(ctx))
+	s.failRoomForAttempt(room, err, store.RoomWaitAttempt(ctx))
 	return err
 }
 

@@ -22,7 +22,8 @@ It holds what a person's Rewrite and Define record, in tables no earlier release
 `ask_rewrites` and `definitions` (`20261119050006_rewrites_and_definitions`) hold the latest Rewrite of each ask, the one run of it at a time, and each person's own definitions.
 `word_questions` (`20261119050003_word_questions`) holds one done row for each Define use, the person's question about those words (`store.RecordDefineUse`), and holds no text; `store.ReaderWords` reads a person's words from it.
 Its one-row cursor `word_records_cursor` is in the same migration, and nothing at this head moves it.
-`writing_check_events` (`20261119050001_writing_check_events` and `20261119050002_writing_check_events_reader`) holds one `rewrite_requested` row for each Rewrite a person asks for, with its route, its person as the reader and its project (`store.InsertWritingCheckEvent`), written in a transaction of its own outside the request's write (`store.WithoutBeforeCommit`).
+`writing_check_events` (`20261119050001_writing_check_events` and `20261119050002_writing_check_events_reader`) holds one `rewrite_requested` row for each Rewrite a person asks for, with its route, its person as the reader and its project (`store.InsertWritingCheckEvent`), written in a transaction of its own that carries no write attempt (`store.WithoutAttempt`), so the row marks no Idempotency-Key and makes nothing durable.
+An attempt that ends in its own 40001 or 40P01 conflict records no row, so a request whose attempts all conflict answers 503 `WRITE_CONFLICT` and records none.
 No sweep removes its rows at this head.
 None of them takes a lease, so the lease pool's count is unchanged.
 
