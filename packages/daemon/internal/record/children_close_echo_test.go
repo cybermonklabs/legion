@@ -6,8 +6,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The close is committed before its Dispatch echo. In the sequenced mirror, only a different
-// open status strictly past the record's applied sequence can supersede it.
+// The close is committed before its Dispatch echo, and the record's last applied Dispatch status
+// is still testing. Until the record applies Dispatch's close, no mirrored status proves a reopen:
+// a newer status can be the echo of a status the daemon wrote before the close.
 func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 	const parent, child = "LEGION-720", "LEGION-721"
 	for _, tree := range []string{parent, child} {
@@ -15,45 +16,62 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 			name   string
 			status string
 			seq    int64
-			open   bool
 		}{
-			{name: "older mirror", status: "todo", seq: 39},
-			{name: "same sequence different status", status: "todo", seq: 40},
-			{name: "same sequence before echo", status: "testing", seq: 40},
-			{name: "close echo", status: "done", seq: 41},
-			{name: "newer mirror reopen before record", status: "todo", seq: 42, open: true},
-			{name: "newer message before close echo", status: "testing", seq: 42},
-			{name: "newer mirror backlog before record", status: "backlog", seq: 42, open: true},
-			{name: "newer unknown status before record", status: "future_status", seq: 42, open: true},
-			{name: "newer icebox", status: "icebox", seq: 42},
+			{name: "older todo before the close echo", status: "todo", seq: 39},
+			{name: "same-sequence todo before the close echo", status: "todo", seq: 40},
+			{name: "same-sequence testing before the close echo", status: "testing", seq: 40},
+			{name: "mirrored done before the record applies the close echo", status: "done", seq: 41},
+			{name: "newer todo before the close echo", status: "todo", seq: 42},
+			{name: "newer testing before the close echo", status: "testing", seq: 42},
+			{name: "newer backlog before the close echo", status: "backlog", seq: 42},
+			{name: "newer unknown status before the close echo", status: "future_status", seq: 42},
+			{name: "newer icebox before the close echo", status: "icebox", seq: 42},
 		} {
 			t.Run(tree+"/"+tc.name, func(t *testing.T) {
 				recorded := Issue{Key: child, Tree: tree, Parent: ParentOf(parent), Phase: phase.Done,
 					Status: DoneStatus, DispatchStatus: "testing", LastDispatchSeq: 40}
 				row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.status, Seq: tc.seq}
-				if got := ChildOpen(row, &recorded); got != tc.open {
-					t.Errorf("ChildOpen(%+v, %+v) = %t, want %t", row, recorded, got, tc.open)
+				if ChildOpen(row, &recorded) {
+					t.Errorf("ChildOpen(%+v, %+v) = true, want false before the record applies Dispatch's close", row, recorded)
 				}
 				pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
 				waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded})
-				if wait, held := waits[parent]; held != tc.open || held && (len(wait.Open) != 1 || wait.Open[0].Key != child) {
-					t.Errorf("childWaits = %+v, want held %t on %s", waits, tc.open, child)
+				if _, held := waits[parent]; held {
+					t.Errorf("childWaits = %+v, want %s held on no child", waits, parent)
 				}
 			})
 		}
 	}
 }
 
+// After the record applies Dispatch's close, a newer status in the workflow is a reopen. It holds
+// the parent before its event reaches the record.
 func TestANewerMirrorReopenAfterTheCloseEchoHoldsItsParent(t *testing.T) {
-	recorded := Issue{Key: "LEGION-751", Tree: "LEGION-750", Phase: phase.Done,
-		Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 41}
-	for _, status := range []string{"todo", "testing", "backlog", "triage", "future_status"} {
-		t.Run(status, func(t *testing.T) {
-			row := DispatchIssueRow{Key: recorded.Key, Status: status, Seq: 42}
-			if !ChildOpen(row, &recorded) {
-				t.Fatalf("ChildOpen(%+v, %+v) = false, want a newer reopen to hold its parent", row, recorded)
-			}
-		})
+	const parent, child = "LEGION-750", "LEGION-751"
+	for _, tree := range []string{parent, child} {
+		for _, tc := range []struct {
+			name   string
+			status string
+			seq    int64
+			open   bool
+		}{
+			{name: "newer todo", status: "todo", seq: 42, open: true},
+			{name: "newer in_progress", status: "in_progress", seq: 42, open: true},
+			{name: "newer testing", status: "testing", seq: 42, open: true},
+			{name: "newer needs_review", status: "needs_review", seq: 42, open: true},
+			{name: "newer retro", status: "retro", seq: 42, open: true},
+			{name: "newer unknown status", status: "future_status", seq: 42, open: true},
+			{name: "todo at the close echo's sequence", status: "todo", seq: 41},
+		} {
+			t.Run(tree+"/"+tc.name, func(t *testing.T) {
+				recorded := Issue{Key: child, Tree: tree, Parent: ParentOf(parent), Phase: phase.Done,
+					Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 41}
+				row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.status, Seq: tc.seq}
+				if got := ChildOpen(row, &recorded); got != tc.open {
+					t.Errorf("ChildOpen(%+v, %+v) = %t, want %t after the close echo", row, recorded, got, tc.open)
+				}
+			})
+		}
 	}
 }
 

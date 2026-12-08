@@ -229,8 +229,9 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //	| ---------------------------------- | ------------------------------------------------------------ | ----- |
 //	| done                               | any                                                            | no    |
 //	| icebox                             | any                                                            | no    |
-//	| sequenced open status              | committed done, no newer status move in the mirror             | no    |
-//	| a newer different open status      | committed done, move not yet applied to the record             | yes   |
+//	| any sequenced status               | committed done, Dispatch's close echo not applied yet          | no    |
+//	| a newer status in the workflow     | committed done, Dispatch's close echo applied                  | yes   |
+//	| backlog or triage, or not newer    | committed done, Dispatch's close echo applied                  | no    |
 //	| backlog                            | none                                                           | yes   |
 //	| backlog                            | one whose phase is done or whose status left the workflow      | no    |
 //	| triage                             | none                                                           | yes   |
@@ -246,13 +247,23 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 // it: a parked child holds nothing wherever it was parked, and reading it as open because another
 // tree parked it would hold its parent on work no tree will do.
 //
-// A committed done counts before Dispatch echoes the daemon's close. The record's Status is
-// what the daemon committed, whereas DispatchStatus and LastDispatchSeq describe the last
-// Dispatch observation it applied. A mirror row past that sequence (Issue.Behind) at a different
-// open status holds the parent even before the reopen reaches the record. A higher sequence
-// still showing DispatchStatus can be a message, not a status move. An unsequenced close-read
-// child list cannot establish that an open status is stale, so it keeps the status and tree rules
-// below rather than applying the mirror's sequence judgement.
+// A committed done counts before Dispatch echoes the daemon's close. The record's Status is what
+// the daemon committed. DispatchStatus and LastDispatchSeq are the last Dispatch observation that
+// the record applied. When the record applies Dispatch's echo of the close (the close echo),
+// DispatchStatus is done.
+//
+// Until the record applies the close echo, a newer mirrored status proves no reopen. It can be
+// the echo of a status that the daemon wrote before the close, such as testing at the entry to
+// verifying. The daemon keeps no sequence for its own done write. So only a sequence past the
+// applied close echo shows a status that came after the close. A reopen in this interval holds
+// the parent when the record applies it. It also holds the parent when the record applies the
+// close echo and the mirror shows the reopen at a newer sequence.
+//
+// After the close echo, a mirror row past the record's sequence (Issue.Behind) at a status in the
+// workflow reopens the child. It holds the parent before its event reaches the record. A newer
+// backlog or triage parks the child, as these statuses park a recorded child that left the
+// workflow, so it holds nothing. An unsequenced close-read child list cannot show that an open
+// status is stale, so it keeps the status and tree rules below.
 //
 // A descendant that has become a tree of its own — handed over, or recorded under its own key as
 // its tree's root — is otherwise read by its own record whatever Dispatch shows: its run belongs
@@ -266,10 +277,12 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	case "done", "icebox":
 		return false
 	}
-	// A close is already committed while its status write and Dispatch's echo are in flight.
-	// A newer status move is neither that close nor the last status Dispatch already showed.
+	// The record's Status is done, so a close is committed. Until the record applies the close
+	// echo, a newer mirrored status can be the echo of an earlier daemon write, so it proves no
+	// reopen. After the close echo, a newer status in the workflow reopens the child. A newer
+	// backlog or triage parks it, as these statuses park a recorded child that left the workflow.
 	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
-		return recorded.Behind(child.Seq) && child.Status != recorded.DispatchStatus
+		return recorded.DispatchStatus == DoneStatus && recorded.Behind(child.Seq) && !OutOfWorkflow(child.Status)
 	}
 	// A child whose own close waits in verifying has merged its work, which is on the base already, so
 	// the parent's first phase and its sign-off wait for it no longer (D10). The parent's close is the

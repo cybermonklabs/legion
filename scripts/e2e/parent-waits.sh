@@ -15,6 +15,11 @@
 # with no retirement or children-wait effect in the durable history before and after the echo.
 # A newer reopen already in the mirror must hold the parent before and after it reaches the
 # child record, and a filed child that was never released must hold it too.
+# A third run seeds the child at merging too and drives its merge to verifying. The daemon's
+# checks close then commits after the daemon wrote testing but before the child's record applied
+# that testing echo, while the mirror already shows testing. Three real admission passes must
+# keep the parent's phase, slot and confirmed worker task, and queue no parent effect in the
+# durable history.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -35,19 +40,24 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs both tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh directory
-# under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each test's
-# broker, daemon and driver logs under released-child/ and close-before-echo/. It needs no
-# kube context, no tmux, no agent and no GitHub, so it runs in a
-# Legion pod, in CI and on a devbox alike. Three negative controls each change record.ChildOpen
-# (packages/daemon/internal/record/children_first.go) and run the whole script. With ChildOpen made
-# to answer false for every child, the run fails at the driver's second step, since no message
-# reaches the implementer's role topic after the release. With the ChildOpen branch whose
-# condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run fails at
-# step 5, because the child's committed close reads as open while the mirror still shows testing.
-# With that branch's return expression replaced by false, the run fails at step 6, before the
-# newer mirrored reopen reaches the child's record. The run around the driver is
-# lib/live-daemon-proof.sh's.
+# one built driver binary runs the three tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
+# test's broker, daemon and driver logs under released-child/, close-before-echo/ and
+# testing-echo-before-close/. It needs no kube context, no tmux, no agent and no GitHub, so it
+# runs in a Legion pod, in CI and on a devbox alike. Four negative controls each change
+# record.ChildOpen (packages/daemon/internal/record/children_first.go) and run the whole script.
+# With ChildOpen made to answer false for every child, the run fails at the driver's second step,
+# since no message reaches the implementer's role topic after the release. With the ChildOpen
+# branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run
+# fails at step 5, because the child's committed close reads as open while the mirror still shows
+# testing. With that branch's return expression replaced by false, the run fails at step 6,
+# before the newer mirrored reopen reaches the child's record. With the
+# `recorded.DispatchStatus == DoneStatus` term of that return expression dropped, the
+# testing-echo run fails, because the mirrored testing, newer than the record's retro, reads as a
+# reopen before the record applies Dispatch's close. The record unit test
+# TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent, not this script,
+# holds the rule that a newer backlog or triage parks a recorded child. The run around the driver
+# is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -61,7 +71,7 @@ transcript_to "$parent_waits_evidence/transcript.log"
 
 # Each lib run sets its own work directory, broker and EXIT trap in a subshell, so this shell's
 # work stays the shared driver's directory. Only this shell removes it, and its end mark is
-# independent of both lib runs' marks.
+# independent of all lib runs' marks.
 finish() {
   local status=$?
   [ -z "$work" ] || rm -rf "$work"
@@ -81,7 +91,7 @@ pass
 begin driver
 parent_waits_driver=$work/parent-waits.test
 build_daemon_driver "$parent_waits_driver" || fail "the driver did not build"
-note "built $parent_waits_driver with -tags e2e; both fresh-broker runs use it"
+note "built $parent_waits_driver with -tags e2e; every fresh-broker run uses it"
 pass
 
 begin released-child
@@ -95,6 +105,14 @@ begin close-before-echo
 (
   live_daemon_proof 'parent waits close before echo' parent-waits-close TestParentWaitsCloseEchoLive \
     "$parent_waits_evidence/close-before-echo" '' "$parent_waits_driver"
+)
+pass
+
+begin testing-echo-before-close
+(
+  live_daemon_proof 'parent waits testing echo before close' parent-waits-testing-echo \
+    TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive \
+    "$parent_waits_evidence/testing-echo-before-close" '' "$parent_waits_driver"
 )
 pass
 run_end

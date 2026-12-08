@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
     A running parent keeps its phase, its slot and its worker's task when a child's close is
-    committed while Dispatch still mirrors the child's previous status. A newer reopen in the
-    Dispatch mirror holds the parent. It holds the parent even before the reopen's event
-    reaches the child's record. A child list that carries no sequence keeps its existing rules.
+    committed while Dispatch still shows an earlier status of the child, the daemon's own earlier
+    status write among them. Once Dispatch has shown the close, a newer reopen in the Dispatch
+    mirror holds the parent, even before the reopen's event reaches the child's record. A move to
+    backlog or triage parks the child and holds nothing. A child list that carries no sequence
+    keeps its existing rules.
 time: 2026-12-08T08:17:39Z
 custom:
     Issue: pr7995
