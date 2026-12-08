@@ -49,6 +49,8 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` "
                                                     f"imports it by path, and {at(TOOLING_JOB, 'Typecheck the Dispatch census script')} "
                                                     "compiles that test"),
+    ("packages/dispatch/scripts/shell-quote.ts", "`scripts/dispatch/__tests__/ask-census-window.test.ts#shellQuote` imports it by path, and "
+                                                 f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} compiles that test"),
     ("packages/envoy-client/test/subscribe-answer.ts", "`packages/pi-shared/test/omp-harness.ts#consumerDelivery` imports it, and "
                                                        f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} "
                                                        "compiles omp-harness.ts through `scripts/e2e/codegraph-text.ts#serveStandin`"),

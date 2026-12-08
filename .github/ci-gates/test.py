@@ -39,6 +39,7 @@ GATE = gate("test", "test", runs=[
                                                     "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import it by path"),
     ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` and "
                                                   "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#keyedLayer` import it by path"),
+    ("packages/dispatch/scripts/shell-quote.ts", "`scripts/dispatch/__tests__/ask-census-window.test.ts#shellQuote` imports it by path"),
     ("packages/contracts/schemas/dispatch-openapi.json", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
                                                          "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import "
                                                          "packages/envoy-client/test/route-answers.ts, whose `packages/envoy-client/test/route-answers.ts#document` reads it"),
