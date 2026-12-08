@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -906,6 +907,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
+	// Whether the request asked to dismiss or restore, read off the rows it named before step 2
+	// drops those it did not take: a request that asked and found nothing to write still names
+	// its count, 0.
+	asked := dismissals.dismiss.named() || dismissals.restore.named()
 	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
@@ -932,6 +937,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	dismissals.dismiss.roots = roots
 	updated := 0
+	dismissed := 0
 	var events []inboxEvent
 	for _, pass := range []struct {
 		rows    inboxDismissRows
@@ -940,13 +946,14 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
-		// What a restore's settle of its Agent roots wrote (the third answer) is committed below
+		// What a restore's settle of its Agent roots wrote (the fourth answer) is committed below
 		// whatever else changed, so this transaction reads it no further.
-		changed, announced, _, err := s.dismissInboxThreadsIn(ctx, tx, actor,
+		changed, newlyDismissed, announced, _, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
 		}
+		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
 	}
@@ -965,13 +972,23 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if err := tx.Commit(ctx); err != nil {
 			return 0, nil, err
 		}
+		if asked {
+			accesslog.NoteInboxDismissed(ctx, dismissed)
+		}
 		return updated, nil, nil
 	}
 	// The projects of the events, held too, and the appends, each event followed by the tuples its
 	// write states, in one batch, and the commit, as the Inbox's Mark all read and its dismissal
 	// end. The request names no failure point of its own: failpoint.Writers names the /api/v1
 	// routes whose writes these steps run.
-	return s.commitInboxMarks(ctx, tx, "", at, updated, events, true)
+	answered, appended, err := s.commitInboxMarks(ctx, tx, "", at, updated, events, true)
+	if err != nil {
+		return 0, nil, err
+	}
+	if asked {
+		accesslog.NoteInboxDismissed(ctx, dismissed)
+	}
+	return answered, appended, nil
 }
 
 // lockMarkThreads takes steps 1 to 3 of the Inbox's lock order (markInboxReadThreads) over the

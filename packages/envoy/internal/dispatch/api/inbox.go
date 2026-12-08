@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -150,10 +151,20 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// finishOpenAskRows has filled each row's approval gate; the line counts the rows it gated.
+	gated := 0
+	for index := range asks {
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
+		}
+	}
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, asks)
 }

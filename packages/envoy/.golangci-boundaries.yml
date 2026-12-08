@@ -1324,6 +1324,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -1433,6 +1434,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/failpoint$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$

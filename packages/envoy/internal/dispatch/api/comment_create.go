@@ -1197,7 +1197,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if kind, thread, replies := commentHead(comment.AskID, comment.ReplyTo); replies {
 		if login := directPersonLogin(comment.Author); login != "" {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				return queueOwnReplyDismissal(b, login, kind, thread, comment.CreatedAt, comment.Author)
+				return queueOwnReplyDismissal(r.Context(), b, login, kind, thread, comment.CreatedAt, comment.Author)
 			}); err != nil {
 				s.writeHandlerError(w, r, err)
 				return

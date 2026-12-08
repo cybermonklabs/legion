@@ -876,11 +876,11 @@ func (s *server) createStoredMessage(
 		// The writer's own dismissal, once its record moved their read mark.
 		switch dismissal {
 		case dismissAgent:
-			if err := queueOwnAgentDismissal(b, login, actor, root, createdAt); err != nil {
+			if err := queueOwnAgentDismissal(ctx, b, login, actor, root, createdAt); err != nil {
 				return err
 			}
 		case dismissReply:
-			if err := queueOwnReplyDismissal(b, login, graphstore.KindMessage, root, createdAt, actor); err != nil {
+			if err := queueOwnReplyDismissal(ctx, b, login, graphstore.KindMessage, root, createdAt, actor); err != nil {
 				return err
 			}
 		}

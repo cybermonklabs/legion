@@ -400,7 +400,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // TestAnIdentityBatchThatWaitedOnARetirementMarksNothingOfTheRetiredDocument).
 var markingStatementDigests = map[int]string{
 	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
-	2: "0d9f12e215065b5869be0116686fb1e32f347eab17c1b75895e2f3211b17bbde",
+	2: "0678bf2cfad2294180572e6b01f190586fea07a5253272396519bb569cd7cd13",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

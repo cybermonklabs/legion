@@ -1,5 +1,5 @@
 {
-  "broadcast": "d6abb68c-e086-4884-ba59-a83971b36010",
+  "broadcast": "f4ac8c4c-b7c9-419e-98e4-cf3715a5d1e8",
   "deliveryQuery": "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z",
   "issue": "CORE-1",
   "issueArtifactSlug": "requirements-md",
@@ -9,11 +9,11 @@
   "readMarks": {
     "agents": {
       "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01": [
-        "f54d62aa-c7dd-4eae-8e62-996c462ea365"
+        "b16781b6-e9c0-4f2d-9109-45a21a6e47ae"
       ]
     },
     "documents": {
-      "6dc2e6e9-3382-44a0-bc31-990f95fe14cd": 1
+      "cc97c001-8354-44d3-b47e-a08db8ad1d7e": 1
     }
   },
   "priority": "every-change-that-reaches-the-build-fleet-is-verified-before-a-person-reads-it",
@@ -21,6 +21,6 @@
   "projectDocumentSlug": "runbook",
   "agentArtifactSlug": "layout-stress-screenshot-of-the-issue-header-at-1280-png",
   "agentSession": "019a5200-0008-7a00-8000-000000000008",
-  "inboxApproval": "ae100f2f-1488-44aa-b5d4-8bf863f55dd6",
-  "seededAt": "2026-12-07T05:20:53.970Z"
+  "inboxApproval": "cc707cc9-f8bf-47fe-ad7c-8a6b09ab047b",
+  "seededAt": "2026-12-08T17:44:08.259Z"
 }

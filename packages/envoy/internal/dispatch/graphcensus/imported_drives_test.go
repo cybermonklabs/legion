@@ -224,12 +224,13 @@ func newStoppableWritersRig(t *testing.T, stopping *func()) *writersRig {
 	if err != nil {
 		t.Fatalf("parse the agent token: %v", err)
 	}
-	// Dispatch's own identity at the listener (cmd/dispatch's ENVOY_ACCOUNT_TOKEN_FILE), which a
-	// send for a role is marked under and refused without (envoy.ErrNoListenerIdentity). The
-	// stand-in reads no credential.
+	// Dispatch presents an identity of its own to the listener, as a deployment does (cmd/dispatch's
+	// ENVOY_ACCOUNT_TOKEN_FILE): without one it refuses every send (envoy.ErrNoListenerIdentity), the
+	// drives' mentions and message are sends, and a send for a role is marked under it. The stand-in
+	// listener checks no bearer.
 	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(accountToken, []byte("sizing-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write Dispatch's account token: %v", err)
+	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:       rig.database,
