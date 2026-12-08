@@ -68,11 +68,11 @@ import (
 
 // backlinkCountRelations is every relation the issue's count reads, with the columns it reads of
 // each, in the form backlink_count_fingerprint_of takes them: `relation:column,column,...`, the
-// relations by name and the columns sorted. They are the relations the triggers mark
-// (backlinkMarkedRelations), whose counted columns are these columns.
+// relations by name and the columns sorted. They are backlinkCountedRelations, the relations the
+// triggers mark.
 var backlinkCountRelations = func() []string {
-	relations := make([]string, len(backlinkMarkedRelations))
-	for i, relation := range backlinkMarkedRelations {
+	relations := make([]string, len(backlinkCountedRelations))
+	for i, relation := range backlinkCountedRelations {
 		relations[i] = relation.name + ":" + strings.Join(relation.counted, ",")
 	}
 	return relations
