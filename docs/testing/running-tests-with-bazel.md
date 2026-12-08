@@ -95,6 +95,18 @@ The required-target inventory includes explicitly named compile-only targets, bu
 
 A file that only another platform builds gets a cross `go vet` target, as `//packages/envoy:go_vet_windows` is.
 `go run ./tools/bazelci/cmd/bazel-goversions` prints each module that a shipped binary's recipe links at another version than the one Bazel builds and tests with.
+It reads release archive membership from the three target JSON files through their owners:
+`release-push.sh legion-targets` for Legion, `.github/go-release-targets.json` for the listener and Linux agent-secrets archives, `.github/agent-secrets-client-targets.json` for the Darwin client, and `.github/envoy-infra-targets.json` for the plugin and CLI.
+Where the JSON lists architectures alone, the native `release-go platform` command supplies the same GOOS that its build mode uses.
+For images it reads the publishing build's `with.platforms` and architecture matrix from `.github/workflows/release-envoy-listener.yaml` and `.github/workflows/worker-image.yaml`, ignoring load-only smoke builds.
+`-list` prints each family/platform pair without listing dependencies or running Bazel.
+The comparator executes `.github/scripts/release-build-legion.sh` for Legion and the Go execution owner `tools/bazelci/cmd/release-go/main.go` for the other nine families, sharing their packages, target environment and build flags with the shipped builds.
+Release jobs build that standard-library-only file once with `GOWORK=off`, `CGO_ENABLED=0`, an empty `GOFLAGS`, and Go's `GOHOSTOS`/`GOHOSTARCH`, then reuse the native executable for every target.
+Each image builds the same native executable in a separate `release-go` stage and bind-mounts it into its build steps; the worker also uses its `workspace-edit` command before downloading modules.
+The helper can therefore run before the worker's omitted workspace modules exist, and a target's GOOS/GOARCH cannot cross-compile the helper itself.
+The comparator builds the owner once in scratch for its own runtime platform, independently of inherited target variables, and compares both cgo settings for the listener, whose build leaves cgo unset.
+For worker builds it copies the workspace and executes the same owner's `workspace-edit` command, then relocates the surviving paths.
+The comparator covers module selection, not proof that an existing shipped binary links the wrong version.
 A target that fetches at its own run time (one that runs the host `go`, starts a container image or downloads anything as it runs) is listed in `bazel/fetch/targets.json`, which gives it a marker of `@cache_fetch_drill` through its macro, so the upstream outage drill can force it to run (`bazel/fetch/repositories.bzl`).
 That committed membership is needed during repository loading, before configured host-Go commands can be queried.
 Host-Go constructors refuse a missing marker at loading, and `bazel-tags` derives runtime-fetch candidates from their configured metadata and checks each executing holder's own marker.

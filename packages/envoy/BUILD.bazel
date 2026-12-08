@@ -875,6 +875,7 @@ step_test(
         "go.sum",
         ":merge_window_go_srcs",
         "//:.dockerignore",
+        "//tools/bazelci/cmd/release-go:source",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:go.mod",
@@ -900,6 +901,7 @@ image_archive_test(
         # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
         "//:.dockerignore",
+        "//tools/bazelci/cmd/release-go:source",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies, scripts/package.json among them.
         "//:bun_frozen_install_inputs",

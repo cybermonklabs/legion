@@ -57,6 +57,7 @@ on:
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      - "tools/bazelci/cmd/release-go/main.go"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-four-stages-a-release-waits-for

@@ -64,6 +64,7 @@ step_test(
         "//:.github/ci-tools.yaml",
         "//:MODULE.bazel.lock",
         "//tools/bazelci/cmd/bazel-pins",
+        "//tools/bazelci/cmd/release-go:source",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
         # workspace manifest the install stage copies, scripts/package.json among them.
         "//:bun_frozen_install_inputs",

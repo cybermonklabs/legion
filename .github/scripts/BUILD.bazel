@@ -38,6 +38,22 @@ _WORKFLOW_CHECK_MODULES = [
     "workflow_paths.py",
 ]
 
+# The shipped-version comparator reads the execution owners themselves.
+filegroup(
+    name = "reads_bazel_goversions",
+    srcs = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/agent-secrets-client-targets.json",
+        "//:.github/envoy-infra-targets.json",
+        "//:.github/go-release-targets.json",
+        "//:.github/workflows/release-envoy-listener.yaml",
+        "//:.github/workflows/worker-image.yaml",
+        "//tools/bazelci/cmd/release-go:source",
+    ],
+    visibility = ["//tools/bazelci/cmd/bazel-goversions:__pkg__"],
+)
+
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
 # it alone. Its case that reads the real Runner.Worker passes over under Bazel; the job's step

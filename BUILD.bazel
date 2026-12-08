@@ -1195,6 +1195,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-tags:all_files",
         "//tools/bazelci/cmd/browser-inputs:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
+        "//tools/bazelci/cmd/release-go:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/fetch:all_files",
