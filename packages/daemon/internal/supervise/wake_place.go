@@ -339,21 +339,24 @@ func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
 	m.log.Info(line, "kind", w.kind, "markedAt", markedAt, "wasDue", was, "due", w.place.Estimate())
 }
 
-// keepWakePlace keeps the position of the launch this claim's wake holds in the pacing
-// (Machine.keptPlace), for the claim's next launch to take back (placeFor), at the controller's or
-// the operator's suspension or stop, before that let-go clears the wake and the claim's charged
-// death (letGo, keepsWakePlace). Only the wake of a launch that starts a process keeps one
-// (StartsProcess). The keep and a turn that races it are decided under the pacer's one lock
-// (wakepace.Place.Keep): where the turn let the place out first, the launch has had its turn and
-// spent its position, and no position stays kept, an earlier one included.
-func (m *Machine) keepWakePlace() {
-	if w := m.wake; w != nil && w.place != nil && StartsProcess(w.kind) {
-		if kept, waiting := w.place.Keep(); waiting {
+// keepWakePlace gives up the launch's place before letGo disarms its timer, keeping its position
+// for the claim's next launch (Machine.keptPlace, placeFor) only when keep is true
+// (keepsWakePlace). Only a wake that starts a process holds such a position (StartsProcess).
+// Keep and a racing turn are decided under the pacer's one lock (wakepace.Place.Keep): if the
+// departure wins, the place can no longer be let out, and an earlier position survives when keep
+// is false; if the turn wins, even an earlier kept position is spent, whatever letGo's cause.
+func (m *Machine) keepWakePlace(keep bool) {
+	w := m.wake
+	if w == nil || w.place == nil || !StartsProcess(w.kind) {
+		return
+	}
+	if kept, waiting := w.place.Keep(); waiting {
+		if keep {
 			m.keptPlace = kept
-		} else if _, out := w.place.Let(); out {
-			// The turn may have beaten the suspension while its TimerWake
-			// still waits in the machine's inbox. That old position is spent.
-			m.keptPlace = wakepace.KeptPlace{}
 		}
+	} else if _, out := w.place.Let(); out {
+		// The turn may have beaten the let-go while its TimerWake
+		// still waits in the machine's inbox. That old position is spent.
+		m.keptPlace = wakepace.KeptPlace{}
 	}
 }

@@ -215,32 +215,36 @@ func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
 }
 
 // A returned launch whose turn comes while its wake event still waits for the machine has had its
-// turn: a suspension that then reaches the machine keeps nothing, and the launch a later resume
-// raises joins behind a place that joined after that suspension.
+// turn: a controller's or daemon's suspension that then reaches the machine keeps nothing, and the
+// launch a later resume raises joins behind a place that joined after that suspension.
 //
 // The negative control is the suspension keeping the position of the place already let out: the
 // next launch then goes ahead of the younger place on a turn spent twice.
 func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
-	h := pacedHarness(t, wakeRate)
-	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second)
-	h.must(RequestSpawn{Claim: h.token})
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
-	returned := waitingPlace(t, h.m)
-	// Let the pacer win, while the machine has not handled its wake event yet.
-	// Binding none models that event still waiting in the supervisor's inbox.
-	returned.Bind(nil)
-	h.clock.Advance(wakeInterval + wakePart)
-	if _, out := returned.Let(); !out {
-		t.Fatal("the returned place did not have its turn")
-	}
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "suspend after the let-out"})
-	younger := pacer.Join(wakepace.Second)
-	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
-	fresh := waitingPlace(t, h.m)
-	if !younger.Before(fresh) {
-		t.Fatal("a place let out before the suspension was kept and used twice")
+	for _, by := range []SuspendSource{SuspendedByController, SuspendedByDaemon} {
+		t.Run(string(by), func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			pacer := h.deps.WakePace.Pacer
+			pacer.Join(wakepace.Second)
+			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
+			h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+			returned := waitingPlace(t, h.m)
+			// Let the pacer win, while the machine has not handled its wake event yet.
+			// Binding none models that event still waiting in the supervisor's inbox.
+			returned.Bind(nil)
+			h.clock.Advance(wakeInterval + wakePart)
+			if _, out := returned.Let(); !out {
+				t.Fatal("the returned place did not have its turn")
+			}
+			h.must(RequestSuspend{Claim: h.token, By: by, Reason: "suspend after the let-out"})
+			younger := pacer.Join(wakepace.Second)
+			h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+			fresh := waitingPlace(t, h.m)
+			if !younger.Before(fresh) {
+				t.Fatal("a place let out before the suspension was kept and used twice")
+			}
+		})
 	}
 }
 
