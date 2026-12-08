@@ -519,7 +519,7 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	putIssue(t, pool, record.Issue{Key: spChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: spChild, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Testing,
 		Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: spChild, LastDispatchSeq: 1})
-	spMirror(t, pool, spChild, "testing", spParent, 1)
+	seedMirrorChild(t, pool, spChild, "testing", spParent)
 
 	spPass(t, pool, admission)
 

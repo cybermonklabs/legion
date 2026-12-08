@@ -229,14 +229,14 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //	| done, icebox                 | any                                                 | no    |
 //	| any                          | outside the workflow (InWorkflow)                   | no    |
 //	| any                          | in verifying                                        | no    |
-//	| other than done or icebox    | none, or in the workflow and not in verifying        | yes   |
+//	| other than done or icebox    | none, or in the workflow and not in verifying       | yes   |
 //
 // A child the architect has filed and not released yet — backlog or triage, with no record of its
 // own — is open, because it is work of the parent that has still to happen: the parent's wait
-// therefore begins at its gate's opening, before the design-approved turn releases the wave. The
-// same two statuses on a child the daemon records are the opposite case when its record is outside
-// the workflow: a child a tree ran and parked or finished holds nothing, even when the mirror still
-// shows an active status. Which tree recorded it does not come into it.
+// therefore begins at its gate's opening, before the design-approved turn releases the wave. A
+// child the daemon records outside the workflow (InWorkflow) is closed whatever status the mirror
+// shows, an active one too: a tree ran the child and parked or finished it, so it holds nothing.
+// Which tree recorded it does not come into it.
 //
 // A reopened child holds the parent again once its record is back in the workflow: the mirror is
 // then read as above, so done and icebox still close it. A descendant that has become a tree of its
