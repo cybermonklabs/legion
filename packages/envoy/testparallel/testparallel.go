@@ -99,8 +99,8 @@ func RequireTag(t testing.TB, dir, tag string) {
 	}
 	if len(misshapen) > 0 {
 		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s`, `//go:build %s && %s` or `//go:build %s && %s`:\n\t%s\n"+
-			".github/scripts/go-tagged-tests.sh refuses such a file, which fails the tag's CI step before it runs a test: put the tag's tests in a file constrained by one of those",
-			dir, tag, tag, tag, baseTag, baseTag, tag, strings.Join(misshapen, "\n\t"))
+			".github/scripts/go-tagged-tests.sh refuses such a file, which fails the tag's CI step before it runs a test: put the tag's tests in a file constrained by one of those (%s is the module's base tag, which every go test of the module passes beside its own)",
+			dir, tag, tag, tag, baseTag, baseTag, tag, strings.Join(misshapen, "\n\t"), baseTag)
 	}
 	read, broken, marked, err := serialTestsIn(selected)
 	report(t, "the files of build tag "+tag+" in "+dir, read, broken, marked, err)
