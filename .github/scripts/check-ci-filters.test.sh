@@ -6653,6 +6653,8 @@ READS = (
     ("pi_legion", "packages/dispatch/e2e/harness-processes.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-broker.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-real-broker.ts", "packages/pi-legion's tsc program"),
+    ("pi_legion", "packages/dispatch/e2e/configurations.ts", "packages/pi-legion's tsc program"),
+    ("pi_legion", "packages/dispatch/e2e/playwright-argv.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-signin.ts", "packages/pi-legion's tsc program"),
     ("test", "packages/dispatch/web/src/fonts/inter/package.json",
      "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "

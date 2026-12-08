@@ -591,10 +591,11 @@ request, not first in the merge queue.
 The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports from
 @legion/dispatch-e2e/api: the suite reaches it (rig-isolation.test.ts names
 e2e/run-server.sh, and the seed.ts it names imports e2e/api.ts), and pi-legion-build's
-typecheck compiles it, a program that holds six modules of this directory (api.ts,
-harness-ports.ts, harness-broker.ts, harness-processes.ts, harness-real-broker.ts
-and harness-signin.ts), so both filters name the directory rather than the two it
-reached when this entry was written.
+typecheck compiles it, in a program that holds every module of this directory api.ts
+imports, directly or through another (harness-ports.ts, harness-processes.ts,
+one-pixel-png.ts, harness-embedder.ts, harness-real-broker.ts, harness-broker.ts,
+harness-signin.ts, configurations.ts and playwright-argv.ts), so both filters name the
+directory rather than the two it reached when this entry was written.
 
 ## dispatch_ui: The dashboard's and the proof editor's fast checks (dispatch-ui)
 

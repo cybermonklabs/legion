@@ -2776,8 +2776,9 @@ RUN_SERVER = "packages/dispatch/e2e/run-server.sh"
 BUILD_BINARIES = "docs/site/scripts/build-binaries.sh"
 DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch"
 # The commands of the real broker's harness rows, and the Dispatch server with them: the
-# binaries job of dispatch-browser.yaml builds them all, since the shard and alone jobs run
-# them in a container and so run no go command of their own (that file says why).
+# binaries job of dispatch-browser.yaml builds them all, since the shard jobs run them in a
+# container and so run no go command of their own, and the alone jobs run the server there the
+# same way (that file says why).
 BROKER_PKGS = ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./internal/cipher/ciphertest/requestseed"]
 # The bus the alone job's chromium-bus leg starts for its stack (packages/dispatch/e2e/harness-bus.ts),
 # built in the same job for the same reason.
@@ -3164,8 +3165,9 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} rolls over where the given pair lacks a witness"),
         ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds each stack's server port through it"),
         (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
-                                           f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
-                                           f"{at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}"),
+                                           "starts that script in a one-process run on the fake broker that can reach `packages/dispatch/e2e/broker-approval.e2e.ts`: "
+                                           f"{at_browser(BROWSER_SHARD_SPECS)}; the alone legs' projects select none of its rows, so they start neither half "
+                                           "(`packages/dispatch/e2e/harness-real-broker.ts`)"),
         (".github/scripts/install-frozen-bun.sh", at_browser("Run bun install --frozen-lockfile", BROWSER_DASHBOARD)),
         (".github/scripts/dispatch-browser-samples.sh",
          f"{at_browser(BROWSER_SHARD_SPECS)} and {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)} "
