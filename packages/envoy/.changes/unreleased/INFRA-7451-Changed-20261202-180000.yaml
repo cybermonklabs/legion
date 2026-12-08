@@ -10,6 +10,8 @@ body: |-
   `github.com/cybermonklabs/ygo` `v1.55.1-legion.8`, whose search markers for an XML type's
   children give that cost, and which also gives a read of the live document under its lock, a
   note of each commit and a speculative local transaction.
+  The counted-work checks read package records separately from Go's download diagnostics,
+  so a cold module cache does not corrupt the package list.
 time: 2026-12-02T18:00:00Z
 custom:
     Issue: INFRA-7451

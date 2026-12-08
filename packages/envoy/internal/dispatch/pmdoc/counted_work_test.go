@@ -169,8 +169,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// countedCommand waits on the test's deadline and keeps the command's output with a failure. It
-// runs in dir, or in the test's own working directory when dir is empty.
+// countedCommand returns stdout, logs stderr, and keeps both streams with a failure. It waits on
+// the test's deadline and runs in dir, or in the test's own working directory when dir is empty.
 func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -181,22 +181,34 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	defer log.Close()
+	diagnostics, err := os.Create(log.Name() + ".stderr")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	defer diagnostics.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
-	cmd.Stdout, cmd.Stderr = log, log
+	cmd.Stdout, cmd.Stderr = log, diagnostics
 	runErr := cmd.Run()
 	out, err := os.ReadFile(log.Name())
 	if err != nil {
 		return nil, fmt.Errorf("%s: read command output: %w", what, err)
 	}
+	stderr, err := os.ReadFile(diagnostics.Name())
+	if err != nil {
+		return nil, fmt.Errorf("%s: read command stderr: %w", what, err)
+	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s", t.Name(), what, ctx.Err(), out)
+		return nil, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s%s", t.Name(), what, ctx.Err(), out, stderr)
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("%s: %w\n%s", what, runErr, out)
+		return nil, fmt.Errorf("%s: %w\n%s%s", what, runErr, out, stderr)
+	}
+	if len(stderr) != 0 {
+		t.Logf("%s stderr:\n%s", what, stderr)
 	}
 	return out, nil
 }
