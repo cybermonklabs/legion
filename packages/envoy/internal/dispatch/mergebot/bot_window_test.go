@@ -56,6 +56,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
+	h.Evaluator.WantsJudgement = w.bot.WantsJudgement
 	h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 		w.hooked.Add(1)
 		w.bot.OnEvaluation(ctx, repo, s, e)

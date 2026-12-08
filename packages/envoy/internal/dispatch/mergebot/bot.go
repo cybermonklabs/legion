@@ -166,6 +166,11 @@ func (b *Bot) log() *slog.Logger {
 	return b.Log
 }
 
+// WantsJudgement requests optional window metadata only for a print-mode repo.
+func (b *Bot) WantsJudgement(repo string) bool {
+	return b.Modes.Of(repo) == ModePrint
+}
+
 // OnEvaluation keeps the evaluation e of repo's snapshot s, which a pass of the window judged, for
 // the bot's next step, and wakes its loop. It reads nothing and waits for nothing, so no pass of
 // the window waits on the bot, whatever its reads of GitHub or its records wait on: it runs inside
@@ -300,6 +305,12 @@ func (b *Bot) Step(ctx context.Context) {
 // RecordGroup repeats that check under its marker lock and owns deduplication,
 // so a newer unchanged evaluation still advances the accepted judgement.
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
+	// An allocation failure supersedes this process's previous snapshot but
+	// contributes no record of its own. Keeping it as latest prevents an old
+	// local judgement from being reused on the next recheck.
+	if seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
+		return true
+	}
 	log := b.log().With("repo", repo)
 	latest, err := b.Store.LatestJudgement(ctx, repo)
 	if err != nil {

@@ -134,8 +134,9 @@ type HeadVerdict struct {
 // While places are short, the list is in the order the cap gives them places (admit); else it is
 // in the order of the heads.
 type Evaluation struct {
-	// Judgement is issued by the database inside the evaluator's lease. Pure
-	// evaluations have zero; the leased evaluator fills it before OnEvaluation.
+	// Judgement is issued inside the evaluator's lease only when the bot wants
+	// metadata. It is zero for pure evaluations, mode-off repos and allocation
+	// failures; that does not invalidate the window's Heads or Admissions.
 	Judgement int64
 	// PassAt is read from the database with Judgement in the same statement.
 	PassAt     time.Time

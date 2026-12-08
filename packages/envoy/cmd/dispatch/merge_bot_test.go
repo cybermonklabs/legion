@@ -27,8 +27,11 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, mergebot.GroupSizes{"acme/widgets": 4}, database.Pool, nil, api.Deps{Store: database})
 	evaluator := mergeWindowEvaluator(bootConfig{MergeWindowWorkerURL: "http://merge-window.example:8780"}, database.Pool, nil, repos, bot, delivery.NewAttributor(refs.Renames{}))
-	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil {
-		t.Fatal("the boot's evaluator does not forward evaluations and lease-held passes")
+	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
+		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
+	}
+	if !evaluator.WantsJudgement("acme/widgets") || evaluator.WantsJudgement("acme/gadgets") || evaluator.WantsJudgement("acme/unconfigured") {
+		t.Fatal("the boot requests bot judgements outside configured print mode")
 	}
 	head := strings.Repeat("1", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
