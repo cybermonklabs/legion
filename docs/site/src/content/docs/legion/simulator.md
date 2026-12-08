@@ -267,13 +267,13 @@ To measure that classifier, read the reasons once, outside the collection, and g
 
 ```sh
 query='query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:50,after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number repository{nameWithOwner} timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}}'
-day=2026-11-21 today=$(date -u +%F)
+day=2026-11-21
 while :; do
   gh api graphql --paginate -f query="$query" -F q="repo:<owner>/<repo> is:pr updated:$day..$day" \
     | jq -c '.data.search.nodes[] | select(.number != null) | .number as $n | .repository.nameWithOwner as $r
         | .timelineItems.nodes[] | {repo: $r, pr: $n, at: .createdAt, reason: (.reason | ascii_downcase)}' \
     >> reasons.jsonl
-  [ "$day" = "$today" ] && break
+  [ "$day" = "$(date -u +%F)" ] && break
   day=$(date -u -d "$day + 1 day" +%F)
 done
 jq -s '.' reasons.jsonl > reasons.json
@@ -282,7 +282,10 @@ jq -s '.' reasons.jsonl > reasons.json
 GitHub's search answers at most 1,000 results for one query, so read one day at a time; `--paginate` follows `endCursor` through the pages of each day.
 Read every day from the window's first day through the day of the read, by `updated:`: it matches a pull request on the day of its last update alone, which for one removed from a queue inside the window is the day of that removal or a later one, up to the read itself.
 So each such pull request falls on one of the days read, and `created:` would leave out one opened before the window.
-The days are read in order, the day of the read last, so a pull request updated while the loop runs moves to a day still to come.
+The days are read in order.
+After each day, the loop reads the UTC date again, and it stops only when the day it read is that date.
+So when midnight UTC passes during the read, the loop reads the new day too.
+A pull request that an update moves while the loop runs is read on its earlier day, before that update, or on its new day, which comes later in the loop.
 The reasons reach a run as each removal's cause.
 `build` takes GitHub's reason wherever the file gives one and the reader's classifier everywhere else, and each removal of the window names which of the two it took.
 It keeps the comparison of the two apart, as the window's validation, so that a reader can measure the classifier against GitHub's own reasons.
