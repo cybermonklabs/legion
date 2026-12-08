@@ -1,11 +1,5 @@
 package textcheck
 
-// This test reads the store's migrations through migrations.All: its import puts their embed
-// in the go list closure of the text-check run, which needs no row, so the guide and the rollback
-// files are its rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for phaseEntryList
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for phaseEntryList
-
 import (
 	"errors"
 	"fmt"
@@ -31,9 +25,8 @@ import (
 // of the tree it ships in, which is all the sentence says.
 //
 // The migrations are read through migrations.All, the set the daemon's binary embeds and its
-// Migrate applies, rather than through a copy. That package is the migrations themselves and the
-// rule of their names, so importing it puts in this job's filter the files whose change these
-// tests must see, and nothing else of the daemon.
+// Migrate applies, rather than through a copy. That package contains the migrations themselves
+// and the rule of their names, and brings in nothing else of the daemon.
 //
 // The list is what a reader sees of it (visibleMarkdown): a name inside an HTML comment counts
 // for nothing, since the rendered guide does not show it, and a list whose opening sentence or

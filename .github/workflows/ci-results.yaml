@@ -26,7 +26,7 @@ name: CI results
 # of its commit, which no other run gives, so no run cancels it.
 #
 # No job of this file or of its caller holds a private input: no stored secret, no ID token and no
-# join of the tailnet. Rule 27 of .github/scripts/check-ci-filters.sh holds this file and its
+# join of the tailnet. Rule 19 of .github/scripts/check-workflow-files.sh holds this file and its
 # caller to that and to the rest, letter by letter: their triggers, the call, the order and the
 # `if:` of each reporting step, the artifact's name, path and retention, the runner of each job, the
 # one cache save, and the lines that run the checks.
@@ -89,7 +89,7 @@ jobs:
           token: ''
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
-      # only: rule 27 (c) admits no save in this file but formal-models' fuzz corpus.
+      # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -119,7 +119,7 @@ jobs:
       # Each package a go check's selector names (`<import path> <TopLevelTestName>`), with the tests
       # of it the checks name. go list gives its directory in the workspace, whichever module holds
       # it, and its go test runs there on `.`, so the package and the test names reach go test as
-      # words rule 27 (j) of check-ci-filters.sh reads against rule 26's list of go test lines: a
+      # words rule 19 (j) of check-workflow-files.sh reads against rule 18's list of go test lines: a
       # -json report with no -v. The report holds every package's stream, and the log its test
       # output; each package runs after another's failure too, so the report holds every result.
       - id: tests
@@ -194,7 +194,7 @@ jobs:
           token: ''
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
-      # only: rule 27 (c) admits no save in this file but formal-models' fuzz corpus.
+      # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -207,9 +207,9 @@ jobs:
       # word of its selector (`<model id> <property>`), one per line. With a model, it builds the
       # models command and asks `models select` for the legs of those models at the run's depth,
       # and gives as outputs whether a leg needs Lean, Java or a fuzz corpus. It stands here, before
-      # the steps that install those tools, since rule 27 (j) puts no step between checks, tests and
+      # the steps that install those tools, since rule 19 (j) puts no step between checks, tests and
       # upload. A leg that needs Postgres or Bun is refused, naming its model: this job holds no
-      # Postgres service, and setup-bun saves Bun to the Actions cache on main, while rule 27 (c)
+      # Postgres service, and setup-bun saves Bun to the Actions cache on main, while rule 19 (c)
       # admits one save in this file, the fuzz corpus. A check that names this job with a runner
       # other than models is refused too, naming its id and its runner: the job runs only checks
       # whose runner is models, and such a check gives it no model to run, while `models run` with
@@ -232,7 +232,7 @@ jobs:
           done
           refused=$({
             jq -r '.[] | select(.runner != "models") | "::error::check \(.id) names job formal-models with runner \(.runner), and job formal-models of ci-results.yaml runs only checks whose runner is models: the check names no model for it to run"' "$RUNNER_TEMP/checks.json"
-            jq -r '[.[] | select(.postgres or .bun) | "::error::model \(.model) needs \([if .postgres then "Postgres" else empty end, if .bun then "Bun" else empty end] | join(" and ")), which job formal-models of ci-results.yaml does not install: \([if .postgres then "the job holds no Postgres service" else empty end, if .bun then "setup-bun saves Bun to the Actions cache on main, while rule 27 (c) of check-ci-filters.sh admits one save in that file, the fuzz corpus" else empty end] | join("; "))"] | unique | .[]' <<< "$legs"
+            jq -r '[.[] | select(.postgres or .bun) | "::error::model \(.model) needs \([if .postgres then "Postgres" else empty end, if .bun then "Bun" else empty end] | join(" and ")), which job formal-models of ci-results.yaml does not install: \([if .postgres then "the job holds no Postgres service" else empty end, if .bun then "setup-bun saves Bun to the Actions cache on main, while rule 19 (c) of check-workflow-files.sh admits one save in that file, the fuzz corpus" else empty end] | join("; "))"] | unique | .[]' <<< "$legs"
           })
           if [ -n "$refused" ]; then
             printf '%s\n' "$refused"
@@ -281,7 +281,7 @@ jobs:
       # one go test -json event stream to the report, a package models:<id> per model and a test per
       # property, and its Markdown summary, which names each failed model, property, planted fault
       # and witness, to the step summary. `--` ends its flags, so a model id a spec file names is
-      # never read as one; the line is one of rule 27 (j)'s list. A failed property fails the step,
+      # never read as one; the line is one of rule 19 (j)'s list. A failed property fails the step,
       # so the job and the run fail. The last line of the summary names the job's time so far, its
       # timeout and the depth.
       - id: tests
@@ -313,7 +313,7 @@ jobs:
           retention-days: 7
       # The fuzz corpus, saved at the depth deep alone, the schedule's, which runs main's commit; a
       # branch's deep call saves to that branch's cache scope, which a run of main does not read.
-      # The key is written out rather than read from the restore's output, since rule 27 (c) reads
+      # The key is written out rather than read from the restore's output, since rule 19 (c) reads
       # its text. Nothing prunes older entries: GitHub evicts an entry no run has read for 7 days,
       # and a restore reads only the newest entry of the prefix.
       - id: corpus-save

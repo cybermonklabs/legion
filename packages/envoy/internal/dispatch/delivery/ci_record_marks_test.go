@@ -215,7 +215,7 @@ func (r *recordWatchRig) barrier() {
 	r.t.Helper()
 	before, _ := r.expiresAt(sentinelPull)
 	r.record(sentinelPull, watchH1, "sentinel", 5000+r.barriers.Add(1), "in_progress", "")
-	waitFor(r.t, untilTheBinaryDeadline(r.t), func() bool {
+	waitFor(r.t, func() bool {
 		at, kept := r.expiresAt(sentinelPull)
 		return kept && at.After(before)
 	}, func() string {
@@ -235,7 +235,7 @@ func (r *recordWatchRig) holders() (attributed, linked int) {
 // the barrier comes after it.
 func (r *recordWatchRig) awaitAttaches(n int64) {
 	r.t.Helper()
-	waitFor(r.t, untilTheBinaryDeadline(r.t), func() bool { return r.attaches.Load() >= n }, func() string {
+	waitFor(r.t, func() bool { return r.attaches.Load() >= n }, func() string {
 		return fmt.Sprintf("the record watch attached %d times, want %d", r.attaches.Load(), n)
 	})
 	r.barrier()
@@ -616,7 +616,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		cancel()
 		stop()
 	})
-	waitFor(t, untilTheBinaryDeadline(t), func() bool {
+	waitFor(t, func() bool {
 		info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	}, func() string {
