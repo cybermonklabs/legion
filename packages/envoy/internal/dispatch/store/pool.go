@@ -368,8 +368,7 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 
 // Healthy reports the highest schema migration Postgres has applied, read within
 // healthProbeTimeout on a connection of a pool nothing else uses; the read is the reachability
-// probe too, so an error means the database did not answer. /healthz makes this read through
-// HealthyOn, on the clock its handler is given (clock.Real in a deployment), and it must never
+// probe too, so an error means the database did not answer. /healthz asks it, and it must never
 // queue behind a writer: proving the shared pool has a free connection is the wrong question,
 // because during a busy period it legitimately has none. Like the rooms pool this one is outside
 // the nested-acquire guard, because a separate pool cannot close the cycle the guard prevents.

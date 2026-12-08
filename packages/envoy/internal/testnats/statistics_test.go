@@ -13,12 +13,13 @@ import (
 
 // The cluster's statistics are not held while one member holds none of another's, as the
 // registration of a route between them leaves that record, and are held once that member's next
-// STATSZ has reached it: AwaitReady returns then, and not before.
+// STATSZ has reached it: AwaitStatistics returns then.
 func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	if err := cluster.statisticsHeld(); err != nil {
-		t.Fatalf("after StartCluster's AwaitReady, statisticsHeld = %v, want nil", err)
+		t.Fatalf("after AwaitStatistics, statisticsHeld = %v, want nil", err)
 	}
 
 	forgetStatistics(t, cluster.Servers[0].natsServer(), cluster.Name(2))
@@ -28,13 +29,13 @@ func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(
 		t.Fatalf("with n1's record of n3 left as a route registration leaves it, statisticsHeld = %v, want n1 to hold no statistics of n3", err)
 	}
 
-	cluster.AwaitReady(t)
+	cluster.AwaitStatistics(t)
 	records, err := peerRecords(cluster.Servers[0].natsServer())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if record := records[cluster.Name(2)]; !record.statistics || record.offline {
-		t.Fatalf("after AwaitReady, n1's record of n3 is %+v, want its statistics, online", record)
+		t.Fatalf("after AwaitStatistics, n1's record of n3 is %+v, want its statistics, online", record)
 	}
 }
 

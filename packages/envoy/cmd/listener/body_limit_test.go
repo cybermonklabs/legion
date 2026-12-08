@@ -52,16 +52,10 @@ type bodyLimitRig struct {
 
 func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Helper()
-	// The routes (listenerDeps.clock), Slack answer budget, bus acknowledgement bound and
-	// legion agent store calls use the fake clock below.
-	// Nothing advances that clock.
-	// The rows assert the response to each body size, not response timing.
-	// Machine load must not end a request.
-	fake := clocktest.New(time.Unix(1_700_000_000, 0))
-	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
+	client := setupPublishTestClient(t)
 	registry, sessions := openRouteTestRegistries(t, client)
 	ctx := testwait.Context(t)
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1), legionagents.WithClock(fake))
+	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -72,6 +66,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Cleanup(ciStore.StopWatch)
 	logs := &cmdtest.LockedBuffer{}
 	v1 := http.NewServeMux()
+	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	consumers := setupSessionConsumers(t, client)
 	consumers.clock = fake
 	registerV1Routes(v1, withPublishRoute(t, &listenerDeps{
@@ -86,7 +81,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
+	}, nil, webhook.WithSlackClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, ciStore)
 	var webhookPaths []string

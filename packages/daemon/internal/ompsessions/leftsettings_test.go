@@ -298,8 +298,8 @@ func TestEveryLeftSettingHasOneKindAndItsReason(t *testing.T) {
 }
 
 // The statements every opening holds at fixed places: the application_name mark right after BEGIN,
-// the statement that stops a transaction_timeout timer another client's value started at BEGIN, right
-// after openingHead, and the start of the last, which sets each entry of the set_config form to its
+// the statement that stops a transaction_timeout timer another client's value started at BEGIN, just
+// before the last, and the start of the last, which sets each entry of the set_config form to its
 // reset value.
 const (
 	applicationNameLine  = "SET LOCAL application_name = 'legion-session-client';"
@@ -310,8 +310,7 @@ const (
 // openingHead are the entries each opening sets first by SET LOCAL, in this order: application_name,
 // so the server's log names every later statement; exit_on_error, so a later refusal in the opening
 // ends no backend; the three timeouts; then the search_path, restrict_nonsystem_relation_kind and
-// row_security pins. stopTransactionTimer follows right after them, and then every other SET LOCAL
-// entry in the list's order.
+// row_security pins. Every other SET LOCAL entry follows in the list's order.
 var openingHead = []string{
 	"application_name", "exit_on_error", "statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout",
 	"search_path", "restrict_nonsystem_relation_kind", "row_security",
@@ -446,8 +445,8 @@ func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
 // than the list's for that opening, and each entry marked set by set_config that the IN list lacks;
 // each name the opening sets that the list does not mark so; a SET LOCAL or a name of the IN list
 // that comes twice or out of the order the openings keep (openingHead, then the list's order); and
-// any other statement, but the one that stops a transaction_timeout timer, which must come right
-// after openingHead (statement len(openingHead)+2).
+// any other statement, but the one that stops a transaction_timeout timer, which must come just
+// before the last statement.
 func openingFaults(opening string, read bool) []string {
 	var faults []string
 	statements := strings.Split(opening, "\n")
@@ -470,8 +469,8 @@ func openingFaults(opening string, read bool) []string {
 			localOrder = append(localOrder, name)
 		case statement == stopTransactionTimer:
 			stopped = true
-			if i != len(openingHead)+1 {
-				faults = append(faults, fmt.Sprintf("statement %d stops the transaction_timeout timer, and it is not right after openingHead (statement %d)", i+1, len(openingHead)+2))
+			if i != len(statements)-2 {
+				faults = append(faults, fmt.Sprintf("statement %d stops the transaction_timeout timer, and it is not just before the last statement", i+1))
 			}
 		case i == len(statements)-1 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
 			for quoted := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(statement, resetPrefix), ")"), ", ") {
@@ -557,10 +556,10 @@ func openingFaults(opening string, read bool) []string {
 
 // Each opening sets exactly the entries LeftSettings marks as set in the opening message, each in
 // the form the list names and with the list's value for that opening, and no other name, and stops
-// a left transaction_timeout's timer right after openingHead, before the remaining SET LOCAL
-// statements (openingFaults). Two controls show the comparison names each fault: a copy of OpenWrite
-// without its SET LOCAL lock_timeout TO DEFAULT, which must be named as missing, and a copy with a
-// SET LOCAL of the first entry the list marks exempt, which must be named as not marked.
+// a left transaction_timeout's timer just before its last statement (openingFaults). Two controls
+// show the comparison names each fault: a copy of OpenWrite without its SET LOCAL lock_timeout TO
+// DEFAULT, which must be named as missing, and a copy with a SET LOCAL of the first entry the list
+// marks exempt, which must be named as not marked.
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
 	const dropped = "SET LOCAL lock_timeout TO DEFAULT;\n"
 	exemptIndex := slices.IndexFunc(LeftSettings, func(setting LeftSetting) bool { return setting.Kind == Exempt && setting.Servers == "" })

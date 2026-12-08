@@ -62,7 +62,6 @@ type Standing = "queued" | "out" | "waiting";
 export class HandoffBodyLoader {
   readonly #issueKey: string;
   readonly #client: QueryClient;
-  readonly #beforeAskLeft: (() => void) | undefined;
   #band: readonly string[] = [];
   #inBand: ReadonlySet<string> = new Set();
   #bandTold = false;
@@ -78,13 +77,9 @@ export class HandoffBodyLoader {
   readonly #states = new Map<string, HandoffBodyState>();
   readonly #listeners = new Set<() => void>();
 
-  /** `beforeAskLeft` runs before each ask for the ids left while one waits, at a scroll or as the
-   *  wait ends, so the history can tell the band where its entries stand now
-   *  (`HandoffBand.refresh`). */
-  constructor(issueKey: string, client: QueryClient, beforeAskLeft?: () => void) {
+  constructor(issueKey: string, client: QueryClient) {
     this.#issueKey = issueKey;
     this.#client = client;
-    this.#beforeAskLeft = beforeAskLeft;
   }
 
   /** The handoffs whose entries are within one screen of Details' view, in the order drawn. */
@@ -172,7 +167,6 @@ export class HandoffBodyLoader {
   }
 
   #askLeft(): void {
-    if ([...this.#standing.values()].includes("waiting")) this.#beforeAskLeft?.();
     let changed = false;
     for (const [id, standing] of this.#standing) {
       if (standing === "waiting") {

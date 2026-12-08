@@ -91,10 +91,8 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	defer static.Close()
 	js, err := static.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	// nats-server v2.15.1 can leave a replicated stream create unanswered.
-	// This fixture can resend an unanswered identical create (CreateStreamOn).
-	// A refusal must fail the test immediately.
-	testnats.CreateStreamOn(t, static, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
+	_, err = js.AddStream(&natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
+	require.NoError(t, err)
 	info := testnats.AwaitSettledStream(t, js, "THREE")
 	require.Equal(t, 3, testnats.Copies(info.Cluster))
 }

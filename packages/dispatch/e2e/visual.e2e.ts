@@ -22,7 +22,7 @@
  *  `DISPATCH_E2E_VISUAL_SEED` names that file here. `./review-routes` imports Playwright's types
  *  and `./two-builds-routes`'s route paths, from a module of data whose one import,
  *  `web/src/route-data.ts`, imports nothing, and `./users` reaches no further than `./api` and the
- *  harness ports, so both are safe, and `./visual-day` imports nothing.
+ *  harness ports, so both are safe.
  *
  *  ONE SEED FOR THE WHOLE FILE. No row resets the database or seeds it. Every row draws the
  *  corpus the host wrote once, so a write could change what later rows draw. Each row signs in
@@ -41,10 +41,9 @@
  *  - The clock. `/` and `/agents` draw relative times ("2 minutes ago") that move with the gap
  *    between the seed and the shot, and `<EarlierApproval>` draws the seeded day's own date.
  *    Nothing else in this suite freezes a clock for a whole page; `page.clock.install()` is used
- *    by rows that drive time themselves. Here each row holds the page's `Date` a minute after the
- *    moment `e2e/visual-seed.ts` wrote the corpus (`seededAt`, `page.clock.setFixedTime`), so
- *    every relative label reads the same gap on every run and the page's date is the corpus's
- *    day - a fixed literal would drift against a corpus written at wall-clock time.
+ *    by rows that drive time themselves. Here each row installs it a minute after the moment
+ *    `e2e/visual-seed.ts` wrote the corpus (`seededAt`), so every relative label reads the same
+ *    gap on every run - a fixed literal would drift against a corpus written at wall-clock time.
  *    The `<time>` elements (`web/src/features/refs/Timestamp.tsx`, `web/src/features/inbox/
  *    Inbox.tsx`, `web/src/features/ask-body/EarlierApproval.tsx`) are painted over as well, by the
  *    page itself (`e2e/visual-time.css`; the mask list below says why that is not a mask). The
@@ -98,7 +97,6 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { withAlice } from "./users";
-import { PAGE_CLOCK_LEAD_MS } from "./visual-day";
 import {
   CORPUS_WRITE_MESSAGE,
   guardSharedCorpus,
@@ -201,15 +199,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     //
     // Pinned from the corpus rather than from a fixed literal, because what the label reads
     // is the gap between the two: a literal would drift against a corpus written now.
-    //
-    // `setFixedTime` keeps `Date` at that instant for the whole row.
-    // The Activity tab's and a priority's "Today" and "Yesterday" headings read the page's date
-    // in its own zone.
-    // Both projects use `VISUAL_TIME_ZONE` (e2e/playwright.config.ts).
-    // Every row the seed writes, `seededAt`, and this held instant must fall on one day of that zone.
-    // The seed writes the corpus again after midnight when they would fall on two days
-    // (e2e/visual-seed.ts, e2e/visual-day.ts).
-    await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + PAGE_CLOCK_LEAD_MS));
+    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + 60_000) });
     await page.goto(route.path(seed));
     // Read the live context's pointer rather than the row's name. The layout uses this query.
     const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))

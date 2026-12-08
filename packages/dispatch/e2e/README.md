@@ -1126,13 +1126,6 @@ frame. `retries: 0`, against the one retry the run takes on CI, for a reason of 
 screenshot comparison that fails and then passes is a tolerance that is too tight or a page
 that is not settled, and either one is the thing this layer exists to find, so it is reported
 as a failure rather than as a flake.
-`timezoneId: VISUAL_TIME_ZONE` (`e2e/visual-day.ts`) keeps each page in the zone the seed uses, whatever zone the host or container uses.
-The Activity tab's and a priority's "Today" and "Yesterday" headings read the page's own day.
-Each row holds its page's date a minute after the seed (`page.clock.setFixedTime`, `e2e/visual.e2e.ts`).
-Every row the seed writes, `seededAt`, and the page's date must fall on one day of `VISUAL_TIME_ZONE`.
-`e2e/visual-seed.ts` writes the corpus again after that zone's midnight when the span from its first write to that held date would cross it.
-`dayCrossing` detects this span in `e2e/visual-day.ts`.
-`e2e/__tests__/visual-day.test.ts` tests that arithmetic.
 
 `snapshotPathTemplate`:
 A baseline is an input a person reads in a review, not an output of a row, so these files

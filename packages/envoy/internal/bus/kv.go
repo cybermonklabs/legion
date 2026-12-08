@@ -891,10 +891,9 @@ func existsOnMismatch(err error) error {
 // GetWithin is Get under ctx: the same read of key's latest value, made through the bucket's
 // jetstream handle, whose calls take a context, where Get's goes through the legacy handle, whose
 // calls take none and wait out its JetStream MaxWait on the wall clock. So the read ends with ctx,
-// and a caller that bounds each of its calls on a clock of its own hands that bound in
-// (legionagents.Store, each call under its ReadTimeout on the store's clock), shown to nats.go as
-// a deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call whose
-// context reports none by a wait of its own, on the wall clock. A ctx that has ended sends
+// and a caller that bounds each of its calls on a clock of its own hands that bound in, shown to
+// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call
+// whose context reports none by a wait of its own, on the wall clock. A ctx that has ended sends
 // nothing, and one that ends first is the read's error, context.DeadlineExceeded or
 // context.Canceled, which a refusal the server reported for the read replaces (refusedAfterOn).
 //

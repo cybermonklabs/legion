@@ -795,16 +795,16 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     await page.keyboard.press("Escape");
     await expect(rows.nth(0)).toBeFocused();
 
+    // That row is the one `l` was pressed on and not the selected one, which `j` moves while
+    // the focus stays on the row: the two come apart, and Escape follows the focus.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.cardAskId);
-    await expect(selectedRow(page)).toBeFocused();
-    // Enter from an unselected row so Escape cannot pass by returning to the selection.
-    await rows.nth(0).focus();
+    await expect(rows.nth(0)).toBeFocused();
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await page.keyboard.press("Escape");
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.cardAskId);
     await expect(rows.nth(0)).toBeFocused();
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.cardAskId);
   } finally {
     await context.close();
   }

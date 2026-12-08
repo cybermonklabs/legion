@@ -11,8 +11,7 @@ import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-b
 // the band (within one screen of Details' view), that the reader scrolled, that an answer was
 // drawn, that the history landed and that a Retry was pressed, it asks for the bodies by
 // `GET /api/v1/issues/{key}/handoffs/bodies`, one request out at a time. Table B is its whole
-// behaviour, one row each, on a clock the row moves; the last row is the history's own telling of
-// the band before the loader asks for the ids an answer left (`HandoffBand.refresh`).
+// behaviour, one row each, on a clock the row moves.
 
 const KEY = "ACME-1";
 
@@ -43,12 +42,7 @@ interface Loading {
   readonly held: (id: string) => boolean;
 }
 
-/** Runs `body` on the fake clock with a loader of `KEY`; `beforeAskLeft`, where given, is what the
- *  history does before each ask for the ids an answer left, handed the loader. */
-async function withLoader(
-  body: (loading: Loading) => Promise<void>,
-  beforeAskLeft?: (loader: HandoffBodyLoader) => void
-): Promise<void> {
+async function withLoader(body: (loading: Loading) => Promise<void>): Promise<void> {
   const asked: Asked[] = [];
   const read = spyOn(api, "getHandoffBodies").mockImplementation((key, ids) => {
     const { promise, reject, resolve } = Promise.withResolvers<HandoffBodies>();
@@ -72,11 +66,7 @@ async function withLoader(
     return promise;
   });
   const client = new QueryClient();
-  const loader: HandoffBodyLoader = new HandoffBodyLoader(
-    KEY,
-    client,
-    beforeAskLeft === undefined ? undefined : () => beforeAskLeft(loader)
-  );
+  const loader = new HandoffBodyLoader(KEY, client);
   await onFakeClock(async () => {
     try {
       await body({
@@ -376,45 +366,6 @@ describe("the loader asks as its table says", () => {
       expect(asked, "a body let go was asked for again with no entry drawn").toHaveLength(1);
       loader.band(["h1", "h2"]);
       expect(idsOf(1)).toEqual(["h1", "h2"]);
-    });
-  });
-
-  // A commit can push entries out of one screen of the view, and the 2 s wait can end before the
-  // browser's observer reports it: the history then tells the band again from the layout before
-  // the loader asks for the ids an answer left (`HandoffBand.refresh`, the loader's
-  // `beforeAskLeft`), so an id whose entry went is not asked for.
-  test("a commit pushes 2 left ids' entries out of the band before the observer reports it: the band is told again as the wait ends, and only the left id still in it is sent", async () => {
-    let told = 0;
-    await withLoader(
-      async ({ asked, idsOf, loader }) => {
-        loader.band(handoffIds(6));
-        loader.landed();
-        await asked[0]?.answer(["h4", "h5", "h6"]);
-        loader.drawn();
-        await tick(1_900);
-        expect(told, "the band was told again before the wait ended").toBe(0);
-        expect(asked, "the ids left were asked for sooner than 2 s").toHaveLength(1);
-        await tick(200);
-        expect(told, "the band was not told again as the wait ended").toBe(1);
-        expect(
-          idsOf(1),
-          "an id whose entry the commit pushed out of the band was asked for"
-        ).toEqual(["h4"]);
-      },
-      (loader) => {
-        told += 1;
-        loader.band(handoffIds(4));
-      }
-    );
-    // The same answer and wait, with no band told again: every id left is asked for, those whose
-    // entries went among them, so the request above is the one the band told before it.
-    await withLoader(async ({ asked, idsOf, loader }) => {
-      loader.band(handoffIds(6));
-      loader.landed();
-      await asked[0]?.answer(["h4", "h5", "h6"]);
-      loader.drawn();
-      await tick(2_100);
-      expect(idsOf(1)).toEqual(["h4", "h5", "h6"]);
     });
   });
 });

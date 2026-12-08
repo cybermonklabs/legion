@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The session client's openings (`OpenRead`, `OpenWrite`) stop a `transaction_timeout` another
-  client left on the connection right after their head pins, before their other `SET LOCAL`
-  statements. Before, the stop came near the end of the opening, so on a loaded server a left
-  timeout could end the opening's own transaction, and the client opened another backend.
-time: 2026-12-04T23:00:00Z
-custom:
-    Issue: INFRA-7852

@@ -138,6 +138,9 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(nats.MaxWait(answerWait))
 	require.NoError(t, err)
+	// The stream's three copies are placed only on members whose JetStream statistics the meta
+	// leader holds (testnats.Cluster.AwaitStatistics says why the cluster's start does not wait).
+	cluster.AwaitStatistics(t)
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3})
 	writeWhenRouted(t, "the admin's publish of "+stepdownStored, func() error {
 		_, err := js.Publish(stepdownStored, []byte("stored"))

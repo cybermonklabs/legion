@@ -56,11 +56,9 @@ export interface SeededReadMarks {
  *  minute-boundary drift the pin exists to remove, and that shows up only as baselines
  *  differing late in a run. */
 export interface VisualSeed extends ReviewSeed {
-  /** When `e2e/visual-seed.ts` finished writing this corpus, ISO 8601. The visual rows hold
-   *  their page's date a minute after it, so every relative label the pages draw reads the same
-   *  on every run. That date stays the corpus's day as well: the seed keeps every row it wrote,
-   *  this instant, and the held date on one day of `VISUAL_TIME_ZONE`, the zone both visual
-   *  projects draw in (`e2e/visual-day.ts`). */
+  /** When `e2e/visual-seed.ts` finished writing this corpus, ISO 8601. The visual rows pin
+   *  their page clock a little after it, so every relative label the pages draw reads the same
+   *  on every run. */
   readonly seededAt: string;
 }
 

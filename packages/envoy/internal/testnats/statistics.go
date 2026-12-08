@@ -7,15 +7,17 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"testing"
 	"unsafe"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
-// statisticsHeld reports a running member that holds no JetStream statistics of a running member,
-// its own included, or holds it offline, or nil when none does. metaReady requires it, so a
-// cluster AwaitReady returns places a stream's copies whichever member leads the meta group when a
-// later create or raise lands.
+// AwaitStatistics waits until every running member holds the JetStream statistics of every running
+// member, its own included, and holds none of them offline (statisticsHeld), until the end of a
+// wait on a server's own fact (testDeadline). A test calls it before a step that creates or raises
+// a stream or a bucket to more than one copy, so the step's placement does not depend on which
+// member leads the meta group when it lands.
 //
 // nats-server v2.15.1's meta leader places a stream's copies, and places one on a member only
 // while it holds that member's JetStream configuration and statistics: a member without them it
@@ -24,10 +26,21 @@ import (
 // peer offline". A member's statistics reach the others in its STATSZ (server/events.go:1776-1803),
 // which it sends 250 ms after its start, then at twice the last interval up to 10 s
 // (server/events.go:1122-1153); the registration of a route between two members records none
-// (server/route.go:2372-2389). The meta leader's count of online peers, JetStreamClusterPeers
-// (server/jetstream_cluster.go:947-974), reads that leader's record alone, so the leader can hold
-// every member's statistics while another still lacks a peer's.
-// A meta group that elects that member can refuse a create or raise.
+// (server/route.go:2372-2389). AwaitReady reads the meta leader's record alone, through
+// JetStreamClusterPeers (server/jetstream_cluster.go:947-974), so the leader holds every member's
+// statistics when it returns while another member may still hold none of a peer's: in CI,
+// 26 of 672 fresh three-member clusters had such a member then, each for up to 850 ms
+// (dispatch://INFRA-1599). A meta group that elects that member in the meantime refuses the step.
+func (c *Cluster) AwaitStatistics(t testing.TB) {
+	t.Helper()
+	until(t, boundOf(t), "every running member to hold every running member's JetStream statistics", func() (error, bool) {
+		err := c.statisticsHeld()
+		return err, err == nil
+	})
+}
+
+// statisticsHeld reports a running member that holds no JetStream statistics of a running member,
+// or holds it offline, or nil when none does.
 func (c *Cluster) statisticsHeld() error {
 	var running []string
 	for i, server := range c.Servers {

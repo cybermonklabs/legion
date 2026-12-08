@@ -91,47 +91,15 @@ class HandoffBand {
     this.#loader?.landed(first);
   }
 
-  /** Syncs `#near` from current layout geometry before the loader sends left ids: a heavy render
-   *  can stall the main thread past `LEFT_WAIT_MS` so the timer fires before the browser's next
-   *  `IntersectionObserver` turn removes entries pushed past one screen of the view. Leaves
-   *  `#near` untouched in unlaid-out test DOMs where every rect is 0x0. */
-  refresh(): void {
-    if (!this.#reported || this.#loader === undefined) return;
-    const view =
-      this.#root === null
-        ? { bottom: window.innerHeight, top: 0 }
-        : this.#root.getBoundingClientRect();
-    const screen = view.bottom - view.top;
-    if (screen <= 0) return;
-    const bandTop = view.top - screen;
-    const bandBottom = view.bottom + screen;
-    let measured = false;
-    const nextNear = new Set<Element>();
-    for (const element of this.#watched.keys()) {
-      const rect = element.getBoundingClientRect();
-      if (rect.height === 0 && rect.width === 0) continue;
-      measured = true;
-      if (rect.top < bandBottom && rect.bottom > bandTop) nextNear.add(element);
-    }
-    if (!measured) return;
-    this.#near.clear();
-    for (const element of nextNear) this.#near.add(element);
-    this.#loader.band(this.#orderedBand());
-  }
-
-  #orderedBand(): string[] {
-    const near = [...this.#near].sort((one, other) =>
-      one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
-    );
-    return near.flatMap((element) => this.#watched.get(element) ?? []);
-  }
-
   #tell(): void {
     if (!this.#reported || this.#telling) return;
     this.#telling = true;
     queueMicrotask(() => {
       this.#telling = false;
-      this.#loader?.band(this.#orderedBand());
+      const near = [...this.#near].sort((one, other) =>
+        one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+      );
+      this.#loader?.band(near.flatMap((element) => this.#watched.get(element) ?? []));
     });
   }
 }
@@ -163,7 +131,7 @@ export function useHandoffBodies(
   const [loader, setLoader] = useState<HandoffBodyLoader | undefined>(undefined);
   useEffect(() => {
     if (!open) return;
-    const made = new HandoffBodyLoader(issueKey, client, () => band.refresh());
+    const made = new HandoffBodyLoader(issueKey, client);
     setLoader(made);
     band.use(made);
     return () => {

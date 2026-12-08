@@ -38,8 +38,7 @@ func ValidateProject(project string) error {
 }
 
 // PutProject records project's answering record and answers it as stored. A project token or an
-// updated_at that is not an RFC 3339 UTC time is refused with ErrInvalid and nothing written. The
-// write is one call under the store's bound (bound).
+// updated_at that is not an RFC 3339 UTC time is refused with ErrInvalid and nothing written.
 func (s *Store) PutProject(ctx context.Context, project string, record Project) (Project, error) {
 	if err := ValidateProject(project); err != nil {
 		return Project{}, err
@@ -54,17 +53,14 @@ func (s *Store) PutProject(ctx context.Context, project string, record Project) 
 	if err := ctx.Err(); err != nil {
 		return Project{}, fmt.Errorf("write legion project %s: %w", project, err)
 	}
-	callCtx, cancel := s.bound(ctx)
-	defer cancel()
-	if _, err := s.bucket().PutWithin(callCtx, projectKey(project), value); err != nil {
+	if _, err := s.bucket().Put(projectKey(project), value); err != nil {
 		return Project{}, fmt.Errorf("write legion project key %s: %w", projectKey(project), err)
 	}
 	return record, nil
 }
 
 // Project reads project's answering record; found is false when the bucket holds none. A record
-// that does not decode is ErrMalformedRecord naming the project. The read is one call under the
-// store's bound (bound).
+// that does not decode is ErrMalformedRecord naming the project.
 func (s *Store) Project(ctx context.Context, project string) (record Project, found bool, err error) {
 	if err := ValidateProject(project); err != nil {
 		return Project{}, false, err
@@ -72,9 +68,7 @@ func (s *Store) Project(ctx context.Context, project string) (record Project, fo
 	if err := ctx.Err(); err != nil {
 		return Project{}, false, err
 	}
-	callCtx, cancel := s.bound(ctx)
-	defer cancel()
-	stored, err := s.bucket().GetWithin(callCtx, projectKey(project))
+	stored, err := s.bucket().Get(projectKey(project))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Project{}, false, nil
 	}
