@@ -170,7 +170,8 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // otherwise-unlisted built-ins, including an unpriced fallback whose request can precede the
 // engine's refusal; the model values override any explicit true. Thinking-binding controls stay
 // unchanged. Changed declarations can invalidate earlier signed thinking or lose declaration-prefix
-// cache reuse. Non-object compatibility values stay unchanged for Oh My Pi to interpret.
+// cache reuse. The engine refuses a present non-object compat, including null, on any provider,
+// listed model or model override rather than leaving the declaration policy unset.
 func (e *Engine) routes() ([]byte, error) {
 	raw, err := os.ReadFile(e.answers.RoutesFile)
 	if err != nil {
@@ -196,14 +197,18 @@ func (e *Engine) routes() ([]byte, error) {
 		route["baseUrl"] = endpoint.BaseURL
 		route["apiKey"] = command
 		rekey(route["headers"], original, command)
-		currentToolDeclarations(route)
+		if err := currentToolDeclarations(route); err != nil {
+			return nil, fmt.Errorf("answer: answers.routes_file %s: provider %s: %w", e.answers.RoutesFile, provider, err)
+		}
 		listed := map[string]bool{}
 		for _, model := range listOf(route["models"]) {
-			e.bound(model, original, command)
-			if fields, ok := model.(map[string]any); ok {
-				if id, ok := fields["id"].(string); ok {
-					listed[id] = true
-				}
+			fields, _ := model.(map[string]any)
+			id, named := fields["id"].(string)
+			if err := e.bound(model, original, command); err != nil {
+				return nil, fmt.Errorf("answer: answers.routes_file %s: provider %s: model %s: %w", e.answers.RoutesFile, provider, id, err)
+			}
+			if named {
+				listed[id] = true
 			}
 		}
 		overrides, _ := route["modelOverrides"].(map[string]any)
@@ -223,8 +228,8 @@ func (e *Engine) routes() ([]byte, error) {
 				override = map[string]any{}
 				overrides[id] = override
 			}
-			if model, ok := override.(map[string]any); ok {
-				e.bound(model, original, command)
+			if err := e.bound(override, original, command); err != nil {
+				return nil, fmt.Errorf("answer: answers.routes_file %s: provider %s: model %s: %w", e.answers.RoutesFile, provider, id, err)
 			}
 		}
 		kept[string(provider)] = route
@@ -275,29 +280,33 @@ func (e *Engine) keyCommand(credential config.AnswerCredential) (string, error) 
 }
 
 // bound sets model's output limit to the output_tokens bound, hands its key headers the
-// provider's key command and applies the current-tool declaration policy (routes).
-func (e *Engine) bound(model any, original, command string) {
+// provider's key command and applies the current-tool declaration policy (routes). It refuses
+// non-object compat values and leaves non-object models unchanged.
+func (e *Engine) bound(model any, original, command string) error {
 	fields, ok := model.(map[string]any)
 	if !ok {
-		return
+		return nil
 	}
 	fields["maxTokens"] = e.answers.Bounds.OutputTokens
 	delete(fields, "omitMaxOutputTokens")
 	rekey(fields["headers"], original, command)
-	currentToolDeclarations(fields)
+	return currentToolDeclarations(fields)
 }
 
-// currentToolDeclarations changes only the declaration policy. It leaves non-object compat values
-// unchanged rather than silently replacing them with an object.
-func currentToolDeclarations(fields map[string]any) {
+// currentToolDeclarations changes only the declaration policy, creating compat when absent.
+// It refuses present non-object compat values so the policy cannot be silently skipped.
+func currentToolDeclarations(fields map[string]any) error {
 	compat, present := fields["compat"]
 	if !present {
 		compat = map[string]any{}
 		fields["compat"] = compat
 	}
-	if values, ok := compat.(map[string]any); ok {
-		values["supportsMidConversationToolChanges"] = false
+	values, ok := compat.(map[string]any)
+	if !ok {
+		return errors.New("compat is not an object")
 	}
+	values["supportsMidConversationToolChanges"] = false
+	return nil
 }
 
 // rekey hands command to each header of headers whose value is original, the routes file's own
