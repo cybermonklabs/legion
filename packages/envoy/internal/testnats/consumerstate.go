@@ -95,8 +95,9 @@ type storedConsumer struct {
 // registered, when the server holds no connection by conn's client id, when the file is missing
 // or does not read that way (a consumer in memory storage, another format), naming the path, and
 // when the file has not caught up with the info by the end of a wait on a server's own fact
-// (until, testDeadline), whose failure prints the last position each held, or, for a file that
-// was never whole, the last read's error, which names the path and where the file ended.
+// (until, testDeadline), whose failure prints the last position each held, or, when the last read
+// found the file not whole yet, that read's error, which names the path and where the file ended:
+// an earlier read may have found the file whole but behind the info.
 func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer string) {
 	t.Helper()
 	path := consumerStatePath(t, conn, stream, consumer)
