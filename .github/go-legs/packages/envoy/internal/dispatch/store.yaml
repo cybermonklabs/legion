@@ -153,6 +153,8 @@
   - TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay
   - TestTheEmbeddedMigrationsPassEveryCheckLoadMakes  # 0.4 s
   - TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnce
+  - TestTheEventWriteIDsDownMigrationDropsAnEmptyTable
+  - TestTheEventWriteIDsMigrationCreatesItsTable
   - TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead  # 13.9 s
   - TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer  # 18.0 s
   - TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders
