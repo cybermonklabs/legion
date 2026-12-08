@@ -75,7 +75,7 @@ export function askReferenceIssue(value: string): string | undefined {
  * `%q`), or undefined when it is one. A part of an ask is refused with a reason of its own: it
  * names a block of the ask's text, not the ask a decision settles.
  */
-export function askReferenceProblem(value: string): string | undefined {
+function askReferenceProblem(value: string): string | undefined {
   if (ASK_PART_REFERENCE.test(value)) {
     return `${JSON.stringify(value)} is a part of an ask: an ask attribute names the ask itself, dispatch://<ISSUE>/ask/<id>`;
   }
@@ -87,7 +87,7 @@ export function askReferenceProblem(value: string): string | undefined {
 
 /** Why a value is not exactly one canonical issue address, as pmdoc validates it. An issue
  *  scalar may name another issue; it grants no execution assignment. */
-export function issueReferenceProblem(value: string): string | undefined {
+function issueReferenceProblem(value: string): string | undefined {
   if (!ISSUE_REFERENCE.test(value)) {
     return `${JSON.stringify(value)} is not an issue as Dispatch writes one: dispatch://<KEY>`;
   }
