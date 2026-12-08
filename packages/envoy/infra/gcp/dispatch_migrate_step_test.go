@@ -1,7 +1,5 @@
 package gcp_test
 
-//ci:reads packages/envoy/cmd/dispatch/settings_*.go !**/*_test.go TestEveryDispatchVariableThePodRendersIsAServerSetting globs and parses ../../cmd/dispatch/settings_*.go, test files passed over, for declared setting groups
-
 import (
 	"encoding/json"
 	"errors"

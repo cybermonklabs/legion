@@ -2571,10 +2571,10 @@ each unit's reached targets across its legs:
   `envoy-go-database-skips` downloading each leg's `test.log` once they all passed and running
   `packages/envoy/scripts/database-skips.sh --report` over the combined test2json events;
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
-  runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make (the bus's
-  allocation count, the API's two counts of the work of the walks of the list of terms, its
-  1 MB bound on the read route's judgment and its three tests of the fill of priority_members'
-  fields, and the documents package's memory bounds, render
+  runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make
+  (natscred's count of HoldsSeed's allocations, the API's two counts of the work of the walks of the
+  list of terms, its 1 MB bound on the read route's judgment and its three tests of the fill of
+  priority_members' fields, and the documents package's memory bounds, render
   storms, upload past the decode cap and settlement past ygo's default queue, and the four
   `pg_stat_statements` priorities tests over its corpus of production's counts on a second
   Postgres started on port 5433);
@@ -2716,7 +2716,7 @@ cannot follow.
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
 (.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
 hold no bound on the wall clock, which the race job of each of these packages therefore cannot
-make, so envoy-go keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations,
+make, so envoy-go keeps a plain run of exactly them: natscred counts HoldsSeed's allocations,
 which the race runtime's own allocations would be counted into; the API's priorities read's four
 tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy
 work, and the bound's test prints read times, which the detector stretches; the API's read route
@@ -2774,7 +2774,7 @@ checks that every `//go:build !race` test and every `raceEnabled` test of a pack
 is covered by a plain unit, so a test added to either and missing from a plain target fails CI
 naming it.
 
-The step's one `bazel test` runs the unit's four targets (`bus_norace_test`, `api_norace_test`,
+The step's one `bazel test` runs the unit's four targets (`natscred_norace_test`, `api_norace_test`,
 `api_pg_stat_test` and `docs_norace_test`) at the same time, as Bazel runs the test targets it is
 given when no `exclusive` tag holds one apart.
 That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
@@ -2941,7 +2941,9 @@ lock and its epoch in the registry store and the watchers' completeness and resc
 expiry timer's callback as kvwatch's resume point is read while a replaced watcher still
 applies, natscred, whose service keeper probes with the connection's options while
 internal/bus may be setting its handlers (natscred/probe_race_test.go, which only the race
-build compiles, so this lane is its one run), the NATS auth service
+build compiles, so this lane is its one run) and whose test of HoldsSeed's linear cost
+(TestHoldsSeedCostIsLinear) runs only here, with its bound measured against the detector's slower
+runs, the NATS auth service
 (internal/cipher/natscallout), which starts a goroutine per request from nats.go's delivery
 callback, counts those waiting for a decision slot and waits them out at Close, the sign-in
 code flow (internal/oidc), whose sign-ins and refreshes use one shared x/oauth2 config at the

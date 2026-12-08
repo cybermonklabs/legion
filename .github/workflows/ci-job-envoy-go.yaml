@@ -148,6 +148,7 @@ jobs:
         -//packages/envoy/loadtest:cluster_test
         -//packages/envoy/loadtest:vm_test
         -//packages/envoy/loadtest:sample_test
+        -//packages/envoy/loadtest:stack_test
         -//packages/envoy:all
         //.github/ci/jobs:envoy-go_steps
     steps:
@@ -459,7 +460,7 @@ jobs:
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go/race-impossible
       BAZEL_TARGETS: >-
-        //packages/envoy/internal/bus:bus_norace_test
+        //packages/envoy/natscred:natscred_norace_test
         //packages/envoy/internal/dispatch/api:api_norace_test
         //packages/envoy/internal/dispatch/api:api_pg_stat_test
         //packages/envoy/internal/dispatch/docs:docs_norace_test
@@ -533,7 +534,7 @@ jobs:
           .github/scripts/postgres-roundtrips.sh start
           --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test=pg-stat-statements
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
-      # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
+      # Plain tests the race build cannot run (natscred's allocation count, internal/dispatch/api's
       # two counts of the work of the walks of the list of terms, its 1 MB bound on the read route's
       # judgment, the priorities read's four tests, its two across the fill of priority_members'
       # fields and the append-cost measurement beside that fill, which skips unless

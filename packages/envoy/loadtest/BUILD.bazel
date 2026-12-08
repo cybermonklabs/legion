@@ -364,6 +364,19 @@ harness_test(
     ],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): stack.sh's migration and build-record
+# paths (fakes Dispatch, Postgres, NATS and curl; no stack).
+# keep
+harness_test(
+    name = "stack_test",
+    src = "stack.test.sh",
+    data = [
+        "testdata/build-record-before-migrate-step.json",
+        "testdata/build-record-migrate-step.json",
+        ":common_scripts",
+    ],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
 # kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's

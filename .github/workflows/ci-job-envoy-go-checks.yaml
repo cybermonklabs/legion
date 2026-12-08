@@ -62,6 +62,7 @@ jobs:
         //packages/envoy/loadtest:common_test
         //packages/envoy/loadtest:run_step_test
         //packages/envoy/loadtest:sample_test
+        //packages/envoy/loadtest:stack_test
         //packages/envoy/loadtest:vm_test
         //packages/envoy/deploy/scripts:all
         //packages/envoy/infra/scripts:operator_token_minters_test

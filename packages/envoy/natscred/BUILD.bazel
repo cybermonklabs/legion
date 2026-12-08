@@ -1,11 +1,14 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "natscred",
     srcs = [
+        "environment.go",
         "expiry.go",
+        "seed.go",
         "service.go",
         "session.go",
+        "socks5.go",
     ],
     importpath = "github.com/sjawhar/envoy/natscred",
     visibility = ["//visibility:public"],
@@ -14,19 +17,24 @@ go_library(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/redact",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
 
 go_test(
     name = "natscred_test",
     srcs = [
+        "environment_test.go",
         "export_test.go",
         "keeper_test.go",
+        "norace_test.go",
         "printed_test.go",
         "probe_race_test.go",
         "rig_test.go",
+        "seed_test.go",
         "service_test.go",
         "session_test.go",
+        "socks5_test.go",
     ],
     embed = [":natscred"],
     deps = [
@@ -51,5 +59,16 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# keep
+go_test_part(
+    name = "natscred_norace_test",
+    of = "natscred_test",
+    args = [
+        "-test.run",
+        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
 )
