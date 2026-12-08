@@ -26,7 +26,11 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function artifact(approval: ArtifactApproval | undefined): Artifact {
+/** An approval as a case writes it for `artifact`, which gives it `carries_version` null: the
+ *  latest review of no document these cases draw is a carry. */
+type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
+
+function artifact(approval: UncarriedApproval | undefined): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -40,7 +44,7 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
     session_id: null,
     slug: "design-notes",
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 
@@ -86,7 +90,7 @@ test("renders nothing for a draft document in every variant", () => {
 });
 
 test("renders each approval state's label", () => {
-  const cases: Array<[ArtifactApproval, string]> = [
+  const cases: Array<[UncarriedApproval, string]> = [
     [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
     [{ latest_version: 3, state: "changes_requested", version: 2 }, "Changes requested"],
@@ -198,6 +202,7 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -304,6 +309,7 @@ test("approving again after a stopped approval and a change request goes under i
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -389,6 +395,7 @@ test("Request changes requires a reason before it can submit, then posts it", as
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -433,6 +440,7 @@ test("Request changes refused by an empty reason keeps focus, sends nothing and 
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -698,7 +706,7 @@ test("inside NoTooltips an approval that lands after a live update took away the
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const page = (approval: ArtifactApproval, elsewhere: boolean) => (
+  const page = (approval: UncarriedApproval, elsewhere: boolean) => (
     <QueryClientProvider client={queryClient}>
       <NoTooltips>
         <ApprovalChip artifact={artifact(approval)} variant="header" />
@@ -706,7 +714,7 @@ test("inside NoTooltips an approval that lands after a live update took away the
       </NoTooltips>
     </QueryClientProvider>
   );
-  const awaiting: ArtifactApproval = { latest_version: 3, state: "awaiting" };
+  const awaiting: UncarriedApproval = { latest_version: 3, state: "awaiting" };
   const view = render(page(awaiting, true));
   try {
     const approve = screen.getByRole("button", { name: "Approve" });
@@ -726,6 +734,7 @@ test("inside NoTooltips an approval that lands after a live update took away the
         actor: { id: "alice", kind: "user" },
         artifact_id: "artifact-1",
         ask_id: null,
+        carries_version: null,
         content_sha256: null,
         content_sha256_source: null,
         created_at: "2026-09-11T00:00:00Z",
@@ -760,7 +769,7 @@ test("inside NoTooltips an approval that lands after the reader pressed the page
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const page = (approval: ArtifactApproval) => (
+  const page = (approval: UncarriedApproval) => (
     <QueryClientProvider client={queryClient}>
       <NoTooltips>
         <ApprovalChip artifact={artifact(approval)} variant="header" />
@@ -784,6 +793,7 @@ test("inside NoTooltips an approval that lands after the reader pressed the page
         actor: { id: "alice", kind: "user" },
         artifact_id: "artifact-1",
         ask_id: null,
+        carries_version: null,
         content_sha256: null,
         content_sha256_source: null,
         created_at: "2026-09-11T00:00:00Z",
@@ -854,6 +864,7 @@ test("a request for changes the server records takes the form refusal away", asy
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -986,6 +997,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-10T00:00:00Z",
@@ -999,6 +1011,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "bob", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -1038,6 +1051,7 @@ test("a review the server records tells the host, once, that the document was re
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -1146,6 +1160,7 @@ test("a change request refused on one document posts none of its reason on the d
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-2",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
