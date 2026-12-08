@@ -535,7 +535,8 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 }
 
 // node is p as the reconcile's GraphQL selection reads a pull request, its one approval by alice,
-// who can write to the repository.
+// who can write to the repository: in its latest opinions, and in its approval history (reviews),
+// whose complete read a review approval needs before the window judges the head.
 func (p rankWindowPull) node() map[string]any {
 	var stack any
 	if p.Stack != nil {
@@ -543,10 +544,13 @@ func (p rankWindowPull) node() map[string]any {
 	}
 	review := map[string]any{"databaseId": 100*p.Number + 1, "state": "APPROVED", "submittedAt": p.ApprovedAt.Format(time.RFC3339Nano),
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}}
+	history := maps.Clone(review)
+	history["authorCanPushToRepository"] = true
 	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
-		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{review}}}
+		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{review}},
+		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{history}}}
 }
 
 // graphQL answers the reconcile's queries of the repository: its merge queue, which is empty, and
