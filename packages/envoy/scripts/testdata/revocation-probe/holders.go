@@ -551,6 +551,16 @@ func (p *prober) lastAdmission() (decision, bool) {
 	return last, found
 }
 
+// lastAdmissionReport describes the last admission relative to the revocation's send.
+// A sample never admitted has no elapsed time, so its detail value is nil.
+func lastAdmissionReport(last decision, found bool, sent time.Time) (string, any) {
+	if !found {
+		return "the sample was never admitted", nil
+	}
+	took := last.decided.Sub(sent)
+	return fmt.Sprintf("last admission %.3f s after the send", took.Seconds()), seconds(took)
+}
+
 // verifierProbe is a prober of v on token.
 func verifierProbe(v *ciphertoken.Verifier, key *ecdsa.PrivateKey, token string) *prober {
 	return &prober{decide: func(ctx context.Context) (bool, string) {

@@ -182,6 +182,42 @@ func TestDrainOverBoundCountsEach200AtItsArrival(t *testing.T) {
 	}
 }
 
+// TestLastAdmissionReportNamesNoTimeForASampleNeverAdmitted checks both revocation reports' words
+// and detail value: a sample never admitted has no elapsed time.
+func TestLastAdmissionReportNamesNoTimeForASampleNeverAdmitted(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	at := func(ms int, admitted bool) decision {
+		decided := sent.Add(time.Duration(ms) * time.Millisecond)
+		return decision{started: decided.Add(-50 * time.Millisecond), decided: decided, admitted: admitted}
+	}
+	for _, row := range []struct {
+		name     string
+		seen     []decision
+		found    bool
+		contains string
+		value    any
+	}{
+		{"a sample never admitted", []decision{at(-2000, false), at(100, false), at(7900, false)}, false, "never admitted", nil},
+		{"an admission 7.9 s after the send", []decision{at(-2000, true), at(7900, true), at(8000, false)}, true, "7.900 s after the send", 7.9},
+	} {
+		last, found := (&prober{seen: row.seen}).lastAdmission()
+		if found != row.found {
+			t.Fatalf("%s: lastAdmission found %t, want %t", row.name, found, row.found)
+		}
+		words, value := lastAdmissionReport(last, found, sent)
+		if !strings.Contains(words, row.contains) {
+			t.Errorf("%s: words %q, want them to contain %q", row.name, words, row.contains)
+		}
+		if !found && (strings.Contains(words, "-9223372036") || strings.ContainsAny(words, "0123456789")) {
+			t.Errorf("%s: words %q name a number, want none", row.name, words)
+		}
+		if value != row.value {
+			t.Errorf("%s: detail value %#v, want %#v", row.name, value, row.value)
+		}
+	}
+}
+
 func TestApprovalRedirectErrorsContainNoCredentials(t *testing.T) {
 	t.Parallel()
 	for _, failAt := range []string{"authorization", "callback"} {

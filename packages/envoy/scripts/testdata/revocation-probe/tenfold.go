@@ -1105,7 +1105,7 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 				continue
 			}
 			last, found := s.probe.lastAdmission()
-			took := last.decided.Sub(s.revokeSent)
+			lastWords, lastSeconds := lastAdmissionReport(last, found, s.revokeSent)
 			inFlight := false
 			for _, d := range s.probe.decisions() {
 				if d.admitted && d.decided.After(s.revokeAnswered) {
@@ -1120,12 +1120,12 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 					clock, clockOK = "not moved ahead: "+w.clockErr.Error(), false
 				}
 			}
-			w.rep.check(id, s.revokeErr == nil && s.heldWritten && s.heldActive && found && took <= revocationBound && inFlight && len(late) == 0 && clockOK,
+			w.rep.check(id, s.revokeErr == nil && s.heldWritten && s.heldActive && found && last.decided.Sub(s.revokeSent) <= revocationBound && inFlight && len(late) == 0 && clockOK,
 				"the "+kind+" sample, probed every 100 ms beside the load, is last admitted at most 10 s after its revocation was sent, an answer written before the commit kept on its way 3 s past it, and no admission comes at or after its answer's send plus valid_for",
-				fmt.Sprintf("revocation sent %s, answered %.3f s later (%s); last admission %.3f s after the send; the held answer was live %t and admitted after the commit %t; admissions past their answer's send plus valid_for: %d; the broker's clock %s",
-					s.revokeSent.UTC().Format(time.RFC3339Nano), s.revokeAnswered.Sub(s.revokeSent).Seconds(), errText(s.revokeErr), took.Seconds(), s.heldActive, inFlight, len(late), clock),
+				fmt.Sprintf("revocation sent %s, answered %.3f s later (%s); %s; the held answer was live %t and admitted after the commit %t; admissions past their answer's send plus valid_for: %d; the broker's clock %s",
+					s.revokeSent.UTC().Format(time.RFC3339Nano), s.revokeAnswered.Sub(s.revokeSent).Seconds(), errText(s.revokeErr), lastWords, s.heldActive, inFlight, len(late), clock),
 				map[string]any{"revoke_sent": s.revokeSent.UTC().Format(time.RFC3339Nano), "revoke_answered": s.revokeAnswered.UTC().Format(time.RFC3339Nano),
-					"last_acceptance_seconds": seconds(took), "late_admissions": len(late)})
+					"last_acceptance_seconds": lastSeconds, "late_admissions": len(late)})
 		}
 		facts := map[string]any{"start": stats.start.UTC().Format(time.RFC3339Nano), "end": stats.end.UTC().Format(time.RFC3339Nano),
 			"scheduled": stats.scheduled, "scheduled_per_second": stats.scheduledRate(), "offered": offered, "succeeded": succeeded,

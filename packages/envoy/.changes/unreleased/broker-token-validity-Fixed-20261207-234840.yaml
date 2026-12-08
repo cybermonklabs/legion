@@ -7,6 +7,10 @@ body: |-
   readings again at its next take, so a burst from one address could pass a bucket faster than its
   rate. A take or a change of rate stamped before the bucket's last update now counts as made at
   that update, so it refills no time twice.
+
+  The revocation probe reports a sample with no admissions as never admitted, with a null
+  elapsed-time value in its structured result. It does not report a negative duration from a
+  missing admission time. The revocation pass conditions are unchanged.
 time: 2026-12-07T23:48:40Z
 custom:
     Issue: broker-token-validity

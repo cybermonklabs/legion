@@ -1193,7 +1193,7 @@ func (w *tokensWorld) validityRow(ctx context.Context, delay time.Duration) {
 	})
 	halt()
 	last, found := onRevoked.lastAdmission()
-	took := last.decided.Sub(revokeSent)
+	lastWords, lastSeconds := lastAdmissionReport(last, found, revokeSent)
 	keptInFlight := false
 	for _, d := range onRevoked.decisions() {
 		if d.admitted && d.decided.After(revokeAnswered) {
@@ -1209,10 +1209,10 @@ func (w *tokensWorld) validityRow(ctx context.Context, delay time.Duration) {
 			validFor = f.validFor
 		}
 	}
-	w.rep.check(id, errRevoke == nil && inFlight.active && found && took <= revocationBound && keptInFlight && len(late) == 0 && keptLater, expected,
-		fmt.Sprintf("each answer delayed %s, the broker's clock 1 s ahead, valid_for %s: the revoked token was last admitted %.3f s after the revocation was sent (the revocation answered after %.3f s: %s); the answer in flight across the commit admitted after it: %t; admissions past their answer's send plus valid_for: %d; the kept token admitted 12 s after: %t",
-			delay, validFor, took.Seconds(), revokeAnswered.Sub(revokeSent).Seconds(), errText(errRevoke), keptInFlight, len(late), keptLater),
-		map[string]any{"delay_seconds": delay.Seconds(), "last_admission_seconds": seconds(took), "late_admissions": len(late),
+	w.rep.check(id, errRevoke == nil && inFlight.active && found && last.decided.Sub(revokeSent) <= revocationBound && keptInFlight && len(late) == 0 && keptLater, expected,
+		fmt.Sprintf("each answer delayed %s, the broker's clock 1 s ahead, valid_for %s: for the revoked token, %s (the revocation answered after %.3f s: %s); the answer in flight across the commit admitted after it: %t; admissions past their answer's send plus valid_for: %d; the kept token admitted 12 s after: %t",
+			delay, validFor, lastWords, revokeAnswered.Sub(revokeSent).Seconds(), errText(errRevoke), keptInFlight, len(late), keptLater),
+		map[string]any{"delay_seconds": delay.Seconds(), "last_admission_seconds": lastSeconds, "late_admissions": len(late),
 			"valid_for_seconds": validFor.Seconds(), "broker_clock_ahead_seconds": 1})
 }
 
