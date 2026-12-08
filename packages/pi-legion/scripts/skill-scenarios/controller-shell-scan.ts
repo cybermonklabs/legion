@@ -73,6 +73,8 @@ export interface ShellCommand {
   // Record redirection facts once: `>3` names a file, `>&3` a descriptor.
   targets: {
     word: ShellWord;
+    // The redirection operator without its leading descriptor digits.
+    operator: string;
     writes: boolean;
     descriptor: boolean;
     // The descriptor it opens: the number before its operator, else 0 for `<` and 1 for `>`.
@@ -226,13 +228,17 @@ export function redirectedDescriptor({
   return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
 }
 
-/** A stdin alias or a move of descriptor 0 onto itself keeps the current input. */
-export function isIdentityStdinRedirect(target: ShellCommand["targets"][number]): boolean {
-  return (
-    target.fd === 0 &&
-    (redirectedDescriptor(target) === 0 ||
-      (target.descriptor && /^0+-$/.test(literalWord(target.word) ?? "")))
-  );
+/** Whether a redirection leaves descriptor 0 or 1 as it was: a duplication or self-move of it, or
+ * a path alias of it, which for stdin must open it for reading (`<` or `<>`). */
+export function isIdentityRedirect(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
+  if (target.fd !== fd) return false;
+  if (target.descriptor) {
+    if (redirectedDescriptor(target) === fd) return true;
+    const move = /^(\d+)-$/.exec(literalWord(target.word) ?? "");
+    return move !== null && Number(move[1]) === fd;
+  }
+  if (redirectedDescriptor(target) !== fd) return false;
+  return fd === 1 || target.operator === "<" || target.operator === "<>";
 }
 
 function emptyScript(): ShellScript {
@@ -687,15 +693,18 @@ class Scanner {
           const stdout = fd === "" ? !op.startsWith("<") : /^0*1$/.test(fd);
           const target = {
             word,
+            operator: op,
             // A dynamic >& operand can still expand to a filename.
             writes: stdout && (!descriptor || word.dynamic === true) && op.includes(">"),
             descriptor,
             fd: fd === "" ? (op.startsWith("<") ? 0 : 1) : Number(fd),
             stdout,
-            stderr: /^0*2$/.test(fd) || op.startsWith("&>"),
+            // `>&file` sends stderr to the file as well, as `&>file` does.
+            stderr:
+              /^0*2$/.test(fd) || op.startsWith("&>") || (fd === "" && op === ">&" && !descriptor),
           };
           command.targets.push(target);
-          preservesStdin = isIdentityStdinRedirect(target);
+          preservesStdin = isIdentityRedirect(target, 0);
         }
         if (input !== undefined) command.inputs.push(input);
         if (!preservesStdin && (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)))

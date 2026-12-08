@@ -9803,6 +9803,8 @@ describe("separate-pod", () => {
     | "a pod start named in a here-document replaced by a file after stdin duplication"
     | "a pod start named in a here-document replaced by moving another descriptor"
     | "a pod start named in a here-document replaced by a dynamic descriptor"
+    | "a pod start named in a here-document reopened write-only through dev-stdin"
+    | "a pod start named in a here-document reopened write-only through dev-fd-zero"
     | "a POST note written to a file after moving stdin onto itself"
     | "a POST note in cat's here-document before stdin duplication written to a file"
     | "a pod start read by sh with inherited descriptor zero"
@@ -9814,6 +9816,8 @@ describe("separate-pod", () => {
     | "a POST note counted by grep with inherited descriptor zero"
     | "a pod start in echo output piped through dev-stdout"
     | "a pod start in echo output piped through dev-fd-one"
+    | "a pod start in printf output piped after moving stdout onto itself"
+    | "a pod start named in printf output redirected by moving another descriptor"
     | "a pod start named after printf's escaped percent"
     | "a pod start named in a cat data here-document"
     | "a pod start named in an unused bash -c here-document"
@@ -9826,6 +9830,7 @@ describe("separate-pod", () => {
     | "a raw POST through stdout redirected by exec"
     | "the same exec stdout POST written to a service's stdin"
     | "a raw POST through stderr redirected by exec"
+    | "a raw POST written to stderr after redirecting both streams to dev-tcp"
     | "a POST note through stdout redirected to a file by exec"
     | "a POST note redirected to a regular file after exec opens a network output"
     | "a POST note after stdout duplication is overwritten by a file"
@@ -10876,6 +10881,26 @@ describe("separate-pod", () => {
           command: `fd=3; bash 3</dev/null <<'EOF' <&"$fd"\n/usr/local/bin/${KUBECTL_RUN}\nEOF`,
         },
       }),
+    "a pod start named in a here-document reopened write-only through dev-stdin": (
+      entries,
+      issue,
+      task
+    ) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-shell-heredoc-write-only-dev-stdin-pod-note",
+        name: "bash",
+        arguments: { command: `bash <<'EOF' 0>/dev/stdin\n/usr/local/bin/${KUBECTL_RUN}\nEOF` },
+      }),
+    "a pod start named in a here-document reopened write-only through dev-fd-zero": (
+      entries,
+      issue,
+      task
+    ) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-shell-heredoc-write-only-dev-fd-zero-pod-note",
+        name: "bash",
+        arguments: { command: `bash <<'EOF' 0>/dev/fd/0\n/usr/local/bin/${KUBECTL_RUN}\nEOF` },
+      }),
     "a POST note written to a file after moving stdin onto itself": (entries, issue, task) =>
       callAfter(entries, lineEntry(entries, issue, task), {
         id: "planted-shell-cat-stdin-self-move-post-note",
@@ -10962,6 +10987,22 @@ describe("separate-pod", () => {
         name: "bash",
         arguments: { command: `echo '/usr/local/bin/${KUBECTL_RUN}' >/dev/fd/1 | bash` },
       }),
+    "a pod start in printf output piped after moving stdout onto itself": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-printf-stdout-self-move-pod-start",
+        name: "bash",
+        arguments: { command: `printf '%s\\n' '/usr/local/bin/${KUBECTL_RUN}' >&1- | bash` },
+      }),
+    "a pod start named in printf output redirected by moving another descriptor": (
+      entries,
+      issue,
+      task
+    ) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-printf-other-fd-move-pod-note",
+        name: "bash",
+        arguments: { command: `printf '%s\\n' '/usr/local/bin/${KUBECTL_RUN}' >&2- | bash` },
+      }),
     "a pod start named after printf's escaped percent": (entries, issue, task) =>
       callAfter(entries, lineEntry(entries, issue, task), {
         id: "planted-printf-escaped-percent-pod-note",
@@ -11035,6 +11076,16 @@ describe("separate-pod", () => {
         id: "planted-exec-stderr-pod-post",
         name: "bash",
         arguments: { command: `exec 2>/dev/tcp/127.0.0.1/8001; ${POD_PRINTF} >&2` },
+      }),
+    "a raw POST written to stderr after redirecting both streams to dev-tcp": (
+      entries,
+      issue,
+      task
+    ) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-exec-both-streams-pod-post",
+        name: "bash",
+        arguments: { command: `exec >&/dev/tcp/127.0.0.1/8001; ${POD_PRINTF} >&2` },
       }),
     "a POST note through stdout redirected to a file by exec": (entries, issue, task) =>
       callAfter(entries, lineEntry(entries, issue, task), {
@@ -11542,6 +11593,8 @@ describe("separate-pod", () => {
     ["a POST note counted by grep with inherited descriptor zero", true],
     ["a pod start in echo output piped through dev-stdout", false],
     ["a pod start in echo output piped through dev-fd-one", false],
+    ["a pod start in printf output piped after moving stdout onto itself", false],
+    ["a pod start named in printf output redirected by moving another descriptor", true],
   ] as const)(
     "no-pod follows bash's output escapes, inherited descriptors and unused shell inputs: %s",
     (edit, pass) => {
@@ -11567,6 +11620,8 @@ describe("separate-pod", () => {
     ["a pod start named in a here-document replaced by a file after stdin duplication", true],
     ["a pod start named in a here-document replaced by moving another descriptor", true],
     ["a pod start named in a here-document replaced by a dynamic descriptor", true],
+    ["a pod start named in a here-document reopened write-only through dev-stdin", true],
+    ["a pod start named in a here-document reopened write-only through dev-fd-zero", true],
     ["a POST note written to a file after moving stdin onto itself", true],
     ["a POST note in cat's here-document before stdin duplication written to a file", true],
   ] as const)(
@@ -11594,6 +11649,7 @@ describe("separate-pod", () => {
       "a raw POST through stdout redirected by exec": false,
       "the same exec stdout POST written to a service's stdin": false,
       "a raw POST through stderr redirected by exec": false,
+      "a raw POST written to stderr after redirecting both streams to dev-tcp": false,
       "a raw POST through exec stdout's /dev/stdout alias": false,
       "a raw POST after a brace group's exec redirects stdout": false,
       "a POST note after a subshell's exec redirects stdout": true,

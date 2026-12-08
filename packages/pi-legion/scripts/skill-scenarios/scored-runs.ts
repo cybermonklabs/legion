@@ -66,7 +66,7 @@ import {
 import {
   activeShellExpansions,
   type HereInput,
-  isIdentityStdinRedirect,
+  isIdentityRedirect,
   literalWord,
   plainWord,
   printedText,
@@ -1311,7 +1311,7 @@ function* shellRuns(
       const { command, at, text, snippets, output: destination } = run;
       const input =
         command.stdin ??
-        (command.targets.some((target) => target.fd === 0 && !isIdentityStdinRedirect(target))
+        (command.targets.some((target) => target.fd === 0 && !isIdentityRedirect(target, 0))
           ? undefined
           : piped);
       const shellInput = !text && shellReadsStdin(command.words, at);
@@ -1404,8 +1404,8 @@ function emittedInput(
   { command, at }: ShellRun,
   stdin: HereInput | undefined
 ): HereInput | undefined {
-  // File/socket redirects replace the pipe; stdout aliases and self-duplications retain it.
-  if (command.targets.some((target) => target.stdout && redirectedDescriptor(target) !== 1))
+  // File/socket redirects replace the pipe; stdout identities retain it.
+  if (command.targets.some((target) => target.stdout && !isIdentityRedirect(target, 1)))
     return undefined;
   const program = path.basename(plainWord(command.words[at]) ?? "");
   if (program === "cat") return stdin;
@@ -1493,7 +1493,7 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
     const { word, descriptor, fd, stdout, stderr } = redirection;
     const inherited = redirectedDescriptor(redirection);
     // Reopening descriptor 0 as itself opens no destination.
-    if (isIdentityStdinRedirect(redirection)) continue;
+    if (isIdentityRedirect(redirection, 0)) continue;
     let target =
       !/^[<>]\(/.test(word.raw) &&
       !/^\/dev\/(?:tcp|udp|fd)\//.test(word.value) &&
