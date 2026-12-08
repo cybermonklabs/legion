@@ -3455,7 +3455,7 @@ rows are registered only when the input they stand in for is unset:
 | `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
 | `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0`, `<N>-execution-tailnet-oauth-read` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment`, `aws:iam/rolePolicy:RolePolicy` | Without `executionRoleArn`: the role, `AmazonECSTaskExecutionRolePolicy`, and `secretsmanager:GetSecretValue` on `tailnetClientSecretArn`, the one secret the task injects. |
-| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. |
+| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. The volumes mount with IAM authorization off and the file systems carry no policy, so EFS checks none of those three actions: what reaches the file systems is the NFS rules and the access points, and the task role's EFS actions take effect only under a file system policy that requires IAM. |
 | `<N>-efs` | `aws:efs/fileSystem:FileSystem` | JetStream's store: encrypted, `generalPurpose`, `elastic` throughput. |
 | `<N>-efs-sg` | `aws:ec2/securityGroup:SecurityGroup` | Its mount targets' group, in `vpcId`. |
 | `<N>-efs-ingress`, `<N>-nfs-egress` | `aws:ec2/securityGroupRule:SecurityGroupRule` | NFS (TCP 2049) from `securityGroupId` into that group, and out of `securityGroupId` to it. |
@@ -3743,6 +3743,12 @@ adds after its name (`…:secret:example/envoy/tailnet-oauth-AbCdEf`). A partial
 and the task does not start. An execution role you name gets the listener's policies on the token
 and, with `seedSecretArn`, the seed; it must already be able to read the others: the tailnet OAuth
 client and the GitHub and Slack secrets.
+
+A made execution role is allowed `secretsmanager:GetSecretValue` on those ARNs and no KMS action.
+That is enough for a secret under the AWS-managed `aws/secretsmanager` key, Secrets Manager's
+default. A secret under a customer-managed key also needs `kms:Decrypt` on that key, which nothing
+in these components' inputs grants, and without it ECS cannot inject the secret and the task does
+not start. Give it in the key's policy, or name an `executionRoleArn` that can decrypt.
 
 ### Names
 
