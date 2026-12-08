@@ -2302,6 +2302,11 @@ class JobSpecTest(unittest.TestCase):
         self.assertIn(f"{sidecar} (docker-pullable://{sidecar})", refusal)
         self.assertIn(f"{pending} (None)", refusal)
 
+    def test_the_check_and_its_refusal_read_a_containers_first_status(self):
+        pod = own_pod()
+        pod["status"]["containerStatuses"].insert(0, {"name": "session", "imageID": IMAGE[:-1] + "b"})
+        self.assertIn(f"{IMAGE} ({IMAGE[:-1]}b)", JOB.image_refusal(pod, IMAGE))
+
     def test_a_nonmatching_sidecar_does_not_select_the_driver_container(self):
         cases = {
             "another image": (IMAGE.replace("/sandbox@", "/sidecar@"), IMAGE),

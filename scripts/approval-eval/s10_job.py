@@ -127,17 +127,24 @@ def program_variable():
     return base64.b64encode(lzma.compress(source)).decode("ascii")
 
 
+def running_images(pod):
+    """Each container's running imageID by name, from the first status that names it; None where it has none."""
+    running = {}
+    for status in (pod.get("status") or {}).get("containerStatuses") or []:
+        running.setdefault(status.get("name"), status.get("imageID"))
+    return running
+
+
 def driver_container(pod, image):
     """Return a container whose spec image and running digest match `image`, or None."""
     digest = image.partition("@")[2]
     if not digest:
         return None
-    statuses = (pod.get("status") or {}).get("containerStatuses") or []
+    image_ids = running_images(pod)
     for container in pod["spec"]["containers"]:
         if container.get("image") != image:
             continue
-        status = next((one for one in statuses if one.get("name") == container["name"]), {})
-        if str(status.get("imageID") or "").endswith("@" + digest):
+        if str(image_ids.get(container["name"]) or "").endswith("@" + digest):
             return container
     return None
 
@@ -246,9 +253,8 @@ def image_refusal(pod, image):
     every container's spec image and running imageID, matched by name, with None where no status names it."""
     if driver_container(pod, image) is not None:
         return None
-    statuses = {one.get("name"): one.get("imageID")
-                for one in (pod.get("status") or {}).get("containerStatuses") or []}
-    running = ", ".join(f"{container.get('image')} ({statuses.get(container['name'])})"
+    image_ids = running_images(pod)
+    running = ", ".join(f"{container.get('image')} ({image_ids.get(container['name'])})"
                         for container in pod["spec"]["containers"])
     return (f"--image is {image}, and this driver's own pod runs {running}: "
             "the sandbox runs only the image its driver runs")
