@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -127,5 +133,75 @@ func TestSupersedeConsumerSetupDistinguishesQuotedObjectIdentitiesAndRollsBack(t
 	}
 	if err := conn.QueryRow(ctx, `select "value.with.dots" from "guard.a".b where id = 1`).Scan(&value); err != nil || value != "row-only" {
 		t.Fatalf("the permitted row update was not committed: value %q, %v", value, err)
+	}
+}
+
+// Observe names header's Host on each request it sends, the health read and each of the case's
+// probes, so the probe command's --host reaches one release with the Host its dev sign-in fence
+// requires, the round-robin proxy's; with no Host in header each request names address's own.
+func TestSupersedeObserveNamesTheHostOfItsHeaderOnEachRequest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := supersedeTestDatabase(t)
+	version := 7
+	f, err := NewSupersedeFixture(
+		supersedeTree("base", map[string]string{widgetsName: widgets, labelsName: labels}),
+		supersedeTree("candidate", map[string]string{widgetsName: widgets, labelsName: labels, labelsKeptName: labelsKept()}),
+		&version, fstest.MapFS{"7.json": {Data: []byte(widgetCase)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := f.Case().ConsumerProbes[0]
+	var mu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.URL.Path+" "+r.Host)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = fmt.Fprintf(w, `{"commit": %q}`, f.Base.Commit)
+		case probe.Path:
+			_, _ = io.WriteString(w, `{"label": "first", "uses": 9007199254740993}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	database, oid, err := supersedeDatabase(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witness := &SupersedeWitness{
+		Schema: SupersedeWitnessSchema, Fixture: f.ID, Pair: f.Pair, History: SupersedeBeforeL,
+		Database: database, DatabaseOID: oid, Snapshot: json.RawMessage(`[]`),
+	}
+	bearer := "Bearer e2e-token"
+	for _, row := range []struct {
+		name   string
+		header http.Header
+		host   string
+	}{
+		{"a header naming a Host", http.Header{"Authorization": {bearer}, "Host": {"127.0.0.1:9"}}, "127.0.0.1:9"},
+		{"a header naming none", http.Header{"Authorization": {bearer}}, strings.TrimPrefix(server.URL, "http://")},
+	} {
+		mu.Lock()
+		requests = nil
+		mu.Unlock()
+		checked := len(witness.Checks)
+		if err := witness.Observe(ctx, f, conn, SupersedeLanded, server.Client(), server.URL, row.header); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		mu.Lock()
+		got := slices.Clone(requests)
+		mu.Unlock()
+		if want := []string{"/healthz " + row.host, probe.Path + " " + row.host}; !slices.Equal(got, want) {
+			t.Errorf("%s: Observe sent %q, want %q", row.name, got, want)
+		}
+		for _, check := range witness.Checks[checked:] {
+			if (check.Check == "health commit" || check.Check == "probe "+probe.Name) && !check.Passed {
+				t.Errorf("%s: the check %s failed: %s", row.name, check.Check, check.Detail)
+			}
+		}
 	}
 }

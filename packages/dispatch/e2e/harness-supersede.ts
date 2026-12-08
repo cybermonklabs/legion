@@ -18,10 +18,7 @@
  *  Database and bearer values go only in the command child's environment, never argv or logs.
  *  The bearer is run-server.sh's public test token, not a credential from the caller's shell.
  *  The command's one JSON answer stays off stdout; its diagnostic lines go to stderr. */
-import { once } from "node:events";
 import { mkdirSync } from "node:fs";
-import { createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -150,54 +147,25 @@ export async function prepareSupersedeStack(
   let proxyPort: number | undefined;
   const observe = async (target: DispatchProcess, port: number) => {
     if (proxyPort === undefined) throw new Error("The supersede browser pair has no proxy origin.");
-    // The dev sign-in fence requires the proxy's Host, even for bearer API reads. A short-lived
-    // transport reaches this process alone with that Host: the command accepts only a URL and a
-    // bearer, and the round-robin proxy could otherwise send its old-data probe to the head.
-    const relay = createServer((incoming, outgoing) => {
-      const upstream = request(
-        {
-          agent: false,
-          headers: { ...incoming.headers, host: `127.0.0.1:${proxyPort}` },
-          hostname: "127.0.0.1",
-          method: incoming.method,
-          path: incoming.url,
-          port,
-        },
-        (response) => {
-          outgoing.writeHead(response.statusCode ?? 502, response.headers);
-          response.pipe(outgoing);
-        }
-      );
-      upstream.on("error", () => {
-        if (outgoing.headersSent) outgoing.destroy();
-        else outgoing.writeHead(502).end();
-      });
-      outgoing.once("close", () => upstream.destroy());
-      incoming.pipe(upstream);
-    });
-    const listening = once(relay, "listening");
-    relay.listen(0, "127.0.0.1");
-    await listening;
-    try {
-      await command(
-        fixture,
-        [
-          "probe",
-          "--witness",
-          witness,
-          "--release",
-          target === "b" ? "landed" : "head",
-          "--url",
-          `http://127.0.0.1:${(relay.address() as AddressInfo).port}`,
-        ],
-        { ...environment, SUPERSEDE_FIXTURE_TOKEN: "e2e-token" },
-        signal
-      );
-    } finally {
-      const closed = once(relay, "close");
-      relay.close();
-      await closed;
-    }
+    // The dev sign-in fence requires the proxy's Host, even for bearer API reads. The command
+    // names that Host on each request to this process's own port: the round-robin proxy could
+    // otherwise send its old-data probe to the head.
+    await command(
+      fixture,
+      [
+        "probe",
+        "--witness",
+        witness,
+        "--release",
+        target === "b" ? "landed" : "head",
+        "--url",
+        `http://127.0.0.1:${port}`,
+        "--host",
+        `127.0.0.1:${proxyPort}`,
+      ],
+      { ...environment, SUPERSEDE_FIXTURE_TOKEN: "e2e-token" },
+      signal
+    );
   };
   const finalize = async (verdictSignal?: AbortSignal) => {
     const result = JSON.parse(

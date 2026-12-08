@@ -11,7 +11,7 @@
 //	supersede-fixture build    --manifest <manifest.json> --out <dir> [--variant <variant>] [--assets <ordinary build dir>]
 //	supersede-fixture verify   --manifest <manifest.json> --variant <variant> --dir <variant dir>
 //	supersede-fixture prepare  --manifest <manifest.json> --history <before-l|from-empty> --builds <dir> --witness <witness.json>
-//	supersede-fixture probe    --manifest <manifest.json> --witness <witness.json> --release <landed|plain|head> --url <base URL>
+//	supersede-fixture probe    --manifest <manifest.json> --witness <witness.json> --release <landed|plain|head> --url <base URL> [--host <host:port>]
 //	supersede-fixture finalize --manifest <manifest.json> --witness <witness.json>
 //
 // select runs in a checkout of the candidate, from any directory in it, before anything is staged
@@ -48,7 +48,10 @@
 // <dir>/head-driver, each verified first), so no application starts before N is installed, checks
 // it and writes the witness to a new file. probe observes one release booted on that database at
 // --url: its /healthz commit, for landed each of the case's probes, then the rows again; a request
-// carries SUPERSEDE_FIXTURE_TOKEN, where it is set, as a bearer token, which is never printed.
+// carries SUPERSEDE_FIXTURE_TOKEN, where it is set, as a bearer token, which is never printed, and
+// names --host, where it is given, as its Host, else --url's own host: a dev-sign-in server serves
+// only its dashboard origin's Host, the browser pair's round-robin proxy's, and --url reaches the
+// one release observed, where the proxy may reach the other.
 // The caller boots the releases in the history's order, probing each while it serves: over
 // before-l the release holding L first, over from-empty the head first, and the head again last.
 // finalize, which the caller must run once the last release has booted, is the verdict.
@@ -636,6 +639,7 @@ func probe(args []string, stdout, stderr io.Writer) error {
 	witnessPath := flags.String("witness", "", "the witness prepare wrote, which probe adds its observation to")
 	release := flags.String("release", "", "landed, plain or head: the release serving at --url")
 	address := flags.String("url", "", "the base URL of the release serving on the database")
+	host := flags.String("host", "", "the Host each request names, where it is not --url's own host:port")
 	if err := parse(flags, args, stderr, "manifest", "witness", "release", "url"); err != nil {
 		return err
 	}
@@ -652,6 +656,9 @@ func probe(args []string, stdout, stderr io.Writer) error {
 	header := http.Header{}
 	if token := os.Getenv(tokenVariable); token != "" {
 		header.Set("Authorization", "Bearer "+token)
+	}
+	if *host != "" {
+		header.Set("Host", *host)
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	if err := w.Observe(ctx, f, conn, *release, client, *address, header); err != nil {

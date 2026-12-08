@@ -175,14 +175,15 @@ func PrepareSupersedeWitness(ctx context.Context, f SupersedeFixture, history st
 }
 
 // Observe records release, one of landed, plain (the synthetic pair's alone) and head, serving on
-// db at address, its base URL, as a request with header reaches it through client. It checks the
-// commit its /healthz answers: the base's for landed and plain, any other or none for the head.
-// For landed, the release holding L, it then checks each of the case's probes (a health read alone
-// is no consumer proof; the synthetic pair has none, its proof being its marker and its skip rows).
-// Then, for every release, the skip's rows, the synthetic marker's absence and the snapshot taken
-// at preparation, unchanged. A failed check is evidence, as at preparation; Observe answers an
-// error only where it cannot observe, as for another fixture's or database's witness, a final one,
-// or a release the pair has not.
+// db at address, its base URL, as a request with header reaches it through client: each request
+// names header's Host where it has one, as a proxy's host:port a fence requires, else address's
+// own. It checks the commit its /healthz answers: the base's for landed and plain, any other or
+// none for the head. For landed, the release holding L, it then checks each of the case's probes
+// (a health read alone is no consumer proof; the synthetic pair has none, its proof being its
+// marker and its skip rows). Then, for every release, the skip's rows, the synthetic marker's
+// absence and the snapshot taken at preparation, unchanged. A failed check is evidence, as at
+// preparation; Observe answers an error only where it cannot observe, as for another fixture's or
+// database's witness, a final one, or a release the pair has not.
 func (w *SupersedeWitness) Observe(ctx context.Context, f SupersedeFixture, db SupersedeDB, release string, client *http.Client, address string, header http.Header) error {
 	if err := w.belongs(ctx, f, db); err != nil {
 		return err
@@ -583,14 +584,18 @@ func supersedeProbe(ctx context.Context, client *http.Client, address string, he
 	return nil
 }
 
-// supersedeGet is the body of a GET of url that answers 200, at most 16 MiB of it. Its error names
-// the path and the status, never the request's header.
+// supersedeGet is the body of a GET of url that answers 200, at most 16 MiB of it. A Host entry of
+// header becomes the request's Host: Go's client sends request.Host, never a Host entry of the
+// header. Its error names the path and the status, never the request's header.
 func supersedeGet(ctx context.Context, client *http.Client, url string, header http.Header) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("make the request: %w", err)
 	}
 	maps.Copy(request.Header, header)
+	if host := header.Get("Host"); host != "" {
+		request.Host = host
+	}
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
