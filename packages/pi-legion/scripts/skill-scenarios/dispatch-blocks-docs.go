@@ -235,7 +235,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 	}
 	var unguarded []model.EditBlockPrecondition
 	if precondition != nil {
-		if unguarded, err = skillScenariosCoverage(start, ops, *precondition); err != nil {
+		if unguarded, err = skillScenariosCoverage(start, ops, *precondition, tokens); err != nil {
 			return EditOutcome{}, nil, err
 		}
 	}

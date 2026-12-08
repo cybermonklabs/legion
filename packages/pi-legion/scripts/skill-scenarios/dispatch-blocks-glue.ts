@@ -29,19 +29,26 @@ const SOURCES = [
  *  package declares what the glue reads in. */
 class NoGlueForm extends Error {}
 
-/** The lines of a package's code (goSources) that declare one name a glue reads. */
-type Declared = (code: readonly string[]) => string[];
+/** A non-test Go file of a package, or a part of one, as the declaration scans read it
+ *  (goSources): its text, and its code, that text with each comment and each string, rune and raw
+ *  string literal blanked (blanked), so a span of the one is the same part of the file as the same
+ *  span of the other. A scan finds what it reads in the code alone, so nothing a comment or a
+ *  literal holds reads as declared, and names what it found as the text holds it. */
+type GoCode = { readonly text: string; readonly code: string };
+
+/** The lines of a package's files (goSources) that declare one name a glue reads. */
+type Declared = (files: readonly GoCode[]) => GoCode[];
 
 /** The Go package of an envoy module a glue reads and adds its form to. */
 type GluePackage = "api" | "docs" | "pmdoc";
 
-/** What a glue's refusal names (Glue `refusal`): the package it read, the names it reads, each
- *  line of the package's code that declares one of them, by name, and that code. */
+/** What a glue's refusal names (Glue `refusal`): the package it read, the names it reads, the text
+ *  of each line of the package's files that declares one of them, by name, and those files. */
 type Held = {
   readonly directory: string;
   readonly names: readonly string[];
   readonly lines: readonly string[];
-  readonly code: readonly string[];
+  readonly code: readonly GoCode[];
 };
 
 /**
@@ -65,9 +72,17 @@ type Glue = {
 /** The source of a form of `G`, a glue. */
 type SourceOf<G extends Glue> = G["forms"][keyof G["forms"]]["source"];
 
-/** Each line of a package's code that `pattern`, a global and multiline one, matches. */
+/** Each line of a package's files whose code `pattern`, a global and multiline one, matches. */
 function linesOf(pattern: RegExp): Declared {
-  return (code) => code.flatMap((source) => source.match(pattern) ?? []);
+  return (files) => files.flatMap((file) => spansOf(pattern, file));
+}
+
+/** Each span of `file` whose code `pattern`, a global one, matches. */
+function spansOf(pattern: RegExp, { text, code }: GoCode): GoCode[] {
+  return [...code.matchAll(pattern)].map(({ index, 0: found }) => ({
+    text: text.slice(index, index + found.length),
+    code: found,
+  }));
 }
 
 /** The declaration of the function, or the method, `name` (its receiver's type before a dot),
@@ -89,16 +104,20 @@ function declaredFunction(name: string): Declared {
 function declaredMember(owner: string, field: string): Declared {
   const body = new RegExp(`^type ${owner} struct \\{([\\s\\S]*?)^\\}`, "gm");
   const line = new RegExp(`^\\s*${field}\\b.*$`, "gm");
-  return (code) =>
-    code.flatMap((source) =>
-      [...source.matchAll(body)].flatMap(([, held]) =>
-        (held?.match(line) ?? []).map((found) => found.trim())
-      )
+  return (files) =>
+    files.flatMap(({ text, code }) =>
+      [...code.matchAll(body)].flatMap(({ index, 0: struct, 1: held = "" }) => {
+        // The type's body ends its declaration, all but the closing brace.
+        const start = index + struct.length - held.length - 1;
+        return spansOf(line, { text: text.slice(start, start + held.length), code: held }).map(
+          (found) => ({ text: found.text.trim(), code: found.code.trim() })
+        );
+      })
     );
 }
 
 /**
- * The name of the form of `glue` that `code`, the Go code (goSources) of the package of `module`,
+ * The name of the form of `glue` that `code`, the Go files (goSources) of the package of `module`,
  * a checkout's envoy module at `commit`, that the glue reads, chooses: the one form whose
  * declarations the code holds, each declared once and as that form's signature of it reads, and
  * none of the glue's other names. A package that declares one of them otherwise, or twice, or a
@@ -109,7 +128,7 @@ function chosenForm<G extends Glue>(
   glue: G,
   module: string,
   commit: string,
-  code: readonly string[]
+  code: readonly GoCode[]
 ): keyof G["forms"] & string {
   const table: Glue = glue;
   const held = Object.entries(table.declarations).map(([name, declared]) => ({
@@ -121,7 +140,7 @@ function chosenForm<G extends Glue>(
       const signature = declares[name];
       return signature === undefined
         ? lines.length === 0
-        : lines.length === 1 && signature.test(lines[0]);
+        : lines.length === 1 && signature.test(lines[0].code);
     })
   );
   if (fits.length === 1) return fits[0][0] as keyof G["forms"] & string;
@@ -129,7 +148,7 @@ function chosenForm<G extends Glue>(
     `dispatch-blocks.go does not build against ${module} at ${commit}: ${table.refusal({
       directory: path.join(module, "internal", "dispatch", table.reads),
       names: held.map(({ name }) => name),
-      lines: held.flatMap(({ lines }) => lines),
+      lines: held.flatMap(({ lines }) => lines.map(({ text }) => text)),
       code,
     })}`
   );
@@ -141,7 +160,7 @@ function formSource<G extends Glue>(
   glue: G,
   module: string,
   commit: string,
-  code: readonly string[]
+  code: readonly GoCode[]
 ): SourceOf<G> {
   return glue.forms[chosenForm(glue, module, commit, code)].source as SourceOf<G>;
 }
@@ -196,7 +215,7 @@ const HANDLER_ERROR_GLUE = {
 export function glueForm(
   module: string,
   commit: string,
-  api: readonly string[] = goSources(apiPackage(module))
+  api: readonly GoCode[] = goSources(apiPackage(module))
 ): ParserGlue {
   return chosenForm(HANDLER_ERROR_GLUE, module, commit, api);
 }
@@ -319,7 +338,7 @@ export type VersionBlocksGlue = SourceOf<typeof VERSION_BLOCKS_GLUE>;
 export function versionBlocksGlue(
   module: string,
   commit: string,
-  docs: readonly string[] = goSources(docsPackage(module))
+  docs: readonly GoCode[] = goSources(docsPackage(module))
 ): VersionBlocksGlue {
   return formSource(VERSION_BLOCKS_GLUE, module, commit, docs);
 }
@@ -358,8 +377,12 @@ export const ASK_GLUE = {
       },
     },
   },
-  refusal: ({ directory, code }) =>
-    `no one form of its ask-state glue matches what ${directory} declares: ${code.flatMap((source) => source.match(ASK_DECLARATIONS) ?? []).join("; ") || "it declares none"}`,
+  refusal: ({ directory, code }) => {
+    const declarations = linesOf(ASK_DECLARATIONS)(code)
+      .map(({ text }) => text)
+      .join("; ");
+    return `no one form of its ask-state glue matches what ${directory} declares: ${declarations || "it declares none"}`;
+  },
 } as const satisfies Glue;
 
 /** The source of a form of the ask-state glue (ASK_GLUE). */
@@ -370,7 +393,7 @@ type AskGlue = SourceOf<typeof ASK_GLUE>;
 export function askGlue(
   module: string,
   commit: string,
-  docs: readonly string[] = goSources(docsPackage(module))
+  docs: readonly GoCode[] = goSources(docsPackage(module))
 ): AskGlue {
   return formSource(ASK_GLUE, module, commit, docs);
 }
@@ -581,10 +604,10 @@ export const BLANK_UPLOAD_GLUE = {
 /** The document-text glue, a commit's refusal of the text an upload would store as a markdown
  *  document, which SkillScenariosReadUpload asks once artifactKind has read the upload:
  *  dispatch-blocks-api-with-document-text.go calls documentTextRefusal;
- *  dispatch-blocks-api-without-document-text.go, for an api package that declares none, whose
- *  upload handler refuses such text in its own body by no function of its own, calls nothing and
- *  answers whether that handler's condition holds. documentTextRefusal is generic, so its `func`
- *  line is found by its name alone, which its type parameters follow (not declaredFunction). */
+ *  dispatch-blocks-api-without-document-text.go, for an api package that declares none, answers
+ *  whether that handler's condition holds, so SkillScenariosReadUpload calls the handler for its
+ *  own refusal. documentTextRefusal is generic, so its `func` line is found by its name alone,
+ *  which its type parameters follow (not declaredFunction). */
 export const DOCUMENT_TEXT_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_document_text.go",
@@ -687,7 +710,7 @@ type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
 export function writtenAskGlue(
   module: string,
   commit: string,
-  docs: readonly string[] = goSources(docsPackage(module))
+  docs: readonly GoCode[] = goSources(docsPackage(module))
 ): WrittenAskGlue {
   return formSource(WRITTEN_ASK_GLUE, module, commit, docs);
 }
@@ -697,7 +720,7 @@ export function writtenAskGlue(
 export function layoutGlue(
   module: string,
   commit: string,
-  docs: readonly string[] = goSources(docsPackage(module))
+  docs: readonly GoCode[] = goSources(docsPackage(module))
 ): LayoutGlue {
   return formSource(LAYOUT_GLUE, module, commit, docs);
 }
@@ -707,7 +730,7 @@ export function layoutGlue(
 export function readBackGlue(
   module: string,
   commit: string,
-  docs: readonly string[] = goSources(docsPackage(module))
+  docs: readonly GoCode[] = goSources(docsPackage(module))
 ): ReadBackGlue {
   return formSource(READ_BACK_GLUE, module, commit, docs);
 }
@@ -717,7 +740,7 @@ export function readBackGlue(
 export function schemaGlue(
   module: string,
   commit: string,
-  pmdoc: readonly string[] = goSources(pmdocPackage(module))
+  pmdoc: readonly GoCode[] = goSources(pmdocPackage(module))
 ): SchemaGlue {
   return formSource(SCHEMA_GLUE, module, commit, pmdoc);
 }
@@ -727,7 +750,7 @@ export function schemaGlue(
 export function inputGlue(
   module: string,
   commit: string,
-  api: readonly string[] = goSources(apiPackage(module))
+  api: readonly GoCode[] = goSources(apiPackage(module))
 ): InputGlue {
   return formSource(INPUT_GLUE, module, commit, api);
 }
@@ -737,7 +760,7 @@ export function inputGlue(
 export function jsonBodyGlue(
   module: string,
   commit: string,
-  api: readonly string[] = goSources(apiPackage(module))
+  api: readonly GoCode[] = goSources(apiPackage(module))
 ): JsonBodyGlue {
   return formSource(JSON_BODY_GLUE, module, commit, api);
 }
@@ -747,7 +770,7 @@ export function jsonBodyGlue(
 export function blankUploadGlue(
   module: string,
   commit: string,
-  api: readonly string[] = goSources(apiPackage(module))
+  api: readonly GoCode[] = goSources(apiPackage(module))
 ): BlankUploadGlue {
   return formSource(BLANK_UPLOAD_GLUE, module, commit, api);
 }
@@ -757,7 +780,7 @@ export function blankUploadGlue(
 export function documentTextGlue(
   module: string,
   commit: string,
-  api: readonly string[] = goSources(apiPackage(module))
+  api: readonly GoCode[] = goSources(apiPackage(module))
 ): DocumentTextGlue {
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
@@ -767,7 +790,7 @@ export function documentTextGlue(
 export function blockIdGlue(
   module: string,
   commit: string,
-  pmdoc: readonly string[] = goSources(pmdocPackage(module))
+  pmdoc: readonly GoCode[] = goSources(pmdocPackage(module))
 ): BlockIdGlue {
   return formSource(BLOCK_ID_GLUE, module, commit, pmdoc);
 }
@@ -777,7 +800,7 @@ export function blockIdGlue(
 export function coverageGlue(
   module: string,
   commit: string,
-  docs: readonly string[] = goSources(docsPackage(module))
+  docs: readonly GoCode[] = goSources(docsPackage(module))
 ): CoverageGlue {
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
@@ -830,8 +853,8 @@ export type ParserBuildSelection = {
   readonly declares: ParserDeclarations;
 };
 
-/** The Go code (goSources) of each package of a module the chosen glues read. */
-type GlueCode = Readonly<Record<GluePackage, readonly string[]>>;
+/** The Go files (goSources) of each package of a module the chosen glues read. */
+type GlueCode = Readonly<Record<GluePackage, readonly GoCode[]>>;
 
 /**
  * The one selector of the parser's glues: what `module`, a checkout's envoy module at `commit`,
@@ -951,21 +974,20 @@ function blanked(part: string): string {
   return part.replace(/[^\n]/g, " ");
 }
 
-/** The code of each non-test Go file of `directory`, with comments blanked but string and rune
- *  literals kept: SQL statements inside strings are code the declaration choices read. */
-function goSources(directory: string): string[] {
+/** Each non-test Go file of `directory`, with comments and literals blanked for declaration
+ *  scans and the original text kept for diagnostics and the SQL statement choice. */
+function goSources(directory: string): GoCode[] {
   return entriesOf(directory)
     .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
-    .map((file) =>
-      readFileSync(path.join(directory, file), "utf8").replace(GO_LITERAL_OR_COMMENT, (part) =>
-        part.startsWith("//") || part.startsWith("/*") ? blanked(part) : part
-      )
-    );
+    .map((file) => {
+      const text = readFileSync(path.join(directory, file), "utf8");
+      return { text, code: text.replace(GO_LITERAL_OR_COMMENT, blanked) };
+    });
 }
 
 /** Whether one of `sources`, Go files of one package, declares the function `name`. */
-function declaresFunction(sources: readonly string[], name: string): boolean {
-  return sources.some((source) => new RegExp(`^func ${name}\\(`, "m").test(source));
+function declaresFunction(sources: readonly GoCode[], name: string): boolean {
+  return sources.some(({ code }) => new RegExp(`^func ${name}\\(`, "m").test(code));
 }
 
 /**
@@ -979,7 +1001,7 @@ function declaresFunction(sources: readonly string[], name: string): boolean {
 export function docsGlueForm(
   module: string,
   commit: string,
-  docs: readonly string[] = goSources(docsPackage(module))
+  docs: readonly GoCode[] = goSources(docsPackage(module))
 ): ParserDocsGlue {
   const declared = DOCS_NAMES.filter((name) => declaresFunction(docs, name));
   const forms = parserDocsGlue.options.filter(
@@ -999,11 +1021,10 @@ export function docsGlueForm(
  *  conversion, so its statement is what a read of the api package finds it by. */
 const ROLE_FILE_CONVERSION = /update artifacts set kind = 'doc', role = /;
 
-/** uploadArtifactFor's refusal of a precondition on an upload stored as a file, before it checks
- *  the token's shape. The branch has no function of its own, so a read of the api package finds it
- *  by its code, as it finds ROLE_FILE_CONVERSION's statement. */
+/** The code shape of uploadArtifactFor's file-precondition refusal. Find the branch in code
+ *  with literals blanked, then read its own comparison, not a branch quoted inside a literal. */
 const FILE_PRECONDITION_REFUSAL =
-  /if\s+kind\s*!=\s*"doc"\s*\{\s*\w+\.writeHandlerError\([^;{}]*&docs\.ErrInvalidPrecondition\s*\{/;
+  /if\s+kind\s*!=\s*\{\s*\w+\.writeHandlerError\([^;{}]*&docs\.ErrInvalidPrecondition\s*\{/g;
 
 /** What the api package of `module`, a checkout's envoy module, declares, read from its Go files
  *  and never from a test's: Dispatch's refusal of a file under a role document's name
@@ -1017,23 +1038,27 @@ export function parserDeclarations(module: string): ParserDeclarations {
   return declarationsOf(module, goSources(apiPackage(module)));
 }
 
-/** parserDeclarations of `module`, whose api package's code (goSources) is `api`. */
-function declarationsOf(module: string, api: readonly string[]): ParserDeclarations {
-  const version =
-    goSources(path.join(module, "internal", "dispatch", "model"))
-      .join("\n")
-      .match(/^type Version struct \{([\s\S]*?)^\}/m)?.[1] ?? "";
-  // goSources keeps literals for SQL choices; a struct declaration cannot come from a literal.
-  const uploadCode = api
-    .filter((source) => source.includes("type artifactUploadInput struct {"))
-    .map((source) => source.replace(GO_LITERAL, blanked));
+/** parserDeclarations of `module`, whose api package's files (goSources) are `api`. */
+function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarations {
+  const model = goSources(path.join(module, "internal", "dispatch", "model"));
+  // Only the SQL choice reads a view with literals kept; declaration scans use code alone.
+  const sql = api.map(({ text }) =>
+    text.replace(GO_LITERAL_OR_COMMENT, (part) =>
+      part.startsWith("//") || part.startsWith("/*") ? blanked(part) : part
+    )
+  );
   return {
     fileUnderRoleNameRefusal: declaresFunction(api, "fileUnderRoleNameRefusal"),
     specWriter: declaresFunction(api, "refuseSpecWriter"),
-    roleFileConversion: api.some((source) => ROLE_FILE_CONVERSION.test(source)),
-    filePreconditionRefusal: api.some((source) => FILE_PRECONDITION_REFUSAL.test(source)),
-    fileVersionTokens: /^\s*Token\s+\*string\s+`json:"token,omitempty"`/m.test(version),
-    uploadPrecondition:
-      declaredMember("artifactUploadInput", "precondition")(uploadCode).length !== 0,
+    roleFileConversion: sql.some((source) => ROLE_FILE_CONVERSION.test(source)),
+    filePreconditionRefusal: api.some((file) =>
+      spansOf(FILE_PRECONDITION_REFUSAL, file).some(({ text }) =>
+        /^if\s+kind\s*!=\s*"doc"\s*\{/.test(text)
+      )
+    ),
+    fileVersionTokens: declaredMember("Version", "Token")(model).some(({ code }) =>
+      /^Token\s+\*string\b/.test(code)
+    ),
+    uploadPrecondition: declaredMember("artifactUploadInput", "precondition")(api).length !== 0,
   };
 }

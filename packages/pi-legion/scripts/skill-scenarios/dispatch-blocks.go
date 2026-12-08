@@ -80,9 +80,9 @@
 //	edit     {schema, document, body, tokens}: POST /api/v1/artifacts/{id}/edits with body over
 //	         the held document, its precondition checked against tokens, the stand-in's own tokens
 //	         of the document and of each block, which also answers `applied`, `changed`,
-//	         `unchanged` and, where the checkout's route answers it (docs.SkillScenariosWritten,
-//	         the read-back glue's form), `written` as the route does (SkillScenariosEditInput,
-//	         SkillScenariosEdit)
+//	         `unchanged` and, where the checkout's route answers them, `written` and
+//	         `unguarded_blocks` (docs.SkillScenariosWritten, SkillScenariosUnguardedBlocks), as
+//	         the route does (SkillScenariosEditInput, SkillScenariosEdit)
 //	anchor   {schema, document, quote, occurrence, id, actor}: a comment's quote marked on a fork
 //	         of the held tree, as MarkQuote does (docs.SkillScenariosAnchor): {quote, block_id},
 //	         the covered text and the containing block's id, or null across top-level blocks
@@ -302,6 +302,7 @@ type answer struct {
 	Changed   *bool                 `json:"changed,omitempty"`
 	Unchanged []int                 `json:"unchanged,omitempty"`
 	Written   *string               `json:"written,omitempty"`
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 	Response  *response             `json:"response,omitempty"`
 	Position  *model.AnchorPosition `json:"position,omitempty"`
 	Role      *string               `json:"role,omitempty"`
@@ -833,6 +834,7 @@ func edit(req request) (answer, error) {
 	if written, answered := docs.SkillScenariosWritten(outcome); answered {
 		result.Written = &written
 	}
+	result.UnguardedBlocks = docs.SkillScenariosUnguardedBlocks(outcome)
 	return result, nil
 }
 

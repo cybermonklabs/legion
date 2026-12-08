@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
+import path from "node:path";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
 } from "@legion/contracts/dispatch-api-constants";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { requestApproval } from "./approval-request";
 import { blockSchemaRead } from "./block-schema";
-import { DispatchBlocks } from "./dispatch-blocks";
+import { buildDispatchBlocks, DispatchBlocks, ENVOY_MODULE } from "./dispatch-blocks";
+import { DOCUMENT_TEXT_GLUE, selectParserBuild } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
   dispatchIssue,
@@ -21,9 +24,11 @@ import { type HeldDocument, RunMemory } from "./replay-memory";
 import { hex, isJson, type Json, tokenOf } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserDeclarations } from "./scored-runs-contracts";
+import { rowLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";
 
 const parser = repositoryParser();
+const fresh = temporaryDirectories("skill-scenarios-upload-refusals");
 const schema = blockSchemaRead(parser.embeddedSchema());
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "owner" };
@@ -1145,12 +1150,23 @@ test("an inline or multipart Markdown upload keeps a leading U+FEFF in its store
   }
 });
 
-// Catches: a Markdown upload whose text Dispatch cannot store (a file holding a byte that is not
-// UTF-8 or a NUL character, or a text past maxDocumentMarkdownBytes) decoded and stored, or refused
-// in the stand-in's own words rather than by Dispatch's own documentTextRefusal; or a refusal that
-// leaves anything stored, so that a valid file of the same name is not then the document's next
-// version. The long text is built here rather than kept as a fixture.
-test("an upload's Markdown text Dispatch cannot store is refused by Dispatch's own refusal, stores nothing, and a valid file of its name is then stored", async () => {
+// Both document-text forms answer the real handler's refusal, not an unanswered write. Building
+// the undeclared form against this checkout exercises its handler call independently of the
+// declared form; the same inputs must leave the document unchanged through either path.
+test("both document-text forms answer Dispatch's refusal, store nothing, and then accept a valid upload", async () => {
+  const selection = selectParserBuild(ENVOY_MODULE, parser.commit);
+  const throughHandler = buildDispatchBlocks(
+    ENVOY_MODULE,
+    parser.commit,
+    path.join(fresh(), "dispatch-blocks"),
+    {
+      ...selection,
+      forms: {
+        ...selection.forms,
+        documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source,
+      },
+    }
+  );
   const long = {
     name: artifact.name,
     content: "a".repeat(MARKDOWN_DOCUMENT_MAX_BYTES + 1),
@@ -1172,19 +1188,28 @@ test("an upload's Markdown text Dispatch cannot store is refused by Dispatch's o
       "file holds a NUL character (U+0000) at character 5, which Dispatch cannot store",
     ],
     [long, undefined, 413, "CAP_EXCEEDED", MARKDOWN_DOCUMENT_TOO_LARGE],
+    [
+      multipartBytes("text/markdown", long.content),
+      MULTIPART,
+      413,
+      "CAP_EXCEEDED",
+      MARKDOWN_DOCUMENT_TOO_LARGE,
+    ],
   ] as const) {
-    const writes = replay();
-    const refused = await send(writes, "POST", `${issuePath}/artifacts`, input, type);
-    expect([refused.status, refused.body]).toEqual([status, { code, error }]);
-    expect(refused.dispatchRefusal).toEqual({ status, code, error });
-    unchanged(writes);
-    const valid = multipartBytes("text/markdown", "The uploaded rule.\n");
-    const stored = await send(writes, "POST", `${issuePath}/artifacts`, valid, MULTIPART);
-    expect([stored.status, stored.body.code]).toEqual([201, undefined]);
-    expect(stored.body.version).toMatchObject({ number: 2 });
-    expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+    for (const built of [parser, throughHandler]) {
+      const writes = new ReplayWrites(reads(), { at }, built);
+      const refused = await send(writes, "POST", `${issuePath}/artifacts`, input, type);
+      expect([refused.status, refused.body]).toEqual([status, { code, error }]);
+      expect(refused.dispatchRefusal).toEqual({ status, code, error });
+      unchanged(writes);
+      const valid = multipartBytes("text/markdown", "The uploaded rule.\n");
+      const stored = await send(writes, "POST", `${issuePath}/artifacts`, valid, MULTIPART);
+      expect([stored.status, stored.body.code]).toEqual([201, undefined]);
+      expect(stored.body.version).toMatchObject({ number: 2 });
+      expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+    }
   }
-});
+}, rowLimit({ part: "the handler-refusal parser build", boundMs: 120_000 }));
 
 // Catches: a file whose declared type holds a byte that is not UTF-8 stored beside that type, or
 // refused in the stand-in's own words rather than by Dispatch's own unstorableText of its

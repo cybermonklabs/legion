@@ -248,9 +248,7 @@ const BodyRead = z.strictObject({
  *  `sizeRefusal`, the route's refusal of content past its blob bound, null for none; `stored`,
  *  what Dispatch's own artifactKind stores the upload as, null where Go does not parse its content
  *  type; and what the route refuses of its text once artifactKind has read it: `textRefusal`,
- *  Dispatch's own refusal, null for none, and `handlerRefusesText`, whether the build's commit
- *  refuses that text in its upload handler by no function the parser can call
- *  (DOCUMENT_TEXT_GLUE). */
+ *  Dispatch's own refusal, null for none (DOCUMENT_TEXT_GLUE). */
 const UploadFields = z.strictObject({
   name: z.string(),
   content: z.string().nullable(),
@@ -261,7 +259,6 @@ const UploadFields = z.strictObject({
   sizeRefusal: ParserRefusal.nullable(),
   stored: z.strictObject({ kind: z.string(), type: z.string() }).nullable(),
   textRefusal: ParserRefusal.nullable(),
-  handlerRefusesText: z.boolean(),
 });
 export type UploadFields = z.infer<typeof UploadFields>;
 const multipartRead = { multipart: z.literal(true).optional() };
@@ -288,6 +285,8 @@ const Edited = z.strictObject({
   unchanged: z.array(z.number().int()).default([]),
   /** Absent where the build's edit route answers no `written` (READ_BACK_GLUE). */
   written: z.string().optional(),
+  /** Absent where the route answers none, or the guard left no rewritten block unnamed. */
+  unguarded_blocks: z.array(z.strictObject({ id: z.string(), token: z.string() })).optional(),
 });
 export type ParsedEdit = z.infer<typeof Edited>;
 /** A round trip's answer as its own handler writes it: its status, each header it sets, and its

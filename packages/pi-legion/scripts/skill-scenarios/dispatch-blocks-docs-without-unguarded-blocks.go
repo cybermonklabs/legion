@@ -15,9 +15,9 @@ package docs
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
 // skillScenariosCoverage is requirePreconditionCoverage's refusal of precondition, the block guard
-// of ops over start, and no unguarded blocks: this commit answers none. It passes "" for the token
-// of start's tree, which the batch then encodes itself, as skillScenariosEdit's applyBatch does.
-func skillScenariosCoverage(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition) ([]model.EditBlockPrecondition, error) {
+// of ops over start, and no unguarded blocks: this commit answers none. Its before argument
+// affects no answer, so the batch still encodes its own token.
+func skillScenariosCoverage(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, _ SkillScenariosTokens) ([]model.EditBlockPrecondition, error) {
 	return nil, requirePreconditionCoverage(start, ops, precondition, "")
 }
 
@@ -25,4 +25,9 @@ func skillScenariosCoverage(start *batchTree, ops []model.EditOp, precondition m
 // UnguardedBlocks.
 func skillScenariosUnguarded(outcome EditOutcome, _ []model.EditBlockPrecondition) EditOutcome {
 	return outcome
+}
+
+// SkillScenariosUnguardedBlocks answers none: this commit's edit route has no such member.
+func SkillScenariosUnguardedBlocks(EditOutcome) []model.EditBlockPrecondition {
+	return nil
 }

@@ -2121,6 +2121,84 @@ test("a blocks precondition that does not guard a block the edit writes is refus
   expect(guarded).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
 });
 
+/** The guard entry a run's own block read lists, selected by type and rendered text. */
+function listedGuard(writes: ReplayWrites, id: string, type: string, text?: string) {
+  const blockID = listedBlocks(writes, id).find(
+    ([kind, , markdown]) => kind === type && (text === undefined || markdown.trim() === text)
+  )?.[1];
+  const blocks = z
+    .array(z.looseObject({ id: z.string(), token: z.string() }))
+    .parse(served(writes, `/api/v1/artifacts/${id}/blocks`).body);
+  const block = blocks.find(({ id }) => id === blockID);
+  if (block === undefined) throw new Error(`the document lists no ${type} ${text ?? ""}`);
+  return { id: block.id, token: block.token };
+}
+
+test("a typed block rewritten under a paragraph guard is answered at its replay token only while unnamed", async () => {
+  for (const named of [false, true]) {
+    const writes = replay(capture, { at });
+    const doc = await uploaded(
+      writes,
+      'Intro.\n\n:::callout{#c1 kind="note" title="T"}\nAlpha.\n:::\n',
+      "notes.md"
+    );
+    const paragraph = listedGuard(writes, doc.id, "paragraph", "Alpha.");
+    const callout = listedGuard(writes, doc.id, "callout");
+    const answer = await send(writes, "POST", `/api/v1/artifacts/${doc.id}/edits`, {
+      ops: [
+        {
+          op: "replace",
+          find: "Alpha.",
+          with: ':::callout{#c1 kind="warning" title="T"}\nNew.\n:::',
+        },
+      ],
+      precondition: { blocks: named ? [paragraph, callout] : [paragraph] },
+      actor,
+    });
+    expect([answer.status, answer.body.changed]).toEqual([200, true]);
+    if (named) expect(answer.body).not.toHaveProperty("unguarded_blocks");
+    else expect(answer.body.unguarded_blocks).toEqual([callout]);
+    expect(served(writes, `/api/v1/artifacts/${doc.id}/text`).body.markdown).toContain("New.");
+  }
+});
+
+test("an uncovered removal names replay tokens, stores nothing, and accepts a retry naming those blocks", async () => {
+  const writes = replay(capture, { at });
+  const doc = await uploaded(writes, "- Parent\n  - Child\n- Other\n", "notes.md");
+  const textPath = `/api/v1/artifacts/${doc.id}/text`;
+  const before = served(writes, textPath).body;
+  const parent = listedGuard(writes, doc.id, "paragraph", "Parent");
+  const nested = listedGuard(writes, doc.id, "bullet_list", "- Child");
+  const ops = [{ op: "delete", find: "- Parent" }];
+  const route = `/api/v1/artifacts/${doc.id}/edits`;
+  const refused = await send(writes, "POST", route, {
+    ops,
+    precondition: { blocks: [parent] },
+    actor,
+  });
+  expect([refused.status, refused.body]).toEqual([
+    409,
+    expect.objectContaining({
+      code: "PRECONDITION_FAILED",
+      current: { blocks: [], document: before.token },
+      mismatches: [],
+      unguarded_blocks: [nested],
+    }),
+  ]);
+  expect(served(writes, textPath).body).toEqual(before);
+  const unguarded = z
+    .array(z.strictObject({ id: z.string(), token: z.string() }))
+    .parse(refused.body.unguarded_blocks);
+  const taken = await send(writes, "POST", route, {
+    ops,
+    precondition: { blocks: [parent, ...unguarded] },
+    actor,
+  });
+  expect([taken.status, taken.body.changed]).toEqual([200, true]);
+  expect(taken.body).not.toHaveProperty("unguarded_blocks");
+  expect(served(writes, textPath).body.markdown).toBe("- Other\n");
+});
+
 // Catches: a precondition naming a block the document no longer holds refused without Dispatch's
 // way back to it. Dispatch's answer: docs/edits.go checkEditPrecondition's mismatch of a removed
 // block, to which adviseRemovedPreconditionBlock adds its advice and the id of the block whose

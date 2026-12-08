@@ -828,6 +828,7 @@ export class ReplayWrites {
         unchanged_ops: edited.unchanged,
         version: version?.listed ?? null,
         written: edited.written,
+        unguarded_blocks: edited.unguarded_blocks,
         ...this.memory.advice(doc.issueKey, askBlocks(edited.changed ? edited.text : live)),
       },
       broken,

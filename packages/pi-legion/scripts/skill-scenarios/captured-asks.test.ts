@@ -81,7 +81,7 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   tree, err := pmdoc.ParseRendering(markdown)
   if err != nil { return nil, err }
   pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-    if node.Type == "ask" && node.Attrs[pmdoc.BlockIDAttr] == id {
+    if node.Type == "ask" && ${nodeOnly ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
       ${nodeOnly ? "keptAskState(ask, copied)(node)" : "setAskServerAttributes(node, ask, copied, false)"}
     }
     return true

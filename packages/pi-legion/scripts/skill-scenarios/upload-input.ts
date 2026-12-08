@@ -40,9 +40,7 @@ export type UploadInput = {
  *  reads (api/artifacts.go storeUpload): a markdown document's text or a file's or an image's
  *  declared type, refused by Dispatch's own refusal before its bytes become Markdown. A multipart
  *  upload whose query names a field Dispatch reads ahead of the form's (QUERIED_FIELDS) is not
- *  answered (NotAnswered), since its fields are not the form's alone; nor is an upload whose text
- *  the parser's commit refuses in its upload handler by no function of its own
- *  (DOCUMENT_TEXT_GLUE). */
+ *  answered (NotAnswered), since its fields are not the form's alone. */
 export async function uploadInput(
   request: WriteRequest,
   parser: DispatchParser
@@ -65,10 +63,6 @@ export async function uploadInput(
   if (input.sizeRefusal !== null) throw parserRefused(input.sizeRefusal);
   if (input.stored === null)
     throw refusal(400, "INVALID_ARTIFACT", "invalid artifact content type");
-  if (input.handlerRefusesText)
-    throw new NotAnswered(
-      `the upload of ${input.name} holds text that the Dispatch the case's parser was built from refuses in its upload handler, by no function the parser can call`
-    );
   if (input.textRefusal !== null) throw parserRefused(input.textRefusal);
   const bytes = Buffer.from(input.content ?? "", "base64");
   const { kind, type: mime } = input.stored;
