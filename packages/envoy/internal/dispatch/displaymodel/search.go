@@ -41,13 +41,13 @@ type SearchResult struct {
 	Kind  string            `json:"kind"`
 	Owner model.SearchOwner `json:"owner"`
 	// Issue mirrors Owner for issue-owned hits so agent clients built before the owner-only
-	// shape (#1119) keep rendering; remove once no installed pi-legion-envoy /
+	// shape keep rendering; remove once no installed pi-legion-envoy /
 	// opencode-legion-envoy / claude-envoy (or a legacy claude-envoy-bridge install) predates it.
 	Issue    *model.SearchIssue    `json:"issue,omitempty"`
 	Artifact *model.SearchArtifact `json:"artifact,omitempty"`
 	ID       string                `json:"id"`
 	// BlockID is the block of the hit whose own text matched, read from the window of blocks the
-	// meaning leg found (INFRA-370): for a document the block of the document, for a comment or
+	// meaning leg found: for a document the block of the document, for a comment or
 	// a message a block of its body, for an ask the part of its question, options or answer. It
 	// is nil on an issue hit, which has no blocks, and on a hit only the keyword list found,
 	// which matched the item's whole text rather than one of its windows.
