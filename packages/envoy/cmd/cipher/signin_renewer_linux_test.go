@@ -152,9 +152,9 @@ func (r *renewalRig) ageUse() {
 // live expiry other than the one seen before it. The first renewal may shorten the minute's
 // startup lease, so any different live expiry counts, not only a later one.
 //
-// Each poll is one read of the enrollment (leaseState): its expiry and the broker's own liveness
-// test on the database's clock, so a lease that lapsed fails the wait at that poll whether or not
-// a sweep has ended the enrollment yet. The sweep runs on its own cadence, so an enrollment whose
+// Each poll reads expiry and liveness together (leaseState), using the broker's own test on the
+// database's clock. A lease that lapsed fails that poll whether or not a sweep has ended the
+// enrollment yet. The sweep runs on its own cadence, so an enrollment whose
 // renewal fails still loses its grants and pending requests: at the start, on the first poll once
 // half a lease has passed since the last sweep finished, and at each renewal, where it also starts
 // the wait for the next. A renewal counts only once a read after a sweep finds the enrollment

@@ -24,4 +24,7 @@ body: |-
   snapshot, with writes rolled back before the next comparison.
   OAuth test fixtures start and key only the issuers their checks use, including
   listing and refusal paths; replicas keep the selected issuer objects.
+  API checks reuse test-owned brokers across sequential configurations. Judge and field
+  cases keep separate sessions or pods, and the fixtures remove duplicate issuer setup
+  and unused signing keys without replacing the real refusal paths.
 time: 2026-12-08T07:50:01Z
