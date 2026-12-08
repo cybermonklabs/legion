@@ -202,7 +202,7 @@ func advisoryLocksTable(md *markdown, steps []stepData) {
 	md.line("\n## Advisory locks\n")
 	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved from the first to the latest in-window scrape that worked, which the sampler keeps apart from its samples, by its registry row. A wait is the time of the lock statement; a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
 	md.line("A restart or counter reset makes the window unavailable (`advisory_locks_unavailable`): the missing process boundary prevents a complete delta.\n")
-	md.line("`waits ≤ 50 ms` is the share of the window's waits that took at most 50 ms: the wait histogram's 50 ms bucket over its `+Inf` bucket (`waits_at_most_50ms`, `wait_share_at_most_50ms`), in % rounded down to two decimals, so a share short of a threshold never reads as reaching it. `-` with no wait.\n")
+	md.line("`waits ≤ 50 ms` is the share of the window's waits that took at most 50 ms: the wait histogram's 50 ms bucket over its `+Inf` bucket (`waits_at_most_50ms`, `wait_share_at_most_50ms`), in %% rounded down to two decimals, so a share short of a threshold never reads as reaching it. `-` with no wait.\n")
 	columns := []string{"step", "lock", "waits", "wait ms p50 / p99", "waits ≤ 50 ms", "holds", "hold ms p50 / p99"}
 	md.header(columns...)
 	for _, s := range steps {
