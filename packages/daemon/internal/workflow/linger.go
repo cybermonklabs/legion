@@ -617,6 +617,24 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
+		// A check that already outlives this close keeps its worker reachable too. Its idle
+		// release, not the linger's controller-only suspension, frees the otherwise-unused pod.
+		if !record.RunsAgain(member) {
+			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+			if err != nil {
+				return err
+			}
+			for _, check := range checks {
+				if ranAgain(member, check) {
+					continue
+				}
+				worker, err := e.stepWorker(ctx, tx, member, check.Role, nil)
+				if err != nil {
+					return err
+				}
+				spared[member.Key] = spareClaim(spared[member.Key], worker)
+			}
+		}
 		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
 		}

@@ -295,3 +295,57 @@ Both sweeps run with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
 Step 10, `the-teardown-reader-names-the-rigs-processes`, is the teardown's positive read: run through bash from the driver, `marked_processes` names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read, so the teardown's read that no process is left is not blind.
 Step 11, `a-killed-process-group-leaves-no-process`, ends the process group of the implementer's current launch with `killGroup` and reads that within 10 seconds `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time.
 It reads nothing of how the daemon answers the death: each piece proves that for itself.
+
+## The Sandbox checker-wait proof
+
+`idleWakeRig` is the ordinary Go test rig for pod release, rather than the tagged local-runtime rig above.
+It runs the real daemon, Envoy listener, JetStream, Sandbox runtime and launchers against isolated PostgreSQL and a Kubernetes API stand-in.
+Its recording role processes receive actual relay payloads.
+`TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod` adds real scratch Dispatch comment routing to that stack.
+
+```sh
+go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
+  -run '^TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod$'
+go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+  -run '^TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod$'
+go -C packages/daemon test -count=1 -v -timeout 10m ./internal/daemon \
+  -run '^TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds$'
+```
+
+Set `LEGION_TEST_PG_DSN` to an isolated test server.
+Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` to a dedicated JetStream server.
+Keep build output and caches under `TMPDIR`.
+Run only one test command at a time.
+A run longer than three minutes belongs in an external build Job, not an issue pod.
+CI runs these tests through `ci-job-daemon-go.yaml` in `daemon-go-race`.
+Its name-based fallback assigns the message and claim-fence proofs to leg 1, and the pod-safety and independent-hold proofs to leg 3.
+A pull request must select the slow daemon lane with `lane:daemon_go_tests` rather than assume its normal fast checks run the proof.
+
+The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload before and after release.
+Every resumed launch must name the retained session file in its actual `--resume` argument.
+The release trace must show stopped launcher processes and absence of both pod and Sandbox.
+The check's saved identity and schedule must remain unchanged by every message.
+Named wakes and whole-check bounds must deliver each scheduled look without overlapping role turns.
+The schedule stage advances the workflow and supervision clocks, while the outbox still reads wall time.
+It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
+The safety case keeps an active role's pod and an unpushed workspace until those conditions clear.
+The fence cases preserve independent holds, failed or retired claims, other roles and closed checks.
+
+To exercise negative controls, restore each old suspension path separately, then restore the done/lingering wake refusal.
+Each control must fail its corresponding receiver assertion.
+Retaining a pod or replacing teardown with a claim relabel must fail the process, pod or Sandbox assertion.
+Removing either protection must fail its protected-pod case.
+Changing a check from a message or dropping a scheduled look must fail the saved-record or receiver assertion.
+The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
+
+`TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, a new run, an independent retro and project pause on the Sandbox rig.
+It captures the real listener's wake report and waits for the daemon to commit it before inspecting blocked starts.
+A retirement sends no clean stop of its session, so the listener would forward a message to the retired session as a live holder and report no wake; the retired and closed-check cases free that stale role claim through the listener's forced release first.
+A new run's checker may still hold its role live, and then the listener's 200 delivery, with no wake, ends the message's effects before its receipt is read.
+The pause case enables wake pacing before boot, because a daemon with pacing disabled cannot pause its project.
+The protected-pod observer reads durable hold rows independently of the protected claim's credential, so an erroneous retirement cannot hide pod loss behind an authentication failure.
+
+```sh
+go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
+  -run '^TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon$'
+```

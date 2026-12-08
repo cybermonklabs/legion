@@ -66,6 +66,9 @@ type liveDispatch struct {
 	plans map[string]map[string]any
 	// approvals is the approval of each document a test showed (shownApprovals.approve).
 	approvals shownApprovals
+	// unreadChecks models an unavailable Verification read for a named issue. A recorded
+	// production failure remains a reason, but cannot start the next change before that read.
+	unreadChecks map[string]bool
 }
 
 // approve shows Dispatch's approval of version approved of artifact at its latest version latest.
@@ -263,6 +266,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// IssueResultsAt): this board holds no Verification document, so the issue has no check, as
 	// Dispatch answers for such an issue.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/results":
+		b.mu.Lock()
+		unread := b.unreadChecks[key]
+		b.mu.Unlock()
+		if unread {
+			http.Error(w, "the Verification read is unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"checks": []any{}, "issue": key, "verification_artifact_id": ""}); err != nil && !clientGone(req, err) {
 			b.t.Errorf("write the Dispatch results of %s: %v", key, err)
 		}

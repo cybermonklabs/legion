@@ -48,6 +48,8 @@ type DroppedWake struct {
 	Kind, Detail, Task string
 	RetroRun           uint64
 	RetroWake          bool
+	// CheckOpenedAt holds a resume of an inter-look checker to its still-open check.
+	CheckOpenedAt time.Time
 }
 
 // ReleaseWokenRow builds the outbox row that brings one claim a cancelled release suspended back,
@@ -636,20 +638,20 @@ type issueStanding struct {
 	retroOnly  bool
 	retroRun   uint64
 	retroAgent claim.Token
+	checks     map[claim.Role]time.Time
 }
 
 // resumeStanding is issue's standing as a cancel reads it. An issue or a root the record no
-// longer holds is not live. A pod a retro after a close holds (retroHoldsPod) is live, as the pod
-// gate reads it. The same statement reads the issue's open retro after its close, the record the
-// resume of that retro's agent takes its run from (retroMarks): an issue holds one at most, and
-// were there two, the newest run's is the one read, as record.Postgres.OpenRetroOfIssue reads it.
+// longer holds is not live. An open production check or an eligible retro can keep a closed
+// issue's pod live for release. The retro's agent keeps its existing marks. A waiting check's
+// resume carries its opening, and the outbox verifies the exact worker claim before resuming it.
 func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (issueStanding, error) {
 	var tree string
 	var generation, treeGeneration, retroRun int64
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
-	var lingering, rootLingering, retroHolds bool
+	var lingering, rootLingering, retroHolds, checkOpen bool
 	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`,
+		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`, `+checkHoldsPod+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i join issues root on root.key = i.tree
 		left join lateral (select generation, agent from run_retros
@@ -657,7 +659,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
 		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering,
-		&retroHolds, &retroRun, &retroAgent)
+		&retroHolds, &checkOpen, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
@@ -667,11 +669,32 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	own := pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering}
 	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering}
 	ordinary := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
-	own.RetroHolds = retroHolds
+	own.RetroHolds, own.CheckOpen = retroHolds, checkOpen
 	live := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
 	run := IssueRun{Tree: tree, Generation: uint64(generation), TreeGeneration: uint64(treeGeneration)}
-	return issueStanding{run: run, phase: phase.Phase(issuePhase), live: live, retroOnly: live && !ordinary,
-		retroRun: uint64(retroRun), retroAgent: claim.Token(retroAgent)}, nil
+	standing := issueStanding{run: run, phase: phase.Phase(issuePhase), live: live, retroOnly: retroHolds && !ordinary,
+		retroRun: uint64(retroRun), retroAgent: claim.Token(retroAgent)}
+	if checkOpen && !ordinary {
+		rows, err := tx.Query(ctx, `select distinct on (role) role, opened_at from production_checks
+			where issue = $1 and closed_at is null and not look_open order by role, opened_at`, issue)
+		if err != nil {
+			return issueStanding{}, err
+		}
+		defer rows.Close()
+		standing.checks = make(map[claim.Role]time.Time)
+		for rows.Next() {
+			var role string
+			var opened time.Time
+			if err := rows.Scan(&role, &opened); err != nil {
+				return issueStanding{}, err
+			}
+			standing.checks[claim.Role(role)] = opened
+		}
+		if err := rows.Err(); err != nil {
+			return issueStanding{}, err
+		}
+	}
+	return standing, nil
 }
 
 // retroMarks is wake, what the cancel dropped of r's wake, with the marks of a retro after a close
@@ -682,6 +705,10 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 // the pod is live by the ordinary rule, as for an issue a todo took into its next run, which ended
 // its retro, no resume carries a mark.
 func (s issueStanding) retroMarks(r releasedClaimRow, wake DroppedWake) DroppedWake {
+	wake.CheckOpenedAt = s.checks[r.role]
+	if r.token == s.retroAgent {
+		wake.CheckOpenedAt = time.Time{}
+	}
 	if !s.retroOnly {
 		wake.RetroWake = false
 		return wake

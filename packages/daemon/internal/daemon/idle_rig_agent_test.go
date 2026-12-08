@@ -52,6 +52,8 @@ type idleRigRole struct {
 	SessionFile string
 	Registered  int
 	Stopping    int
+	Resumes     []string
+	Turns       []idleRigMessage
 	Prompts     []idleRigMessage
 	Messages    []idleRigMessage
 	Adoptions   []idleRigAdoption
@@ -65,6 +67,7 @@ type idleRigMessage struct {
 	Delivery string
 	Text     string
 	At       time.Time
+	Session  string
 }
 
 // idleRigAdoption is one adopt-working-copy frame a role process was sent, recorded before the
@@ -126,6 +129,9 @@ type idleRigPlan struct {
 	StopDelaySeconds            int      `json:"stopDelaySeconds"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
 	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
+	HoldTurn                    bool     `json:"holdTurn"`
+	Unpushed                    bool     `json:"unpushed"`
+	ExitBeforeReady             bool     `json:"exitBeforeReady"`
 }
 
 // idleRigAgents is the rig's own service: it hands each role process the boot token its pod's
@@ -190,6 +196,8 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	copied.Prompts = append([]idleRigMessage(nil), seen.Prompts...)
 	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
 	copied.Adoptions = append([]idleRigAdoption(nil), seen.Adoptions...)
+	copied.Resumes = slices.Clone(seen.Resumes)
+	copied.Turns = slices.Clone(seen.Turns)
 	return copied
 }
 
@@ -262,7 +270,7 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 // registered records a role process's registration and writes the session row its next resume is
 // looked up by, as the agent's own Oh My Pi writes its session into the session table.
 func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Claim, Secret, Session, SessionFile string }
+	var request struct{ Pod, Role, Claim, Secret, Session, SessionFile, Resume string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -283,6 +291,7 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 	}
 	seen.Claim, seen.Secret, seen.Session, seen.SessionFile = request.Claim, request.Secret, request.Session, request.SessionFile
 	seen.Registered++
+	seen.Resumes = append(seen.Resumes, request.Resume)
 	a.mu.Unlock()
 	writeIdleRigJSON(w, map[string]string{})
 }
@@ -304,10 +313,13 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 		seen = &idleRigRole{}
 		a.roles[key] = seen
 	}
-	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC()}
+	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC(), Session: seen.Session}
 	switch request.Kind {
 	case "prompt":
 		seen.Prompts = append(seen.Prompts, message)
+	case "turn_start", "turn_end":
+		message.Text = request.Kind
+		seen.Turns = append(seen.Turns, message)
 	case "adopt":
 		seen.Adoptions = append(seen.Adoptions, idleRigAdoption{ID: request.ID, Identity: request.Identity, Ahead: len(seen.Prompts)})
 	default:
@@ -451,6 +463,7 @@ type idleRigRoleProcess struct {
 	natsURLs   string
 	connect    string
 	tokenFile  string
+	resume     string
 
 	conn   net.Conn
 	lines  *bufio.Reader
@@ -515,6 +528,10 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	}
 	p.generation = generation
 	for i, arg := range argv {
+		if strings.HasPrefix(arg, "--resume=") {
+			p.resume = strings.TrimPrefix(arg, "--resume=")
+			continue
+		}
 		if i+1 >= len(argv) {
 			break
 		}
@@ -523,6 +540,8 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 			p.connect = strings.TrimPrefix(argv[i+1], "tcp://")
 		case "--boot-token-file":
 			p.tokenFile = argv[i+1]
+		case "--resume":
+			p.resume = argv[i+1]
 		}
 	}
 	switch {
@@ -578,6 +597,9 @@ func (p *idleRigRoleProcess) run() error {
 	}
 	if err := p.claimRole(); err != nil {
 		return err
+	}
+	if plan.ExitBeforeReady {
+		return fmt.Errorf("the rig's role process exits before readiness")
 	}
 	if err := p.ready(); err != nil {
 		return err
@@ -838,7 +860,7 @@ func (p *idleRigRoleProcess) register(bootToken string) error {
 	p.claimToken, p.secret = answer.ClaimToken, answer.Secret
 	return p.post(p.rig+"/agent/registered", map[string]any{
 		"pod": p.pod, "role": p.role, "claim": string(p.claimToken), "secret": p.secret,
-		"session": p.session, "sessionFile": sessionFile,
+		"session": p.session, "sessionFile": sessionFile, "resume": p.resume,
 	}, nil)
 }
 
@@ -974,10 +996,12 @@ func (p *idleRigRoleProcess) serve() error {
 				return err
 			}
 		case shimwire.WorkspaceWork:
-			// The release's check of the workspace for work origin does not hold. This workspace
-			// holds none: its working copy is empty and every commit under it is on origin.
+			plan, err := p.plan()
+			if err != nil {
+				return err
+			}
 			if err := p.writer.WriteFrame(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000",
+				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.Unpushed,
 			}); err != nil {
 				return err
 			}
@@ -1025,10 +1049,26 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
 			return err
 		}
+		if err := p.post(p.rig+"/agent/record", map[string]any{
+			"pod": p.pod, "role": p.role, "kind": "turn_start", "delivery": prompt.DeliveryID,
+		}, nil); err != nil {
+			return err
+		}
+		for plan.HoldTurn {
+			time.Sleep(idleRigPoll)
+			if plan, err = p.plan(); err != nil {
+				return err
+			}
+		}
 		if err := p.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
 			return err
 		}
 		if err := p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}); err != nil {
+			return err
+		}
+		if err := p.post(p.rig+"/agent/record", map[string]any{
+			"pod": p.pod, "role": p.role, "kind": "turn_end", "delivery": prompt.DeliveryID,
+		}, nil); err != nil {
 			return err
 		}
 	}

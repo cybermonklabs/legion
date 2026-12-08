@@ -158,21 +158,6 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 			}},
 		},
 		{
-			name: "a merged child's pod goes and comes back with its production check's looks",
-			texts: []text{
-				{
-					path: concepts,
-					want: []string{"Where a merged child closes while its production check is still to open or open, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends."},
-					gone: []string{"and the disk goes with it; a root's close", "the pod and its disk go when the check's first look ends.", "Where the close is the child's merge"},
-				},
-				{
-					path: kubernetes,
-					want: []string{"A spared claim holds the pod, so the effect is queued later: each look of the check that ends pending queues it, the check's close queues it again"},
-					gone: []string{"that effect is queued only when the check's first look ends"},
-				},
-			},
-		},
-		{
 			name: "a wake starts a released agent and the two a retro after a close needs",
 			texts: []text{{
 				path: kubernetes,

@@ -535,11 +535,9 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	return true, time.Time{}, nil
 }
 
-// wakeableIssue is the record of issue key, and whether its released claim token can be woken:
-// the issue is in the workflow and its tree does not linger (pods.InWorkflowNotLingering), or a
-// retro after a close holds the pod for that claim (retroHoldsClaim). A claim of an issue that has
-// left the workflow, or whose tree lingers, is otherwise a close's to stop, not a wake's to bring
-// back. An issue the daemon keeps no record of is an error, as outbox.issue says.
+// wakeableIssue reads issue key and whether its released claim token can be woken. A live
+// workflow qualifies normally. After a close, only the worker of an open check's inter-look
+// wait or a claim an eligible retro uses qualifies. No other role is revived.
 func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Token) (record.Issue, bool, error) {
 	issue, err := r.issue(ctx, key)
 	if err != nil {
@@ -553,6 +551,15 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 		return issue, false, nil
 	}
 	live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
+	if !live {
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			check, err := workflow.CheckWakeOf(ctx, r.records, tx, issue, token, time.Time{})
+			live = check != nil
+			return err
+		}); err != nil {
+			return record.Issue{}, false, err
+		}
+	}
 	if !live {
 		if live, err = r.retroHoldsClaim(ctx, issue, token); err != nil {
 			return record.Issue{}, false, err

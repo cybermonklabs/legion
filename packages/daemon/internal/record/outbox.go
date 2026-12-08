@@ -1724,9 +1724,10 @@ type SuperviseRequest struct {
 	// open at that look with the look open) instead of on the generation and the lingering tree.
 	CheckLook int `json:"checkLook,omitempty"`
 	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
-	// Each merge's check counts its looks from one. The outbox only starts the look of the
-	// check this row identifies. A zero opening is from a release before the field and
-	// can identify only the newest check at generation zero.
+	// A wake or cancelled release's resume with CheckLook zero also names the open check whose
+	// inter-look wait it resumes, without a look task or report. That row is fenced on this check
+	// and its worker claim, not the issue's phase. Each merge's check counts its looks from one.
+	// A look with a zero opening is an older row and can identify only the newest generation-zero check.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
 	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
 	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the

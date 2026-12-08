@@ -1,0 +1,258 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// The small outbox table isolates each fence. This test also drives those holds on the real
+// daemon/listener/launcher stack, observing completed listener reports and actual pod starts.
+func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
+	t.Parallel()
+	names := []string{"operator", "controller", "failed", "retired", "closed-check", "other-role", "running-again", "retro", "paused"}
+	plans := map[string]idleRigPlan{}
+	for _, name := range names {
+		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
+	}
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
+		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
+		// Pause needs the real wake pacer. Its burst leaves room for setup and failed launches.
+		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 60, len(names)*4
+	}}, plans, names...)
+	for _, issue := range rig.issues {
+		t.Run(issue.name, func(t *testing.T) {
+			target := issue
+			if issue.name == "other-role" {
+				target = rig.startArchitect(issue)
+			}
+			checkerWaitStanding(t, rig, issue, "lingering")
+			check := checkerWaitOpen(t, rig, issue, 1)
+			wake := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+			checkerWaitReport(t, rig, issue, check, "pending", &wake)
+			switch issue.name {
+			case "operator":
+				checkerWaitOperator(t, rig, issue, "suspend")
+				checkerWaitState(t, rig, issue, supervise.StateSuspended, supervise.SuspendedByOperator)
+			case "controller":
+				status, body := rig.api.request(http.MethodPost, "/legion/v1/grants", map[string]any{}, true)
+				if status != http.StatusOK {
+					t.Fatalf("controller grant = %d %s", status, body)
+				}
+				var grant api.GrantResponse
+				if err := json.Unmarshal(body, &grant); err != nil {
+					t.Fatal(err)
+				}
+				status, body = rig.api.request(http.MethodPost, "/legion/v1/agents/suspend", api.ClaimRequest{GrantID: grant.GrantID, Issue: issue.key, Role: string(issue.role)}, false)
+				if status != http.StatusOK && status != http.StatusAccepted {
+					t.Fatalf("controller suspend = %d %s", status, body)
+				}
+				checkerWaitState(t, rig, issue, supervise.StateSuspended, supervise.SuspendedByController)
+			case "failed":
+				checkerWaitOperator(t, rig, issue, "stop")
+				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
+				rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitBeforeReady: true})
+				checkerWaitOperator(t, rig, issue, "retry")
+				checkerWaitState(t, rig, issue, supervise.StateFailed, "")
+			case "retired":
+				checkerWaitOperator(t, rig, issue, "stop")
+				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
+				checkerWaitRetiredRoleFreed(t, rig, issue)
+			case "closed-check":
+				checkerWaitReport(t, rig, issue, readCheckOpenedAt(t, rig.pool, rig.records, check), "pass", nil)
+				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
+				idleRigEventually(t, "no-open-check pod cleanup", func() bool { return !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil })
+				checkerWaitRetiredRoleFreed(t, rig, issue)
+			case "other-role":
+				rig.awaitReleased(issue)
+			case "running-again":
+				rig.person(issue, "todo")
+				idleRigEventually(t, "the new run to own the issue again", func() bool {
+					return record.RunsAgain(*readIssue(t, rig.pool, issue.key))
+				})
+			case "retro":
+				checkerWaitOpenRetro(t, rig, issue)
+				rig.awaitReleased(issue)
+			case "paused":
+				rig.awaitReleased(issue)
+				status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "hold every project start for the proof"}, true)
+				if status != http.StatusOK && status != http.StatusAccepted {
+					t.Fatalf("project pause = %d %s", status, body)
+				}
+			}
+
+			before := rig.api.claim(rig.token(target))
+			beforeIssue := readIssue(t, rig.pool, issue.key)
+			snapshot := readCheckOpenedAt(t, rig.pool, rig.records, check)
+			starts := rig.pods.starts(issue.pod)
+			pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
+			message := "independent-hold/" + issue.name
+			checkerWaitObservedRoleMessage(t, rig, target, message, issue.name == "running-again")
+			if issue.name == "retro" || issue.name == "running-again" {
+				checkerWaitReceipt(t, rig, target, message, before.Session)
+			} else if issue.name == "paused" {
+				var held bool
+				if err := rig.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
+					and payload->>'op' = 'start' and coalesce((payload->>'pause')::bigint, 0) > 0)`, issue.key).Scan(&held); err != nil || !held {
+					t.Fatalf("paused checker has no held wake: held=%t, error=%v", held, err)
+				}
+			} else {
+				idleRigEventually(t, "the blocked message's start effects to finish", func() bool {
+					var done bool
+					if err := rig.pool.QueryRow(t.Context(), `select not exists (select 1 from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start')`, issue.key).Scan(&done); err != nil {
+						t.Fatal(err)
+					}
+					return done
+				})
+			}
+			if issue.name != "retro" && issue.name != "running-again" {
+				after := rig.api.claim(rig.token(target))
+				if after.State != before.State || after.SuspendedBy != before.SuspendedBy || after.Session != before.Session || rig.pods.starts(issue.pod) != starts || rig.kube.pod(issue.pod) != pod || (rig.kube.sandbox(issue.pod) != nil) != sandbox {
+					t.Fatalf("message bypassed %s: claim %+v -> %+v, pod starts %d -> %d", issue.name, before, after, starts, rig.pods.starts(issue.pod))
+				}
+				if idleRigCount(rig.agents.messages(target.key, string(target.role)), message) != 0 {
+					t.Fatalf("the held %s receiver took a message", issue.name)
+				}
+			}
+			if after := readCheckOpenedAt(t, rig.pool, rig.records, check); !reflect.DeepEqual(after, snapshot) {
+				t.Fatalf("message changed a held check: %+v -> %+v", snapshot, after)
+			}
+			afterIssue := readIssue(t, rig.pool, issue.key)
+			if afterIssue.Phase != beforeIssue.Phase || afterIssue.Status != beforeIssue.Status || afterIssue.Generation != beforeIssue.Generation {
+				t.Fatalf("message changed the held issue's lifecycle: %+v -> %+v", beforeIssue, afterIssue)
+			}
+			t.Logf("%s: claim=%+v, pod starts=%d, pod=%t, Sandbox=%t", issue.name, rig.api.claim(rig.token(target)), rig.pods.starts(issue.pod), rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil)
+		})
+	}
+	rig.kube.requireServed(t)
+}
+
+func checkerWaitOperator(t *testing.T, r *idleWakeRig, issue idleRigIssue, op string) {
+	t.Helper()
+	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token(issue))+"/"+op, nil, true)
+	if status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("operator %s = %d %s", op, status, body)
+	}
+}
+
+func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state supervise.ClaimState, source supervise.SuspendSource) {
+	t.Helper()
+	idleRigEventually(t, fmt.Sprintf("%s to be %s by %s", issue.key, state, source), func() bool {
+		got := r.api.claim(r.token(issue))
+		return got.State == string(state) && (source == "" || got.SuspendedBy == string(source))
+	})
+}
+
+// checkerWaitRetiredRoleFreed brings forward what the listener does by itself for the role of a
+// retired claim. A retirement sends no clean stop of the claim's Envoy session (supervise's
+// sessionGone names the stops that do), and the rig's process ends as a released Oh My Pi does,
+// deleting nothing, so the listener reads that session as the role's live holder until its
+// record expires, five minutes after its last registration by default. A message meanwhile is
+// forwarded to a session nothing is left of and raises no wake. The listener's forced release
+// frees the claim at once (idleRigListener.freeClaims), as its reaper frees it after that expiry
+// and as the rig brings every timed state forward, so the message is kept for the role's next
+// holder, its wake reaches the daemon, and the case reads what the daemon makes of the retired
+// claim.
+func checkerWaitRetiredRoleFreed(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
+	t.Helper()
+	if status, body := r.listener.freeClaims(r.session(issue)); status != http.StatusNoContent {
+		t.Fatalf("free the role claim the retired session of %s left standing = %d %s, want 204", issue.key, status, body)
+	}
+}
+
+// checkerWaitObservedRoleMessage publishes message to issue's role through the real listener and
+// returns once every effect of the publish is applied. A role with no live holder is answered 202
+// kept, beside the wake report the listener raises for it: the report is read off the wake topic
+// and the daemon's commit of it awaited, rather than a stand-in ListenerWake published. That is
+// the completion barrier for assertions that a message woke nobody. A role a live session holds
+// is answered 200 and the message is forwarded to that session, with no wake for the daemon to
+// take, so the answer itself ends the publish's effects. live says whether the case's receiver
+// may hold its role live, and its caller then reads the receipt.
+func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string, live bool) {
+	t.Helper()
+	nc := testnats.Connect(t, r.natsURL)
+	sub, err := nc.SubscribeSync("notifications.legion.wake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	status, body := r.listener.publish(map[string]any{"topic": notify.RoleTopicPrefix + string(r.token(issue)), "message": message,
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": message})
+	answer := idleRigRoleAnswerOf(t, body)
+	switch {
+	case live && status == http.StatusOK && !answer.Kept:
+		return
+	case status != http.StatusAccepted || !answer.Kept:
+		t.Fatalf("held role message = %d %s, want 202 kept beside the listener's wake report: no live session may hold the role of %s",
+			status, body, issue.key)
+	}
+	var event listenerwire.Envelope
+	idleRigEventually(t, "the listener's actual wake report for "+issue.key, func() bool {
+		msg, err := sub.NextMsg(100 * time.Millisecond)
+		if err != nil {
+			return false
+		}
+		if err := json.Unmarshal(msg.Data, &event); err != nil {
+			t.Fatal(err)
+		}
+		var report struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal([]byte(event.Payload), &report); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(report.Role, string(r.token(issue)))
+	})
+	idleRigEventually(t, "the daemon to commit that listener report", func() bool {
+		var processed bool
+		if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = $1 and event_id = $2)`, event.Source, event.EventID).Scan(&processed); err != nil {
+			t.Fatal(err)
+		}
+		return processed
+	})
+}
+
+func checkerWaitOpenRetro(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
+	t.Helper()
+	read := readIssue(t, r.pool, issue.key)
+	started := time.Now().UTC().Truncate(time.Microsecond)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.MarkRunStarted(ctx, tx, issue.key, read.Generation, issue.tree, started.Add(-time.Hour)); err != nil {
+			return err
+		}
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.key, read.Generation, issue.tree, started); err != nil {
+			return err
+		}
+		return r.records.OpenRetroAfterClose(ctx, tx, issue.key, read.Generation, issue.tree, started, started.Add(workflow.RetroAfterCloseBound), r.token(issue), 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.agents.prompts(issue.key, string(issue.role)))
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.SuperviseRequest{
+		Op: "start", Tree: issue.tree, Role: issue.role, Generation: read.Generation, RetroRun: read.Generation, Task: "Phase: retro. Keep the check's independent retro ownership.",
+	}, time.Now()))
+	idleRigEventually(t, "the independent retro task reaching its process", func() bool {
+		return len(r.agents.prompts(issue.key, string(issue.role))) > before
+	})
+}

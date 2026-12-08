@@ -139,7 +139,13 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 // Such a start is retired where its issue has left the workflow, and fenced on the issue's
 // generation, phase and entry, where a look is fenced on its check and a retro on its run.
 func workflowStart(payload record.SuperviseRequest) bool {
-	return payload.CheckLook == 0 && !afterCloseStart(payload)
+	return payload.CheckLook == 0 && !checkWaitStart(payload) && !afterCloseStart(payload)
+}
+
+// checkWaitStart resumes a released checking session without opening a look. It reuses the
+// check opening as its fence, so an older daemon can still decode the row.
+func checkWaitStart(payload record.SuperviseRequest) bool {
+	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && (payload.WakeKind != "" || payload.ReleaseResume)
 }
 
 // entryHolds is whether a task of taskEntry still holds against roleEntry, the entry the role's

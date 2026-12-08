@@ -412,13 +412,10 @@ type IdleView struct {
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
-	// deletes its Sandbox, its pod and its disk. CheckLookOpen is whether a look of the issue's
-	// production check is open: its bound row (record.CheckLook) still waits, and the look's end
-	// stops the checking role and deletes the Sandbox. The rule for the pod of an issue the
-	// workflow has taken out reads the three (workflow.LeftPodClose): each says a close of that
-	// pod is still under way or still to come, so the rule leaves the pod to it rather than
-	// stopping it a second time. The idle rule reads CheckLookOpen too, and hands that rule a pod
-	// that only RetroHolds keeps the workflow's while the look is open (workflow.IdleRelease).
+	// deletes its Sandbox, its pod and its disk. CheckLookOpen reads the open look from the
+	// production-check record, not a queued look-bound row: that row can outlive a pending
+	// report. An active look holds the pod. Between looks an open check keeps the pod eligible
+	// for ordinary release, with its workspace and other-role safety checks.
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -487,6 +484,9 @@ type IdleView struct {
 	// (Standing.RetroHolds), and the idle release, not a close, stops the architect once its turn
 	// ends. The store's idle view fills it.
 	RetroHolds bool
+	// CheckOpen keeps an issue's pod eligible for ordinary release while a production check
+	// remains open. It does not reopen the issue or make its other claims wakeable.
+	CheckOpen bool
 }
 
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
@@ -504,11 +504,12 @@ type Standing struct {
 	// (IdleView.RetroHolds): it leaves InWorkflow as it is, and InWorkflowNotLingering reads it to
 	// say the pod is still a retro's.
 	RetroHolds bool
+	CheckOpen  bool
 }
 
 // Standing is the issue's own standing, and RootStanding its tree root's.
 func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds}
+	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds, CheckOpen: v.CheckOpen}
 }
 
 func (v IdleView) RootStanding() Standing {
@@ -533,8 +534,8 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 
 // InWorkflowNotLingering is whether an issue and its tree root are both still the workflow's to
 // run: neither is out of the workflow by status or phase (InWorkflow), and neither lingers after
-// its close. An issue whose pod a retro after a close holds (Standing.RetroHolds) is the
-// workflow's to run as well, whatever it and its root stand at: the retro runs after the close.
+// its close. An open production check or a retro after a close also keeps the pod eligible for
+// release. Wakes after a close separately check whether the particular claim serves that work.
 //
 // It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
 // wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
@@ -542,7 +543,8 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 // workflow's is a close's to stop, never a release's to take or a wake's to bring back. The store
 // is one of the four and sits below workflow, so the rule lives here, where both reach it.
 func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
-	return issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
+	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
+	return check || issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
 }
 
 // live is one issue's half of InWorkflowNotLingering.

@@ -33,10 +33,9 @@ import (
 // because a delivery to a suspended claim already resumes it (supervise's deliverResuming) and
 // the delivery is its own account of why the pod came back.
 //
-// Every wake acts only on a claim that is still `released`, of an issue still in the workflow
-// whose tree is live, and a role comes back once while its pod is on its way: the role's one open
-// resume is what says so, so one head that settles again as each of its checks finishes wakes the
-// pod once.
+// Every wake acts only on a claim that is still `released`. After an issue's close, a claim
+// must serve a still-open production check or an eligible retro. Other claims stay stopped.
+// A role comes back once while its pod is on its way: its one open resume prevents a duplicate.
 //
 // The listener's report of a message is also a mark on the claim it names, whatever that claim's
 // state (listenerWake, dispatch://INFRA-5682 R1): a wake of that claim that waits in the daemon's
@@ -929,13 +928,12 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // another project's issue, and then does not call this), its tree is live — neither the issue nor
 // its root has left the workflow and neither lingers (pods.InWorkflowNotLingering) — and the role
 // is not already coming back on a start the outbox holds (Pods.StartQueued). A pod in any other
-// state is a close's to stop or an operator's to resume, never a wake's — but one: a retro after a
-// close holds the pod of its own agent, released once its turn ended, and of the tree root's
-// architect while its tree takes the wake of a retro's finding (RetroWakeOf: a retro after a close
-// of the tree open, or the last one ended within the hour). Such a wake's start is marked as the
-// retro's (record.SuperviseRequest.RetroRun for its agent, RetroWake for the architect), which the
-// outbox fences on the retro's record rather than on the issue's standing. Every wake's start
-// names the released claim where it is not its role's own token (claimNamed), so the start brings
+// state is a close's to stop or an operator's to resume, except a waiting production check's
+// worker (CheckWakeOf) or a claim an eligible retro uses (RetroWakeOf). A checker's start carries
+// CheckOpenedAt with no CheckLook, so it resumes the saved session without opening a look.
+// A retro's start keeps its RetroRun or RetroWake mark. The outbox rechecks each exception
+// against its own record, rather than reopening the issue or bypassing its lifecycle fences.
+// Every wake's start names the released claim where it is not its role's own token (claimNamed), so the start brings
 // back the claim the release took, the retro's agent among them, whatever the step it worked holds
 // by the time the row runs.
 //
@@ -1011,9 +1009,17 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	}
 	var retroRun uint64
 	var retroWake bool
+	var check *record.ProductionCheck
 	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
-		if retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now()); err != nil || retroRun == 0 && !retroWake {
+		retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
+		if err != nil {
 			return false, err
+		}
+		if retroRun == 0 && !retroWake {
+			check, err = CheckWakeOf(ctx, e.store, tx, *issue, released.Token, time.Time{})
+			if err != nil || check == nil {
+				return false, err
+			}
 		}
 	}
 	pause, stopping, err := e.cfg.Pods.PauseOfWake(ctx, tx, issue.Key, released.Token, 0)
@@ -1052,6 +1058,9 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
 	}
 	row.RetroRun, row.RetroWake = retroRun, retroWake
+	if check != nil {
+		row.CheckOpenedAt = check.OpenedAt
+	}
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 
