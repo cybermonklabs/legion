@@ -1568,7 +1568,9 @@ if [[ -n "$serve" ]]; then
     cc_inboxes=("$cc_runtime_dir"/legion-claude-*/inbox.sock)
     [[ ${#cc_inboxes[@]} -eq 1 && -S "${cc_inboxes[0]}" ]] ||
       fail "expected the fresh Claude Code bridge's one inbox socket"
-    jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url dispatch)" \
+    # The driver sends with source agent and reads interests, so it takes listener `shared`;
+    # listener `dispatch` stays Dispatch's own and verifies its bearer.
+    jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url shared)" \
       --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
       --arg issue "$followed_issue" --arg ccInbox "${cc_inboxes[0]}" --arg ccRuntime "$cc_runtime_dir" \
       --arg piHome "${home[pi]}" --arg ccHome "${home[cc]}" --arg plugins "$plugins_label" --arg web "$web_dist" \
