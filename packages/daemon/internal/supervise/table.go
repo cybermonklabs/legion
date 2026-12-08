@@ -2748,8 +2748,7 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 	m.lostCompaction = nil
 	m.claim.State = StateWorking
-	// A push row keeps the push start rule even if an earlier take's report awaits its start.
-	if pendingNumber(m.claim.Pending) != 0 || (m.reportedAhead.task != 0 && m.onTakePath()) {
+	if m.startsOnTakePath() {
 		return m.startOfTurn(ctx)
 	}
 	// Settle the earlier take's mark without giving its task this push-path start.
@@ -2925,8 +2924,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	// one away (workingForNoTurn, compactionWithoutTurn).
 	wasWithoutTurn := m.workingForNoTurn()
 	m.lostCompaction = nil
-	// A push row keeps the push start rule even if an earlier take's report awaits its start.
-	if pendingNumber(m.claim.Pending) != 0 || (m.reportedAhead.task != 0 && m.onTakePath()) {
+	if m.startsOnTakePath() {
 		// A start frame is evidence of a turn now, not work left by a restore.
 		m.askFirst = false
 		if m.admittedByAnswer {

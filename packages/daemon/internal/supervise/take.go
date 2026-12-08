@@ -58,6 +58,13 @@ func (m *Machine) onTakePath() bool {
 	return pendingNumber(p) != 0 || (p == nil && m.takeClaim())
 }
 
+// startsOnTakePath reports whether a start frame goes to the take path's startOfTurn: the claim
+// holds a numbered row, or an earlier take's report awaits its start (Machine.reportedAhead)
+// and the claim is onTakePath. A push row keeps main's start rule even with such a report.
+func (m *Machine) startsOnTakePath() bool {
+	return pendingNumber(m.claim.Pending) != 0 || (m.reportedAhead.task != 0 && m.onTakePath())
+}
+
 // The origins of a task: the source that queued it (Delivery.Origin). A request names its own
 // (RequestDeliver.Origin); one that names none is read as originOf says. OriginSilence is the
 // silence repair's (workflow's repairSilence), whichever task it writes — the work of an owed
