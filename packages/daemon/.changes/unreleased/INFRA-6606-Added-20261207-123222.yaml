@@ -12,6 +12,10 @@ body: |-
   nothing. A list that cannot be read trusts no repository, with one line that says so, and a
   step that cannot start prints `prepush: the push step could not start (<what failed>), not
   checked` and lets the push go on.
+  Cleanup removes only this push's worktrees and leftover registrations, matching both the given
+  and physical paths. Its directory removal uses only the time left in the 240-second bound,
+  leaving one second for the kill. When no time remains, it starts no directory removal and
+  prints the path it left. Failed or empty temporary-directory creation starts no cleanup.
 time: 2026-12-07T12:32:22Z
 custom:
     Issue: INFRA-6606

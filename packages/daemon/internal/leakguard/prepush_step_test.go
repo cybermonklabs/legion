@@ -72,8 +72,9 @@ import (
 // there lets a held stand-in run end, and the base URL of the tool server of the real preparation
 // (check-fast.sh, mise-prepare.toml); the file the shared check appends git's update lines to
 // (prepushCheck); the push's own mark, which every process the push starts inherits, so a process
-// of it that is left is found by it; and what gitKit's git and hook and the stand-in timeout of
-// TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts do for the push.
+// of it that is left is found by it; what gitKit's git and hook and the stand-in timeout of
+// TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts do for the push; and the fixture's system-trust
+// git directory.
 const (
 	prepushStandInLog          = "PREPUSH_STANDIN_LOG"
 	prepushStandInWrappers     = "PREPUSH_STANDIN_WRAPPERS"
@@ -87,6 +88,7 @@ const (
 	prepushHarnessGitLog       = "PREPUSH_HARNESS_GIT_LOG"
 	prepushHarnessHookStatus   = "PREPUSH_HARNESS_HOOK_STATUS"
 	prepushHarnessTimeoutAfter = "PREPUSH_HARNESS_TIMEOUT_AFTER"
+	prepushTrustPath           = "PREPUSH_HARNESS_TRUST_PATH"
 )
 
 // prepushGitContext is R11's eight Git context variables (spec v33 of dispatch://INFRA-6606, R11),
@@ -189,10 +191,16 @@ func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir strin
 	return k.kit
 }
 
+// prepushTrustPrefix puts the fixture's system-trust git first only inside the hook, after jj
+// has checked that the push's PATH names the kit's git wrapper.
+const prepushTrustPrefix = "if [ -n \"${" + prepushTrustPath + ":-}\" ]; then\n" +
+	"  PATH=\"$" + prepushTrustPath + ":$PATH\"\n" +
+	"fi\n"
+
 // harnessKit is the kit of the step as the head builds it, in leakguard.PrepushHarnessDir itself.
 func harnessKit(t *testing.T) *prepushKit {
 	t.Helper()
-	return sharedKits.step.get(t, "", func(*testing.T, string) kitBuild { return kitBuild{} })
+	return sharedKits.step.get(t, "", func(*testing.T, string) kitBuild { return kitBuild{prefix: prepushTrustPrefix} })
 }
 
 // prepushStepCall is the decision's one call of the push step in leakCheckPrePush
@@ -230,7 +238,7 @@ func steplessKit(t *testing.T) *prepushKit {
 		if err := os.WriteFile(overlay, []byte(fmt.Sprintf(`{"Replace": {%q: %q}}`, source, taken)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return kitBuild{overlay: overlay}
+		return kitBuild{prefix: prepushTrustPrefix, overlay: overlay}
 	})
 }
 
@@ -2083,6 +2091,10 @@ type prepushDestination struct {
 	target, remote string
 	env            []string
 	protocols      string
+
+	// trust is the directory of the host's system-trust-store stand-in for the guard's ref read,
+	// which takes no trust store from the environment.
+	trust string
 }
 
 // push is the command line of a push of refs to d through client.
@@ -2128,7 +2140,20 @@ func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 		r.pinMaintenance(t, bare)
 		repo := r.repo(t, host.label, r.qURL, false)
 		r.jj(t, repo, "git", "remote", "add", "dest", url)
-		dests = append(dests, prepushDestination{name: host.name, label: host.label, bare: bare, repo: repo, target: "dest", remote: "dest", env: served.Env, protocols: "https"})
+		bin := filepath.Join(r.root, host.label+"-bin")
+		if err := os.MkdirAll(bin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ca, _ := prepushLookup(served.Env, "GIT_SSL_CAINFO")
+		// The guard's ref read inherits no trust store from the environment, so git supplies the
+		// fixture's CA as the system's.
+		writeExecutable(t, filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+
+			"if [ -z \"${GIT_SSL_CAINFO:-}\" ]; then\n"+
+			"  GIT_SSL_CAINFO="+prepushQuote(ca)+"\n"+
+			"  export GIT_SSL_CAINFO\n"+
+			"fi\n"+
+			"exec "+prepushQuote(r.kit.git)+" \"$@\"\n"))
+		dests = append(dests, prepushDestination{name: host.name, label: host.label, bare: bare, repo: repo, target: "dest", remote: "dest", env: served.Env, trust: bin, protocols: "https"})
 	}
 	u4bare, u4url := r.daemon.Bare(r.setup, "u4.git", "main")
 	r.pinMaintenance(t, u4bare)
@@ -2232,7 +2257,7 @@ func TestPushStepTrustsNoUnlistedDestination(t *testing.T) {
 				for name, commit := range branches {
 					r.branch(t, dest.repo, name, commit)
 				}
-				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: dest.env, path: []string{g.bin}, protocols: dest.protocols, record: true}
+				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{g.bin}, protocols: dest.protocols, record: true}
 				untouched := func(t *testing.T, res prepushResult) {
 					t.Helper()
 					r.landed(t, res, dest.bare, dest.label+"-clean", clean, dest.label+"-fail", fail)
