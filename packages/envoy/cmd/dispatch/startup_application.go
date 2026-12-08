@@ -11,11 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/roles"
 )
 
 func (startup *startupState) buildAppContext() bool {
-	ctx, natsClient, database, documentService := startup.ctx, startup.natsClient, startup.database, startup.documentService
+	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	broker, boot, built := startup.broker, startup.boot, startup.built
 	parentStatusFixLeases := startup.leases.parentStatusFix
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
@@ -50,11 +49,7 @@ func (startup *startupState) buildAppContext() bool {
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
-	recipientDeps := outbox.Deps{Store: database}
-	if natsClient != nil {
-		holders := roles.NewBuckets(natsClient, boot.RoleHolderWindows)
-		recipientDeps.RoleClaims, recipientDeps.Sessions = holders, holders
-	}
+	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
 	}
