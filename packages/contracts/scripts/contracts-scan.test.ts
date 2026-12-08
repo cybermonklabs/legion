@@ -749,6 +749,202 @@ describe("runtime builders and schema literals", () => {
     expect(opaque?.unresolved).toEqual(expect.any(String));
   });
 
+  test("proves returned dynamic maps through direct calls, local aliases and returned aliases", () => {
+    const found = scan(
+      {
+        "catalog.ts":
+          header +
+          lines(
+            "export const Answer = z.string();",
+            "export const Message = z.number();",
+            "export const notSchema = 1;"
+          ),
+        "a.ts":
+          header +
+          lines(
+            'import * as catalog from "./catalog";',
+            "function selectSchemas(side: string): Record<string, z.ZodType> {",
+            " const record: Record<string, z.ZodType> = {};",
+            " const returned = record;",
+            " for (const [key, value] of Object.entries(catalog)) {",
+            "  if (value instanceof z.ZodType && key === side) record[key] = value;",
+            " }",
+            " return returned;",
+            "}",
+            'const direct = { ...selectSchemas("Answer"), ...selectSchemas("Message") };',
+            "const collect = selectSchemas;",
+            'const selected = collect("Answer");',
+            "const alias = selected;",
+            'const aliased = { ...alias, ...selectSchemas("Message") };',
+            "function operation(shape: z.ZodRawShape) { return z.strictObject({ op: z.string(), ...shape }); }",
+            "const combined = operation({",
+            " wa: z.string(), wb: z.number().optional(), wc: z.boolean(),",
+            ' ...selectSchemas("Answer")',
+            "});"
+          ),
+      },
+      { requirements: [["wa", "wb", "wc"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(
+      found.declarations
+        .filter((one) => one.category === "ts-schema-literal")
+        .map((one) => ({
+          symbol: one.symbol,
+          builder: one.builder !== undefined,
+          members: one.members,
+          optionalMembers: one.optionalMembers,
+          unresolved: one.unresolved,
+        }))
+    ).toEqual([
+      expect.objectContaining({
+        symbol: "direct/literal",
+        builder: true,
+        members: [],
+        unresolved: undefined,
+      }),
+      expect.objectContaining({
+        symbol: "aliased/literal",
+        builder: true,
+        members: [],
+        unresolved: undefined,
+      }),
+      expect.objectContaining({
+        symbol: "combined/literal",
+        builder: true,
+        members: ["wa", "wb", "wc"],
+        optionalMembers: ["wb"],
+        unresolved: undefined,
+      }),
+    ]);
+    expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
+      expect.objectContaining({
+        symbol: "combined/call",
+        members: ["op", "wa", "wb", "wc"],
+        optionalMembers: ["wb"],
+        unresolved: undefined,
+      }),
+    ]);
+    expect(found.declarations.filter((one) => one.unresolved)).toEqual([]);
+  });
+
+  test("requires writes to the returned map and proof for every unresolved spread", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "declare const catalog: Record<string, z.ZodType>;",
+            "declare function opaque(): Record<string, z.ZodType>;",
+            "function populated(): Record<string, z.ZodType> {",
+            " const record: Record<string, z.ZodType> = {};",
+            " for (const [key, value] of Object.entries(catalog)) record[key] = value;",
+            " return record;",
+            "}",
+            "function elsewhere(): Record<string, z.ZodType> {",
+            " const record: Record<string, z.ZodType> = {};",
+            " const other: Record<string, z.ZodType> = {};",
+            " for (const [key, value] of Object.entries(catalog)) other[key] = value;",
+            " return record;",
+            "}",
+            "function closed(): Record<string, z.ZodType> {",
+            " const record: Record<string, z.ZodType> = {};",
+            " const fill = () => { for (const [key, value] of Object.entries(catalog)) record[key] = value; };",
+            " return record;",
+            "}",
+            "function late(): Record<string, z.ZodType> {",
+            " const record: Record<string, z.ZodType> = {};",
+            " return record;",
+            " for (const [key, value] of Object.entries(catalog)) record[key] = value;",
+            "}",
+            "function fixed(): Record<string, z.ZodType> {",
+            " const fields = { wa: z.string(), wb: z.number(), wc: z.boolean() };",
+            " return fields;",
+            "}",
+            "const Opaque = { ...opaque() };",
+            "const Elsewhere = { ...elsewhere() };",
+            "const Closed = { ...closed() };",
+            "const Late = { ...late() };",
+            "const Fixed = { ...fixed() };",
+            "const Mixed = { ...populated(), ...opaque() };",
+            "const Reversed = { ...opaque(), ...populated() };"
+          ),
+      },
+      { requirements: [["wa", "wb", "wc"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(found.declarations.filter((one) => one.builder)).toEqual([]);
+    expect(
+      found.declarations.filter((one) => one.unresolved !== undefined).map((one) => one.symbol)
+    ).toEqual(
+      ["Opaque", "Elsewhere", "Closed", "Late", "Fixed", "Mixed", "Reversed"].map(
+        (name) => `${name}/literal`
+      )
+    );
+    expect(found.declarations.filter((one) => one.unresolved === undefined)).toEqual([
+      expect.objectContaining({
+        symbol: "fields/literal",
+        category: "ts-schema-literal",
+        members: ["wa", "wb", "wc"],
+      }),
+    ]);
+  });
+
+  test("follows only the selected returned value and binds only parameters that value reads", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "declare const catalog: Record<string, z.ZodType>;",
+            "declare function opaque(): Record<string, z.ZodType>;",
+            "function populated(): Record<string, z.ZodType> {",
+            " const record: Record<string, z.ZodType> = {};",
+            " for (const [key, value] of Object.entries(catalog)) record[key] = value;",
+            " return record;",
+            "}",
+            "function pair() { return [opaque(), populated()] as const; }",
+            "const values = pair();",
+            "const Unselected = { ...values[0] };",
+            "const Selected = { ...values[1] };",
+            "function box() { return { chosen: opaque(), other: populated() }; }",
+            "const Member = { ...box().chosen };",
+            "function ignored(shape: z.ZodRawShape) { return opaque(); }",
+            "const identity = (shape: z.ZodRawShape) => shape;",
+            "const destructured = ({ shape }: { shape: z.ZodRawShape }) => shape;",
+            "function recurse(): z.ZodRawShape { return recurse(); }",
+            "function use(shape: z.ZodRawShape) {",
+            " const Ignored = { ...ignored(shape) };",
+            " const Passed = { ...identity(opaque()) };",
+            " const Destructured = { ...destructured({ shape: opaque() }) };",
+            " const Recursive = { ...recurse() };",
+            " const Derived = { ...identity(shape) };",
+            "}"
+          ),
+      },
+      { requirements: [["wa", "wb", "wc"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(
+      found.declarations.map((one) => [
+        one.symbol,
+        { builder: one.builder !== undefined, unresolved: one.unresolved !== undefined },
+      ])
+    ).toEqual([
+      ["Unselected/literal", { builder: false, unresolved: true }],
+      ["Selected/literal", { builder: true, unresolved: false }],
+      ["Member/literal", { builder: false, unresolved: true }],
+      ["Ignored/literal", { builder: false, unresolved: true }],
+      ["Passed/literal", { builder: false, unresolved: true }],
+      ["Destructured/literal", { builder: false, unresolved: true }],
+      ["Recursive/literal", { builder: false, unresolved: true }],
+      ["Derived/literal", { builder: true, unresolved: false }],
+    ]);
+  });
+
   test("reads both key-preserving tolerant projections as ordinary zod objects", () => {
     const found = scan(
       {

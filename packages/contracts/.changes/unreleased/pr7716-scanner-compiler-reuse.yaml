@@ -10,6 +10,11 @@ body: |-
   instead of falling back to a broader pattern.
 
   Biome's generated-contract exemption now covers every imported descendant.
+
+  Schema-literal spreads now report a runtime builder when the scan follows the returned map
+  to schema-valued writes at nonliteral keys on that same binding. Calls and aliases retain
+  that proof. Each unresolved spread needs its own proof; opaque calls, unrelated writes and
+  unselected values still leave the declaration unresolved.
 time: 2026-12-08T12:50:28Z
 custom:
   Issue: pr7716

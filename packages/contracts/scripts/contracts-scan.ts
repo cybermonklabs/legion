@@ -1919,6 +1919,10 @@ interface RuntimeInput {
 interface Visits {
   nodes: Set<ts.Node>;
   selections: Set<string>;
+  /** Accumulation ends at this read, not at an earlier alias's initializer. */
+  at: ts.Expression;
+  /** A followed call binds its parameters; an unknown argument never becomes a free parameter. */
+  arguments?: ReadonlyMap<ts.ParameterDeclaration, ts.Expression | undefined>;
 }
 
 /** One step of a fixed selection: a property name, or an array position, which may count from the
@@ -1929,15 +1933,14 @@ type Step = string | number | undefined;
 /** Selections nest at most this deep before the origin counts as unknown. */
 const MAX_SELECTION = 16;
 
-/** Follows actual bindings, so only parameter-derived expressions, run-time selection from an
- * array, and nonliteral computed keys establish builder provenance. An opaque call alone does not.
- * A selection is a run-time one only where its index or selector is not one literal value. A fixed
- * selection, by a literal or const index, `.at` of a literal, a property name or destructuring,
- * reads the origin of the value it selects, never that of an unselected sibling. */
+/** Follows actual bindings and returned values, so only parameter-derived expressions, run-time
+ * selection from an array, and nonliteral computed keys establish builder provenance. An opaque
+ * call alone does not. A fixed selection reads the origin of the selected value alone, including
+ * through a function return, never that of an unselected sibling. */
 function runtimeInput(
   checker: ts.TypeChecker,
   expression: ts.Expression,
-  seen: Visits = { nodes: new Set(), selections: new Set() }
+  seen: Visits = { nodes: new Set(), selections: new Set(), at: expression }
 ): RuntimeInput | undefined {
   const node = strip(expression);
   if (seen.nodes.has(node)) return undefined;
@@ -1967,6 +1970,10 @@ function runtimeInput(
     return { reason: "shape comes from a run-time selected spec", parameters: [] };
   if (selection !== undefined)
     return selectedOrigin(checker, selection.from, [selection.step], seen);
+  if (ts.isCallExpression(node)) {
+    const returned = returnedOrigin(checker, node, [], seen);
+    if (returned !== undefined) return returned.origin;
+  }
   // A call can be made from a parameter or from a value selected from one.
   let origin: RuntimeInput | undefined;
   ts.forEachChild(node, (child) => {
@@ -1990,8 +1997,15 @@ function symbolOrigin(
     symbol = checker.getAliasedSymbol(symbol);
   const name = ts.isShorthandPropertyAssignment(node) ? node.name.text : node.text;
   for (const declaration of symbol?.getDeclarations() ?? []) {
-    if (ts.isParameter(declaration))
+    if (ts.isParameter(declaration)) {
+      if (seen.arguments?.has(declaration)) {
+        const supplied = seen.arguments.get(declaration);
+        return supplied === undefined
+          ? undefined
+          : selectedOrigin(checker, supplied, path, { ...seen, at: supplied });
+      }
       return { reason: `shape depends on parameter ${name}`, parameters: [declaration] };
+    }
     const origin =
       ts.isVariableDeclaration(declaration) && declaration.initializer !== undefined
         ? selectedOrigin(checker, declaration.initializer, path, seen)
@@ -1999,6 +2013,10 @@ function symbolOrigin(
           ? bindingOrigin(checker, declaration, path, seen)
           : undefined;
     if (origin !== undefined) return origin;
+    if (path.length === 0 && ts.isVariableDeclaration(declaration)) {
+      const written = computedWrite(checker, declaration, seen.at);
+      if (written !== undefined) return written;
+    }
   }
   return undefined;
 }
@@ -2022,16 +2040,78 @@ function bindingOrigin(
     else steps.unshift(propertyKey(checker, at.propertyName) ?? undefined);
     at = pattern.parent;
   }
-  if (ts.isParameter(at))
+  if (ts.isParameter(at)) {
+    if (seen.arguments?.has(at)) {
+      const supplied = seen.arguments.get(at);
+      return supplied === undefined
+        ? undefined
+        : selectedOrigin(checker, supplied, [...steps, ...path], { ...seen, at: supplied });
+    }
     return { reason: "shape depends on a destructured parameter", parameters: [at] };
+  }
   if (ts.isVariableDeclaration(at) && at.initializer !== undefined)
     return selectedOrigin(checker, at.initializer, [...steps, ...path], seen);
   return undefined;
 }
 
-/** The origin of what `path` selects from `expression`. Local array and object literals give the
- * selected element or member alone; a value the syntax cannot take apart, such as a call, gives
- * the origin of the whole. Where the selected value is unknown, there is no origin. */
+/** An empty, locally owned map can acquire run-time keys through writes to its own binding.
+ * Writes to another map, in an uncalled closure, or after this value is read prove nothing. */
+function computedWrite(
+  checker: ts.TypeChecker,
+  declaration: ts.VariableDeclaration,
+  at: ts.Expression
+): RuntimeInput | undefined {
+  if (
+    !ts.isIdentifier(declaration.name) ||
+    declaration.getSourceFile() !== at.getSourceFile() ||
+    declaration.initializer === undefined ||
+    !ts.isVariableDeclarationList(declaration.parent) ||
+    !(declaration.parent.flags & ts.NodeFlags.Const)
+  )
+    return undefined;
+  const initial = strip(declaration.initializer);
+  if (!ts.isObjectLiteralExpression(initial) || initial.properties.length !== 0) return undefined;
+  const fn = containingFunction(declaration);
+  if (fn !== containingFunction(at)) return undefined;
+  const symbol = checker.getSymbolAtLocation(declaration.name);
+  if (symbol === undefined) return undefined;
+  const before = at.getStart();
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (found || node.getStart() >= before || ts.isFunctionLike(node) || ts.isClassLike(node))
+      return;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const target = strip(node.left);
+      if (ts.isElementAccessExpression(target)) {
+        const base = strip(target.expression);
+        const key = checker.getTypeAtLocation(target.argumentExpression);
+        if (
+          ts.isIdentifier(base) &&
+          checker.getSymbolAtLocation(base) === symbol &&
+          !key.isStringLiteral() &&
+          !key.isNumberLiteral() &&
+          isSchemaType(checker, checker.getTypeAtLocation(node.right))
+        ) {
+          found = true;
+          return;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  const scope = nearest(declaration, isBlockScope);
+  ts.forEachChild(scope, visit);
+  return found
+    ? {
+        reason: `shape has a run-time computed key written to ${declaration.name.text}`,
+        parameters: [],
+      }
+    : undefined;
+}
+
+/** The origin of what `path` selects from `expression`. Array and object literals, and a called
+ * function's return, give the selected value alone. Where the selected value is unknown, there
+ * is no origin. */
 function selectedOrigin(
   checker: ts.TypeChecker,
   expression: ts.Expression,
@@ -2061,6 +2141,10 @@ function selectedOrigin(
     return { reason: "shape comes from a run-time selected spec", parameters: [] };
   if (selection !== undefined)
     return selectedOrigin(checker, selection.from, [selection.step, ...path], seen);
+  if (ts.isCallExpression(node)) {
+    const returned = returnedOrigin(checker, node, path, seen);
+    if (returned !== undefined) return returned.origin;
+  }
   return runtimeInput(checker, node, seen);
 }
 
@@ -2183,10 +2267,10 @@ function containingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefin
 }
 
 /** Signature and symbol declarations both matter for overloaded or imported builder functions. */
-function calledFunctions(checker: ts.TypeChecker, call: ts.CallExpression): string[] {
-  const keys = new Set<string>();
+function calledFunctions(checker: ts.TypeChecker, call: ts.CallExpression): ts.Node[] {
+  const declarations = new Set<ts.Node>();
   const signature = checker.getResolvedSignature(call)?.getDeclaration();
-  if (signature !== undefined) keys.add(functionKey(signature));
+  if (signature !== undefined) declarations.add(signature);
   let symbol = checker.getSymbolAtLocation(call.expression);
   if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias)
     symbol = checker.getAliasedSymbol(symbol);
@@ -2197,9 +2281,92 @@ function calledFunctions(checker: ts.TypeChecker, call: ts.CallExpression): stri
       target.initializer !== undefined
     )
       target = strip(target.initializer);
-    keys.add(functionKey(target));
+    declarations.add(target);
   }
-  return [...keys];
+  return [...declarations];
+}
+
+/** A known function contributes only the value it returns, with its parameters bound to the
+ * supplied arguments. One return is the same boundary the syntax evaluator uses; an opaque
+ * return, multiple returns, or a cycle cannot borrow provenance from the call's other inputs. */
+function returnedOrigin(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression,
+  path: Step[],
+  seen: Visits
+): { origin: RuntimeInput | undefined } | undefined {
+  const bodies = calledFunctions(checker, call).filter(
+    (node): node is ts.FunctionLikeDeclaration & { body: ts.Block | ts.Expression } =>
+      (ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isArrowFunction(node) ||
+        ts.isMethodDeclaration(node)) &&
+      node.body !== undefined
+  );
+  const [fn] = bodies;
+  if (fn === undefined) return undefined;
+  if (
+    bodies.length !== 1 ||
+    fn.asteriskToken !== undefined ||
+    hasModifier(fn, ts.SyntaxKind.AsyncKeyword) ||
+    call.arguments.some(ts.isSpreadElement)
+  )
+    return { origin: undefined };
+  const returned: (ts.Expression | undefined)[] = [];
+  if (!ts.isBlock(fn.body)) returned.push(fn.body);
+  else {
+    const visit = (node: ts.Node) => {
+      if (ts.isReturnStatement(node)) returned.push(node.expression);
+      if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(fn.body, visit);
+  }
+  const [value] = returned;
+  if (returned.length !== 1 || value === undefined) return { origin: undefined };
+  const arguments_ = new Map(seen.arguments);
+  for (const [index, parameter] of fn.parameters.entries()) {
+    const supplied = call.arguments[index];
+    // Rest and default parameters need call evaluation the scan does not perform.
+    arguments_.set(
+      parameter,
+      parameter.dotDotDotToken === undefined && parameter.initializer === undefined
+        ? supplied
+        : undefined
+    );
+  }
+  const origin = selectedOrigin(checker, value, path, {
+    ...seen,
+    at: value,
+    arguments: arguments_,
+  });
+  if (origin === undefined) return { origin: undefined };
+  const callee = strip(call.expression);
+  const name = fn.name?.getText() ?? (ts.isIdentifier(callee) ? callee.text : "called function");
+  return { origin: { ...origin, reason: `shape returned by ${name}: ${origin.reason}` } };
+}
+
+/** Every unbounded spread needs its own proof: a run-time sibling cannot explain an opaque
+ * spread. Finite spreads remain ordinary members, even if their initializer is a call. */
+function literalRuntimeInput(
+  checker: ts.TypeChecker,
+  node: ts.ObjectLiteralExpression
+): RuntimeInput | undefined {
+  let origin: RuntimeInput | undefined;
+  for (const property of node.properties) {
+    if (ts.isSpreadAssignment(property)) {
+      if (
+        shapeNames(checker, checker.getTypeAtLocation(property.expression), property.expression) !==
+        undefined
+      )
+        continue;
+      const spread = runtimeInput(checker, property.expression);
+      if (spread === undefined) return undefined;
+      origin ??= spread;
+    } else if (propertyKey(checker, property.name) === null) {
+      origin ??= { reason: "shape has a run-time computed key", parameters: [] };
+    }
+  }
+  return origin;
 }
 
 /** Adds literal occurrences and combined caller occurrences, and marks proven runtime builders.
@@ -2348,6 +2515,13 @@ function readRuntimeCandidates(
         literal.decl.members = members.keys;
         literal.decl.optionalMembers = members.optional;
         literal.decl.unresolved = members.unresolved;
+        if (members.unresolved !== undefined) {
+          const origin = literalRuntimeInput(checker, node);
+          if (origin !== undefined) {
+            literal.decl.builder = origin.reason;
+            literal.decl.unresolved = undefined;
+          }
+        }
         pending.push(literal);
         literals.set(key, literal);
         return { literal, key };
@@ -2377,7 +2551,7 @@ function readRuntimeCandidates(
         if (arguments_.length > 0)
           callers.push({
             pending: call.candidate,
-            functions: calledFunctions(checker, invoked),
+            functions: calledFunctions(checker, invoked).map(functionKey),
             arguments: arguments_,
           });
       }
@@ -2400,7 +2574,7 @@ function readRuntimeCandidates(
       for (const name of literal.decl.members ?? []) keys.add(name);
       for (const name of literal.decl.optionalMembers ?? []) optional.add(name);
       caller.pending.decl.unresolved ??= literal.decl.unresolved;
-      if (direct) replaced.add(literal);
+      if (direct && literal.decl.builder === undefined) replaced.add(literal);
     }
     caller.pending.decl.members = [...keys];
     caller.pending.decl.optionalMembers = [...optional];
