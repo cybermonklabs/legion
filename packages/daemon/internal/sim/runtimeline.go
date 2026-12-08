@@ -356,7 +356,7 @@ func (r *run) placeOf(iss *issueRun, stand Stand) placed {
 }
 
 // waitVisit identifies the phase visit a children wait began in. Pausing and resuming the
-// same piece is no advancement; a parent stopped for its children stands in awaiting_children.
+// same piece is no advancement; an unrun held start keeps its piece's phase as its identity.
 type waitVisit struct {
 	stage, piece int
 	phase        phase.Phase
@@ -454,7 +454,7 @@ func (r *run) recordWait(iss *issueRun) {
 			wait.end(iss, r.now, EndedByLeftWorkflow)
 		case wait.visit != visit:
 			wait.end(iss, r.now, EndedByMovedOn)
-		case wait.visit.phase != phase.AwaitingChildren && r.waitGateClosed(wait):
+		case wait.visit.phase != phase.AwaitingChildren && r.waitGateClosed(wait) && !r.stoppedForChildren(iss):
 			wait.end(iss, r.now, EndedByGateClosed)
 		case r.treeStopped(wait.tree):
 			wait.end(iss, r.now, EndedByLeftWorkflow)
@@ -493,17 +493,17 @@ func (r *run) blockerDone(key string) bool {
 	}) == "done"
 }
 
-// waitVisit is the visit a wait course stands in. A started parent that is not running stands
-// in awaiting_children only once its piece has run work. A hold released before the piece ran
-// any keeps that piece's phase, as the daemon's release waits on the children with the same
-// held start (Engine.retryPhaseAs), so the release does not split the course.
+// waitVisit identifies a wait course's phase visit, not the daemon's physical phase.
+// A held start whose piece has run no work keeps that piece's phase through a hold release
+// (Engine.retryPhase), so entering awaiting_children with the same held start does not split
+// the course.
 func (r *run) waitVisit(iss *issueRun) waitVisit {
 	return r.visitOf(iss, iss.ran > 0)
 }
 
-// visitOf is waitVisit where stopped says whether a started parent that is not running stands
-// in awaiting_children. slotDemand passes true for a children wait, which also stops a parent
-// whose worker piece completed before its next piece ran any work.
+// visitOf reads a phase visit, with stopped allowing a non-running started parent to read
+// as awaiting_children. stoppedForChildren passes true even before the next piece has run
+// any work; waitVisit preserves that piece's phase to keep a held start's identity.
 func (r *run) visitOf(iss *issueRun, stopped bool) waitVisit {
 	visit := waitVisit{stage: iss.stage, piece: iss.piece, phase: iss.standsAt()}
 	if stage := iss.current(); stage != nil {
@@ -518,6 +518,13 @@ func (r *run) visitOf(iss *issueRun, stopped bool) waitVisit {
 		visit.stage, visit.piece, visit.phase, visit.entry = -1, -1, phase.Admitted, iss.entryAt(r.now)
 	}
 	return visit
+}
+
+// stoppedForChildren reads the daemon's physical stop, not a wait course's visit identity.
+// A children hold can stop a started parent before its next piece has run any work.
+func (r *run) stoppedForChildren(iss *issueRun) bool {
+	kind, _ := r.heldOf(iss)
+	return kind == WaitChildren && r.visitOf(iss, true).phase == phase.AwaitingChildren
 }
 
 // childrenWaiting reuses the chosen rule's eligibility, not the first hold admission meets.
