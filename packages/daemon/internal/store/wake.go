@@ -222,11 +222,12 @@ func OwnsBackstop(token, worker claim.Token) bool {
 }
 
 // WorkerClaimReader reads the claim that works role's step of issue now, in tx: the reader the
-// store's wake (PodRecords.TakePodWake) and take-over (CancelPodBackstopsOf) read the step's
-// worker through, so each cancels a role's backstop for that worker alone (OwnsBackstop). The
-// daemon's release arm (armBackstop), the pause stop's arm (internal/daemon's projectPause.stopTx)
-// and the workflow's fire (podBackstopDue) hold a record handle of their own and read the worker
-// through record.ReadWorkerClaim or record.WorkerClaim directly, not through this reader.
+// store's wakes (PodRecords.TakePodWake, Store.MayWakeReleasedMessage) and take-over
+// (CancelPodBackstopsOf) read the step's worker through, so each cancels a role's backstop for
+// that worker alone (OwnsBackstop). The daemon's release arms (armBackstop, releaseWithoutWorkTx),
+// the pause stop's arm (internal/daemon's projectPause.stopTx) and the workflow's fire
+// (podBackstopDue) hold a record handle of their own and read the worker through
+// record.ReadWorkerClaim or record.WorkerClaim directly, not through this reader.
 //
 // Which backstop a wake, a take-over or a stop acts on is OwnsBackstop's one rule; the close of an
 // issue or of its tree names no claim and drops every backstop of the pod.

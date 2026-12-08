@@ -1709,9 +1709,11 @@ type Deps struct {
 	// MayWakeReleasedMessage answers whether a MessageMarked event reaching a released claim may
 	// wake it in process now. The daemon returns false while an idle-release mark stands on the
 	// issue, when the issue is out of the workflow or lingering without a retro hold, or when an
-	// outbox start row is already queued to bring the role back; otherwise it cancels the role's
-	// open backstop and returns true. nil allows waking any released claim whose mark stands. An
-	// error leaves the wake owed, tried again at the probe interval (wakeOwedRelease).
+	// outbox start row is already queued to bring the role back. Otherwise it returns true. It
+	// cancels the role's open backstop only when c works the role's step (store.OwnsBackstop).
+	// A wake of a second claim of the role leaves the worker's backstop.
+	// nil allows waking any released claim whose mark stands. An error leaves the wake owed,
+	// tried again at the probe interval (wakeOwedRelease).
 	MayWakeReleasedMessage func(ctx context.Context, c Claim) (bool, error)
 	// WakeLetOut is told the moment a launch of the claim token (of issue's role) stops waiting
 	// for the wake pacing (decision 14). That is its let-out, told at the let-out and never at the

@@ -278,7 +278,7 @@ const (
 // recovery against its inputs.
 const unchargedEndDecisionLine = "supervise: decided recovery after an uncharged process end"
 
-// decideUnchargedEnd evaluates the R1 recovery inputs after any cut-off turn has been taken back,
+// decideUnchargedEnd evaluates the recovery inputs after any cut-off turn has been taken back,
 // logs one line naming every input and the decision, and returns the action to take.
 func (m *Machine) decideUnchargedEnd(ctx context.Context, end string) unchargedEndDecision {
 	hasTask := HoldsTask(m.claim.Pending)

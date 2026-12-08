@@ -76,7 +76,7 @@ func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
 	return live
 }
 
-// listenerLiveness is listenerLive with the prerequisite reason for the R1 uncharged-end decision
+// listenerLiveness is listenerLive with the prerequisite reason for the uncharged-end decision
 // log line: "ok" when live, else the specific failure ("idle_release_off",
 // "listener_wake_capability_absent", "listener_freshness_expired", "listener_unread").
 func (w *workflowRuntime) listenerLiveness(ctx context.Context) (bool, string) {
