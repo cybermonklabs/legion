@@ -5,7 +5,8 @@ body: |-
     Its dry run and marker use that same path, so the call can post in block mode.
     A `--path` upload uses the mapped name's extension for its type, or the mapped path when that extension is absent.
     This includes encoded extensions and non-Markdown aliases to Markdown files.
-    A mapped `--name` URL's target supplies no reviewed bytes and no file digest; AskGate reads and digests the upload source and every other `--<field>-file` operand.
+    A mapped `--name` URL's target supplies no reviewed bytes and no file digest.
+    AskGate reads and digests the upload source and every other `--<field>-file` operand.
 
     An unavailable mapping of an upload's `--name` URL follows the unreadable policy, including inline content.
     Other internal URL file operands remain unreadable.
@@ -17,13 +18,18 @@ body: |-
     A name whose scheme no handler declares file-backed, such as `https://example.com/rows.jsonl`, reaches the CLI unchanged and decides the type as written.
     A `--path` upload with that name stays ungated, whatever its source file, without a model role.
     Inline `--content` and `--content-file` uploads remain gated.
-    When `--path` is an upload's only file operand, a mapped upload is classified from its dry run once the `--name` word and each file operand resolve, before AskGate checks its source file; with any other file operand, AskGate checks the files first.
+    When `--path` is an upload's only file operand, a mapped upload is classified from its dry run before AskGate checks its source file.
     This lets a mapped `.txt` name over `/dev/null` pass without source-file checks or a model role.
-    With a model role, a missing, unavailable or failed mapping of the `--name` word or a file operand still follows the unreadable policy: block mode refuses the call and warn mode runs it with an unreviewed note, and a failed lookup mints no marker; without a model role, the call is refused.
+    The `--name` word and each file operand must resolve before that classification.
+    When the upload has any other file operand, AskGate checks the files first.
+    With a model role, a missing, unavailable or failed mapping of the `--name` word or a file operand still follows the unreadable policy.
+    Block mode refuses such a call, and warn mode runs it with an unreviewed note.
+    A failed lookup mints no marker.
+    Without a model role, a call with such a mapping is refused.
 
     After a leading shell `cd /`, with any number of slashes, AskGate reads a relative file operand from the filesystem root, where the command reads it.
     The review reads that source and the marker binds its sha256, whether or not the bash call supplies a `cwd`.
-    An explicit bash-tool `cwd` containing only slashes selects the session's directory before the command's own `cd` runs.
+    An explicit bash-tool `cwd` containing only slashes selects the session's directory, with or without a leading `cd`.
 time: 2026-12-07T23:16:45Z
 custom:
     Issue: INFRA-7234

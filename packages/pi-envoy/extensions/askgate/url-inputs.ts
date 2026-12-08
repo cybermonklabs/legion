@@ -53,11 +53,11 @@ export type UrlHandler = {
 export type UrlRouter = { getHandler(scheme: string): UrlHandler | undefined };
 /**
  * Whether the bash tool may map a URL of `scheme` (in lower case) to a host path: the scheme's
- * handler declares its resources files (`spec.backing` is `file`), which makes such a URL a
- * candidate that the bash tool maps only where the host backs it with a file. The bash tool's shell
- * filesystem gives an external command a URL of any other scheme as written (`#backingPath` in the
- * host's `internal-urls/url-filesystem.ts`): one with no handler, and one whose resources are
- * virtual, remote or a device, even where its handler can locate a file.
+ * handler declares its resources files (`spec.backing` is `file`). That makes such a URL a
+ * candidate, which the bash tool maps only where the host backs it with a file. The bash tool's
+ * shell filesystem gives an external command a URL of any other scheme as written (`#backingPath`
+ * in the host's `internal-urls/url-filesystem.ts`): one with no handler, and one whose resources
+ * are virtual, remote or a device, even where its handler can locate a file.
  */
 export type FileBacked = (scheme: string) => boolean;
 
@@ -79,11 +79,11 @@ export function fileBackedSchemes(router: UrlRouter): FileBacked {
  * written: the gate asks for none whose path holds an empty, `.` or `..` segment, which the
  * shell would first normalise (`plainUrlPath`), and the shell peels no read selector, so
  * `local://x.md:1-2` is the file of that name. The handler is asked directly, not through the
- * router's own `locate`, which peels a read selector (`local://x.md:1-2` would be `x.md`), nor
- * through the shell filesystem, which follows a link whose literal target is a URL into that
- * URL's scheme (`skill://`, `vault://`), whose handler may read more of the caller's session than
- * an extension's context gives, or state of the whole process, and can run a provider such as
- * Obsidian's.
+ * router's own `locate`, which peels a read selector (`local://x.md:1-2` would be `x.md`). Nor is
+ * it asked through the shell filesystem, which follows a link whose literal target is a URL into
+ * that URL's scheme (`skill://`, `vault://`). That scheme's handler may read more of the caller's
+ * session than an extension's context gives, or state of the whole process, and can run a
+ * provider such as Obsidian's.
  */
 export function locateBackingPath(
   router: UrlRouter,
@@ -172,10 +172,10 @@ export function mappedUrl(
  * its whole session, and an extension's context gives only the directory, the `local://` mapping,
  * the session file and id (`UrlContext`): with those the host resolves `local://` and the caller's
  * own `artifact://` as the bash tool does, and the gate asks for no other scheme. It leaves every
- * other file-backed scheme (`fileBacked`) unresolved: those handlers can read more of the caller's
- * session than `UrlContext` holds, or state of the whole process (`skill://` the session's skills,
- * `agent://` its agent registry, `memory://` the caller's settings, `vault://` the global settings
- * and Obsidian), so an answer got with `UrlContext` need not be the bash tool's, and
+ * other file-backed scheme (`fileBacked`) unresolved. Those handlers can read more of the caller's
+ * session than `UrlContext` holds, or state of the whole process: `skill://` the session's
+ * skills, `agent://` its agent registry, `memory://` the caller's settings, `vault://` the global
+ * settings and Obsidian. So an answer got with `UrlContext` need not be the bash tool's.
  * `attachment://` finds nothing without the session object. The gate asks nothing for such a
  * scheme, so it never runs a provider such as Obsidian's, and a file operand of one is refused
  * with the path `realpath` prints for it.
@@ -192,10 +192,11 @@ const RESOLVED_SCHEMES = ["local", "artifact"];
  * tool then starts no command), or it gave no answer within the lookups' budget.
  * `missing` holds each word whose `local://` or `artifact://` URL no file backs (a missing file,
  * or a link the scheme's handler does not follow). `unresolved` maps each file-backed URL
- * candidate the gate declines to resolve (a file-backed scheme but those of `RESOLVED_SCHEMES`, a
- * `local://` or `artifact://` whose path the shell would normalise first (`plainUrlPath`), or of a
- * session whose context gives no `local://` mapping, an `artifact://` outside the caller's own
- * artifacts directory) to its URL's scheme, whether or not the bash tool replaces the word.
+ * candidate the gate declines to resolve to its URL's scheme, whether or not the bash tool
+ * replaces the word. A candidate is unresolved when its scheme is file-backed but not one of
+ * `RESOLVED_SCHEMES`, when it is a `local://` or `artifact://` URL whose path the shell would
+ * normalise first (`plainUrlPath`) or of a session whose context gives no `local://` mapping, or
+ * when it is an `artifact://` outside the caller's own artifacts directory.
  * The gate keeps each word of those three as written.
  */
 export type GivenWords = {
@@ -249,11 +250,11 @@ function inside(file: string, directory: string): boolean {
  * the first: `maxLookupMs`, or what is left before `readsEnd` when that is less. The
  * host's handlers read no signal, so each lookup races the budget's own timer, and a lookup still
  * running when it ends, or one after it, fails. An `artifact://` path is taken only inside the
- * caller's own artifacts directory: the host's handler, which the bash tool asks too, falls back
- * to other sessions' artifacts directories, and which of them it searches depends on session
- * state `UrlContext` does not carry (a seance's source directory), so the gate binds only a file
- * of the caller's own. Every later step of the call (its reads, its dry run, its marker) takes
- * this one answer.
+ * caller's own artifacts directory. The host's handler, which the bash tool asks too, falls back
+ * to other sessions' artifacts directories. Which of them it searches depends on session state
+ * `UrlContext` does not carry (a seance's source directory), so the gate binds only a file of the
+ * caller's own. Every later step of the call (its reads, its dry run, its marker) takes this one
+ * answer.
  */
 export function createUrlResolver(deps: {
   now: () => number;

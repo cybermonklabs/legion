@@ -527,6 +527,16 @@ async function capturedMarkerFiles(capture: string): Promise<unknown> {
     : undefined;
 }
 
+/** The text the one charter review read: what follows the last `### Gate request` of its newest
+ *  message. */
+function reviewedText(requests: readonly Request[]): string | undefined {
+  const reviews = requests.filter(isGateRequest);
+  expect(reviews).toHaveLength(1);
+  return newestMessage(reviews[0]?.body ?? {})
+    .split("### Gate request")
+    .at(-1);
+}
+
 test.skipIf(omp === undefined && !onActions)(
   "the real CLI: a dispatch ask by --question-file local://q.md, a file the file tool wrote, posts its text once, and its marker names the path the bash tool gives the command",
   async () => {
@@ -669,11 +679,7 @@ test.skipIf(omp === undefined && !onActions)(
     expect(await gateEntries(sessions)).toMatchObject([
       { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
     ]);
-    const reviews = requests.filter(isGateRequest);
-    expect(reviews).toHaveLength(1);
-    const reviewed = newestMessage(reviews[0]?.body ?? {})
-      .split("### Gate request")
-      .at(-1);
+    const reviewed = reviewedText(requests);
     expect(reviewed).toContain(JSON.stringify(`"content": ${JSON.stringify(brief)}`).slice(1, -1));
     expect(reviewed).not.toContain(decoy);
     expect(await readFile(named, "utf8")).toBe(decoy);
@@ -731,11 +737,7 @@ for (const row of [
           },
         ],
       });
-      const reviews = requests.filter(isGateRequest);
-      expect(reviews).toHaveLength(1);
-      const reviewed = newestMessage(reviews[0]?.body ?? {})
-        .split("### Gate request")
-        .at(-1);
+      const reviewed = reviewedText(requests);
       expect(reviewed).toContain(
         JSON.stringify(`"content": ${JSON.stringify(brief)}`).slice(1, -1)
       );
@@ -746,9 +748,7 @@ for (const row of [
       expect(fake.uploads).toEqual([brief]);
       expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
       expect(lastTurn(requests)).not.toContain("was not called");
-      const entries = await gateEntries(sessions);
-      expect(entries).toHaveLength(1);
-      expect(entries).toMatchObject([
+      expect(await gateEntries(sessions)).toMatchObject([
         { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
       ]);
     }

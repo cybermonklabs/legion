@@ -822,12 +822,17 @@ unreviewed, and needs no marker in `block` mode either (`@legion/envoy-client`'s
 "`dispatch proxy`", says why).
 
 The gate reads the arguments from the command's own `--dry-run`.
-It runs the dry run with `DISPATCH_DRY_RUN_LOCAL=1`: the CLI still runs its local text checks and reads a Markdown upload's source file (`documentFileRead`), but skips the command's own dry-run step, the one that asks Dispatch.
+It runs the dry run with `DISPATCH_DRY_RUN_LOCAL=1`.
+Under that variable the CLI still runs its local text checks and reads a Markdown upload's source file (`documentFileRead`), but skips the command's own dry-run step, the one that asks Dispatch.
 Without that variable, `dispatch artifact --dry-run` asks Dispatch to check the text as the call does: how it would store text given inline, read from `--content-file` or from stdin, or what it refuses of a Markdown `--path` file's bytes.
 AskGate adds the variable only to its own dry run's environment, and the CLI reads it only in a dry run, so the call itself asks Dispatch the same questions.
-It refuses inline text that Dispatch would store under another spelling, but for a final line feed and the order of a typed block's attributes, and a text that an upload refuses for the text alone; a Markdown `--path` file goes up with no refusal for its spelling.
+The call refuses inline text that Dispatch would store under another spelling, except for a final line feed and the order of a typed block's attributes.
+It also refuses a text that an upload refuses for the text alone.
+A Markdown `--path` file goes up with no refusal for its spelling.
 So the gate's dry run stores nothing and contacts no Dispatch server, and a slow one most likely means a busy machine.
-The URL lookups, the dry run and the `cd`'s `pwd -P` probe share half the call's deadline: the first run of each script is cut at 20 s, or sooner when that half ends sooner, and a run cut there is run once more with what is left of that half (25 s at the 90 s default), when at least 2 s of it is left.
+The URL lookups, the dry run and the `cd`'s `pwd -P` probe share half the call's deadline.
+The first run of each script is cut at 20 s, or sooner when that half ends sooner.
+A run cut there is run once more with what is left of that half (25 s at the 90 s default), when at least 2 s of it is left.
 The gate's own reads of the files are synchronous and have no time limit of their own.
 The review gets whatever time is left before the call's deadline.
 An upload that reads its name from a file (`--name-file`) is decided from the name the dry run prints.
@@ -835,20 +840,24 @@ An upload that reads its name from a file (`--name-file`) is decided from the na
 An upload whose name or path holds an expansion (`"$NAME"`) is outside the form the gate reads.
 The gate reads each file whose text the write posts, a `--<field>-file` operand and an upload's `--path`, in place, shows those bytes to the model, and runs the call as written.
 The marker it mints after a review, a rebuttal or a breaker trip binds the sha256 of each file.
-Before the write posts, the CLI reads each file again: changed bytes refuse the write in `block` mode and post it with a `dispatch: warning:` line and an `unmarked` entry in `warn` mode, and an upload sends the bytes the CLI read for that check.
+Before the write posts, the CLI reads each file again.
+When the bytes changed, the CLI refuses the write in `block` mode, and in `warn` mode posts it with a `dispatch: warning:` line and an `unmarked` entry.
+An upload sends the bytes the CLI read for that check.
 An `--image` file is not one of them: the model reads the path, not the picture.
 An operand given as an Oh My Pi internal URL, `local://q.md` or the session's own `artifact://1`, is read at the host path the bash tool gives the command in its place, and the dry run and the marker use that path too, since it is what the CLI receives.
 The bash tool puts a host path in place of a URL only where the scheme's handler in Oh My Pi's URL
 router declares its resources files, and the gate reads that same declaration.
 Any other internal URL used as a file operand is refused as unreadable, and so is one of those two when the extension context gives no `localProtocolOptions` or the URL's path has an empty, `.` or `..` segment.
-For those two cases, for another session's `artifact://`, and for a URL of a file-backed scheme the gate does not resolve (`skill://`, `agent://`, `memory://`, `vault://`, `attachment://` and any other), whose handler may read more of the session than an extension gets, the note says to send the path that `realpath <URL>` prints in a bash call instead.
+For those two cases, the note says to send the path that `realpath <URL>` prints in a bash call instead.
+The note says the same for another session's `artifact://` and for a URL of a file-backed scheme the gate does not resolve (`skill://`, `agent://`, `memory://`, `vault://`, `attachment://` and any other).
+The handler of such a scheme may read more of the session than an extension gets.
 A `local://` or `artifact://` URL no file backs does not exist, and its note gives the same fallback for a link whose target is another URL.
 A URL the bash tool gives as written, because no handler declares its scheme's resources files (`https://`, a scheme the session does not serve), is refused too, and so is one whose lookup fails or gives no answer within 20 s (or the rest of the reads' half, if less).
 
 A relative file operand is read where the CLI reads it: in the physical directory the command runs in after its own leading `cd`, which that `cd` followed by `pwd -P` names.
 So after `cd / &&` the gate reads it from the filesystem root, whether or not the bash call names a `cwd` of its own.
-An explicit bash-tool `cwd` containing only slashes selects the session's directory before the command's own `cd` runs.
-Without a leading `cd`, a relative file operand resolves in the bash call's directory: its own `cwd`, else the session's directory.
+An explicit bash-tool `cwd` containing only slashes selects the session's directory, with or without a leading `cd`.
+Without a leading `cd`, a relative file operand resolves in the bash call's directory: its own `cwd` as the bash tool resolves it, else the session's directory.
 
 For a `--path` upload, a mapped `--name` extension decides the type.
 Without that extension, the mapped `--path` decides.
@@ -874,8 +883,11 @@ The note keeps the lookup failure's reason and suggests a name that is not an Oh
 Where applicable, the reason also gives the result of `realpath <URL>` in a bash call to use instead.
 
 The file must be a regular file.
-The gate takes a missing file, a directory, a device and a FIFO as unreadable before it reads them, and so any path into `/proc` or `/dev`, through a link included.
-Some files there name a file descriptor of whichever process opens them (`/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`, `/proc/thread-self/fd/N`), which AskGate would open in Oh My Pi's process and the command in its shell, and `/proc/<n>/fd/N` names whatever process `<n>` holds open under that number when each reader opens it.
+The gate takes a missing file, a directory, a device and a FIFO as unreadable before it reads them.
+It takes any path into `/proc` or `/dev` as unreadable too, a path through a link included.
+Some files there name a file descriptor of whichever process opens them (`/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`, `/proc/thread-self/fd/N`).
+AskGate would open such a file in Oh My Pi's process, and the command would open it in its shell.
+`/proc/<n>/fd/N` names whatever process `<n>` holds open under that number when each reader opens it.
 For text from standard input, use `--<field>-file -`
 with a quoted here-document. For an upload, that is `--content-file -`:
 the CLI reads `--path -` as a file named `-`. Only one flag of a call may read standard input.
@@ -894,7 +906,8 @@ message's calls before any of them runs, so it did not see that change. Send the
 later message than the one that changes the file.`); in `warn` mode it posts with a
 `dispatch: warning:` line. Write or edit a file in one message, and send the write that posts it
 in the next.
-A call no review stands behind (a halt, a session whose model is billed to another account than the gate model's, a review that failed) gets a marker that binds no file, so its file posts as the CLI reads it.
+A call no review stands behind gets a marker that binds no file, so its file posts as the CLI reads it.
+Such calls include a halt, a session whose model is billed to another account than the gate model's, and a review that failed.
 
 **The form the gate reads.** One `dispatch` call, alone in the bash call:
 
@@ -924,8 +937,11 @@ A call no review stands behind (a halt, a session whose model is billed to anoth
 **Everything else runs, and the `dispatch` command enforces the review for each gated command.**
 The gate reads no other form and refuses none: a call outside the literal grammar runs as written.
 What checks it is the CLI.
-For a literal gated call it lets run, the gate normally mints a single-use marker; a call with a failed URL lookup, or whose own tool ended first, gets none.
-In `block` mode the CLI posts a gated write through a gated command only when it consumes a matching marker, so such a write sent any other way is refused (the comment POST of `dispatch proxy`, which is no gated command, is the exception named above); in `warn` mode it posts an unmatched write after it records it in the session's ledger and prints a warning:
+For a literal gated call it lets run, the gate normally mints a single-use marker.
+A call with a failed URL lookup, or whose own tool ended first, gets none.
+In `block` mode the CLI posts a gated write through a gated command only when it consumes a matching marker, so such a write sent any other way is refused.
+The comment POST of `dispatch proxy`, which is no gated command, is the exception named above.
+In `warn` mode the CLI posts an unmatched write after it records it in the session's ledger and prints a warning:
 
 - **The record.** While the gate is bound, pi-envoy keeps one owner-only file for its process in
   the `askgate/` directory of the CLI's state directory of each session id it binds
@@ -933,7 +949,9 @@ In `block` mode the CLI posts a gated write through a gated command only when it
   `DISPATCH_STATE_DIR`, else `$XDG_STATE_HOME/dispatch`, else `~/.local/state/dispatch`). It names
   the Oh My Pi process, its Linux start time, its pid namespace (the inode `/proc/self/ns/pid`
   names), and the process's owner-only marker store.
-  Each process writes and removes its own file, and removes another owner's file only when that owner is of its own pid namespace, has a recorded start time, and is gone, so two live processes that bind one session never drop each other.
+  Each process writes and removes its own file.
+  It removes another owner's file only when that owner is of its own pid namespace, has a recorded start time, and is gone.
+  So two live processes that bind one session never drop each other.
   pi-envoy sets
   `DISPATCH_STATE_DIR` in the session's environment when it is not set, so a command that changes
   `HOME` or `XDG_STATE_HOME` still finds the record. A record of a session the process switched
@@ -958,10 +976,15 @@ In `block` mode the CLI posts a gated write through a gated command only when it
   `dispatch` command that shares the state directory must be this release or later (pi-envoy's,
   and the copy Claude Code sessions run): an earlier one reads a namespaced owner by pid, and its
   pruning can still remove a box session's idle directory.
-- **The marker.** The gate mints one file in the store for each literal gated call it lets run, created owner-only and exclusively; a call with a failed URL lookup, or whose own tool ended first, gets none.
-  It binds the argument vector with the host path the bash tool gives in place of each internal URL the gate resolved and, behind a review or a deliberate pass (a rebuttal, a breaker trip), the digest of the arguments the dry run printed and the sha256 of each file the argv names, as the gate read it.
-  A URL word the gate did not resolve stays in that vector as written, so where the bash tool gives the CLI a host path for it the marker does not match: the CLI refuses the write in `block` mode and posts it with a warning in `warn` mode (a file operand or an upload's `--name` with such a URL is `unreadable` before that).
-  A call no review or deliberate pass stands behind (a halt, another account, a review that failed, and `warn` mode's `unreadable` among them), and a `task` subagent's literal call, get a marker of the argument vector alone.
+- **The marker.** The gate mints one file in the store for each literal gated call it lets run, created owner-only and exclusively.
+  A call with a failed URL lookup, or whose own tool ended first, gets none.
+  The marker binds the argument vector, with the host path the bash tool gives in place of each internal URL the gate resolved.
+  Behind a review or a deliberate pass (a rebuttal, a breaker trip), it also binds the digest of the arguments the dry run printed and the sha256 of each file the argv names, as the gate read it.
+  A URL word the gate did not resolve stays in that vector as written.
+  Where the bash tool gives the CLI a host path for such a word, the marker does not match, and the CLI refuses the write in `block` mode and posts it with a warning in `warn` mode.
+  A file operand or an upload's `--name` with such a URL is `unreadable` before that.
+  Calls with no review or deliberate pass behind them include a halt, another account, a review that failed, and `warn` mode's `unreadable`.
+  Such a call gets a marker of the argument vector alone, and so does a `task` subagent's literal call.
   Nothing of it is in the command the agent sees. A
   marker goes when its call ends, is refused or the session shuts down; a backgrounded call keeps
   its marker until
@@ -978,7 +1001,9 @@ In `block` mode the CLI posts a gated write through a gated command only when it
   later message). In `warn` mode the CLI first records the write in the session's ledger, refuses
   it when the ledger cannot take that line, and then posts it with a `dispatch: warning:` line.
   Either way pi-envoy records an `advisor-gate` entry with outcome `unmarked`.
-  A record or an owner file that cannot be read, or that is no AskGate record, is a refusal, and so is a live owner whose marker store is gone; an owner of another pid namespace whose store is gone counts as gone itself.
+  A record or an owner file that cannot be read, or that is no AskGate record, is a refusal.
+  So is a live owner whose marker store is gone.
+  An owner of another pid namespace whose store is gone counts as gone itself.
   A session no live record names needs
   no marker: a terminal, CI, Claude Code, a pod without pi-envoy, a session with no Dispatch and
   one with `askgate.enabled: false`.
@@ -1007,7 +1032,10 @@ marker. So a pipe to a program other than one trailing `head` or `tail`, a loop,
 its gated write is refused by the CLI in `block` mode with the form to send; a call that holds no
 Dispatch write, such as a commit message or a search pattern that names one, runs and posts
 nothing. A literal call whose last command gives no argument vector is refused in `block` mode.
-A gate that did not load refuses each literal call it would review at the hook, so those never reach the CLI; pi-envoy still writes the record and the gate mints nothing, so every gated write that does reach the CLI — one outside the literal form, and a subagent's literal one — is refused where the session set `OMP_ASKGATE=block`, and at the warn default posts with a warning and an `unmarked` entry.
+A gate that did not load refuses each literal call it would review at the hook, so those never reach the CLI.
+pi-envoy still writes the record, and the gate mints nothing.
+So every gated write that does reach the CLI, one outside the literal form or a subagent's literal one, is refused where the session set `OMP_ASKGATE=block`.
+At the warn default, such a write posts with a warning and an `unmarked` entry.
 
 **Where the gate binds.** AskGate binds only in a session that has Dispatch, judged at load from
 the session's own envoy.json and the variables over it (`DISPATCH_URL` and the other Dispatch
@@ -1052,7 +1080,11 @@ no mode on disk until the gate's first main-agent `bash` or `eval` call, and non
 gate does not load — a write outside the literal form there posts with a warning. **An operator
 who selects block through the arm should also set `OMP_ASKGATE=block` for a hard guarantee**,
 which holds from the session's start and through a failed load.
-Five refusals follow neither mode: a match of the rules check (below), which refuses the write in both modes; no model role and a gate that did not load, which refuse each literal call they would review in both modes, since neither can review anything; and two failures to write what the CLI and the report need, a marker the gate could not mint and the entry of a write no review stands behind that the session could not take.
+Five refusals follow neither mode:
+
+- A match of the rules check (below), which refuses the write in both modes.
+- No model role, and a gate that did not load: each refuses every literal call it would review, in both modes, since neither can review anything.
+- Two failures to write what the CLI and the report need: a marker the gate could not mint, and the entry of a write no review stands behind that the session could not take.
 
 **The rules check.** A call that opens a new ask for the person gets a second model call, beside
 the charter call and on the same chain, deadline and transcript. That call knows two rules
@@ -1159,7 +1191,7 @@ why. The note reaches a headless session too:
 | `skipped` | the session's main model is on a provider that does not bill the gate model's account |
 | `rebuttal` | the agent sent `--advisor-rebuttal <line>`, which is recorded and kept only as a shell comment, or `"advisor_rebuttal"`, which is recorded and removed |
 | `breaker` | the third attempt at one thing on one target, after the gate refused it twice there |
-| `unreadable` (warn mode) | the gate could not safely read a file the literal call names when it ran (missing, not a regular file, a descriptor path or a path into `/proc` or `/dev`, a read that failed), or could not read what the CLI will read: an indirect `--path-file`, standard input that is no quoted here-document, a command directory it could not find, or an internal URL it cannot resolve as the bash tool does or that the bash tool gives as written; or an upload's `--name` URL could not be mapped |
+| `unreadable` (warn mode) | the gate could not safely read a file the literal call names when it ran (missing, not a regular file, a descriptor path or a path into `/proc` or `/dev`, a read that failed), could not read what the CLI will read (an indirect `--path-file`, standard input that is no quoted here-document, a command directory it could not find, or an internal URL it cannot resolve as the bash tool does or that the bash tool gives as written), or could not map an upload's `--name` URL |
 | `abandoned` (warn mode) | the call or the run ended before the review answered |
 | `shutdown` (warn mode) | the session shut down before the review answered |
 | `unmarked` (warn mode) | the CLI found no marker it could consume for a gated write: none was minted for that argument vector (a write sent in another form, a failed URL lookup, a URL the gate could not resolve), the marker expired, or the write's arguments or file bytes differ from what the gate reviewed |
@@ -1232,7 +1264,9 @@ rules check:
   while the gate still held it. No marker was minted, since no command of that call can run.
 
 `decision` is `revise` on a rules refusal in `warn` mode too.
-The gate refused a call exactly when `decision` is `revise` and one of these is true: `verdictMode` is `block`, `outcome` is `no-model-role` or `load-failed`, or `rule` is set; the exception is a call refused after its entry was written, whose entry keeps its decision: one whose marker could not be minted, and in `block` mode one whose argument vector the gate could not read.
+The gate refused a call exactly when `decision` is `revise` and one of these is true: `verdictMode` is `block`, `outcome` is `no-model-role` or `load-failed`, or `rule` is set.
+The exception is a call refused after its entry was written, whose entry keeps its decision.
+That is a call whose marker could not be minted, or, in `block` mode, one whose argument vector the gate could not read.
 An `unreadable` or `unmarked` entry is a
 refusal in `block` mode only, where its `decision` is `revise`; in `warn` mode its `decision` is
 `allow`, and the write went out with the note that it was unreviewed. To find the refusals that
@@ -1243,12 +1277,21 @@ overrode the refusal when that entry's `outcome` is `rebuttal` or `breaker`.
 reviews cost, a count for each outcome, every session that had a write the gate did not review,
 with its counts, the markers it skipped, the outcomes and errors of the rules check, and the rules
 refusals that the agent overrode.
-The report counts a write as **sent back** when the gate did not pass it as sent: every entry whose decision is `revise` — a revise verdict, a rules refusal, `no-model-role`, and in block mode `abandoned`, `shutdown` and `unmarked` — and every `unreadable`, `unmarked` or `load-failed` entry, whatever its mode, counted over every gated call, since some of them never reach a review.
-It counts a sent-back entry as a **refusal** when its `verdictMode` is `block`, its outcome is `no-model-role` or `load-failed`, or it has a `rule`; an `unreadable` entry records the verdict's mode and not the mode of the checks it ran under, so a warn-mode `unreadable` call in a session whose verdicts block counts as a refusal although it posted, and the refusal count is no proof that a write did not post.
-It counts a write as **unreviewed** when it posted with no review behind it, which is every `allow` whose outcome is no verdict (the table above, a rebuttal, a breaker trip and warn mode's `unreadable`, `unmarked`, `abandoned` and `shutdown` included).
+The report counts a write as **sent back** when the gate did not pass it as sent.
+That is every entry whose decision is `revise` (a revise verdict, a rules refusal, `no-model-role`, and in block mode `abandoned`, `shutdown` and `unmarked`), and every `unreadable`, `unmarked` or `load-failed` entry, whatever its mode.
+The count covers every gated call, since some of them never reach a review.
+The report counts a sent-back entry as a **refusal** when its `verdictMode` is `block`, its outcome is `no-model-role` or `load-failed`, or it has a `rule`.
+An `unreadable` entry records the verdict's mode, not the mode of the checks it ran under.
+So a warn-mode `unreadable` call in a session whose verdicts block counts as a refusal although it posted.
+The refusal count is therefore no proof that a write did not post.
+The report counts a write as **unreviewed** when it posted with no review behind it, which is every `allow` whose outcome is no verdict (the table above, a rebuttal, a breaker trip and warn mode's `unreadable`, `unmarked`, `abandoned` and `shutdown` included).
 
 **The Dispatch record.** The entry above reaches only the machine the session ran on.
-A session that counts the rule decisions over a fortnight — a standing session holding a Dispatch token and nothing else — reads them from Dispatch instead: every gated call whose rules check ran (every entry with a `ruleOutcome`), every call the agent sent anyway (a rebuttal or the breaker, whose record has `ruleOutcome: null` and the refusal's own `target`), and every gated write the CLI logged as unmarked that carried an ask for a person (`outcome: "unmarked"`, with `asksCarried` above zero: one sent outside the form the gate reads, or a literal one whose marker the CLI could not consume) are published to a Dispatch project document of the session's own, `askgate-decisions-<session id>.md`.
+A session that counts the rule decisions over a fortnight — a standing session holding a Dispatch token and nothing else — reads them from Dispatch instead.
+Every gated call whose rules check ran (every entry with a `ruleOutcome`) is published to a Dispatch project document of the session's own, `askgate-decisions-<session id>.md`.
+So is every call the agent sent anyway (a rebuttal or the breaker, whose record has `ruleOutcome: null` and the refusal's own `target`).
+So is every gated write the CLI logged as unmarked that carried an ask for a person (`outcome: "unmarked"`, with `asksCarried` above zero).
+Such a write was sent outside the form the gate reads, or is a literal one whose marker the CLI could not consume.
 
 - **What it carries.** The time, the session, `id` (the gated call's tool call id, and for an
   unmarked write the CLI ledger line's place in its tool call, so a reader counts one decision
@@ -1323,7 +1366,8 @@ documents and prints the day's refusals by rule, the refusals the agent overrode
 judged on part of their asks and those that judged none, the unmarked writes by mode with the asks
 they carried, and the rules-call error rate, each split by `source`, with the documents and lines
 it could not read, and the records it read twice, counted beside them.
-An unmarked record is in no rules-call count and in no override count, since it carries no rules-check result; its write may still have been reviewed before its marker expired or stopped matching.
+An unmarked record is in no rules-call count and in no override count, since it carries no rules-check result.
+Its write may still have been reviewed before its marker expired or stopped matching.
 Its `asksCarried` counts each ask and ask block the write carries as one, and groups none of them
 by id or by text, so two ask blocks that open with the same words count two.
 `newAskCount` reads a `doc-edit` `replace`'s `with` as every string the server might parse it as,

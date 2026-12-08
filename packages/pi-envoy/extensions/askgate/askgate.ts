@@ -73,10 +73,10 @@ const SHARED_ACCOUNT_PROVIDERS_ID = "askgate.sharedAccountProviders";
 /** What the entry hands the gate from its own extension: where the switch lives, and where notices go. */
 export interface AskGateHost {
   /**
-   * The session's envoy.json, as the path the extension that loads the gate found for it: named in
-   * the notice for an OMP_ASKGATE the gate ignores, and handed to the gate's Dispatch clients
-   * (`sessionDispatchClient`), which read its Dispatch section again each time one is built, for
-   * the gate's own reads of a document and its decision records.
+   * The session's envoy.json, as the path the extension that loads the gate found for it. The
+   * notice for an OMP_ASKGATE the gate ignores names it. The gate hands it to its Dispatch clients
+   * (`sessionDispatchClient`) for its own reads of a document and its decision records. Each time
+   * one of those clients is built, it reads the file's Dispatch section again.
    */
   readonly configFile: Extract<SessionConfigFile, { error: null }>;
   /** Where the gate's bind-time warning goes: the host shows it again at each session start. */
@@ -130,13 +130,12 @@ export interface AskGateRegistration {
   readonly loaded: Promise<void>;
   /**
    * Publishes one Dispatch decision record for a gated write the CLI logged as unmarked
-   * (`decision-record.ts`): one sent outside the form the gate reads, or a literal one whose
-   * marker the CLI could not consume, its file changed after the review or its marker expired. The
-   * write runs until Dispatch has answered it or the
-   * session's shutdown cuts it, and the caller awaits it outside its own handler. Answers the
-   * text for the `recordError` of the `advisor-gate-record` follow-up the caller then appends
-   * when the write failed or was given up, and undefined when it recorded or when the entry is
-   * nothing to record.
+   * (`decision-record.ts`). Such a write was sent outside the form the gate reads, or is a literal
+   * one whose marker the CLI could not consume: its file changed after the review, or its marker
+   * expired. The record's write runs until Dispatch has answered it or the session's shutdown cuts
+   * it, and the caller awaits it outside its own handler. Answers the text for the `recordError`
+   * of the `advisor-gate-record` follow-up the caller then appends when that write failed or was
+   * given up, and undefined when it recorded or when the entry is nothing to record.
    */
   readonly recordUnmarked: (request: RecordRequest) => Promise<string | undefined>;
 }

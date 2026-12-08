@@ -5030,6 +5030,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
     // that same relative path under the directory the call starts in.
     const rootRows = temporaryDirectories("cd-root", { root: SUITE_TMP });
     const ROOT_SOURCE = `${BRIEF}(the copy the filesystem root reaches)\n`;
+    const ROOT_DECOY = "(the decoy under the call's own directory)";
     /**
      * A session directory of the row's own, and a source outside it named by its path from `/`
      * (`relative`), with the decoy at that path under `under`, a directory of the session's.
@@ -5041,21 +5042,20 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       const relative = source.slice(1);
       const decoy = path.join(session, under, relative);
       fs.mkdirSync(path.dirname(decoy), { recursive: true });
-      fs.writeFileSync(decoy, `${BRIEF}(the decoy under the call's own directory)\n`);
+      fs.writeFileSync(decoy, `${BRIEF}${ROOT_DECOY}\n`);
       return { session, relative };
     };
-    /** The review read the source's bytes, and the one marker binds `relative` to their digest. */
-    const expectRootSourceRead = (g: BoundGate, relative: string) => {
+    /** The review read `content`, and the one marker binds `operand` to its digest. */
+    const expectSourceRead = (g: BoundGate, operand: string, content: string) => {
       expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(ROOT_SOURCE)}`);
-      expect(g.calls[0].user).not.toContain("(the decoy under the call's own directory)");
+      expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(content)}`);
       const markers = markersIn(g.store);
       expect(markers).toHaveLength(1);
       expect(markers[0]?.files).toEqual([
         {
           flag: "--path",
-          operand: relative,
-          sha256: createHash("sha256").update(ROOT_SOURCE).digest("hex"),
+          operand,
+          sha256: createHash("sha256").update(content).digest("hex"),
         },
       ]);
     };
@@ -5069,7 +5069,8 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
           `${cd} && dispatch artifact --issue DSP-1 --name brief.md --path ${relative}`
         );
         expect(result?.block).toBeUndefined();
-        expectRootSourceRead(g, relative);
+        expectSourceRead(g, relative, ROOT_SOURCE);
+        expect(g.calls[0].user).not.toContain(ROOT_DECOY);
         // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
         // subprocess the gate spawns through bash, or the model call the harness answers.
       });
@@ -5083,7 +5084,8 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         { cwd: "tool" }
       );
       expect(result?.block).toBeUndefined();
-      expectRootSourceRead(g, relative);
+      expectSourceRead(g, relative, ROOT_SOURCE);
+      expect(g.calls[0].user).not.toContain(ROOT_DECOY);
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
       // subprocess the gate spawns through bash, or the model call the harness answers.
     });
@@ -5102,17 +5104,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
           { cwd }
         );
         expect(result?.block).toBeUndefined();
-        expect(g.calls).toHaveLength(1);
-        expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(own)}`);
-        const markers = markersIn(g.store);
-        expect(markers).toHaveLength(1);
-        expect(markers[0]?.files).toEqual([
-          {
-            flag: "--path",
-            operand: "brief.md",
-            sha256: createHash("sha256").update(own).digest("hex"),
-          },
-        ]);
+        expectSourceRead(g, "brief.md", own);
         // What can hang is this row's dry run, a subprocess the gate spawns through bash, or the
         // model call the harness answers.
       });
