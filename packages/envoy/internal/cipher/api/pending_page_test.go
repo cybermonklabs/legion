@@ -108,7 +108,17 @@ func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
 	}
 	for _, query := range []string{"", "&state=pending&state=expired"} {
 		page := pendingPage(t, ts, query)
-		if page.NextAfter != nil || !slices.Equal(pendingIDs(page.Pending), want) {
+		// All records share one timestamp. Legacy reads leave those ties unordered;
+		// check primary order and exact membership without imposing the page tie-breaker.
+		if !slices.IsSortedFunc(page.Pending, func(a, b wire.PendingEntry) int {
+			return b.RequestedAt.Compare(a.RequestedAt)
+		}) {
+			t.Fatalf("legacy primary order = %+v", page)
+		}
+		got := pendingIDs(page.Pending)
+		slices.Sort(got)
+		slices.Reverse(got)
+		if page.NextAfter != nil || !slices.Equal(got, want) {
 			t.Fatalf("legacy answer = %+v", page)
 		}
 	}

@@ -49,38 +49,67 @@ func frozenPendingRows(t testing.TB, m *Machine, query, login string, states Pen
 	return out
 }
 
-func pendingPrimaryLess(a, b PendingSummary, byState bool) bool {
+// pendingPrimaryCompare follows the complete statements' order, without an id tie-breaker.
+func pendingPrimaryCompare(a, b PendingSummary, byState bool) int {
 	if byState && (a.State == "expired") != (b.State == "expired") {
-		return a.State != "expired"
+		if a.State == "expired" {
+			return 1
+		}
+		return -1
 	}
-	if !a.RequestedAt.Equal(b.RequestedAt) {
-		return a.RequestedAt.After(b.RequestedAt)
+	return b.RequestedAt.Compare(a.RequestedAt)
+}
+
+// pendingPrimaryLess adds the page statements' unique id tie-breaker.
+func pendingPrimaryLess(a, b PendingSummary, byState bool) bool {
+	if order := pendingPrimaryCompare(a, b, byState); order != 0 {
+		return order < 0
 	}
 	return a.RecordID > b.RecordID
 }
 
+// requirePendingEquality checks complete answers by membership, primary order and tie sets.
+// Explicit pages must match the baseline sorted by the full unique key, exactly in order.
 func requirePendingEquality(t testing.TB, m *Machine, baseline map[string]string, login string) {
 	t.Helper()
+	ids := func(rows []PendingSummary) []string {
+		out := make([]string, len(rows))
+		for i, row := range rows {
+			out[i] = row.RecordID + "=" + row.State
+		}
+		return out
+	}
 	for _, states := range []PendingStates{{}, {Pending: true}, {Expired: true}, {Pending: true, Expired: true}} {
+		byState := states != (PendingStates{})
 		name := "pendingForApproverQuery"
-		if states != (PendingStates{}) {
+		if byState {
 			name = "pendingOrExpiredForApproverQuery"
 		}
+		primary := func(a, b PendingSummary) int { return pendingPrimaryCompare(a, b, byState) }
 		want := frozenPendingRows(t, m, baseline[name], login, states)
 		// Timestamp ties had no order in the previous statement. Keep its primary
 		// order, then impose the unique tie-breaker for the exact page comparison.
-		if !sort.SliceIsSorted(want, func(i, j int) bool {
-			if states != (PendingStates{}) && (want[i].State == "expired") != (want[j].State == "expired") {
-				return want[i].State != "expired"
-			}
-			return want[i].RequestedAt.After(want[j].RequestedAt)
-		}) {
+		if !slices.IsSortedFunc(want, primary) {
 			t.Fatal("baseline changed its primary order")
 		}
-		sort.Slice(want, func(i, j int) bool { return pendingPrimaryLess(want[i], want[j], states != (PendingStates{})) })
+		sort.Slice(want, func(i, j int) bool { return pendingPrimaryLess(want[i], want[j], byState) })
 		complete, err := m.PendingForApprover(t.Context(), login, states)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Check primary order before sorting a copy. Comparing the full keys and ids
+		// then proves each primary-key run contains exactly the baseline's tie set.
+		if !slices.IsSortedFunc(complete, primary) {
+			t.Fatalf("states %+v: complete answer left the primary order: %v", states, ids(complete))
+		}
+		completeUnique := slices.Clone(complete)
+		sort.Slice(completeUnique, func(i, j int) bool {
+			return pendingPrimaryLess(completeUnique[i], completeUnique[j], byState)
+		})
+		if !slices.EqualFunc(completeUnique, want, func(a, b PendingSummary) bool {
+			return a.RecordID == b.RecordID && a.State == b.State && a.RequestedAt.Equal(b.RequestedAt)
+		}) {
+			t.Fatalf("states %+v: complete membership or ties differ: complete=%v baseline=%v", states, ids(complete), ids(want))
 		}
 		var paged []PendingSummary
 		after := ""
@@ -98,15 +127,8 @@ func requirePendingEquality(t testing.TB, m *Machine, baseline map[string]string
 			}
 			after = next
 		}
-		ids := func(rows []PendingSummary) []string {
-			out := make([]string, len(rows))
-			for i, row := range rows {
-				out[i] = row.RecordID + "=" + row.State
-			}
-			return out
-		}
-		if !slices.Equal(ids(complete), ids(want)) || !slices.Equal(ids(paged), ids(want)) {
-			t.Fatalf("states %+v: complete=%v pages=%v baseline=%v", states, ids(complete), ids(paged), ids(want))
+		if !slices.Equal(ids(paged), ids(want)) {
+			t.Fatalf("states %+v: pages=%v baseline=%v", states, ids(paged), ids(want))
 		}
 	}
 }

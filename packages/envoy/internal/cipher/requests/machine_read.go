@@ -2098,7 +2098,11 @@ const pendingStoredFilter = pendingListFrom + `(
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
 	)`
 
-const pendingForApproverQuery = pendingStoredFilter + ` order by cr.created_at desc, cr.id desc`
+// pendingForApproverQuery and pendingOrExpiredForApproverQuery compose, byte for byte, the
+// statements from before explicit pages, so the complete list does no more work than it did:
+// records that tie on state and created_at come in no set order. The page statements
+// (pending_page.go) also order the same filters by cr.id desc, the unique key their cursor needs.
+const pendingForApproverQuery = pendingStoredFilter + ` order by cr.created_at desc`
 
 // pendingOrExpiredForApproverQuery is PendingForApprover's statement for a caller that asks for
 // states, $4 for the pending records and $5 for the expired ones: the records of the approver
@@ -2115,7 +2119,7 @@ const pendingStatesFilter = pendingListFrom + `(
 			select 1 from credential_request_dismissals d where d.record_id = cr.id)
 	)`
 
-const pendingOrExpiredForApproverQuery = pendingStatesFilter + ` order by s.state = 'expired', cr.created_at desc, cr.id desc`
+const pendingOrExpiredForApproverQuery = pendingStatesFilter + ` order by s.state = 'expired', cr.created_at desc`
 
 // PendingForApprover lists the credential-request records — of either kind — that approver is
 // asked to decide, and the states they are in: GET /v1/pending's exact contract, which Dispatch
