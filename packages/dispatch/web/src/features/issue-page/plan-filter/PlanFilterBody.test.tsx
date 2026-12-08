@@ -324,7 +324,7 @@ function renderBody(
     });
   const artifacts = new Map<string, Artifact>();
   if (written !== undefined) {
-    artifacts.set(PLAN, { id: PLAN_ARTIFACT, slug: PLAN } as Artifact);
+    artifacts.set(PLAN, artifact(PLAN_ARTIFACT, PLAN));
     client.setQueryData(
       ["artifact", PLAN_ARTIFACT, "blocks"],
       written.map((id) => ({ id }))

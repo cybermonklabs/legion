@@ -5,7 +5,7 @@ import type { NavigateFunction } from "react-router-dom";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
-import { KEY } from "../../decision-card/decision-fixture";
+import { decision, KEY } from "../../decision-card/decision-fixture";
 import {
   artifact,
   decisionsRead,
@@ -396,15 +396,15 @@ test("the results read holding no check and the Verification document's blocks r
 });
 
 // The Plan view draws a line for the plan's blocks and the spec's alone, so with the comments
-// read refused - the decisions document's, which the decisions read names and each view but
-// Conversation reads for its Changes (`VIEW_READS`) - a comment named on its address lands on
-// nothing there: the stage draws the outline in the view's place, which says the comments could
-// not be loaded, with the focus on its Retry. The Spec view draws no line for the comments read
-// either, so a comment named on its address lands the same way.
+// read refused - the spec's, which the decision's entry names and each view but Conversation
+// reads for its Changes (`VIEW_READS`) - a comment named on its address lands on nothing there:
+// the stage draws the outline in the view's place, which says the comments could not be loaded,
+// with the focus on its Retry. The Spec view draws no line for the comments read either, so a
+// comment named on its address lands the same way.
 for (const [name, preset, body] of PLAN_AND_SPEC) {
   test(`the comments read refused, a comment named on the ${name} view's address draws the outline in its place, with the comments' line and the focus on its Retry`, async () => {
     answerVerificationReads();
-    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([]));
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([decision("d1")]));
     spyOn(api, "listComments").mockRejectedValue(REFUSED);
     const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset });
     await retryTakesFocus(
