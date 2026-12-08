@@ -22,7 +22,7 @@ on:
     types: [edited]
 
 concurrency:
-  group: pr-title-trial-${{ github.event.pull_request.number }}-${{ (github.event.changes.title || github.event.changes.body) && 'text' || (github.event.action != 'edited' || github.event.changes.base) && 'scan' || 'none' }}
+  group: pr-title-trial-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 permissions: {}
