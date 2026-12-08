@@ -273,8 +273,8 @@ const versionTable = "broker_schema_migrations"
 // broker_schema_migrations under those values, whatever session the pooled connection brings.
 // Exec pins the transaction again after each migration's statements, so each later insert runs
 // pinned too. The pin comes after the advisory lock and not before it, because lock_timeout bounds
-// the wait for an advisory lock too: a pin before the lock would make a second broker process that
-// starts while another one migrates give up after that Timeout, where it must wait its turn.
+// the wait for an advisory lock too: a pin before the lock would make a second migrate command
+// that starts while another one migrates give up after that Timeout, where it must wait its turn.
 func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
 	if err := advisory.Xact(ctx, tx, advisory.Migrate()); err != nil {
 		return fmt.Errorf("lock migrations: %w", err)

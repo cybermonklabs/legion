@@ -4415,7 +4415,8 @@ The two-process tests of the secrets broker (packages/envoy/cmd/cipherd/multipro
 INFRA-236): each row starts real cmd/cipherd binaries against one Postgres - which is what the
 broker's Deployment runs once it carries more than one replica - and drives them over real
 HTTP and their own logs. They race one refresh token and one device code against both
-processes, migrate one empty database with both at once, prove a retag read by one process is
+processes, migrate one empty database with two explicit `migrate` commands at once before both
+serve, prove a retag read by one process is
 enforced by the other through the reread fan-out, and signal a process to watch it fail
 readiness while it serves a request out past the old shutdown budget.
 
@@ -4450,16 +4451,18 @@ roll, extracted from the pinned image by `audit-check.sh build`, not the merge-b
 It starts once the builder's progress row shows the scan phase, and a monitor samples the
 build's locks every 20 ms from the builder's start until the concurrent statement ends, at its
 version record or by an error, a deadlock or the end of the builder's backend.
-The serving-boot and failed-build controls run real-PostgreSQL store tests and short real
-boots and builds, not the long race.
+The serving-gate and failed-build controls run real-PostgreSQL store tests and short real
+serving starts and builds, not the long race.
 These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.
 
 Before the tagged run, this job checks the shared parser and calls `audit-check.sh build`
-once for the head broker, client, driver and each literal maintenance and advisory-registry control.
+once for the head broker, client, driver and each literal maintenance, advisory-registry,
+previous-release and serving-startup control.
 The normal tagged discovery still chooses the tests.
-`maintenance`, `locks` and `schema` use the same event/property/control runner and retain
+`maintenance`, `locks`, `schema`, `previous-release` and `startup` use the same
+event/property/control runner and retain
 each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
 The result-writer target observes uncertain-unlock backend disposal before the command's
 deferred `Store.Close`; the relay suppresses rows without closing its transport.

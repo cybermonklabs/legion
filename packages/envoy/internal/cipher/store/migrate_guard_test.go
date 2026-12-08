@@ -196,13 +196,13 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 //
 //   - on a table an earlier runner created, the ALTER TABLE that adds the identity columns, in the
 //     runner's first transaction, under ACCESS EXCLUSIVE. That transaction is tried again on a
-//     timeout (Locking.RetryVersionTableLockTimeouts), so a holder that stays fails the boot
+//     timeout (Locking.RetryVersionTableLockTimeouts), so a holder that stays fails the run
 //     after LockTimeoutAttempts waits, and one that ends after the first, as a pg_dump does, lets
-//     the boot go on and apply its migration;
+//     the run go on and apply its migration;
 //   - on a table this runner created, the read of every recorded row, in its second transaction,
 //     under ACCESS SHARE, which is not tried again: that transaction applies every migration.
 //
-// A boot that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
+// A run that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
 // long as the holder lives, and the error does not read as a refusal of the recorded rows.
 //
 // Each row's Store migrates under a Locking of its own. Its Timeout is a lock_timeout that

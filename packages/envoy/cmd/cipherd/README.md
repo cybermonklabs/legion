@@ -58,7 +58,8 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
-`envoy-broker migrate` applies every pending database migration, in version order.
+`envoy-broker migrate` applies every pending database migration, in version order, and fills
+the identity of each version row that records no name.
 It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
 and reads no serving settings.
 Exit codes are 0 for success (including nothing pending), 1 for connection or migration failure,
@@ -69,12 +70,21 @@ New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDH
 the 57 numbered files keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
-Serving boot still applies transactional migrations, but stops at the first pending file marked
-`-- pgmigrate:non-transactional` and leaves that file and every later pending file for `migrate`.
-It logs the first pending file rather than executing later files ahead of it.
-Run `migrate` before rolling out a release with such files.
+Serving runs no migration and no DDL, and takes no migration lock.
+Before it binds any listener, it reads every embedded migration's recorded state in one
+read-only transaction that it rolls back (`Store.CheckVersions`), and judges it
+(`store.CheckServingVersions`).
+It refuses to start, exiting 1 before it listens, while an embedded migration is missing, naming
+the first missing id in migration order, an interior hole included, or while a recorded identity
+or applied text is incompatible with this build's file.
+So an empty database is refused, never initialized.
+It accepts versions that no embedded file has and rows that record no name, and writes neither:
+the next `migrate` fills those names.
+`envoy-broker migrate` applies every pending migration, transactional and non-transactional, so
+run it before rolling out a release that brings migrations.
 The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
-dedicated connection; it holds no boot key `8330001` across the build.
+dedicated connection; across the build it does not hold the migration key `8330001`, which a
+serving boot of an earlier release takes.
 A failed build records no version; a retry removes its own invalid index before rebuilding it.
 Explicit commands serialize before any version-table write on the canonical advisory registry's
 `MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.

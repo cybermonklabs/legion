@@ -238,9 +238,9 @@ func main() {
 	// And the NATS writer hold's switch, in the same breath: BROKER_NATS_HOLD_READ on without the
 	// operator who writes the hold row, or without the keys it is signed by, would have the auth
 	// service refuse every client of the hub for good, so it refuses this start instead, before
-	// anything is migrated. A start with the switch on and no row is no refusal.
+	// anything reads the database. A start with the switch on and no row is no refusal.
 	fatal(refuseHoldReadWithoutOperator(cfg))
-	// The profiles, read here beside the port-0 refusal: before the database is migrated, before
+	// The profiles, read here beside the port-0 refusal: before the database is opened, before
 	// the socket is bound and before anything reaches for AWS, so a pod given a file it cannot
 	// read or cannot serve refuses to start instead of running without the profiles its operator
 	// believes are in force. The file is read once; a change to it rolls the pods. The file's own
@@ -294,7 +294,7 @@ func main() {
 	// refuse a boot - a file that is not a certificate, a key that is not that certificate's, a
 	// chain that reaches no root, or a certificate that could sign no trusted leaf for a bound
 	// host would leave every such handshake failing for every command, found out one command at
-	// a time - so it is read before the database is migrated, before the socket is bound and
+	// a time - so it is read before the database is opened, before the socket is bound and
 	// before anything reaches for AWS. nil for a deployment with no airlock, which binds no proxy
 	// port. What a release hands the command is the authority's roots (ReleaseRoots), encoded from
 	// the certificates this process signs under rather than read out of a file again, so a file
@@ -1077,8 +1077,8 @@ func fatal(err error) {
 
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
-// configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and database-only subcommands choose whether to migrate. All database
+// configuration before the database is opened. It migrates nothing: the server only checks the
+// recorded versions after this, and only the migrate subcommand migrates. All database
 // callers open the store here so they use the same connection and sign-in hooks.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
@@ -2043,11 +2043,11 @@ func logEdgeListening(addr string, cfg *config.Config) {
 }
 
 // versions prints what broker_schema_migrations records of each version against the migrations
-// this image embeds, and what this image's next boot would do with each row (store.CheckVersions):
+// this image embeds, and what this image's migrate command would do with each row (store.CheckVersions):
 // the check to take, read-only, before an image with a different set rolls out. It reads the same
 // configuration the server does and signs in to the database the same way, the RDS IAM token
 // minter included (openStore), binds no listener and migrates nothing. It exits 0 when every
-// recorded version has a file of this image and the next boot refuses none, 1 when one has no file,
+// recorded version has a file of this image and its migrate refuses none, 1 when one has no file,
 // a row would be refused or the table records nothing, and 2 when the check could not be taken.
 func versions(ctx context.Context, stdout, stderr io.Writer) int {
 	cfg, err := config.Load(os.Getenv)
