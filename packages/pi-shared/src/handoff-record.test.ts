@@ -256,14 +256,13 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * only while the role's phases row holds no completion of it and some role works the issue's
  * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
  * while no role works the issue's phase (admitted, awaiting_person, awaiting_children, held, and
- * integrating, which the Go daemon has no phase for). Three answers come first: the completion
- * route answers a completion of a done issue that names no check, from a session working no retro
- * after the close, `409 CHECK_LOOK_NOT_SERVED` (the `legion` tool asks this module there for every
- * call but the report of that retro, which it posts with a rating, no commit and no record, so the
- * report the route takes from the retro's agent is no finished role's), one of an issue it does not
- * record (`unrecorded`) `404 ISSUE_NOT_FOUND`, and the engine answers every architect's
- * `409 ACCEPTANCE_IS_SIGN_OFF`, since the architect accepts with sign_off. A row that sends
- * nothing makes no request.
+ * integrating, which the Go daemon has no phase for). The completion route refuses a call
+ * without a check opening with `409 CHECK_LOOK_NOT_SERVED` in `done` if the session works no
+ * retro after the close, or in `verifying` if the claim serves a look, even with a commit.
+ * The rows below serve neither looks nor retros after a close. The route returns
+ * `404 ISSUE_NOT_FOUND` for an unrecorded issue. The engine refuses an architect's completion
+ * with `409 ACCEPTANCE_IS_SIGN_OFF`, since the architect accepts with sign_off.
+ * A row that sends nothing makes no request.
  */
 const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, CompletionRow>>>> = {
   planner: {

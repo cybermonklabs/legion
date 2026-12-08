@@ -1,6 +1,7 @@
-// This row uses CPU time to detect a strings.IndexByte search for ';' over the remaining text
-// from each '&'. No counter sees the bytes read inside that call. The counted a_b&/Render leaf
-// detects the same repeated scan when it runs in pmdoc code.
+// These rows use CPU time to detect a search in the standard library over the remaining text from
+// each opener: a strings.IndexByte search for ';' from each '&', and a strings.Index search for
+// `-->` from each `<!--`. No counter sees the bytes read inside those calls. The counted a_b&/Render
+// leaf detects the first repeated scan when it runs in pmdoc code.
 
 package pmdoc
 
@@ -25,22 +26,34 @@ const (
 	timedRenderShape  = "a_b&"
 )
 
+// timedCommentTarget is the full size of the unclosed-comment rows (unclosedCommentCutRows): a
+// mebibyte.
+const timedCommentTarget = 1 << 20
+
+// timedRow is one shape and operation held by its CPU time: name labels its runs, full is its
+// largest size, walk is the call no counter sees that a fault would repeat over the rest of the
+// text, and input builds the call at a size.
 type timedRow struct {
-	shape, name string
-	full        int
-	input       func(int) func() (string, error)
+	shape, operation, name string
+	full                   int
+	walk                   string
+	input                  func(int) func() (string, error)
 }
 
-var timedRows = map[string]timedRow{
-	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText": {
-		shape: timedRenderShape,
-		name:  `rendering "` + timedRenderShape + `"`,
-		full:  timedRenderTarget / len(timedRenderShape) * len(timedRenderShape),
+// timedRows holds each test's timed rows, which the child finds by shape and operation.
+var timedRows = map[string][]timedRow{
+	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText": {{
+		shape:     timedRenderShape,
+		operation: "Render",
+		name:      `rendering "` + timedRenderShape + `"`,
+		full:      timedRenderTarget / len(timedRenderShape) * len(timedRenderShape),
+		walk:      "the renderer's strings.IndexByte for the closer over the rest of the text",
 		input: func(size int) func() (string, error) {
 			tree := &Node{Type: "doc", Children: []*Node{paragraph(strings.Repeat(timedRenderShape, size/len(timedRenderShape)))}}
 			return func() (string, error) { return rendered(Render(tree)) }
 		},
-	},
+	}},
+	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments": unclosedCommentCutRows(),
 }
 
 func rendered(markdown string, err error) (string, error) {
@@ -54,34 +67,38 @@ func (row timedRow) marker() string {
 	return fmt.Sprintf("linear row ran: %s %d %q: timed", timedMode, row.full, row.name)
 }
 
-// runTimedRow measures the row in its own process with one processor.
+// runTimedRow measures each of the test's timed rows in its own process with one processor.
 func runTimedRow(t *testing.T, testName string) {
 	t.Helper()
-	row, ok := timedRows[testName]
-	if !ok {
-		return
-	}
-	t.Run(row.shape+"/Render CPU time", func(t *testing.T) {
-		t.Parallel()
-		out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestHeavyBodiesCountedHelper$",
-			countedModeEnv+"="+timedMode, countedRowEnv+"="+testName, countedShapeEnv+"="+row.shape, "GOMAXPROCS=1")
-		if err != nil || !strings.Contains(out, row.marker()) {
-			t.Fatalf("%s, held by its CPU time since its walk would be the renderer's strings.IndexByte for the closer over the rest of the text (%v):\n%s%s", row.name, err, out, stderr)
-		}
-		for line := range strings.SplitSeq(out, "\n") {
-			if line = strings.TrimSpace(line); strings.Contains(line, " times, ") {
-				t.Log(line)
+	for _, row := range timedRows[testName] {
+		t.Run(row.shape+"/"+row.operation+" CPU time", func(t *testing.T) {
+			t.Parallel()
+			out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestHeavyBodiesCountedHelper$",
+				countedModeEnv+"="+timedMode, countedRowEnv+"="+testName, countedShapeEnv+"="+row.shape,
+				countedOpEnv+"="+row.operation, "GOMAXPROCS=1")
+			if err != nil || !strings.Contains(out, row.marker()) {
+				t.Fatalf("%s, held by its CPU time since its walk would be %s (%v):\n%s%s", row.name, row.walk, err, out, stderr)
 			}
-		}
-	})
+			for line := range strings.SplitSeq(out, "\n") {
+				if line = strings.TrimSpace(line); strings.Contains(line, " times, ") {
+					t.Log(line)
+				}
+			}
+		})
+	}
 }
 
 func runTimedRowChild(t *testing.T) {
 	t.Helper()
-	testName, shape := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv)
-	row, ok := timedRows[testName]
-	if !ok || row.shape != shape {
-		t.Fatalf("%s has no timed shape %q", testName, shape)
+	testName, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
+	var row timedRow
+	for _, each := range timedRows[testName] {
+		if each.shape == shape && each.operation == operation {
+			row = each
+		}
+	}
+	if row.input == nil {
+		t.Fatalf("%s has no timed shape %q with operation %q", testName, shape, operation)
 	}
 	// Growth collects before each window. A collection inside the window would charge
 	// the row's goroutine for assists that depend on when the collector runs.

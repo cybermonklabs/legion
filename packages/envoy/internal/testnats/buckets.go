@@ -36,7 +36,7 @@ import (
 // code under test creates the bucket itself calls AwaitBucket after it.
 
 // readWait bounds one read that a wait of this package sends again until it holds: Connect's
-// account info, a member's lookup of a bucket's stream (awaitBucketOn) and a read of a stream's or
+// account info, a member's lookup of a stream (awaitStreamOn) and a read of a stream's or
 // a consumer's info (awaitInfo), as nats.go's own request timer, and an open of a bucket's handle
 // (openKeyValue), as the wait for the open's answer, since the open's request runs on its handle's
 // own wait. It is a hang guard and no budget: nats-server v2.15.1 leaves such a read unanswered
@@ -266,35 +266,43 @@ func (o bucketOpen) String() string {
 	return o.err.Error()
 }
 
-// AwaitBucket waits until a lookup of the stream of bucket through every running member of the
-// cluster is answered and each member holds the interest a write to the bucket is routed by, each
-// member until the end of a wait on a server's own fact (testDeadline), read as its wait begins.
-// The lookup is answered by whichever server answers for the stream (this file's opening comment),
-// so it says the stream is there, not that this member has applied it. The member's own part is the
-// interest: the subscription the bucket's stream holds on its subjects, which reaches a member that
-// does not host the stream over the cluster's routes. A write through a member that holds no such
-// interest yet is answered "no responders", which nats.go gives a caller as `nats: no response from
-// stream`. After a create, that interest is a leader's that serves writes, since a stream
-// subscribes to its subjects only once it leads (server/stream.go:1479). After a raise from one
-// copy it is not: the old member keeps its subscription while its new group elects, so this wait
-// says nothing of a write sent just after a raise.
+// AwaitBucket is AwaitStream for the stream of bucket and a subject of its keys: it returns once
+// a lookup of the bucket's stream through every running member is answered and each member routes
+// a write to the bucket.
 func (c *Cluster) AwaitBucket(t testing.TB, bucket string) {
 	t.Helper()
-	stream := "KV_" + bucket
 	// A subject of the bucket, which the stream's own `$KV.<bucket>.>` subscription matches: the
 	// interest a put, a delete or a watch of any key is routed by.
-	subject := "$KV." + bucket + ".a"
+	c.AwaitStream(t, "KV_"+bucket, "$KV."+bucket+".a")
+}
+
+// AwaitStream waits until a lookup of stream through every running member of the cluster is
+// answered and each member holds the interest a publish to subject, one of the stream's subjects,
+// is routed by, each member until the end of a wait on a server's own fact (testDeadline), read as
+// its wait begins. The lookup is answered by whichever server answers for the stream (this file's
+// opening comment), so it says the stream is there, not that this member has applied it. The
+// member's own part is the interest: the subscription the stream holds on its subjects, which
+// reaches a member that does not host the stream over the cluster's routes. A publish through a
+// member that holds no such interest yet is answered "no responders", which nats.go gives a caller
+// as `nats: no response from stream`. After a create, that interest is a leader's that serves
+// writes, since a stream subscribes to its subjects only once it leads (server/stream.go:1479).
+// After a raise from one copy it is not: the old member keeps its subscription while its new
+// group elects, so this wait says nothing of a publish sent just after a raise. A create's answer
+// proves neither the lookup nor the interest, so a test that publishes through any member after
+// a create waits here first.
+func (c *Cluster) AwaitStream(t testing.TB, stream, subject string) {
+	t.Helper()
 	for i, server := range c.Servers {
 		if !server.running() {
 			continue
 		}
-		c.awaitBucketOn(t, i, server, stream, subject)
+		c.awaitStreamOn(t, i, server, stream, subject)
 	}
 }
 
-// awaitBucketOn waits for a lookup of stream through member i to be answered and for member i to
+// awaitStreamOn waits for a lookup of stream through member i to be answered and for member i to
 // hold the interest subject is routed by, the member's own account read in this process.
-func (c *Cluster) awaitBucketOn(t testing.TB, i int, server *Server, stream, subject string) {
+func (c *Cluster) awaitStreamOn(t testing.TB, i int, server *Server, stream, subject string) {
 	t.Helper()
 	conn := Connect(t, server.URL())
 	defer conn.Close()
