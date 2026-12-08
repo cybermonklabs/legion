@@ -83,11 +83,15 @@ const (
 	// StepInterval is the bot's tick: a step between evaluations decides the ended heads whose
 	// merge-group runs had not completed at the last step.
 	StepInterval = time.Minute
-	// OutcomeInterval exceeds OutcomeTimeout, so claimed steps normally finish
-	// before another pod may claim. Insert-once records remain safe if a stalled
-	// process outlives cancellation; this claim is a rate limit, not a lease.
-	OutcomeInterval = time.Minute
-	OutcomeTimeout  = 45 * time.Second
+	// The print-only day is compared the next day and OutcomeReach is 24 hours,
+	// so minutes of latency change no outcome. Eight reads per seven-minute
+	// claim permit about 70 reads/hour/repository: above the measured six runs
+	// per hour at about five reads per failed run (N=4), far below 15,000/hour.
+	// Each read gets 45 seconds; even eight timeouts use six minutes, leaving
+	// margin before another claim. This rate claim is not a correctness lease.
+	OutcomeInterval     = 7 * time.Minute
+	OutcomeReadTimeout  = 45 * time.Second
+	OutcomeReadsPerStep = 8
 	// PendingLimit bounds the judgements retained while records fail. A pass
 	// drops the oldest queued judgement beyond it, with one aggregate log.
 	PendingLimit = 64
@@ -287,9 +291,7 @@ func (b *Bot) Step(ctx context.Context) {
 			continue
 		}
 		if claimed {
-			readCtx, cancel := context.WithTimeout(ctx, OutcomeTimeout)
-			b.recordOutcomes(readCtx, repo, now)
-			cancel()
+			b.recordOutcomes(ctx, repo, now)
 		}
 	}
 }

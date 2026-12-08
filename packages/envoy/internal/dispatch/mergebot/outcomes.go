@@ -2,7 +2,7 @@ package mergebot
 
 import (
 	"context"
-	"maps"
+	"errors"
 	"slices"
 	"time"
 )
@@ -15,8 +15,8 @@ const (
 	// queueReadsPerStep is the most queue reads one step walks; the next step walks on from the
 	// last of them.
 	queueReadsPerStep = 500
-	// endsPerStep is the most ended heads one step decides, each a few reads of GitHub; the others
-	// wait for the next step, oldest first.
+	// endsPerStep bounds decisions as well as GitHub reads. Waiting heads rotate
+	// behind unvisited heads so one slow cause cannot starve another.
 	endsPerStep = 20
 )
 
@@ -35,12 +35,17 @@ const (
 // recorded head with when it was recorded (decided). A cancelled run records no outcome
 // and cannot suppress a later outcome after that head enters the queue again.
 type outcomeState struct {
-	read    QueueRead
-	walked  bool
-	ended   []endedHead
-	decided map[headKey]time.Time
-	groups  map[string]watchedGroup
-	causes  map[runKey]Cause
+	read       QueueRead
+	walked     bool
+	ended      []endedHead
+	decided    map[headKey]time.Time
+	groups     map[string]watchedGroup
+	causes     map[runKey]Cause
+	failures   map[runKey]RunFailures
+	changes    map[headKey]cachedMemberChange
+	budget     outcomeReadBudget
+	afterGroup string
+	watchFirst bool
 }
 
 type runKey struct {
@@ -54,8 +59,9 @@ type watchedGroup struct {
 }
 
 type groupRunRead struct {
-	runs []GroupRun
-	err  error
+	runs   []GroupRun
+	err    error
+	listed bool
 }
 
 // endedHead is a pull-request head that a queue read held and the next read did not: its entry,
@@ -103,6 +109,14 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 	if state.groups == nil {
 		state.groups = map[string]watchedGroup{}
 		state.causes = map[runKey]Cause{}
+		state.failures = map[runKey]RunFailures{}
+		state.changes = map[headKey]cachedMemberChange{}
+	}
+	state.budget = outcomeReadBudget{left: OutcomeReadsPerStep}
+	for key, cached := range state.changes {
+		if now.Sub(cached.usedAt) > OutcomeReach {
+			delete(state.changes, key)
+		}
 	}
 	for _, next := range reads {
 		if state.walked {
@@ -126,19 +140,29 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 	var decided []Outcome
 	var heads []endedHead
 	runs := map[string]groupRunRead{}
+	// Alternate first access to the budget so neither a long ended-head queue
+	// nor many watched groups can starve the other class of work.
+	watchFirst := state.watchFirst
+	state.watchFirst = !state.watchFirst
+	if watchFirst {
+		b.watchGroups(ctx, repo, now, state, runs)
+	}
 	kept := state.ended[:0]
+	var retry []endedHead
 	for k, h := range state.ended {
-		if k >= endsPerStep {
-			kept = append(kept, h)
-			continue
+		if k >= endsPerStep || state.budget.left == 0 {
+			kept = append(kept, state.ended[k:]...)
+			break
 		}
 		outcome, verdict, err := b.decideEnd(ctx, repo, h, state, runs)
 		switch {
+		case errors.Is(err, errOutcomeReadBudget):
+			retry = append(retry, h)
 		case err != nil:
 			log.Warn("dispatch: merge bot: decide how a head ended", "number", h.entry.Number, "head", h.entry.Head, "group", h.group, "error", err)
-			kept = append(kept, h)
+			retry = append(retry, h)
 		case verdict == endWaits:
-			kept = append(kept, h)
+			retry = append(retry, h)
 		case verdict == endRecords:
 			decided, heads = append(decided, outcome), append(heads, h)
 		}
@@ -146,24 +170,9 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 	if waiting := len(state.ended) - endsPerStep; waiting > 0 {
 		log.Info("dispatch: merge bot: ended heads wait for the next step", "waiting", waiting)
 	}
-	state.ended = kept
-	// Runs can fail while their members remain queued, or in a group replaced by
-	// another group before any head ends. Those runs still need a cause record.
-	for _, group := range slices.Sorted(maps.Keys(state.groups)) {
-		watched := state.groups[group]
-		if _, err := b.groupRuns(ctx, repo, group, watched.members, state, runs); err != nil {
-			log.Warn("dispatch: merge bot: record the group's failed runs", "group", group, "error", err)
-			continue
-		}
-		active := slices.ContainsFunc(state.read.Groups, func(g QueueGroup) bool { return g.GroupSHA == group })
-		read := runs[group]
-		if !active && (now.Sub(watched.seen) > OutcomeReach ||
-			len(read.runs) > 0 && !slices.ContainsFunc(read.runs, func(r GroupRun) bool { return !r.Completed })) {
-			delete(state.groups, group)
-			for _, run := range read.runs {
-				delete(state.causes, runKey{run.ID, max(run.Attempt, 1)})
-			}
-		}
+	state.ended = append(kept, retry...)
+	if !watchFirst {
+		b.watchGroups(ctx, repo, now, state, runs)
 	}
 	if len(decided) == 0 {
 		return
@@ -220,12 +229,14 @@ const (
 // the queue read that observed it gone. A merge at the tested head is conclusive.
 func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *outcomeState, reads map[string]groupRunRead) (Outcome, endVerdict, error) {
 	outcome := Outcome{Repo: repo, Number: h.entry.Number, Head: h.entry.Head, GroupSHA: h.group, At: h.gone}
-	pr, err := b.GitHub.PullRequest(ctx, repo, h.entry.Number)
+	pr, err := readOutcome(ctx, state, func(readCtx context.Context) (PullRequestState, error) {
+		return b.GitHub.PullRequest(readCtx, repo, h.entry.Number)
+	})
 	if err != nil {
 		return Outcome{}, endWaits, err
 	}
 	runs, err := b.groupRuns(ctx, repo, h.group, h.members, state, reads)
-	if err != nil {
+	if err != nil && !reads[h.group].listed {
 		return Outcome{}, endWaits, err
 	}
 	run, found := newestRun(runs)
@@ -254,7 +265,10 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *ou
 		if !run.CompletedAt.IsZero() {
 			outcome.At = run.CompletedAt.UTC()
 		}
-		cause := state.causes[runKey{run.ID, max(run.Attempt, 1)}]
+		cause, held := state.causes[runKey{run.ID, max(run.Attempt, 1)}]
+		if !held {
+			return Outcome{}, endWaits, err
+		}
 		if _, leaving := cause.Verdict(); slices.Contains(leaving, h.entry.Number) {
 			outcome.Kind, outcome.Test = OutcomeLeftOwnFailure, namingTest(cause, h.entry.Number)
 		}
@@ -270,65 +284,96 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 	if group == "" {
 		return nil, nil
 	}
-	if read, held := reads[group]; held {
+	read, held := reads[group]
+	if held && !errors.Is(read.err, errOutcomeReadBudget) {
 		return read.runs, read.err
 	}
-	runs, err := b.GitHub.MergeGroupRuns(ctx, repo, group)
-	if err == nil {
-		for _, run := range runs {
-			if !run.Completed || !failedConclusion(run.Conclusion) {
-				continue
-			}
-			key := runKey{run.ID, max(run.Attempt, 1)}
-			cause, held := state.causes[key]
-			if held {
-				continue
-			}
-			cause, err = b.cause(ctx, repo, run, members)
-			if err != nil {
-				if ctx.Err() != nil || b.now().Before(run.CompletedAt.Add(OutcomeReach)) {
-					break
+	if !read.listed {
+		read.runs, read.err = readOutcome(ctx, state, func(readCtx context.Context) ([]GroupRun, error) {
+			return b.GitHub.MergeGroupRuns(readCtx, repo, group)
+		})
+		read.listed = read.err == nil
+	}
+	if !read.listed {
+		reads[group] = read
+		return read.runs, read.err
+	}
+	read.err = nil
+	for _, run := range read.runs {
+		if !run.Completed || !failedConclusion(run.Conclusion) {
+			continue
+		}
+		key := runKey{run.ID, max(run.Attempt, 1)}
+		if _, held := state.causes[key]; held {
+			continue
+		}
+		cause, err := b.cause(ctx, repo, run, members, state)
+		if err != nil {
+			if errors.Is(err, errOutcomeReadBudget) {
+				if read.err == nil {
+					read.err = err
 				}
-				cause.Unknown = "a cause read still failed when the recovery reach ended"
-				cause.Complete = false
-				err = nil
-			}
-			verdict, named := cause.Verdict()
-			record := RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group,
-				At: run.CompletedAt, Verdict: string(verdict), Named: named, Cancelled: cause.Cancelled}
-			if cause.Unknown != "" {
-				record.Verdict, record.Named = "unknown", nil
-			}
-			for _, target := range cause.Targets {
-				record.Tests = append(record.Tests, target.Label)
-				if record.Verdict == string(CauseSplits) {
-					record.Named = append(record.Named, target.Members...)
-				}
-			}
-			slices.Sort(record.Named)
-			record.Named = slices.Compact(record.Named)
-			slices.Sort(record.Tests)
-			record.Tests = slices.Compact(record.Tests)
-			if _, err = b.Store.RecordRunCause(ctx, record); err != nil {
 				break
 			}
-			if cause.Unknown != "" {
-				b.log().Warn("dispatch: merge bot: a failed run's cause is unknown", "repo", repo,
-					"run", run.ID, "attempt", key.attempt, "reason", cause.Unknown)
+			if ctx.Err() != nil || b.now().Before(run.CompletedAt.Add(OutcomeReach)) {
+				if read.err == nil {
+					read.err = err
+				}
+				continue
 			}
-			state.causes[key] = cause
+			cause.Unknown = "a cause read still failed when the recovery reach ended"
+			cause.Complete = false
 		}
+		verdict, named := cause.Verdict()
+		record := RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group,
+			At: run.CompletedAt, Verdict: string(verdict), Named: named, Cancelled: cause.Cancelled}
+		if cause.Unknown != "" {
+			record.Verdict, record.Named = "unknown", nil
+		}
+		for _, target := range cause.Targets {
+			record.Tests = append(record.Tests, target.Label)
+			if record.Verdict == string(CauseSplits) {
+				record.Named = append(record.Named, target.Members...)
+			}
+		}
+		slices.Sort(record.Named)
+		record.Named = slices.Compact(record.Named)
+		slices.Sort(record.Tests)
+		record.Tests = slices.Compact(record.Tests)
+		if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
+			if read.err == nil {
+				read.err = err
+			}
+			continue
+		}
+		if cause.Unknown != "" {
+			b.log().Warn("dispatch: merge bot: a failed run's cause is unknown", "repo", repo,
+				"run", run.ID, "attempt", key.attempt, "reason", cause.Unknown)
+		}
+		state.causes[key] = cause
+		// The final, small cause replaces the possibly large artifact payload.
+		delete(state.failures, key)
 	}
-	reads[group] = groupRunRead{runs: runs, err: err}
-	return runs, err
+	reads[group] = read
+	return read.runs, read.err
 }
 
 // cause is the cause of run's failure among members: FindCause over the run's failed-target files
 // and each member's change, with whether a job of the run was cancelled beside the failures
 // (Cause.Cancelled). Where the run has no file, or a failed job wrote none, the cause is unknown
 // whatever the members changed, so their changes are not read.
-func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []QueueEntry) (Cause, error) {
-	failures, err := b.GitHub.FailedTargets(ctx, repo, run)
+func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []QueueEntry, state *outcomeState) (Cause, error) {
+	key := runKey{run.ID, max(run.Attempt, 1)}
+	failures, held := state.failures[key]
+	var err error
+	if !held {
+		failures, err = readOutcome(ctx, state, func(readCtx context.Context) (RunFailures, error) {
+			return b.GitHub.FailedTargets(readCtx, repo, run)
+		})
+		if err == nil {
+			state.failures[key] = failures
+		}
+	}
 	artifacts := failures.Files
 	if err != nil || len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(file []byte) bool { return file == nil }) {
 		cause := FindCause(artifacts, nil)
@@ -344,13 +389,21 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 			changes = append(changes, MemberChange{Number: m.Number, Truncated: true})
 			break
 		}
-		change, err := b.GitHub.Changes(ctx, repo, m.Number, m.Head)
+		head := headKey{m.Number, m.Head}
+		cached, held := state.changes[head]
+		if !held {
+			cached.change, err = readOutcome(ctx, state, func(readCtx context.Context) (MemberChange, error) {
+				return b.GitHub.Changes(readCtx, repo, m.Number, m.Head)
+			})
+		}
 		if err != nil {
 			cause := FindCause(artifacts, changes)
 			cause.Cancelled = failures.Cancelled
 			return cause, err
 		}
-		changes = append(changes, change)
+		cached.usedAt = b.now()
+		state.changes[head] = cached
+		changes = append(changes, cached.change)
 	}
 	cause := FindCause(artifacts, changes)
 	if !cause.Complete && cause.Unknown == "" {
