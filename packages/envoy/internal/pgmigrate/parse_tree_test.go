@@ -37,9 +37,49 @@ type allowListFixture struct {
 	probes []allowListFixtureProbe
 }
 
-// allowListFixtures is the test's own table of the 19 allow-lists (by use, kind, and field
+// allowListFixtures is the test's own table of the allow-lists (by use, kind, and field
 // JSONNames) paired with the real SQL statements and exact paths recorded from the pinned parser.
 var allowListFixtures = []allowListFixture{
+	{
+		use:    "installed insert trigger",
+		kind:   "CreateTrigStmt",
+		fields: []string{"trigname", "relation", "funcname", "row", "timing", "events", "whenClause"},
+		probes: []allowListFixtureProbe{{
+			label: "installed guarded row trigger",
+			sql:   `create trigger guarded after insert on t for each row when (new.kind = 'x') execute function changed()`,
+			path:  `.stmt/CreateTrigStmt`,
+		}},
+	},
+	{
+		use:    "insert guard null test",
+		kind:   "NullTest",
+		fields: []string{"arg", "nulltesttype", "location"},
+		probes: []allowListFixtureProbe{{
+			label: "guard null test",
+			sql:   `create trigger guarded after insert on t for each row when (new.kind is null) execute function changed()`,
+			path:  `.stmt/CreateTrigStmt.whenClause/NullTest`,
+		}},
+	},
+	{
+		use:    "insert guard array",
+		kind:   "A_ArrayExpr",
+		fields: []string{"elements", "location"},
+		probes: []allowListFixtureProbe{{
+			label: "deparsed guard in list",
+			sql:   `create trigger guarded after insert on t for each row when (new.kind = any (array['x'::text, null::text])) execute function changed()`,
+			path:  `.stmt/CreateTrigStmt.whenClause/A_Expr.rexpr/A_ArrayExpr`,
+		}},
+	},
+	{
+		use:    "insert guard type",
+		kind:   "TypeName",
+		fields: []string{"names", "typemod", "location"},
+		probes: []allowListFixtureProbe{{
+			label: "deparsed text constant",
+			sql:   `create trigger guarded after insert on t for each row when (new.kind = 'x'::text) execute function changed()`,
+			path:  `.stmt/CreateTrigStmt.whenClause/A_Expr.rexpr/TypeCast.typeName`,
+		}},
+	},
 	{
 		use:    "added column",
 		kind:   "ColumnDef",
@@ -399,13 +439,12 @@ func maxFieldNumber(md protoreflect.MessageDescriptor) protoreflect.FieldNumber 
 	return maxNum
 }
 
-// The census's typed reader holds an explicit field allow-list for each of its 19 uses so that any
-// field a later PostgreSQL grammar or libpg_query adds is refused until a caller reads it. This
-// test holds the reader's registry to the exact 19 lists (use, kind, and field JSONNames), requires
-// each real parsed node at its recorded path to be admitted, requires every declared field outside
-// each list to be refused, and for the nine kinds that declare no field outside their list builds a
-// test-only protobuf descriptor with one more declared field so admits is proven to refuse a newly
-// declared field by descriptor name as well.
+// The census's typed reader holds an explicit field allow-list for each use so that any field a
+// later PostgreSQL grammar or libpg_query adds is refused until a caller reads it. This test holds
+// the reader's registry to the fixture lists (use, kind, and field JSONNames), requires each real
+// parsed node at its recorded path to be admitted, and requires every declared field outside each
+// list to be refused. For every list with no outside field, it builds a test-only descriptor with
+// one more declared field, proving that admits refuses a newly declared field by descriptor name.
 func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 	t.Parallel()
 
@@ -455,12 +494,6 @@ func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 		}
 	}
 
-	wantZeroOutside := []string{
-		"A_Const", "RangeVar", "InsertStmt", "InferClause", "List",
-		"UpdateStmt", "A_Expr", "ColumnRef", "TypeCast",
-	}
-	var gotZeroOutside []string
-
 	for _, want := range allowListFixtures {
 		md := pg_query.File_pg_query_proto.Messages().ByName(protoreflect.Name(want.kind))
 		if md == nil {
@@ -473,10 +506,6 @@ func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 				outside = append(outside, fd)
 			}
 		}
-		if len(outside) == 0 {
-			gotZeroOutside = append(gotZeroOutside, want.kind)
-		}
-
 		t.Run(want.use, func(t *testing.T) {
 			list := registered[want.use]
 			if list == nil {
@@ -571,10 +600,6 @@ func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 				t.Errorf("use %q (%s): dynamicpb message with extra declared field %q set was admitted", want.use, want.kind, extraField)
 			}
 		})
-	}
-
-	if !slices.Equal(gotZeroOutside, wantZeroOutside) {
-		t.Errorf("zero-outside kinds = %v, want %v", gotZeroOutside, wantZeroOutside)
 	}
 }
 

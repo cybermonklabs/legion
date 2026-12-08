@@ -27,6 +27,14 @@ var reviewedGraphNodesTriggers = map[string]string{
 	"graph_nodes_question_revisions_deleted":  "CREATE TRIGGER graph_nodes_question_revisions_deleted AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN (((old.visibility = 'author'::text) AND (old.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])))) EXECUTE FUNCTION graph_nodes_question_revisions()",
 }
 
+// These installed definitions are pinned for the non-firing proof, not reviewed as bounded
+// bodies. graph_tuples_question_revisions can visit every document_blocks match of a node.
+var guardedGraphTuplesTriggers = map[string]string{
+	"graph_tuples_question_revisions_inserted": "CREATE TRIGGER graph_tuples_question_revisions_inserted AFTER INSERT ON public.graph_tuples FOR EACH ROW WHEN (((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
+	"graph_tuples_question_revisions_changed":  "CREATE TRIGGER graph_tuples_question_revisions_changed AFTER UPDATE ON public.graph_tuples FOR EACH ROW WHEN ((((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text)) OR ((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text)))) EXECUTE FUNCTION graph_tuples_question_revisions()",
+	"graph_tuples_question_revisions_deleted":  "CREATE TRIGGER graph_tuples_question_revisions_deleted AFTER DELETE ON public.graph_tuples FOR EACH ROW WHEN (((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
+}
+
 // reviewedGraphNodesFunctions is the function each reviewed trigger runs.
 var reviewedGraphNodesFunctions = map[string]string{
 	"graph_nodes_block_schema_written":        "block_schema_changed",
@@ -252,6 +260,7 @@ func TestTheReviewedTriggersAreTheOnesTheStoreHolds(t *testing.T) {
 	if differences := reviewedTriggerDifferences(t, ctx, store, reviewed); len(differences) != 0 {
 		t.Fatalf("graph_nodes' reviewed triggers are not the ones the store holds:\n%s", differences)
 	}
+	installedGraphTuplesGuards(t, ctx, store)
 
 	// The first control: one trigger made again without its when clause, so it runs for every
 	// node of the store, as a later migration could make it. The comparison must name it alone.
@@ -419,4 +428,165 @@ func functionDifferences(function string, held reviewedFunction) []string {
 		differences = append(differences, fmt.Sprintf("%s: its settings are %q, reviewed as %q", function, held.settings, reviewed.settings))
 	}
 	return differences
+}
+
+// installedGraphTuplesGuards compares actual installed definitions, including enabled state,
+// events and timing. Its returned text is also what controls restore, never a copied definition.
+func installedGraphTuplesGuards(t *testing.T, ctx context.Context, store *Store) map[string]string {
+	t.Helper()
+	rows, err := store.Pool.Query(ctx, `select tgname::text, pg_get_triggerdef(oid)
+		from pg_trigger where tgrelid = 'graph_tuples'::regclass and not tgisinternal and tgenabled <> 'D'
+		order by tgname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]string{}
+	for rows.Next() {
+		var name, definition string
+		if err := rows.Scan(&name, &definition); err != nil {
+			t.Fatal(err)
+		}
+		held[name] = definition
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != len(guardedGraphTuplesTriggers) {
+		t.Fatalf("graph_tuples holds %v; want exactly its three guarded triggers", held)
+	}
+	for name, want := range guardedGraphTuplesTriggers {
+		if held[name] != want {
+			t.Fatalf("%s installed as %q, want %q", name, held[name], want)
+		}
+	}
+	if reviewed := pgmigrate.ReviewedTriggerNames("graph_tuples"); len(reviewed) != 0 {
+		t.Fatalf("graph_tuples bodies must not be admitted by name: %v", reviewed)
+	}
+	return held
+}
+
+// The later question-map migrations can deploy before an older type migration. Leave the real
+// type migration unapplied while installing everything after it, then take the normal store
+// census with a one-byte limit. The unread graph_tuples bodies must be excluded by their actual
+// installed guards, while graph_nodes keeps its existing reviewed-body admission.
+func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const targetVersion = 20261203111020
+	before := migrationBefore(t, targetVersion)
+	store := openMigratedTestStore(t, before)
+	var later []pgmigrate.Migration
+	var target pgmigrate.Migration
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version == targetVersion {
+			target = migration
+		} else {
+			later = append(later, migration)
+		}
+	}
+	if target.Version != targetVersion {
+		t.Fatal("the shipped ask migration is missing")
+	}
+	applyAbove(t, store, later, before, latestVersion, nil)
+	installed := installedGraphTuplesGuards(t, ctx, store)
+	if version := schemaVersion(t, store); version <= targetVersion {
+		t.Fatalf("want later migrations installed, recorded maximum is %d", version)
+	}
+	url := store.Pool.Config().ConnString()
+	report, err := census(ctx, url, migrationFiles, pgmigrate.CensusOptions{TableLimit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Pending) != 1 || report.Pending[0].Migration.Version != targetVersion {
+		t.Fatalf("want only the unchanged real ask migration pending, got %+v", report.Pending)
+	}
+	entry := report.Pending[0]
+	if len(entry.Refusals) != 0 || entry.TableSizeExemption != "" || entry.ConcurrentIndex {
+		t.Fatalf("the real pending migration must pass by bounded writes, not another exemption: %+v\n%s", entry, reportText(report))
+	}
+	installedNames := make([]string, 0, len(installed))
+	for name := range installed {
+		installedNames = append(installedNames, name)
+	}
+	slices.Sort(installedNames)
+	for _, name := range []string{"graph_nodes", "graph_tuples"} {
+		found := false
+		for _, table := range entry.Tables {
+			if table.Name != name || table.Through != "" {
+				continue
+			}
+			found = true
+			if !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 1 {
+				t.Fatalf("%s must exceed the limit and be admitted for one bounded write: %+v", name, table)
+			}
+			if name == "graph_tuples" && !slices.Equal(table.Triggers, installedNames) {
+				t.Fatalf("the admission lost enabled graph_tuples triggers: %+v", table)
+			}
+		}
+		if !found {
+			t.Fatalf("the census did not read %s: %+v", name, entry)
+		}
+	}
+	text := reportText(report)
+	if !strings.Contains(text, "admitted for bounded writes") || !strings.Contains(text, "graph_tuples_question_revisions_inserted") {
+		t.Fatalf("the report does not explain the admission:\n%s", text)
+	}
+	var recorded bool
+	if err := store.Pool.QueryRow(ctx, "select exists (select from schema_migrations where version = $1)", targetVersion).Scan(&recorded); err != nil || recorded {
+		t.Fatalf("the census must leave the older migration pending: recorded %v, error %v", recorded, err)
+	}
+
+	const inserted = "graph_tuples_question_revisions_inserted"
+	for _, row := range []struct {
+		name, setup, restore, sql, trigger string
+	}{
+		{"copied_from ask", "", "", strings.ReplaceAll(target.SQL, "'waits_on_person', 'value'", "'copied_from', 'ask'"), inserted},
+		{"nonliteral value", "", "", strings.ReplaceAll(target.SQL, "now()", "clock_timestamp() + interval '1 second'"), inserted},
+		{"update same table", "", "", target.SQL + "\nupdate graph_tuples set asserted = false where seq = 1;", inserted},
+		{"on conflict do update", "", "", strings.TrimSuffix(strings.TrimSpace(target.SQL), ";") + " on conflict (seq) do update set asserted = false;", inserted},
+		{"before row sets kind",
+			`create function proof_rewrite() returns trigger language plpgsql as $$ begin new.kind := 'copied_from'; return new; end $$;
+			create trigger proof_before before insert on graph_tuples for each row execute function proof_rewrite()`,
+			"drop trigger proof_before on graph_tuples; drop function proof_rewrite()", target.SQL, "proof_before"},
+		{"function in guard",
+			`drop trigger graph_tuples_question_revisions_inserted on graph_tuples;
+			create trigger graph_tuples_question_revisions_inserted after insert on graph_tuples for each row
+			when (new.kind = 'copied_from' and length(new.to_kind) > 0) execute function graph_tuples_question_revisions()`,
+			"drop trigger graph_tuples_question_revisions_inserted on graph_tuples; " + installed[inserted], target.SQL, inserted},
+		{"volatile omitted guard default",
+			"alter table graph_tuples alter kind set default md5(random()::text)",
+			"alter table graph_tuples alter kind drop default",
+			strings.ReplaceAll(strings.ReplaceAll(target.SQL, "from_id, kind, to_kind", "from_id, to_kind"), "'ask', 'waits_on_person', 'value'", "'ask', 'value'"), inserted},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.setup != "" {
+				if _, err := store.Pool.Exec(ctx, row.setup); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if _, err := store.Pool.Exec(ctx, row.restore); err != nil {
+						t.Fatal(err)
+					}
+				}()
+			}
+			changed := target
+			changed.SQL = row.sql
+			refused, err := censusOf(ctx, store.locking, url, []pgmigrate.Migration{changed}, pgmigrate.CensusOptions{TableLimit: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(refused.Pending) != 1 || len(refused.Pending[0].Refusals) == 0 ||
+				!strings.Contains(strings.Join(refused.Pending[0].Refusals, "\n"), row.trigger) {
+				t.Fatalf("want refusal naming %s:\n%s", row.trigger, reportText(refused))
+			}
+		})
+	}
+	installedGraphTuplesGuards(t, ctx, store)
+	if err := store.applyMigration(ctx, shippedMigrations(t), target); err != nil {
+		t.Fatalf("the unchanged admitted migration must apply after the later triggers: %v", err)
+	}
+	if err := store.Pool.QueryRow(ctx, "select exists (select from schema_migrations where version = $1)", targetVersion).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("the runner must record the admitted migration: recorded %v, error %v", recorded, err)
+	}
 }

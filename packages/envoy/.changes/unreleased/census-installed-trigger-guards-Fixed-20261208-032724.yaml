@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The pre-deploy census can admit a bounded INSERT VALUES on a large table when installed
+  trigger events and guards prove that no unreviewed trigger body can run for any inserted row.
+  The proof refuses unknown values, function-bearing guards and possible BEFORE ROW rewrites,
+  and leaves migration files, the table-size limit and reviewed-trigger admissions unchanged.
+time: 2026-12-08T03:27:24Z
+custom:
+    Issue: census-installed-trigger-guards

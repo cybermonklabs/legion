@@ -1,0 +1,443 @@
+package pgmigrate
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// installedGuardDatabase reuses the bounded-write fixture and installs helper functions, a
+// domain, an operator and a collation. Its unread trigger bodies and guard/default functions
+// fail if executed; the census must never call them while deciding.
+func installedGuardDatabase(t *testing.T, ctx context.Context) *pgx.Conn {
+	t.Helper()
+	conn := boundedWritesDatabase(t, ctx)
+	if _, err := conn.Exec(ctx, `
+		create function guard_body() returns trigger language plpgsql as $$
+		begin raise exception 'an unread trigger body ran'; end $$;
+		create function guard_function() returns boolean language plpgsql volatile as $$
+		begin raise exception 'a guard function ran during the proof'; end $$;
+		create function guard_default() returns text language plpgsql volatile as $$
+		begin raise exception 'a default ran during the proof'; end $$;
+		create function guard_rewrite() returns trigger language plpgsql as $$
+		begin new.kind := 'copied_from'; return new; end $$;
+		create function guard_statement() returns trigger language plpgsql as $$
+		begin return null; end $$;
+		create domain guard_domain as text check (value is null or guard_function());
+		create function guard_equal(text, text) returns boolean language sql immutable as 'select true';
+		create operator public.= (leftarg = text, rightarg = text, function = guard_equal);
+		create collation guard_collation (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+	`); err != nil {
+		t.Fatalf("install guard proof helpers: %v", err)
+	}
+	return conn
+}
+
+// The proof follows installed guards, SQL's three-valued logic and every VALUES row, not names.
+// Admitted statements also run against Postgres, where an accidentally firing body raises.
+func TestCensusProvesInstalledInsertGuardsForEveryRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedGuardDatabase(t, ctx)
+	for _, row := range []struct {
+		name, guard, values string
+		admit               bool
+		says                []string
+	}{
+		{"equal false", "new.kind = 'copied_from'", "'waits_on_person', 'value', now()", true, nil},
+		{"equal true", "new.kind = 'copied_from'", "'copied_from', 'ask', now()", false, nil},
+		{"unequal false", "new.kind <> 'waits_on_person'", "'waits_on_person', 'value', now()", true, nil},
+		{"unequal true", "new.kind <> 'copied_from'", "'waits_on_person', 'value', now()", false, nil},
+		{"equal SQL null", "new.kind = 'copied_from'", "null, 'value', now()", true, nil},
+		{"unequal SQL null", "new.kind <> 'copied_from'", "null, 'value', now()", true, nil},
+		{"in false", "new.kind in ('copied_from', 'other')", "'waits_on_person', 'value', now()", true, nil},
+		{"in true", "new.kind in ('copied_from', 'other')", "'copied_from', 'value', now()", false, nil},
+		{"in SQL null", "new.kind in ('copied_from', null)", "'waits_on_person', 'value', now()", true, nil},
+		{"in true despite null", "new.kind in (null, 'copied_from')", "'copied_from', 'value', now()", false, nil},
+		{"not in false", "new.kind not in ('copied_from', 'other')", "'copied_from', 'value', now()", true, nil},
+		{"not in true", "new.kind not in ('copied_from', 'other')", "'waits_on_person', 'value', now()", false, nil},
+		{"not in SQL null", "not (new.kind in ('copied_from', null))", "'waits_on_person', 'value', now()", true, nil},
+		{"not in false despite null", "new.kind not in (null, 'copied_from')", "'copied_from', 'value', now()", true, nil},
+		{"is null false", "new.kind is null", "'waits_on_person', 'value', now()", true, nil},
+		{"is null true", "new.kind is null", "null, 'value', now()", false, nil},
+		{"is not null false", "new.kind is not null", "null, 'value', now()", true, nil},
+		{"is not null true", "new.kind is not null", "'waits_on_person', 'value', now()", false, nil},
+		{"and false", "new.kind = 'copied_from' and new.target = 'ask'", "'waits_on_person', 'ask', now()", true, nil},
+		{"and true", "new.kind = 'copied_from' and new.target = 'ask'", "'copied_from', 'ask', now()", false, nil},
+		{"and null false", "new.kind = 'copied_from' and new.target = 'ask'", "null, 'value', now()", true, nil},
+		{"and null true", "new.kind = 'copied_from' and new.target = 'ask'", "null, 'ask', now()", true, nil},
+		{"or false", "new.kind = 'copied_from' or new.target = 'ask'", "'waits_on_person', 'value', now()", true, nil},
+		{"or true", "new.kind = 'copied_from' or new.target = 'ask'", "'waits_on_person', 'ask', now()", false, nil},
+		{"or null false", "new.kind = 'copied_from' or new.target = 'ask'", "null, 'value', now()", true, nil},
+		{"or null true", "new.kind = 'copied_from' or new.target = 'ask'", "null, 'ask', now()", false, nil},
+		{"not false", "not (new.kind = 'waits_on_person')", "'waits_on_person', 'value', now()", true, nil},
+		{"not true", "not (new.kind = 'copied_from')", "'waits_on_person', 'value', now()", false, nil},
+		{"not null", "not (new.kind = 'copied_from')", "null, 'value', now()", true, nil},
+		{"identity text cast", "new.kind = 'copied_from'", "'waits_on_person'::pg_catalog.text, 'value', current_timestamp", true, nil},
+		{"every row false", "new.kind = 'copied_from'", "'waits_on_person', 'value', now()), ('other', 'ask', now()", true, nil},
+		{"one firing row", "new.kind = 'copied_from'", "'waits_on_person', 'value', now()), ('copied_from', 'ask', now()", false, []string{"VALUES row 2"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, `drop table if exists guarded cascade;
+				create table guarded (kind text, target text, stamp timestamptz);
+				insert into guarded values ('seed', 'value', now());
+				create trigger installed_guard after insert on guarded for each row when (`+row.guard+`) execute function guard_body()`); err != nil {
+				t.Fatal(err)
+			}
+			sql := "insert into guarded (kind, target, stamp) values (" + row.values + ") on conflict do nothing"
+			entry := censusOf(t, ctx, conn, []string{sql})[0]
+			table, ok := tableNamed(entry, "guarded")
+			if !ok || !table.Exists || table.Bytes <= 1 {
+				t.Fatalf("guarded must be above the one-byte limit: %+v, found %v", table, ok)
+			}
+			if !row.admit {
+				if table.BoundedWrites != 0 || !refusalSays(entry, "installed_guard") {
+					t.Fatalf("want a refusal naming installed_guard, got %+v", entry)
+				}
+				for _, says := range row.says {
+					if !refusalSays(entry, says) {
+						t.Fatalf("the refusal must identify %q: %+v", says, entry)
+					}
+				}
+				return
+			}
+			if len(entry.Refusals) != 0 || entry.TableSizeExemption != "" || table.BoundedWrites != 1 ||
+				!slices.Equal(table.Triggers, []string{"installed_guard"}) {
+				t.Fatalf("want one bounded write beside installed_guard, got %+v, table %+v", entry, table)
+			}
+			var out strings.Builder
+			(&Report{VersionTable: "schema_migrations", TableLimit: 1, Pending: []MigrationCensus{entry}}).Write(&out)
+			if !strings.Contains(out.String(), "admitted for bounded writes") || !strings.Contains(out.String(), "installed_guard") {
+				t.Fatalf("admission is not consumer-visible:\n%s", out.String())
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatalf("Postgres rejected a proven non-firing insert: %v", err)
+			}
+		})
+	}
+}
+
+// Unknown is never SQL NULL. Each refusal names the installed trigger, even where boundedInsert
+// rejects the statement before guard evaluation. Reviewed BEFORE bodies remain unsafe unless
+// their own guard is non-firing; review of a row bound promises nothing about NEW's values.
+func TestCensusRefusesUncertainInstalledInsertGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedGuardDatabase(t, ctx)
+	const insert = "insert into guarded (kind, target, stamp) values ('waits_on_person', 'value', now())"
+	for _, row := range []struct {
+		name, setup, sql, trigger string
+		reviewBefore              bool
+		says                      []string
+	}{
+		{"a copied_from ask tuple", "", "insert into guarded (kind, target, stamp) values ('copied_from', 'ask', now())", "installed_guard", false, nil},
+		{"copied_from with target before kind", "", "insert into guarded (target, kind, stamp) values ('ask', 'copied_from', now())", "installed_guard", false, nil},
+		{"a nonliteral unrelated value", "", "insert into guarded (kind, target, stamp) values ('waits_on_person', 'value', clock_timestamp() + interval '1s')", "installed_guard", false, nil},
+		{"update", "", "update guarded set target = 'value' where id = 1", "installed_guard", false, nil},
+		{"on conflict do update", "", insert + " on conflict (id) do update set target = 'value'", "installed_guard", false, nil},
+		{"before row rewrites kind", "create trigger before_rewrite before insert on guarded for each row execute function guard_rewrite()", insert, "before_rewrite", false, nil},
+		{"reviewed before row rewrites kind", "create trigger before_rewrite before insert on guarded for each row execute function guard_rewrite()", insert, "before_rewrite", true, nil},
+		{"before row name sorts last", "create trigger zz_rewrite before insert on guarded for each row execute function guard_rewrite()", insert, "zz_rewrite", false, nil},
+		{"function in false branch", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind = 'copied_from' and guard_function()) execute function guard_body()", insert, "installed_guard", false, nil},
+		{"function in true branch", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind <> 'copied_from' or guard_function()) execute function guard_body()", insert, "installed_guard", false, nil},
+		{"volatile omitted default", "alter table guarded alter kind set default guard_default()", "insert into guarded (target, stamp) values ('value', now())", "installed_guard", false, nil},
+		{"stable omitted default", "alter table guarded alter kind set default current_user", "insert into guarded (target, stamp) values ('value', now())", "installed_guard", false, nil},
+		{"unknown under false conjunction", "alter table guarded alter target set default guard_default()", "insert into guarded (kind, stamp) values ('waits_on_person', now())", "installed_guard", false, nil},
+		{"explicit default", "", "insert into guarded (kind, target, stamp) values (default, 'value', now())", "installed_guard", false, nil},
+		{"function-bearing supplied guard input", "", "insert into guarded (kind, target, stamp) values (current_user, 'value', now())", "installed_guard", false, nil},
+		{"cast of a guard column", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind::varchar(1) = 'c') execute function guard_body()", insert, "installed_guard", false, nil},
+		{"a second firing statement", "", insert + "; insert into guarded (kind, target, stamp) values ('copied_from', 'ask', now())", "installed_guard", false, nil},
+		{"safe insert beside update", "", insert + "; update guarded set target = 'value' where id = 1", "installed_guard", false, []string{"statement 2", "update"}},
+		{"safe insert beside delete", "", insert + "; delete from guarded where id = 1", "installed_guard", false, nil},
+		{"insert select", "", "insert into guarded (kind, target, stamp) select 'waits_on_person', 'value', now()", "installed_guard", false, nil},
+		{"delete", "", "delete from guarded where id = 1", "installed_guard", false, nil},
+		{"unsupported comparison", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind > 'copied_from') execute function guard_body()", insert, "installed_guard", false, nil},
+		{"replacement guard fires for formerly safe input", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind = 'waits_on_person') execute function guard_body()", insert, "installed_guard", false, nil},
+		{"unknown unguarded trigger", "create trigger unknown_guard after insert on guarded for each row execute function guard_body()", insert, "unknown_guard", false, nil},
+		{"statement trigger", "create trigger statement_guard after insert on guarded for each statement execute function guard_body()", insert, "statement_guard", false, nil},
+		{"noninsert statement trigger", "create trigger statement_guard after update on guarded for each statement execute function guard_body()", insert, "statement_guard", false, nil},
+		{"generated input", "alter table guarded add computed text generated always as (kind) stored; create or replace trigger installed_guard after insert on guarded for each row when (new.computed = 'copied_from') execute function guard_body()", insert, "installed_guard", false, nil},
+		{"domain input", "alter table guarded add domain_input guard_domain; create or replace trigger installed_guard after insert on guarded for each row when (new.domain_input = 'copied_from') execute function guard_body()", insert, "installed_guard", false, nil},
+		{"custom operator", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind operator(public.=) 'copied_from') execute function guard_body()", insert, "installed_guard", false, nil},
+		{"nondeterministic collation", "alter table guarded add folded text collate guard_collation; create or replace trigger installed_guard after insert on guarded for each row when (new.folded = 'COPIED_FROM') execute function guard_body()", "insert into guarded (kind, target, folded) values ('waits_on_person', 'value', 'copied_from')", "installed_guard", false, nil},
+		{"kind nondeterministic collation", "drop trigger installed_guard on guarded; alter table guarded alter kind type text collate guard_collation; create trigger installed_guard after insert on guarded for each row when (new.kind = 'copied_from' and new.target = 'ask') execute function guard_body()", "insert into guarded (kind, target) values ('COPIED_FROM', 'ask')", "installed_guard", false, nil},
+		{"explicit collation", `create or replace trigger installed_guard after insert on guarded for each row when (new.kind collate "C" = 'copied_from') execute function guard_body()`, insert, "installed_guard", false, nil},
+		{"cast with a modifier", "", "insert into guarded (kind, target, stamp) values ('waits_on_person'::varchar(1), 'value', now())", "installed_guard", false, nil},
+		{"cast truncates to firing value", "", "insert into guarded (kind, target, stamp) values ('copied_fromX'::varchar(11), 'ask', now())", "installed_guard", false, nil},
+		{"volatile default after explicit input", "alter table guarded alter kind set default guard_default()", insert + "; insert into guarded (target, stamp) values ('value', now())", "installed_guard", false, []string{"statement 2"}},
+		{"cached text type still checks modifiers", "", "insert into guarded (kind, target, stamp) values ('waits_on_person'::text, 'value', now()), ('copied_from'::text(11), 'ask', now())", "installed_guard", false, nil},
+		{"earlier firing row precedes later unsupported guard", "create trigger zz_guard after insert on guarded for each row when (guard_function()) execute function guard_body()", "insert into guarded (kind, target, stamp) values ('copied_from', 'ask', now())", "installed_guard", false, []string{"VALUES row 1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, `drop table if exists guarded cascade;
+				create table guarded (id int primary key default 2, kind text default 'waits_on_person', target text, stamp timestamptz);
+				insert into guarded values (1, 'seed', 'value', now());
+				create trigger installed_guard after insert on guarded for each row
+					when (new.kind = 'copied_from' and new.target = 'ask') execute function guard_body();
+				`+row.setup); err != nil {
+				t.Fatalf("install %s: %v", row.name, err)
+			}
+			reviewed := slices.Clone(reviewedTriggers)
+			if row.reviewBefore {
+				reviewed = append(reviewed, reviewedTrigger{table: "guarded", trigger: "before_rewrite", bounded: "it changes only NEW"})
+			}
+			entry := censusReviewing(t, ctx, conn, []string{row.sql}, reviewed)[0]
+			table, ok := tableNamed(entry, "guarded")
+			if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, row.trigger) {
+				t.Fatalf("want refusal naming %s above the size limit, got %+v, table %+v", row.trigger, entry, table)
+			}
+			for _, says := range row.says {
+				if !refusalSays(entry, says) {
+					t.Fatalf("the refusal must identify %q: %+v", says, entry)
+				}
+			}
+			var out strings.Builder
+			(&Report{VersionTable: "schema_migrations", TableLimit: 1, Pending: []MigrationCensus{entry}}).Write(&out)
+			if !strings.Contains(out.String(), "REFUSED") || !strings.Contains(out.String(), row.trigger) {
+				t.Fatalf("refusal does not name its trigger to consumers:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestCensusProvesConstantDefaultsAndNonFiringBeforeInsertTriggers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedGuardDatabase(t, ctx)
+	for _, row := range []struct {
+		name, setup, sql  string
+		reviewedStatement bool
+		statements        int
+	}{
+		{"constant omitted default", "", "insert into guarded (target) values ('value')", false, 1},
+		{"implicit SQL null default", "alter table guarded alter kind drop default", "insert into guarded (target) values ('ask')", false, 1},
+		{"positional values", "", "insert into guarded values ('waits_on_person', 'value')", false, 1},
+		{"reordered columns", "", "insert into guarded (target, kind) values ('value', 'waits_on_person'), ('other', 'waits_on_person')", false, 1},
+		{"noninsert event", "create trigger other_event after update or delete on guarded for each row execute function guard_body()", "insert into guarded values ('waits_on_person', 'value')", false, 1},
+		{"reviewed insert statement trigger", "create trigger reviewed_statement after insert on guarded for each statement execute function guard_statement()", "insert into guarded values ('waits_on_person', 'value')", true, 1},
+		{"reviewed update statement trigger", "create trigger reviewed_statement after update on guarded for each statement execute function guard_statement()", "insert into guarded values ('waits_on_person', 'value')", true, 1},
+		{"disabled insert trigger", "create trigger disabled_guard after insert on guarded for each row execute function guard_body(); alter table guarded disable trigger disabled_guard", "insert into guarded values ('waits_on_person', 'value')", false, 1},
+		{"nonfiring before", "create trigger before_guard before insert on guarded for each row when (new.kind = 'copied_from') execute function guard_rewrite()", "insert into guarded values ('waits_on_person', 'value')", false, 1},
+		{"supplied value ignores volatile default", "alter table guarded alter kind set default guard_default()", "insert into guarded values ('waits_on_person', 'value')", false, 1},
+		{"different column order then omitted default", "", "insert into guarded (target, kind) values ('value', 'waits_on_person'); insert into guarded (target) values ('value')", false, 2},
+		{"omitted default then supplied value", "", "insert into guarded (target) values ('value'); insert into guarded (kind, target) values ('other', 'ask')", false, 2},
+		{"shared cast inputs across triggers", "create trigger other_guard after insert on guarded for each row when (new.kind = 'copied_from' and new.target = 'ask') execute function guard_body()", "insert into guarded values ('waits_on_person'::text, 'value'::text), ('other'::text, 'ask'::text)", false, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, `drop table if exists guarded cascade;
+				create table guarded (kind text default 'waits_on_person', target text);
+				insert into guarded values ('seed', 'value');
+				create trigger installed_guard after insert on guarded for each row when (new.kind = 'copied_from') execute function guard_body();
+				`+row.setup); err != nil {
+				t.Fatal(err)
+			}
+			reviewed := slices.Clone(reviewedTriggers)
+			if row.reviewedStatement {
+				reviewed = append(reviewed, reviewedTrigger{table: "guarded", trigger: "reviewed_statement", bounded: "it returns null and reads no table"})
+			}
+			entry := censusReviewing(t, ctx, conn, []string{row.sql}, reviewed)[0]
+			table, ok := tableNamed(entry, "guarded")
+			if !ok || table.Bytes <= 1 || table.BoundedWrites != row.statements || len(entry.Refusals) != 0 {
+				t.Fatalf("want constant/default/event proof to admit the insert, got %+v, table %+v", entry, table)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, row.sql); err != nil {
+				t.Fatalf("run the admitted insert: %v", err)
+			}
+		})
+	}
+}
+
+// A custom operator can print as an unqualified "=" when its schema precedes pg_catalog.
+// Its installed dependency, not that spelling, must prevent a false non-firing proof.
+func TestCensusRefusesAnInstalledGuardWhoseOperatorOnlyLooksBuiltin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := installedGuardDatabase(t, ctx)
+	if _, err := base.Exec(ctx, `create table guarded (kind text);
+		insert into guarded values ('seed');
+		create trigger installed_guard after insert on guarded for each row
+		when (new.kind operator(public.=) 'copied_from') execute function guard_body()`); err != nil {
+		t.Fatal(err)
+	}
+	conn := underSearchPath(t, ctx, base, "public, pg_catalog")
+	var definition string
+	if err := conn.QueryRow(ctx, `select pg_get_triggerdef(oid) from pg_trigger
+		where tgrelid = 'guarded'::regclass and tgname = 'installed_guard'`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(definition), "operator(") {
+		t.Fatalf("the control must hide the custom operator's qualification: %s", definition)
+	}
+	entry := censusOf(t, ctx, conn, []string{"insert into guarded values ('waits_on_person')"})[0]
+	table, ok := tableNamed(entry, "guarded")
+	if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, "installed_guard") {
+		t.Fatalf("a custom operator returning TRUE must not be mistaken for text equality: %+v, table %+v", entry, table)
+	}
+}
+
+func TestCensusRefusesInstalledGuardProofAcrossTableRouting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedGuardDatabase(t, ctx)
+	for _, row := range []struct {
+		name, setup, table string
+	}{
+		{"inheritance", `create table guarded (kind text);
+			create table guarded_leaf () inherits (guarded);
+			insert into guarded values ('seed')`, "guarded"},
+		{"partition leaf", `create table guarded (kind text) partition by list (kind);
+			create table guarded_leaf partition of guarded default;
+			insert into guarded values ('seed')`, "guarded_leaf"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, `drop table if exists guarded_leaf; drop table if exists guarded cascade; `+row.setup+`;
+				create trigger installed_guard after insert on `+row.table+` for each row
+				when (new.kind = 'copied_from') execute function guard_body()`); err != nil {
+				t.Fatal(err)
+			}
+			entry := censusOf(t, ctx, conn, []string{"insert into " + row.table + " values ('waits_on_person')"})[0]
+			table, ok := tableNamed(entry, row.table)
+			if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, "installed_guard") {
+				t.Fatalf("routing must not waive unread triggers: %+v, table %+v", entry, table)
+			}
+		})
+	}
+}
+
+// Every case starts with an ordinary INSERT so guarded is already being judged. The alternate
+// spellings exercise write selection within that judgment, not global text-based table discovery.
+func installedWriteTargetDatabase(t *testing.T, ctx context.Context) *pgx.Conn {
+	t.Helper()
+	conn := installedGuardDatabase(t, ctx)
+	if _, err := conn.Exec(ctx, `
+		create table guarded (id integer primary key, kind text, target text);
+		insert into guarded values (1, 'seed', 'value');
+		create trigger installed_guard after insert on guarded for each row
+			when (new.kind = 'copied_from' and new.target = 'ask') execute function guard_body();
+		create schema other;
+		create table other.guarded (like guarded including all);
+		create table "Guarded" (like guarded including all);
+		create table "public.guarded" (like guarded including all);
+		insert into other.guarded values (1, 'seed', 'value');
+		insert into "Guarded" values (1, 'seed', 'value');
+		insert into "public.guarded" values (1, 'seed', 'value');
+	`); err != nil {
+		t.Fatalf("install parsed write-target fixture: %v", err)
+	}
+	return conn
+}
+
+func TestCensusChecksEveryParsedWriteToAnAlreadyJudgedTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+	const first = "insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value'); "
+	for _, row := range []struct {
+		name, sql string
+		bounded   int
+	}{
+		{"spaced qualification fires", "insert into public . guarded values (3, 'copied_from', 'ask')", 0},
+		{"quoted qualification fires", `insert into public."guarded" values (3, 'copied_from', 'ask')`, 0},
+		{"qualified alias fires", `insert into public."guarded" as g values (3, 'copied_from', 'ask')`, 0},
+		{"spaced qualification is safe", "insert into public . guarded values (3, 'waits_on_person', 'value')", 2},
+		{"quoted qualification is safe", `insert into public."guarded" values (3, 'waits_on_person', 'value')`, 2},
+		{"fully quoted alias is safe", `insert into "public" . "guarded" as g values (3, 'other', 'value')`, 2},
+		{"spaced update", "update public . guarded as g set target = 'value' where g.id = 1", 0},
+		{"quoted delete", `delete from public."guarded" where id = 1`, 0},
+		{"spaced data-modifying CTE", "with changed as (insert into public . guarded values (3, 'copied_from', 'ask') returning *) select 1", 0},
+		{"quoted data-modifying CTE", `with changed as (insert into public."guarded" values (3, 'copied_from', 'ask') returning *) select 1`, 0},
+		{"CTE beside another insert target", `with changed as (insert into public."guarded" values (3, 'copied_from', 'ask') returning *) insert into other.guarded select * from changed`, 0},
+		{"unresolved write target", "insert into public . missing_guard_target values (3, 'copied_from', 'ask')", 0},
+		{"structural touch still refuses", "lock table guarded in share row exclusive mode", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sql := first + row.sql
+			entry := censusOf(t, ctx, conn, []string{sql})[0]
+			table, found := tableNamed(entry, "guarded")
+			if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != row.bounded {
+				t.Fatalf("want guarded judged for %d bounded writes, got %+v, table %+v", row.bounded, entry, table)
+			}
+			if row.bounded == 0 {
+				if !refusalSays(entry, "installed_guard", "statement 2") {
+					t.Fatalf("the second statement must refuse guarded and name its installed trigger: %+v", entry)
+				}
+				return
+			}
+			if len(entry.Refusals) != 0 || !slices.Equal(table.Triggers, []string{"installed_guard"}) {
+				t.Fatalf("safe alternate spellings must retain both bounded writes and the enabled trigger: %+v, table %+v", entry, table)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatalf("execute the admitted alternate spelling: %v", err)
+			}
+		})
+	}
+}
+
+func TestCensusKeepsDistinctParsedWriteTargetsSeparate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+	for _, target := range []string{`"Guarded"`, `other.guarded`, `other . guarded`, `other."guarded" as guarded`, `"public.guarded"`} {
+		t.Run(target, func(t *testing.T) {
+			sql := "insert into guarded values (2, 'waits_on_person', 'value'); insert into " + target + " values (3, 'copied_from', 'ask')"
+			entry := censusOf(t, ctx, conn, []string{sql})[0]
+			table, found := tableNamed(entry, "guarded")
+			if !found || table.Bytes <= 1 || table.BoundedWrites != 1 || len(entry.Refusals) != 0 ||
+				!slices.Equal(table.Triggers, []string{"installed_guard"}) {
+				t.Fatalf("a distinct quoted/schema target must not be judged as guarded's second write: %+v, table %+v", entry, table)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatalf("execute writes to the distinct targets: %v", err)
+			}
+		})
+	}
+}
+
+func TestCensusResolvesQualifiedAndSearchPathWriteTargets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := installedWriteTargetDatabase(t, ctx)
+	if _, err := base.Exec(ctx, `create trigger installed_guard after insert on other.guarded for each row
+		when (new.kind = 'copied_from' and new.target = 'ask') execute function guard_body()`); err != nil {
+		t.Fatal(err)
+	}
+	conn := underSearchPath(t, ctx, base, "other, public")
+	const sql = "insert into other.guarded values (2, 'waits_on_person', 'value'); insert into guarded as g values (3, 'other', 'ask')"
+	entry := censusOf(t, ctx, conn, []string{sql})[0]
+	table, found := tableNamed(entry, "other.guarded")
+	if !found || table.Bytes <= 1 || table.BoundedWrites != 2 || len(entry.Refusals) != 0 ||
+		!slices.Equal(table.Triggers, []string{"installed_guard"}) {
+		t.Fatalf("qualified and search_path names of one relation must share the complete proof: %+v, table %+v", entry, table)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, sql); err != nil {
+		t.Fatalf("execute the admitted search_path-resolved writes: %v", err)
+	}
+}

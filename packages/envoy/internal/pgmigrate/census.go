@@ -31,12 +31,12 @@ import (
 // table above the limit is also admitted, table by table, where every statement of the migration
 // that touches it is a bounded write of it (boundedWrites): an insert of at most BoundedWriteRows
 // literal rows, or an update of at most that many rows by their primary key, which costs the same
-// whatever the table holds and fires no event trigger, on a table whose every enabled trigger is
-// one a person has reviewed (reviewedTriggers); an earlier pending migration that can create or
-// alter an event trigger unseen voids it too, since such a statement can also change the table
-// the census read. Sizes and lock holders are still reported, holders still refuse, and
-// no table above the limit is counted: an exact count that large during a deploy is load for
-// nothing.
+// whatever the table holds and fires no event trigger. Every enabled trigger must have a reviewed
+// bounded body (reviewedTriggers), or an installed-guard proof must prevent its firing
+// (installedGuards). An earlier pending migration that can create or alter an event trigger unseen
+// voids the admission too, since such a statement can also change the table the census read.
+// Sizes and lock holders are still reported, holders still refuse, and no table above the limit
+// is counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30
 
 // BoundedWriteRows is the most rows a bounded write may insert or update (boundedWrites): an
@@ -140,9 +140,9 @@ type TableCensus struct {
 	Holders []Session
 	// BoundedWrites is, for a table above the limit that the migration names, how many of the
 	// migration's statements touch it where every one of them is a bounded write of it, which
-	// admits the table (boundedWrites); 0 otherwise. Triggers are then the table's enabled
-	// triggers, which run for each row those writes write, each of them on reviewedTriggers since
-	// the census does not read their bodies, and the report names them.
+	// admits the table (boundedWrites); 0 otherwise. Triggers then lists every enabled trigger,
+	// whether its body is reviewed or the installed proof prevents its firing for these writes.
+	// The census reads no trigger body, and the report names every enabled trigger.
 	BoundedWrites int
 	Triggers      []string
 }
@@ -1420,7 +1420,7 @@ func (r *Report) Write(w io.Writer) {
 				if len(table.Triggers) > 0 {
 					triggers = strings.Join(table.Triggers, ", ")
 				}
-				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; enabled triggers, which run for each row those writes write: %s; locks held by other sessions: %s\n",
+				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; enabled triggers: %s; locks held by other sessions: %s\n",
 					name, touches, size, limit, statements, Thousands(BoundedWriteRows), Thousands(BoundedWriteRows), triggers, holders)
 			case table.Bytes > r.TableLimit:
 				size, limit := sizesAbove(table.Bytes, r.TableLimit)

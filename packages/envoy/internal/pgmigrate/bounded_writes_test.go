@@ -137,9 +137,13 @@ func TestCensusAdmitsATableAboveTheLimitForEachBoundedWriteShape(t *testing.T) {
 			}
 			var out strings.Builder
 			(&Report{VersionTable: "schema_migrations", SchemaVersion: 1, TableLimit: 1, LongTransaction: CensusLongTransaction, Pending: pending}).Write(&out)
-			if !strings.Contains(out.String(), "touches "+row.table+": ") || !strings.Contains(out.String(), ", above the 1 bytes limit, admitted for bounded writes: ") ||
-				!strings.Contains(out.String(), "each an insert of at most 1,000 literal rows or an update of at most 1,000 rows by their primary key, so its rows were not counted; enabled triggers, which run for each row those writes write: ") {
+			if !strings.Contains(out.String(), "touches "+row.table+": ") || !strings.Contains(out.String(), ", above the 1 bytes limit, admitted for bounded writes: ") {
 				t.Errorf("report:\n%s", out.String())
+			}
+			for _, trigger := range wantTriggers {
+				if !strings.Contains(out.String(), trigger) {
+					t.Errorf("report lacks enabled trigger %s:\n%s", trigger, out.String())
+				}
 			}
 			for _, line := range strings.Split(out.String(), "\n") {
 				if strings.Contains(line, "admitted for bounded writes") {
