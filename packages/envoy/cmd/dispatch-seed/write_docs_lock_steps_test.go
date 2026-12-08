@@ -6,13 +6,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 // TestTheSeedsDocumentWriteTakesTheStoreLockOrder holds the seed's write of one document
@@ -128,16 +133,264 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
+// TestTheSeedsLiveSpecWriteTakesTheStoreLockOrder follows writeLiveSpec's own transaction,
+// including the real document service's joined ledger. Each later step is held beside the owner
+// lock, so taking the owner after any graph, artifact or room work fails before that step is
+// released. The artifact's node and base tuples precede the block-index fence; only the block
+// nodes, block rows and index tuples are guarded by that fence.
+//
+// Three steps wait at the version's insert: its after-insert triggers on artifact_versions run
+// inside that statement, in their name order, and pg_stat_activity names only the statement a
+// client sent, never a trigger's. They are the version row, the document's document_block_versions
+// row, which artifact_versions_block_index_owed writes (the fence), and, for an issue's primary
+// spec, the issue's row, whose search vector artifact_versions_issues_search rewrites. Held at the
+// version row, the write waits for artifact_versions' own lock; the write locks it holds tell the
+// other two apart (seedLockWrites): artifact_versions' at the fence, and document_block_versions'
+// as well at the issue's row. The primary spec's task progress (docs.RecordWrittenTaskProgress)
+// updates that issue row again in a later statement of the same write phase, when the transaction
+// already holds the row, so no other transaction's hold can stop the write there: the row is held
+// where the write first takes it, and the progress is read back once the write commits, 1 of 2
+// tasks at version 1, the version its update reads from the row the insert wrote before it
+// (requireLiveSpecWritten).
+func TestTheSeedsLiveSpecWriteTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	holdTable := func(table string) func(*testing.T, *seedLockFixture, pgx.Tx, int) {
+		return func(t *testing.T, _ *seedLockFixture, holder pgx.Tx, _ int) {
+			t.Helper()
+			if _, err := holder.Exec(ctx, "lock table "+pgx.Identifier{table}.Sanitize()+" in share mode"); err != nil {
+				t.Fatalf("hold the writes of %s: %v", table, err)
+			}
+		}
+	}
+	// versionInsert is how the document service's insert of a version row starts
+	// (docs.versionInsert), lower-cased with its whitespace collapsed as lockstep reads the statement
+	// a writer waits at: the render stamp's head, then the insert itself.
+	versionInsert := strings.ToLower(strings.Join(strings.Fields(docs.RenderStampHead+" insert into artifact_versions ("), " "))
+	// issueRow is the step only an issue's primary spec takes.
+	const issueRow = "the primary spec's issue row"
+	steps := []struct {
+		name, step, table, statement string
+		hold                         func(*testing.T, *seedLockFixture, pgx.Tx, int)
+	}{
+		{"the artifact node", lockstep.StepNode, "graph_nodes", seedNodeWrite, holdTable("graph_nodes")},
+		{"the artifact base tuples", lockstep.StepTuple, "graph_tuples", seedTupleAppend, holdTable("graph_tuples")},
+		{"the artifact row", lockstep.StepProjection, "artifacts", "insert into artifacts (", holdTable("artifacts")},
+		{"the document room", "the document room", "", "select pg_advisory_xact_lock(hashtext($1))",
+			func(t *testing.T, f *seedLockFixture, holder pgx.Tx, index int) {
+				t.Helper()
+				if err := docs.LockDocumentRoom(ctx, holder, f.run.plan.documents[index].ID); err != nil {
+					t.Fatalf("hold the document room: %v", err)
+				}
+			}},
+		{"the live update", lockstep.StepProjection, "doc_updates", "with appended as (", holdTable("doc_updates")},
+		{"the version row", lockstep.StepProjection, "artifact_versions", versionInsert, holdTable("artifact_versions")},
+		{"the revision fence", lockstep.StepFence, "document_block_versions", versionInsert, holdTable("document_block_versions")},
+		// The issue's row is named by no table: the artifact row's foreign key check locks issues
+		// already, with a key share of this row, long before the version's trigger updates it.
+		{issueRow, lockstep.StepProjection, "", versionInsert,
+			func(t *testing.T, _ *seedLockFixture, holder pgx.Tx, _ int) {
+				t.Helper()
+				var key string
+				if err := holder.QueryRow(ctx, `select key from issues where key = $1 for no key update`, seedLockIssue).Scan(&key); err != nil {
+					t.Fatalf("hold the primary spec's issue row: %v", err)
+				}
+			}},
+		{"the block nodes", lockstep.StepNode, "graph_nodes", seedNodeWrite,
+			func(t *testing.T, f *seedLockFixture, holder pgx.Tx, index int) {
+				f.holdBlockNodeByID(t, holder, index, "live")
+			}},
+		{"the block rows", lockstep.StepProjection, "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
+		{"the index tuples", lockstep.StepTuple, "graph_tuples", seedTupleAppend,
+			func(t *testing.T, f *seedLockFixture, holder pgx.Tx, index int) { f.holdIndexTuple(t, holder, index) }},
+	}
+	tables := make([]string, len(steps))
+	for position, step := range steps {
+		tables[position] = step.table
+	}
+	for _, issueOwned := range []bool{true, false} {
+		name := "the issue owns its primary spec"
+		if !issueOwned {
+			name = "the artifact owns a document with no issue"
+		}
+		t.Run(name, func(t *testing.T) {
+			for at, step := range steps {
+				if !issueOwned && step.name == issueRow {
+					continue
+				}
+				t.Run(step.name, func(t *testing.T) {
+					// A primary spec needs a fresh issue at each step. Warm the same SQL on
+					// this connection first: pgx's preparation can itself take table locks.
+					f := newSeedLockFixture(t)
+					f.run.documents = docs.New(docs.Deps{
+						Store: f.database, Events: events.NewBroker(), Origins: seedOrigins, Settle: time.Hour,
+					})
+					t.Cleanup(func() {
+						if err := docstest.Shutdown(t, ctx, f.run.documents); err != nil {
+							t.Errorf("shut the live spec's document service down: %v", err)
+						}
+					})
+					warm := f.nextLiveSpec(false)
+					if err := f.run.writeLiveSpec(ctx, warm); err != nil {
+						t.Fatalf("warm the live spec's SQL statements: %v", err)
+					}
+					f.settleLiveSpec(t, warm)
+					index := f.nextLiveSpec(issueOwned)
+					document := f.run.plan.documents[index]
+					owner := store.ArtifactOwner(document.ID)
+					if issueOwned {
+						owner = store.IssueOwner(seedLockIssue)
+					}
+					ownerHold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{
+						Name: owner.LockKey(), Step: lockstep.StepOwner, Taken: true, Statement: lockstep.OwnerLockStatement,
+						Unlocked: []string{"graph_nodes", "graph_tuples", "artifacts", "doc_updates", "artifact_versions", "document_block_versions", "document_blocks"},
+					}, owner)
+					phase := &lockstep.Hold{Name: step.name, Step: step.step, Taken: true, Statement: step.statement}
+					lockstep.Begin(t, f.database, phase)
+					step.hold(t, f, phase.Tx, index)
+					pid, done := f.startWrite(t, func(ctx context.Context) error { return f.run.writeLiveSpec(ctx, index) })
+					holds := []*lockstep.Hold{ownerHold, phase}
+					if first := f.waitForHolder(t, []pgx.Tx{ownerHold.Tx, phase.Tx}, pid, done, "the live spec write"); first != 0 {
+						t.Fatalf("the live spec write took %s before %s", step.name, owner.LockKey())
+					}
+					queued := []*lockstep.Hold{ownerHold}
+					lockstep.RequireStoppedAt(t, ctx, f.database, pid, "the live spec write", ownerHold)
+					ownerHold.Release()
+					f.waitForHolder(t, []pgx.Tx{phase.Tx}, pid, done, "the live spec write")
+					queued = append(queued, phase)
+					lockstep.RequireStoppedAt(t, ctx, f.database, pid, "the live spec write", phase)
+					written := seedLockWrites(t, f.database, pid)
+					for position, other := range steps {
+						if other.table == "" {
+							continue
+						}
+						// The artifact phase already wrote graph_nodes and graph_tuples;
+						// their later block-index writes are held by rows, not table locks.
+						earlier := slices.Contains(tables[:at+1], other.table)
+						has := slices.Contains(written, other.table)
+						if position < at && !has || position > at && has && !earlier {
+							t.Errorf("held at %s, the live spec write holds write locks on %v: %s is out of order", step.name, written, other.table)
+						}
+					}
+					phase.Release()
+					requireSeedLockCommitted(t, done)
+					lockstep.RequireTheStoreLockOrder(t, "the live spec write", holds, queued)
+					f.requireLiveSpecWritten(t, index)
+					f.settleLiveSpec(t, index)
+				})
+			}
+		})
+	}
+}
+
+// nextLiveSpec plans a live spec on nextDocument's document: an issue's primary spec, at the
+// address nextDocument plans, or a document no issue owns, whose address it sets to the artifact's
+// own (graphstore.ArtifactRefKey with no issue), the case nextDocument's issue-owned fixture does
+// not plan. The callout's stable id lets a holder stop the real block-node insert without guessing
+// an id minted by the document service.
+func (f *seedLockFixture) nextLiveSpec(primary bool) int {
+	index := f.nextDocument()
+	document := &f.run.plan.documents[index]
+	if primary {
+		document.Primary = true
+	} else {
+		document.Issue = -1
+		document.RefKey = graphstore.ArtifactRefKey("", seedLockProject, "", document.Slug)
+	}
+	document.LiveSpec = &liveSpecPlan{
+		Actor:    seedAuthor,
+		Markdown: ":::callout{#live kind=\"note\" title=\"Live spec\"}\nThe live spec's stored text.\n\n- [x] Written\n- [ ] Read\n:::\n",
+	}
+	return index
+}
+
+func (f *seedLockFixture) requireLiveSpecWritten(t *testing.T, index int) {
+	t.Helper()
+	ctx := context.Background()
+	document := f.run.plan.documents[index]
+	expected, err := docs.SeedRendering(document.LiveSpec.Markdown)
+	if err != nil {
+		t.Fatalf("render the expected live spec: %v", err)
+	}
+	var markdown string
+	var versions, updates, blocks, named, stated, live, wrongCauses, eventRows int
+	var pending bool
+	if err := f.database.Pool.QueryRow(ctx, `
+		select
+			(select count(*) from artifact_versions where artifact_id = $1),
+			(select markdown from artifact_versions where artifact_id = $1 and number = 1),
+			(select count(*) from doc_updates where artifact_id = $1),
+			count(*),
+			count(*) filter (where exists (select 1 from graph_nodes n where n.kind = b.node_kind and n.id = b.node_address)),
+			count(*) filter (where exists (select 1 from graph_tuples t where t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = $2 and t.source_event = 0)),
+			count(*) filter (where b.block_id = 'live'),
+			(select count(*) from (
+				select source_event from graph_nodes where (kind = $3 and id = $4) or (kind = $5 and starts_with(id, $4 || '#'))
+				union all
+				select source_event from graph_tuples where (from_kind = $3 and from_id = $4) or (from_kind = $5 and starts_with(from_id, $4 || '#'))
+			) causes where source_event <> 0),
+			(select count(*) from events),
+			exists(select 1 from doc_settlements_pending where artifact_id = $1)
+		from document_blocks b where b.artifact_id = $1
+	`, document.ID, refs.TupleInDocument, graphstore.KindArtifact, document.RefKey, refs.BlockNodeKind).
+		Scan(&versions, &markdown, &updates, &blocks, &named, &stated, &live, &wrongCauses, &eventRows, &pending); err != nil {
+		t.Fatalf("read the committed live spec: %v", err)
+	}
+	if versions != 1 || markdown != expected || updates != 1 || blocks == 0 || named != blocks || stated != blocks || live != 1 || wrongCauses != 0 || eventRows != 0 || !pending {
+		t.Errorf("live spec: versions=%d markdown=%q updates=%d blocks=%d named=%d stated=%d live=%d wrong causes=%d events=%d settlement pending=%t; want one expected version and update, indexed blocks including live, sentinel causes, no event and an owed settlement",
+			versions, markdown, updates, blocks, named, stated, live, wrongCauses, eventRows, pending)
+	}
+	// The progress update reads the version it names from artifact_versions in its own statement,
+	// so version 1 says it ran after the version's insert, in the same transaction.
+	if document.Primary {
+		var done, total, version int
+		if err := f.database.Pool.QueryRow(ctx, `select tasks_done, tasks_total, tasks_version from issues where key = $1`, seedLockIssue).
+			Scan(&done, &total, &version); err != nil {
+			t.Fatalf("read the primary spec's task progress: %v", err)
+		}
+		if done != 1 || total != 2 || version != 1 {
+			t.Errorf("primary spec task progress = %d/%d at version %d, want 1/2 at version 1", done, total, version)
+		}
+	}
+	storetest.RequireNoMarkedCause(t, f.database, "the committed live spec")
+}
+
+func (f *seedLockFixture) settleLiveSpec(t *testing.T, index int) {
+	t.Helper()
+	ctx := context.Background()
+	id := f.run.plan.documents[index].ID
+	if err := f.run.settleShapeSpec(ctx, id); err != nil {
+		t.Fatalf("settle the live spec: %v", err)
+	}
+	if err := f.run.drainBlockIndex(ctx); err != nil {
+		t.Fatalf("drain the live spec's block index: %v", err)
+	}
+	var pending bool
+	if err := f.database.Pool.QueryRow(ctx, `select exists(select 1 from doc_settlements_pending where artifact_id = $1)`, id).Scan(&pending); err != nil {
+		t.Fatalf("read the live spec's pending settlement: %v", err)
+	}
+	if pending {
+		t.Error("the live spec still owes a settlement")
+	}
+	storetest.RequireNoMarkedCause(t, f.database, "the settled live spec")
+}
+
 // holdBlockNode holds the node row of the first paragraph of document index (firstParagraphBlock,
-// a block of every latest version the seed lays out) as a row another transaction inserted and
-// has not committed. The document's own node write touches no block's row, so the write waits on
-// it at the block index's node statement, after the document's node, its tuples, its row and the
-// fence. The row is held at the address the index writes a block's node at: the document's
-// ref_key, '#' and the block's id.
+// a block of every latest version the seed lays out; holdBlockNodeByID). The document's own node
+// write touches no block's row, so the write waits on it at the block index's node statement,
+// after the document's node, its tuples, its row and the fence.
 func (f *seedLockFixture) holdBlockNode(t *testing.T, holder pgx.Tx, index int) {
 	t.Helper()
+	f.holdBlockNodeByID(t, holder, index, firstParagraphBlock)
+}
+
+// holdBlockNodeByID holds the node row of block id of document index as a row another
+// transaction inserted and has not committed, at the address the block index writes a block's
+// node at: the document's planned ref_key (documentRefKey), '#' and the block's id.
+func (f *seedLockFixture) holdBlockNodeByID(t *testing.T, holder pgx.Tx, index int, id string) {
+	t.Helper()
 	holdNewSeedLockNode(t, holder, graphstore.Node{
-		Kind: refs.BlockNodeKind, ID: f.documentRefKey(index) + "#" + firstParagraphBlock, Supertag: refs.BlockSupertag,
+		Kind: refs.BlockNodeKind, ID: f.documentRefKey(index) + "#" + id, Supertag: refs.BlockSupertag,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		MadeAt: baseTime, MadeBy: seedAuthor, SourceEvent: graphstore.NoEvent,
 	})
@@ -175,22 +428,25 @@ func (f *seedLockFixture) holdIndexTuple(t *testing.T, holder pgx.Tx, index int)
 	}
 }
 
-// documentRefKey is the ref_key of document index as writeDocument addresses its node
-// (graphstore.ArtifactRefKey): its issue's key and its slug.
+// documentRefKey is the ref_key document index's node is written at, as the plan addresses it
+// (documentPlan.RefKey): nextDocument plans it as writeDocument addresses its node
+// (graphstore.ArtifactRefKey), from its issue's key and its slug, and nextLiveSpec plans a
+// document no issue owns at its project's.
 func (f *seedLockFixture) documentRefKey(index int) string {
-	document := f.run.plan.documents[index]
-	return graphstore.ArtifactRefKey(f.run.plan.issues[document.Issue].Key, f.run.plan.projects[document.Project].Key, "", document.Slug)
+	return f.run.plan.documents[index].RefKey
 }
 
 // nextDocument plans one more document of the issue, holding a single version, which is its
-// latest and the one the block index records, and answers its index in the plan. Every earlier
-// document stays in the plan, so each index, and the version row ids drawn from it, is new.
+// latest and the one the block index records, at the address writeDocument writes its node at,
+// and answers its index in the plan. Every earlier document stays in the plan, so each index, and
+// the version row ids drawn from it, is new.
 func (f *seedLockFixture) nextDocument() int {
 	f.batches++
+	slug := fmt.Sprintf("seed-lock-document-%d", f.batches)
 	f.run.plan.documents = append(f.run.plan.documents, documentPlan{
 		ID:   fmt.Sprintf("5eed0000-0000-4000-9000-%012d", f.batches),
-		Slug: fmt.Sprintf("seed-lock-document-%d", f.batches), Issue: 0, Project: 0,
-		Versions: 1, Chain: -1,
+		Slug: slug, RefKey: graphstore.ArtifactRefKey(f.run.plan.issues[0].Key, f.run.plan.projects[0].Key, "", slug),
+		Issue: 0, Project: 0, Versions: 1, Chain: -1,
 	})
 	return len(f.run.plan.documents) - 1
 }
