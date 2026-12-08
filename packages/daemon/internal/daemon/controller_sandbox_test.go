@@ -184,20 +184,6 @@ type controllerSandboxRoute struct {
 	end  func(r *controllerSandboxRig, readopted controllerSandboxServing)
 }
 
-// The two routes to the controller's next launch. The generation's process dies: the stand-in
-// exits while its pod is live, which the daemon reads as a worker that died and relaunches, as it
-// relaunches a controller whose Oh My Pi crashed. Or the operator suspends the controller's claim
-// and resumes it, the route docs/kubernetes.md gives an operator for relaunching a daemon-launched
-// controller at once (there, onto a new image).
-var (
-	controllerGenerationDies = controllerSandboxRoute{name: "the-generation-dies", end: func(r *controllerSandboxRig, readopted controllerSandboxServing) {
-		r.endGeneration(readopted.generation)
-	}}
-	controllerSuspendedAndResumed = controllerSandboxRoute{name: "the-operator-suspends-and-resumes", end: func(r *controllerSandboxRig, _ controllerSandboxServing) {
-		r.suspendAndResume()
-	}}
-)
-
 // A change of runtime.kubernetes.sandbox.type reaches the project controller's pod (`controller:
 // daemon`) at the controller's next launch, never at a boot, in both directions. The daemon boots
 // on the first setting, through its own boot (run) with the real Sandbox runtime over the
@@ -223,6 +209,17 @@ func TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch(t *testi
 	t.Parallel()
 	gvisor := controllerSandboxSetting{name: "gvisor", sandbox: config.SandboxConfig{Type: config.SandboxGVisor, MicroVM: controllerSandboxBlock()}}
 	microVM := controllerSandboxSetting{name: "microvm", sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, MicroVM: controllerSandboxBlock()}}
+	// The two routes to the controller's next launch. The generation's process dies: the stand-in
+	// exits while its pod is live, which the daemon reads as a worker that died and relaunches, as it
+	// relaunches a controller whose Oh My Pi crashed. Or the operator suspends the controller's claim
+	// and resumes it, the route docs/kubernetes.md gives an operator for relaunching a daemon-launched
+	// controller at once (there, onto a new image).
+	controllerGenerationDies := controllerSandboxRoute{name: "the-generation-dies", end: func(r *controllerSandboxRig, readopted controllerSandboxServing) {
+		r.endGeneration(readopted.generation)
+	}}
+	controllerSuspendedAndResumed := controllerSandboxRoute{name: "the-operator-suspends-and-resumes", end: func(r *controllerSandboxRig, _ controllerSandboxServing) {
+		r.suspendAndResume()
+	}}
 	for _, direction := range []struct {
 		name     string
 		from, to controllerSandboxSetting
