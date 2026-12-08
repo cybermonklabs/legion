@@ -493,20 +493,25 @@ func (r *run) blockerDone(key string) bool {
 	}) == "done"
 }
 
+// waitVisit is the visit a wait course stands in. A started parent that is not running stands
+// in awaiting_children only once its piece has run work. A hold released before the piece ran
+// any keeps that piece's phase, as the daemon's release waits on the children with the same
+// held start (Engine.retryPhaseAs), so the release does not split the course.
 func (r *run) waitVisit(iss *issueRun) waitVisit {
+	return r.visitOf(iss, iss.ran > 0)
+}
+
+// visitOf is waitVisit where stopped says whether a started parent that is not running stands
+// in awaiting_children. slotDemand passes true for a children wait, which also stops a parent
+// whose worker piece completed before its next piece ran any work.
+func (r *run) visitOf(iss *issueRun, stopped bool) waitVisit {
 	visit := waitVisit{stage: iss.stage, piece: iss.piece, phase: iss.standsAt()}
 	if stage := iss.current(); stage != nil {
 		visit.piece = min(visit.piece, len(stage.pieces)-1)
 		if iss.standsAtAdmitted() {
 			visit.piece, visit.phase = -1, phase.Admitted
-		} else if r.holdsStarted && !iss.running {
-			// The admitted check reads all started pieces, including a completed worker
-			// piece when the next piece has run no work yet. Only a children wait adds
-			// that completed-piece state to awaiting_children.
-			kind, _ := r.heldOf(iss)
-			if iss.ran > 0 || kind == WaitChildren {
-				visit.phase = phase.AwaitingChildren
-			}
+		} else if r.holdsStarted && !iss.running && stopped {
+			visit.phase = phase.AwaitingChildren
 		}
 	}
 	if !iss.inStage(r.now) && !r.unworkedAdmission(iss).IsZero() {

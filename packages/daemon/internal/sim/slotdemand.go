@@ -41,7 +41,9 @@ func (r *run) slotDemand(iss *issueRun) SlotDemand {
 		return SlotUnknown
 	}
 	inPhase := iss.standsAt()
-	if kind, _ := r.heldOf(iss); kind == WaitChildren && r.waitVisit(iss).phase == phase.AwaitingChildren {
+	// A children wait stops a started parent at a completed worker piece too, before its next
+	// piece runs any work. The wait courses keep that piece's phase (run.waitVisit).
+	if kind, _ := r.heldOf(iss); kind == WaitChildren && r.visitOf(iss, true).phase == phase.AwaitingChildren {
 		inPhase = phase.AwaitingChildren
 	}
 	_, held := r.retroHold(iss)
