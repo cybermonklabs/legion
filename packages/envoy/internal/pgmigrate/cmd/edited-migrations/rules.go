@@ -226,7 +226,9 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 // writeTargets checks each table a write names and each table its rows reach: an UPDATE, a DELETE,
 // and a MERGE that updates or deletes reach each inheritance child and partition of a table they
 // name without ONLY, and an INSERT, a COPY FROM and a MERGE that inserts reach each partition of a
-// partitioned table, where PostgreSQL routes their rows.
+// partitioned table, where PostgreSQL routes their rows. A write also fires the triggers of the
+// tables it reaches, and of the tables their foreign keys cascade to, which run as PostgreSQL
+// resolves their names when each one runs: firedTriggers reads them.
 func (w *writeReader) writeTargets(node proto.Message) error {
 	targets, readable := sqltree.WriteTargets(node)
 	if !readable {
@@ -237,6 +239,18 @@ func (w *writeReader) writeTargets(node proto.Message) error {
 			return err
 		}
 	}
+	if err := w.checkReached(node, targets); err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	return w.firedTriggers()
+}
+
+// checkReached checks the inheritance children and partitions that the write of node to targets
+// reaches beyond the table it names.
+func (w *writeReader) checkReached(node proto.Message, targets []*pg.RangeVar) error {
 	if len(targets) != 1 || targets[0] == nil {
 		return nil
 	}

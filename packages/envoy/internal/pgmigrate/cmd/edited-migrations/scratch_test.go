@@ -487,6 +487,15 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 		callRefusal = "it changes search_path and calls function"
 		changePath  = `create function public.issues_change_path() returns text language sql as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;`
 		clearEvents = `create function public.issues_clear_events() returns text language sql as $$ delete from events returning ''::text $$;`
+		// issues_trig deletes from events, which the file's temporary table holds until the file drops
+		// it: PostgreSQL resolves the name each time a write of issues_trig_src fires the trigger.
+		triggerSetup = `create table public.issues_trig_src (id bigint);
+			create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return new; end $$;
+			create trigger issues_trig after insert on public.issues_trig_src for each row execute function public.issues_trig();`
+		triggerOwnPathSetup = `create table public.issues_trig_src (id bigint);
+			create function public.issues_trig() returns trigger language plpgsql set search_path = public as $$ begin delete from events; return new; end $$;
+			create trigger issues_trig after insert on public.issues_trig_src for each row execute function public.issues_trig();`
+		triggerRefusal = `cannot write or alter table "events"`
 	)
 	for _, row := range []struct {
 		name, sql string
@@ -528,6 +537,36 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			select public.issues_fn_temp(), public.issues_fn_pub();`, `cannot write or alter table "events"`},
 		{"a drop before a call whose body names the dropped relation", clearEvents + `
 			do $$ begin drop table pg_temp.events; perform public.issues_clear_events(); end $$;`, "which another of its commands names"},
+		{"a write fires a trigger that names a dropped temporary table", triggerSetup + `
+			drop table pg_temp.events;
+			insert into public.issues_trig_src values (1);`, triggerRefusal},
+		{"a trigger function with its own search_path still reads the temporary table first", triggerOwnPathSetup + `
+			drop table pg_temp.events;
+			insert into public.issues_trig_src values (1);`, triggerRefusal},
+		{"a block drops the temporary table and writes a table with a trigger that names it", triggerSetup + `
+			do $$ begin drop table pg_temp.events; insert into public.issues_trig_src values (1); end $$;`, "which another of its commands names"},
+		{"a block drops the temporary table and calls a function whose write fires a trigger that names it", triggerSetup + `
+			create function public.issues_fire() returns void language sql as $$ insert into public.issues_trig_src values (1) $$;
+			do $$ begin drop table pg_temp.events; perform public.issues_fire(); end $$;`, "which another of its commands names"},
+		{"a call whose body writes a table with a trigger that names a dropped temporary table", triggerSetup + `
+			create function public.issues_fire() returns void language sql as $$ insert into public.issues_trig_src values (1) $$;
+			drop table pg_temp.events;
+			select public.issues_fire();`, triggerRefusal},
+		{"a truncate fires a trigger that names a dropped temporary table", triggerSetup + `
+			drop table pg_temp.events;
+			truncate public.issues_trig_src;`, triggerRefusal},
+		{"a cascade fires a trigger that names a dropped temporary table", `create table public.issues_trig_src (id bigint primary key);
+			create table public.issues_trig_child (id bigint, src bigint references public.issues_trig_src (id) on delete cascade);
+			create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return old; end $$;
+			create trigger issues_trig after delete on public.issues_trig_child for each row execute function public.issues_trig();
+			insert into public.issues_trig_src values (1);
+			insert into public.issues_trig_child values (1, 1);
+			drop table pg_temp.events;
+			delete from public.issues_trig_src;`, triggerRefusal},
+		{"a write fires a trigger that names the temporary table, which stays", triggerSetup + `
+			insert into public.issues_trig_src values (1);`, ""},
+		{"a write fires a trigger with its own search_path that names the temporary table, which stays", triggerOwnPathSetup + `
+			insert into public.issues_trig_src values (1);`, ""},
 		{"top-level SET control", `set search_path = public, pg_temp; delete from issues;`, ""},
 		{"top-level set_config control", `select pg_catalog.set_config('search_path', 'public, pg_temp', false); delete from issues;`, ""},
 		{"set_config that extends search_path alone", `select set_config('search_path', pg_catalog.current_setting('search_path') || ', archive', false);`, ""},
@@ -599,7 +638,14 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 // caller can inspect the private scratch database or host marker files before run.close().
 func judgeNonTransactional(t *testing.T, ctx context.Context, run *scratchRun, records *tables.Set, name, sql string) error {
 	t.Helper()
-	migration := pgmigrate.Migration{Name: name, SQL: "-- pgmigrate:non-transactional\n" + sql, NonTransactional: true}
+	return judgeOnRun(t, ctx, run, records, name, "-- pgmigrate:non-transactional\n"+sql, true)
+}
+
+// judgeOnRun runs sql, the whole text of an added file, through scratchRun.judge in the transaction
+// mode of its first line (nonTransactional says which).
+func judgeOnRun(t *testing.T, ctx context.Context, run *scratchRun, records *tables.Set, name, sql string, nonTransactional bool) error {
+	t.Helper()
+	migration := pgmigrate.Migration{Name: name, SQL: sql, NonTransactional: nonTransactional}
 	parsed, err := pgquery.Parse(migration.SQL)
 	if err != nil {
 		t.Fatal(err)
@@ -611,6 +657,86 @@ func judgeNonTransactional(t *testing.T, ctx context.Context, run *scratchRun, r
 	return run.judge(ctx, addedFile{path: testDir + "/" + name, migration: migration, owner: owner, parsed: parsed}, func(s *session) fileRules {
 		return &writeReader{owner: owner, baseSet: records, headSet: records, catalog: s, report: ruleError}
 	})
+}
+
+// A constraint trigger that is deferrable and initially deferred runs at the commit of the file's
+// transaction, after every statement was judged, and PostgreSQL resolves the names of its body
+// then, as the file left them: the temporary table the file drops after its last write is gone, and
+// the name reaches the table of another owner. The file is refused, and its transaction rolls back,
+// so the rows of another owner stay.
+func TestACommitTimeTriggerResolvesItsNamesAtCommit(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int); create table events (id int);`})
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform"})
+	ctx := context.Background()
+	template, err := scratch.template(ctx, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const setup = `create temp table events (id int);
+		create table public.issues_trig_src (id bigint);
+		create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return new; end $$;
+		create constraint trigger issues_trig after insert on public.issues_trig_src deferrable initially deferred for each row execute function public.issues_trig();
+		insert into public.issues_trig_src values (1);`
+	for _, row := range []struct {
+		name, sql string
+		refusal   string // Text the refusal holds, or "" where the file passes.
+	}{
+		{"the file drops the temporary table before its commit", setup + `
+			drop table pg_temp.events;`, `cannot write or alter table "events"`},
+		{"the file keeps the temporary table", setup, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, sentinel := range []bool{false, true} {
+				name := "empty"
+				if sentinel {
+					name = "sentinels"
+				}
+				t.Run(name, func(t *testing.T) {
+					run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := run.close(); err != nil {
+							t.Error(err)
+						}
+					}()
+					if err := run.markBase(ctx, records, records); err != nil {
+						t.Fatal(err)
+					}
+					var want []int32
+					if sentinel {
+						if err := judgeNonTransactional(t, ctx, run, records, "20000000000000_sentinels.up.sql", "-- owner: platform\ninsert into public.events values (41), (42);"); err != nil {
+							t.Fatalf("earlier platform file: %v", err)
+						}
+						want = []int32{41, 42}
+					}
+					err = judgeOnRun(t, ctx, run, records, testFile, "-- owner: issues\n"+row.sql, false)
+					if row.refusal != "" {
+						if err == nil || !strings.Contains(err.Error(), row.refusal) {
+							t.Errorf("refusal = %v, want %q", err, row.refusal)
+						}
+					} else if err != nil {
+						t.Errorf("valid file refused: %v", err)
+					}
+					conn, err := pgx.Connect(ctx, run.url)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close(ctx)
+					var got []int32
+					if err := conn.QueryRow(ctx, "select array_agg(id order by id) from public.events").Scan(&got); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("public.events after the check = %v, want unchanged sentinel rows %v", got, want)
+					}
+				})
+			}
+		})
+	}
 }
 
 // COPY ... PROGRAM must fail before the program executes, in either direction, in constant EXECUTE,
@@ -1497,5 +1623,76 @@ func TestARoutineReadIgnoresAFunctionPutAheadOfPgCatalog(t *testing.T) {
 	routines, err := s.functions(sqltree.FunctionName{Name: "own_path"})
 	if err != nil || len(routines) != 1 || routines[0].searchPath != "archive" {
 		t.Fatalf("own_path read with public ahead of pg_catalog = %+v, %v; want one routine whose search_path is %q", routines, err, "archive")
+	}
+}
+
+// The trigger functions of an owner are the functions it owns that an enabled trigger on any table
+// runs, each once: a disabled trigger's function, a function no trigger runs, another owner's
+// function, and the triggers PostgreSQL makes for a foreign key are not among them.
+func TestTriggerFunctionsAreTheOwnersFunctionsOfEnabledTriggers(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	base := loadTestMigrations(t, map[string]string{"0001_triggers.up.sql": `
+		create table items (id int primary key);
+		create table item_children (id int, item int references items (id));
+		create function items_fn() returns trigger language plpgsql as $$ begin return new; end $$;
+		create function items_off_fn() returns trigger language plpgsql as $$ begin return new; end $$;
+		create function items_other_fn() returns trigger language plpgsql as $$ begin return new; end $$;
+		create function items_unused_fn() returns trigger language plpgsql as $$ begin return new; end $$;
+		create trigger items_trg after insert on items for each row execute function items_fn();
+		create constraint trigger items_ctrg after insert on item_children deferrable initially deferred for each row execute function items_fn();
+		create trigger items_off after insert on items for each row execute function items_off_fn();
+		alter table items disable trigger items_off;
+		create trigger items_other after insert on items for each row execute function items_other_fn();`})
+	records := recordSet(all, map[string]string{versionTable: "platform", "items": "issues", "item_children": "issues"})
+	records.FunctionOwners["items_fn"] = "issues"
+	records.FunctionOwners["items_off_fn"] = "issues"
+	records.FunctionOwners["items_other_fn"] = "graph"
+	records.FunctionOwners["items_unused_fn"] = "issues"
+	ctx := context.Background()
+	template, err := scratch.template(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := run.close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := run.markBase(ctx, records, records); err != nil {
+		t.Fatal(err)
+	}
+	s, err := run.openSession(ctx, false, run.roles["issues"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.finish(false) }()
+	for owner, want := range map[string][]string{
+		"issues":   {"items_fn"},
+		"graph":    {"items_other_fn"},
+		"platform": nil,
+	} {
+		functions, err := s.triggerFunctions(owner)
+		if err != nil {
+			t.Fatalf("triggerFunctions(%q): %v", owner, err)
+		}
+		var got []string
+		for _, r := range functions {
+			got = append(got, r.name.name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("triggerFunctions(%q) = %v, want %v", owner, got, want)
+		}
+	}
+	if err := s.exec("alter table items enable trigger items_off"); err != nil {
+		t.Fatal(err)
+	}
+	functions, err := s.triggerFunctions("issues")
+	if err != nil || len(functions) != 2 || functions[0].name.name != "items_fn" || functions[1].name.name != "items_off_fn" {
+		t.Errorf("triggerFunctions(issues) after the trigger is enabled = %+v, %v; want items_fn and items_off_fn", functions, err)
 	}
 }

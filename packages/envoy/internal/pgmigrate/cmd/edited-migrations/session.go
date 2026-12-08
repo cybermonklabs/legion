@@ -318,6 +318,21 @@ func (s *session) trigger(table object, name string) (object, bool, error) {
 	return routines[0].object, true, nil
 }
 
+// triggerFunctions reads the functions that owner owns, outside pg_catalog and every extension, of
+// each trigger that is enabled and that PostgreSQL did not make for a constraint, on any table:
+// each function that a write to some table of the database can run as the owner's.
+func (s *session) triggerFunctions(owner string) ([]routine, error) {
+	routines, err := s.routines(`p.proowner = (select oid from pg_catalog.pg_roles where rolname = $1) and p.oid in (
+		select tgfoid from pg_catalog.pg_trigger where not tgisinternal and tgenabled <> 'D')`, s.run.roles[owner])
+	var functions []routine
+	for _, r := range routines {
+		if r.owner == owner && !r.builtin {
+			functions = append(functions, r)
+		}
+	}
+	return functions, err
+}
+
 // under runs read with the session's search_path set to searchPath, which it then sets back: in a
 // savepoint of the file's transaction, or, outside one, in a transaction of its own that it rolls
 // back.

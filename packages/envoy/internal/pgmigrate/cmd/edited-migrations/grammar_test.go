@@ -175,4 +175,6 @@ func (grammarCatalog) definition(routine) (string, error) {
 
 func (grammarCatalog) trigger(object, string) (object, bool, error) { return object{}, false, nil }
 
+func (grammarCatalog) triggerFunctions(string) ([]routine, error) { return nil, nil }
+
 func (grammarCatalog) under(_ string, read func() error) error { return read() }

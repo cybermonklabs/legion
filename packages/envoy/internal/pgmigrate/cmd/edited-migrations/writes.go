@@ -93,6 +93,9 @@ type catalog interface {
 	definition(r routine) (string, error)
 	// trigger reads the function of table's trigger name.
 	trigger(table object, name string) (function object, found bool, err error)
+	// triggerFunctions reads the functions that owner owns of each enabled trigger that PostgreSQL
+	// did not make for a constraint, on any table.
+	triggerFunctions(owner string) ([]routine, error)
 	// under runs read with the session's search_path at searchPath.
 	under(searchPath string, read func() error) error
 }
@@ -124,7 +127,12 @@ type writeReader struct {
 	// readPath is the search_path that the innermost read under one (under) set: "" for the
 	// session's own, which stays as it is while the check reads one statement.
 	readPath string
-	report   func(protoreflect.ProtoMessage, error) error
+	// triggers is what the statement being judged has read of the triggers a write fires.
+	triggers triggerReads
+	// wrote is set once the file has a statement that writes rows: its triggers run at the end of
+	// the file too, for a constraint trigger that fires at commit (end).
+	wrote  bool
+	report func(protoreflect.ProtoMessage, error) error
 }
 
 func ruleError(_ protoreflect.ProtoMessage, err error) error {
@@ -439,18 +447,26 @@ func (m sqlMode) body() bool { return m == storedBody || m == calledBody }
 
 // statement judges one statement of the file before it runs, and answers what its rules attributed.
 func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, error) {
-	w.attributed, w.read = nil, nil
+	w.attributed, w.read, w.triggers = nil, nil, triggerReads{}
 	err := w.judgeStatement(stmt, sql)
 	return w.attributed, err
 }
 
-// end reads the calls of the bodies the file stored, once its statements have run. It reads each
-// body afresh: what the last statement read, it read under the search_path that statement started
-// under, which the file's statements may have changed since.
+// end reads the calls of the bodies the file stored, and the triggers its writes fire, once its
+// statements have run. It reads each body afresh: what the last statement read, it read under the
+// search_path that statement started under, which the file's statements may have changed since. A
+// constraint trigger that is deferrable and initially deferred runs at the file's commit, after
+// every statement was judged, so the end of a file that wrote rows reads the triggers again, as the
+// file left them.
 func (w *writeReader) end() error {
-	w.read = nil
+	w.read, w.triggers = nil, triggerReads{}
 	if err := w.checkDeferred(); err != nil {
 		return fmt.Errorf("cannot read SQL body: %w", err)
+	}
+	if w.wrote {
+		if err := w.readTriggers(); err != nil {
+			return fmt.Errorf("cannot read SQL body: %w", err)
+		}
 	}
 	return nil
 }
