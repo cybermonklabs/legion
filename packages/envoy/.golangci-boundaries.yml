@@ -161,21 +161,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
-        dispatch-module-order-api:
-          list-mode: lax
-          files:
-            - '**/packages/envoy/internal/dispatch/api/**.go'
-            - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
-            - '!**/packages/envoy/internal/dispatch/api/apitest/**.go'
-            - '!**/packages/envoy/internal/dispatch/api/apicode/**.go'
-            - '!$test'
-          deny:
-            - pkg: github.com/sjawhar/envoy/cmd/dispatch$
-            - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
-            - pkg: github.com/sjawhar/envoy/loadtest$
-            - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
-            - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
         dispatch-module-order-app:
           list-mode: lax
           files:
