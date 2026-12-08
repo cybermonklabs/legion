@@ -4,15 +4,15 @@
 #
 # The packages are the directories of the .go files that
 # `git diff --no-renames --name-only HEAD^1 HEAD` lists (added, deleted and edited, and both
-# sides of a move), each one that still exists in the checkout and is outside the plain
-# gazelle:exclude directories of the root BUILD.bazel. HEAD is the merge ref GitHub builds a
+# sides of a move), each one that still exists in the checkout and whose changed files are outside
+# the gazelle:exclude paths and globs of the root BUILD.bazel. HEAD is the merge ref GitHub builds a
 # pull request's run on, and HEAD^1 its base branch's commit. Fewer than two parents is refused.
 #
-#   --list  prints each package, one directory per line, and nothing where no .go file changed.
+#   --list  prints each covered package, one directory per line, and nothing where none changed.
 #           Lint's step "List the Go packages this pull request changes" reads it, so a pull
-#           request that changes no Go file sets Bazel up for nothing.
-#   (none)  where no .go file changed, says so and exits 0 without running Bazel. Otherwise it
-#           runs `bazel run --config=ci //:gazelle`, whose own failure fails the check, in write
+#           request that changes no covered Go file sets up no Bazel.
+#   (none)  where no covered Go package changed, says so and exits 0 without running Bazel.
+#           Otherwise it runs `bazel run --config=ci //:gazelle`, whose own failure fails the check, in write
 #           mode on the checkout, then fails when `git status` lists the BUILD.bazel of any of
 #           those packages: a BUILD.bazel Gazelle changed, or one it wrote where the pull request
 #           has none. It prints the change, each new file whole, and the command that fixes it.
@@ -63,16 +63,20 @@ if ((${#parents[@]} < 2)); then
 fi
 base=${parents[0]}
 
-if ! changed=$(git diff --no-renames --name-only -z "$base" HEAD -- '*.go' | tr '\0' '\n'); then
+# Gazelle matches each exclusion against files and directories relative to the root, and never
+# descends into an excluded directory. Git's glob magic gives ** the same zero-or-more-directory
+# meaning; the descendant form also leaves out everything beneath a matching directory.
+excludes=()
+while read -r comment directive path rest; do
+  if [[ $comment == '#' && $directive == gazelle:exclude && -z $rest ]]; then
+    path=${path%/}
+    excludes+=(":(exclude,glob)$path" ":(exclude,glob)$path/**")
+  fi
+done < BUILD.bazel
+if ! changed=$(git diff --no-renames --name-only -z "$base" HEAD -- '*.go' "${excludes[@]}" | tr '\0' '\n'); then
   echo "::error file=$script::git diff of $base and HEAD failed, so the Go files this pull request changes are unknown" >&2
   exit 1
 fi
-excludes=()
-while read -r comment directive path rest; do
-  if [[ $comment == '#' && $directive == gazelle:exclude && -z $rest && $path != *[\*\?\[]* ]]; then
-    excludes+=("${path%/}")
-  fi
-done < BUILD.bazel
 
 # Each changed file's directory, `.` for one at the root, once, in a stable order.
 declare -A seen=()
@@ -80,9 +84,6 @@ while IFS= read -r file; do
   [[ -n $file ]] || continue
   dir=.
   if [[ $file == */* ]]; then dir=${file%/*}; fi
-  for excluded in "${excludes[@]}"; do
-    if [[ $dir == "$excluded" || $dir == "$excluded/"* ]]; then continue 2; fi
-  done
   if [[ -d $dir ]]; then seen[$dir]=1; fi
 done <<< "$changed"
 packages=()
@@ -93,7 +94,7 @@ if [ "$mode" = list ]; then
   exit 0
 fi
 if ((${#packages[@]} == 0)); then
-  echo "No Go package changed against $base, so Gazelle has nothing to check"
+  echo "No covered Go package changed against $base, so Gazelle has nothing to check"
   exit 0
 fi
 
