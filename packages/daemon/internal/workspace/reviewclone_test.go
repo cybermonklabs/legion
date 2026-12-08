@@ -87,7 +87,7 @@ func (f reviewFixture) commitFiles(t *testing.T, files map[string]string, messag
 // provision makes or refreshes the review clone of request, failing the test where it is refused.
 func (f reviewFixture) provision(t *testing.T, request ReviewRequest) {
 	t.Helper()
-	if err := ProvisionReviewClone(context.Background(), f.run, request); err != nil {
+	if _, err := ProvisionReviewClone(context.Background(), f.run, request); err != nil {
 		t.Fatalf("ProvisionReviewClone at %s: %v", request.Head, err)
 	}
 }
@@ -1004,7 +1004,7 @@ func TestAReviewCloneHoldsNoMoreCommitsThanItsBound(t *testing.T) {
 				count, err := strconv.Atoi(named[1])
 				return err == nil && count > tc.bound && named[2] == strconv.Itoa(tc.bound)
 			}
-			err := provisionReviewClone(context.Background(), f.run, f.request, tc.bound)
+			_, err := provisionReviewClone(context.Background(), f.run, f.request, tc.bound)
 			madeAgain := slices.ContainsFunc(logged, func(line string) bool { return names(line) && strings.Contains(line, "made again") })
 			if want := tc.earlier && tc.want != refreshed; madeAgain != want {
 				t.Errorf("the provision logged %q; a line naming the earlier clone's count, the bound of %d, and that it is made again: %v, want %v", logged, tc.bound, madeAgain, want)
@@ -1122,7 +1122,7 @@ func TestAReviewCloneOfABranchThatForkedFarBelowTheTrunksTipReadsAsAFullClone(t 
 	f.mergeAs(t, merged, "the pull request merges main")
 	f.request.Head = f.archive(t)
 	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
-	if err := provisionReviewClone(context.Background(), f.run, f.request, bound); err != nil {
+	if _, err := provisionReviewClone(context.Background(), f.run, f.request, bound); err != nil {
 		t.Fatalf("a provision with a bound of %d: %v", bound, err)
 	}
 	review := f.request.Dir
@@ -1171,7 +1171,7 @@ func TestAReviewCloneOfABranchOffATrunkFarAheadHoldsLittleMoreThanItsHistoryNeed
 	later.setup = f.setup.With(fmt.Sprintf("GIT_COMMITTER_DATE=%d +0000", now+180))
 	f.request.Head = later.commitFile(t, "head.txt")
 	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
-	if err := provisionReviewClone(context.Background(), f.run, f.request, bound); err != nil {
+	if _, err := provisionReviewClone(context.Background(), f.run, f.request, bound); err != nil {
 		t.Fatalf("a provision with a bound of %d: %v", bound, err)
 	}
 	if _, err := os.Stat(filepath.Join(f.request.Dir, ".git", "shallow")); err != nil {
@@ -1304,9 +1304,107 @@ func TestAReviewCloneLeftAtAnotherCommitIsRefused(t *testing.T) {
 	second := f.commit(t, "base\nfirst\nsecond\n")
 	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
 	f.request.Head = second
-	err := ProvisionReviewClone(context.Background(), skipJJNew{f.run}, f.request)
+	_, err := ProvisionReviewClone(context.Background(), skipJJNew{f.run}, f.request)
 	if err == nil || !strings.Contains(err.Error(), f.first) || !strings.Contains(err.Error(), second) {
 		t.Fatalf("a provision that left the clone at %s rather than %s = %v, want a refusal naming both", f.first, second, err)
+	}
+}
+
+// A provision answers the head its review clone stands on, read in the clone at request.Dir once
+// that clone is in place, which role-init logs as the head its reviewer starts on: the head the
+// daemon gives, for a new clone and for one brought to a new head; the head of the issue's branch
+// the shared clone records, where the daemon gives none; and nothing where the head cannot be had,
+// the clone left on the head it stood on.
+func TestAProvisionAnswersTheHeadItsReviewCloneStandsOn(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	standsOn := func() string { return f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD") }
+
+	head, err := ProvisionReviewClone(context.Background(), f.run, f.request)
+	if err != nil {
+		t.Fatalf("a new clone at %s: %v", f.first, err)
+	}
+	if at := standsOn(); head != f.first || at != f.first {
+		t.Fatalf("a new clone at %s answered %q and stands on %s; want %s for both", f.first, head, at, f.first)
+	}
+
+	second := f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	f.request.Head = second
+	if head, err = ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
+		t.Fatalf("the clone brought to %s: %v", second, err)
+	}
+	if at := standsOn(); head != second || at != second {
+		t.Fatalf("the clone brought to %s answered %q and stands on %s; want %s for both", second, head, at, second)
+	}
+
+	third := f.commit(t, "base\nfirst\nsecond\nthird\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	f.request.Head = ""
+	if head, err = ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
+		t.Fatalf("the clone brought to the issue's branch, at %s, with no head given: %v", third, err)
+	}
+	if at := standsOn(); head != third || at != third {
+		t.Fatalf("with no head given the clone answered %q and stands on %s; want %s, the branch's head, for both", head, at, third)
+	}
+
+	gone := strings.Repeat("ab", 20)
+	f.request.Head = gone
+	if head, err = ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || head != "" || !strings.Contains(err.Error(), gone) {
+		t.Fatalf("a provision at %s, which nothing holds = %q, %v; want no head and a refusal naming it", gone, head, err)
+	}
+	if at := standsOn(); at != third {
+		t.Fatalf("after the refused provision the clone stands on %s, want %s, where it stood", at, third)
+	}
+}
+
+// afterColocate runs each command on Runner and, once the command that colocates jj with a new
+// review clone has run, calls then: the moment a new clone stands whole in its temporary sibling,
+// before it is renamed into place.
+type afterColocate struct {
+	Runner
+	then func()
+}
+
+func (r afterColocate) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.Runner.Run(ctx, command)
+	if slices.Contains(command.Argv, "--colocate") {
+		r.then()
+	}
+	return result, err
+}
+
+// A new review clone whose rename into place finds a finished clone already there, as a provision
+// of the same reviewer that ran beside it leaves, hands the reviewer that clone only where it
+// stands on the head given: the provision reads the HEAD of the clone at request.Dir, not of the
+// clone it made, and refuses one on another commit, naming both, so no reviewer starts on a commit
+// no check read.
+func TestAProvisionRefusesAFinishedCloneThatTookItsPlaceOnAnotherCommit(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	other := f.request
+	other.Dir = filepath.Join(filepath.Dir(f.request.Dir), "other")
+	other.Head = f.base
+	f.provision(t, other)
+	moved := false
+	run := afterColocate{Runner: f.run, then: func() {
+		if moved {
+			return
+		}
+		moved = true
+		if err := os.Rename(other.Dir, f.request.Dir); err != nil {
+			t.Errorf("move the finished clone at %s into %s: %v", f.base, f.request.Dir, err)
+		}
+	}}
+	head, err := ProvisionReviewClone(context.Background(), run, f.request)
+	if !moved {
+		t.Fatal("the provision colocated no new clone, so this test put no clone in its place")
+	}
+	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != f.base {
+		t.Fatalf("the clone at %s stands on %s, not %s, the clone moved there, so this test met no collision", f.request.Dir, at, f.base)
+	}
+	if err == nil || head != "" || !strings.Contains(err.Error(), f.base) || !strings.Contains(err.Error(), f.first) {
+		t.Fatalf("a provision at %s whose place a clone on %s took = %q, %v; want no head and a refusal naming both", f.first, f.base, head, err)
 	}
 }
 
@@ -1325,7 +1423,7 @@ func TestAReviewCloneStandsOnTheHeadTheDaemonGives(t *testing.T) {
 	second := f.commit(t, "base\nfirst\nsecond\n")
 
 	f.request.Head = second
-	if err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), f.first) {
+	if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), f.first) {
 		t.Fatalf("a first provision at %s, which the shared clone does not hold (its branch at %s) = %v, want a refusal naming both", second, f.first, err)
 	}
 	if _, err := os.Lstat(f.request.Dir); !os.IsNotExist(err) {
@@ -1341,7 +1439,7 @@ func TestAReviewCloneStandsOnTheHeadTheDaemonGives(t *testing.T) {
 	}
 
 	f.request.Head = second
-	if err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), f.base) {
+	if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), f.base) {
 		t.Fatalf("a refresh at %s, which the shared clone does not hold (its branch at %s) = %v, want a refusal naming both", second, f.base, err)
 	}
 	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != f.first {
@@ -1362,7 +1460,7 @@ func TestAReviewCloneStandsOnTheHeadTheDaemonGives(t *testing.T) {
 
 	for _, head := range []string{"main", "--upload-pack=touch", second[:12], strings.ToUpper(second)} {
 		f.request.Head = head
-		if err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), "full commit id") {
+		if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), "full commit id") {
 			t.Errorf("a provision at head %q = %v, want a refusal of a head that is no full commit id", head, err)
 		}
 	}
@@ -1487,7 +1585,7 @@ func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 
 			nowhere := strings.Repeat("ab", 20)
 			f.request.Head = nowhere
-			if err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), nowhere) || !strings.Contains(err.Error(), f.first) {
+			if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), nowhere) || !strings.Contains(err.Error(), f.first) {
 				t.Fatalf("a provision at %s, which origin does not hold either (the shared clone's branch at %s) = %v, want a refusal naming both", nowhere, f.first, err)
 			}
 
@@ -1498,7 +1596,7 @@ func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 			named := f.request
 			named.Head = fourth
 			named.Origin = OriginWithHelper(command)
-			if err := ProvisionReviewClone(context.Background(), f.run, named); err == nil || !strings.Contains(err.Error(), fourth) || !strings.Contains(err.Error(), "ext::") {
+			if _, err := ProvisionReviewClone(context.Background(), f.run, named); err == nil || !strings.Contains(err.Error(), fourth) || !strings.Contains(err.Error(), "ext::") {
 				t.Fatalf("a provision at %s from origin %q = %v, want a refusal naming the head and that origin", fourth, command, err)
 			}
 			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
@@ -1581,7 +1679,7 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 			}
 			f.request.Head = second
 			f.request.Origin = OriginWithHelper(GitHubURL(f.request.Repo))
-			err := ProvisionReviewClone(context.Background(), run, f.request)
+			_, err := ProvisionReviewClone(context.Background(), run, f.request)
 			if _, statErr := os.Lstat(marker); !os.IsNotExist(statErr) {
 				t.Errorf("the provision ran the command the head's extra parent header names (marker %s: %v)", marker, statErr)
 			}
@@ -1687,7 +1785,7 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ProvisionReviewClone(context.Background(), run, request); err != nil {
+	if _, err := ProvisionReviewClone(context.Background(), run, request); err != nil {
 		t.Fatalf("a provision at %s, the head of a merged pull request whose branch is gone, which GitHub holds: %v", head, err)
 	}
 	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != head {
@@ -1703,7 +1801,7 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 
 	gone := strings.Repeat("cd", 20)
 	request.Head = gone
-	if err := ProvisionReviewClone(context.Background(), run, request); err == nil || !strings.Contains(err.Error(), gone) {
+	if _, err := ProvisionReviewClone(context.Background(), run, request); err == nil || !strings.Contains(err.Error(), gone) {
 		t.Fatalf("a provision at %s, which GitHub does not hold either = %v, want a refusal naming it", gone, err)
 	}
 	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != head {
@@ -1802,8 +1900,135 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 		t.Fatalf("the review clone's trunk() is %q after the issue's branch went, want the default branch's %s", trunk, f.base)
 	}
 	request.DefaultBranch = "release/v7"
-	if err := ProvisionReviewClone(context.Background(), f.run, request); err == nil || !strings.Contains(err.Error(), Bookmark(request.Issue)) || !strings.Contains(err.Error(), "release/v7") {
+	if _, err := ProvisionReviewClone(context.Background(), f.run, request); err == nil || !strings.Contains(err.Error(), Bookmark(request.Issue)) || !strings.Contains(err.Error(), "release/v7") {
 		t.Fatalf("a provision with neither branch at origin = %v, want a refusal naming both", err)
+	}
+}
+
+// A `codegraph init` in a reviewer's clone leaves the reviewer's working copy clean, as one in an
+// issue's workspace does: the review clone is a git repository of its own, and its own
+// .git/info/exclude holds `.codegraph/` once when the clone is made, is left byte for byte as it
+// was when a provision brings the clone to a new head, and holds the line once again after a
+// provision of a clone whose exclude file lacks it, as one an older build made does. CodeGraph's
+// own generated `.codegraph/.gitignore` (`*` then `!.gitignore`) would otherwise be snapshotted
+// into the reviewer's working-copy change by its next jj command, which the fixture's `jj status`
+// stands for.
+func TestACodegraphInitLeavesAReviewClonesWorkingCopyClean(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	request := f.request
+	request.Head = ""
+	review := request.Dir
+	exclude := filepath.Join(review, ".git", "info", "exclude")
+	// codegraphInit writes the file `codegraph init` leaves for git to see in the review clone,
+	// runs the reviewer's jj with no --ignore-working-copy, so it snapshots the working copy, and
+	// removes the file again, so each provision below is judged on its own.
+	codegraphInit := func(after string) {
+		t.Helper()
+		writeFiles(t, review, map[string]string{".codegraph/.gitignore": "*\n!.gitignore\n"})
+		if status := f.setup.Run(review, f.jj, "status", "-R", review); strings.Contains(status, "codegraph") {
+			t.Errorf("after %s, jj status in the review clone = %q, want no .codegraph path tracked", after, status)
+		}
+		if err := os.RemoveAll(filepath.Join(review, ".codegraph")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f.provision(t, request)
+	codegraphInit("the provision that made the clone")
+	made, lines := codegraphLines(t, exclude)
+	if lines != 1 {
+		t.Errorf("after the provision that made the clone, %s = %q holds %d lines .codegraph/, want 1", exclude, made, lines)
+	}
+
+	f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(request.Clone, f.git, "fetch", "--quiet", "origin")
+	f.provision(t, request)
+	codegraphInit("a provision that brought the clone to a new head")
+	if after, _ := codegraphLines(t, exclude); after != made {
+		t.Errorf("%s changed on a provision that brought the clone to a new head: %q -> %q", exclude, made, after)
+	}
+
+	// The clone's exclude file loses the line, as one a build before the line was written holds.
+	if err := os.WriteFile(exclude, []byte(strings.ReplaceAll(made, ".codegraph/\n", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body, lines := codegraphLines(t, exclude); lines != 0 {
+		t.Fatalf("%s = %q still holds %d lines .codegraph/ once they were taken out", exclude, body, lines)
+	}
+	f.provision(t, request)
+	codegraphInit("a provision of a clone whose exclude file lacked the line")
+	if body, lines := codegraphLines(t, exclude); lines != 1 {
+		t.Errorf("after a provision of a clone whose exclude file lacked it, %s = %q holds %d lines .codegraph/, want 1", exclude, body, lines)
+	}
+}
+
+// A review clone whose .git/info/exclude a refresh cannot write `.codegraph/` into is made again
+// beside it and replaces it once whole, rather than refused at every later provision until someone
+// removes it: here the reviewer left there a symlink to a file outside the clone, or a fifo, and
+// the write refuses each, the fifo rather than waiting on it, so the provision is waited for with
+// no span of its own (testwait.Receive). The new clone stands on the head and its exclude file is
+// a regular file holding `.codegraph/` once; the file outside the clone is left as it was; and
+// the log holds one line, naming the exclude file and why it was refused.
+func TestAReviewCloneWhoseExcludeFileCannotBeWrittenIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		plant func(t *testing.T, exclude, outside string)
+		why   string
+	}{
+		{name: "a symlink to a file outside the clone", plant: func(t *testing.T, exclude, outside string) {
+			if err := os.Symlink(outside, exclude); err != nil {
+				t.Fatal(err)
+			}
+		}, why: "is a symlink"},
+		{name: "a fifo", plant: func(t *testing.T, exclude, _ string) {
+			if err := syscall.Mkfifo(exclude, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, why: "is a fifo"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			request := f.request
+			review := request.Dir
+			exclude := filepath.Join(review, ".git", "info", "exclude")
+			f.provision(t, request)
+
+			outside := filepath.Join(t.TempDir(), "exclude")
+			const before = "# a file outside the clone\n"
+			if err := os.WriteFile(outside, []byte(before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(exclude); err != nil {
+				t.Fatal(err)
+			}
+			row.plant(t, exclude, outside)
+			var logged []string
+			request.Log = func(line string) { logged = append(logged, line) }
+			done := make(chan error, 1)
+			go func() { _, err := ProvisionReviewClone(context.Background(), f.run, request); done <- err }()
+			if err := testwait.Receive(t, "ProvisionReviewClone of a review clone whose exclude file "+row.why, done); err != nil {
+				t.Fatalf("a provision of a review clone whose %s %s = %v, want the clone made again", exclude, row.why, err)
+			}
+
+			if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != request.Head {
+				t.Errorf("the review clone made again stands on %s, want the head given %s", at, request.Head)
+			}
+			if info, err := os.Lstat(exclude); err != nil || !info.Mode().IsRegular() {
+				t.Fatalf("%s after the provision is %v (%v), want a regular file", exclude, info, err)
+			}
+			if body, lines := codegraphLines(t, exclude); lines != 1 {
+				t.Errorf("%s = %q holds %d lines .codegraph/, want 1", exclude, body, lines)
+			}
+			if body, err := os.ReadFile(outside); err != nil || string(body) != before {
+				t.Errorf("%s, outside the clone, now holds %q (%v), want %q", outside, body, err, before)
+			}
+			if len(logged) != 1 || !strings.Contains(logged[0], exclude+" "+row.why) {
+				t.Errorf("the provision logged %q, want one line naming the clone's %s, which %s", logged, exclude, row.why)
+			}
+		})
 	}
 }
 
@@ -1869,7 +2094,7 @@ func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.
 			f.request.Head = f.commit(t, "base\nfirst\nsecond\nthird\n")
 			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
 			logged = nil
-			if err := ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
+			if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
 				t.Fatalf("a provision at %s of a review clone whose jj working copy is stale: %v", f.request.Head, err)
 			}
 			if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != f.request.Head {
@@ -1886,6 +2111,23 @@ func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.
 			}
 		})
 	}
+}
+
+// codegraphLines is the exclude file at path and how many of its lines are `.codegraph/`: "" and
+// 0 where there is no file.
+func codegraphLines(t *testing.T, path string) (string, int) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	lines := 0
+	for _, line := range strings.Split(string(body), "\n") {
+		if line == ".codegraph/" {
+			lines++
+		}
+	}
+	return string(body), lines
 }
 
 // A review clone prints each object id abbreviated as a clone of the whole repository prints it:
