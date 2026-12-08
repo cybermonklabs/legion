@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The pre-deploy census admits a bounded insert into `graph_tuples` above the size limit beside
+  its three question-map triggers (`graph_tuples_question_revisions_inserted`, `_changed` and
+  `_deleted`), which are not on its reviewed list, where no row is a `copied_from` tuple to an ask:
+  the census proves that none of the three runs for such an insert. So
+  `20261203111020_graph_supertags_ask_waits_on_person`, whose one literal row is a
+  `waits_on_person` tuple, passes the census. Every other write beside those triggers is still
+  refused: an update or a delete of `graph_tuples`, an insert of a `copied_from` tuple to an ask,
+  an insert whose `kind` or `to_kind` is left out or is not a bare string constant, and any write
+  where a trigger's definition differs from the one `20261203165025` creates or another trigger off
+  the list stands on the table. Where the census tries that proof and it fails, the refusal says
+  why after the reviewed list's own words.
+time: 2026-12-08T03:12:07Z
+custom:
+    Issue: LINUX-3113
