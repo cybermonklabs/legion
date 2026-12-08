@@ -96,6 +96,7 @@ go_test(
         "embedding_project_key_label_test.go",
         "embeddings_migrations_lock_test.go",
         "embeddings_pending_since_migration_test.go",
+        "event_write_ids_migration_test.go",
         "export_test.go",
         "github_read_attempts_test.go",
         "graph_edges_restatements_test.go",
