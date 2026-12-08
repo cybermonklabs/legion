@@ -19,6 +19,12 @@ import (
 // the checker and the progressing schema's database, which holds the migration once it passed.
 func judgeAdded(t *testing.T, head map[string]string) (migrationResult, *checker, string, pgmigrate.Migration) {
 	t.Helper()
+	return judgeAddedWithSetup(t, head, "")
+}
+
+// judgeAddedWithSetup runs setupSQL on the built template before any judged run copies it.
+func judgeAddedWithSetup(t *testing.T, head map[string]string, setupSQL string) (migrationResult, *checker, string, pgmigrate.Migration) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	r, _ := releaseFixture(t, head)
 	ch, err := readChange(ctx, r.dir)
@@ -44,6 +50,17 @@ func judgeAdded(t *testing.T, head map[string]string) (migrationResult, *checker
 	template, err := c.buildBase(ctx, ch.Base, set, migrations)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if setupSQL != "" {
+		conn, err := c.server.connect(ctx, template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = conn.Exec(ctx, setupSQL)
+		conn.Close(ctx)
+		if err != nil {
+			t.Fatalf("prepare the judged template: %v", err)
+		}
 	}
 	added := ch.Added[0]
 	progress := maps.Clone(set)
@@ -79,14 +96,18 @@ func judgeAdded(t *testing.T, head map[string]string) (migrationResult, *checker
 //     child, under production's bound, drops any INVALID leftover and builds the index, which the
 //     index audit reads finished once, and checkApplied finds one complete row and no index left
 //     INVALID.
+//   - concurrent_index_drop: a writer on messages, a table every page reads, blocks all three
+//     attempts under the failed child's one-second bound in the concurrent-drop phase. The fresh
+//     child drops the index, records the version in one transaction and passes every safety rule.
 //
 // Every safety run keeps production's settings: no child sets an index build bound but the proof's
-// failed child, and that only where a row names one (a concurrent build's proof, one second).
+// failed child, and that only where a row names one (a concurrent-index proof, one second).
 func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T) {
 	// Not parallel: each row's runs hold locks and wait out the runner's real bounds and pauses.
 	replaced := pgmigrate.Identity{Name: "20261207130000_things_vacuum.up.sql", Checksum: strings.Repeat("a", 64)}
 	for _, row := range []struct {
 		name, file, sql string
+		setupSQL       string
 		// proof is the label of the run that proves the retry, and holder its holder.
 		proof, holder string
 		phase         string
@@ -101,6 +122,8 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 		recorded pgmigrate.Identity
 		// index is the index a concurrent build makes: one build of it finishes, the fresh child's.
 		index string
+		// dropped is the index a concurrent drop removes instead of building one.
+		dropped string
 	}{
 		{
 			name:     "transactional_first_lock",
@@ -136,10 +159,47 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 			indexBuildTimeout: proofIndexBuildTimeout,
 			index:             "things_kind",
 		},
+		{
+			name:              "concurrent_index_drop",
+			file:              "20261207160000_drop_messages_body.up.sql",
+			sql:               "-- pgmigrate:non-transactional\ndrop index concurrently if exists messages_body;\n",
+			// run drops its database before returning, so record the index's absence in that
+			// database at the version commit, with the same backend and transaction as its audit.
+			setupSQL: fmt.Sprintf(`create index messages_body on messages (body);
+				create function retry_index_drop_audit() returns trigger language plpgsql as $audit$
+				begin
+					if to_regclass('%s') is not null then
+						insert into %s (at, pid, transaction, version, granted, locktype, object)
+						select clock_timestamp(), l.pid, l.virtualtransaction, new.version, true,
+							case when to_regclass('messages_body') is null then 'index absent' else 'index present' end,
+							'messages_body'
+						from pg_locks l
+						where l.pid = pg_backend_pid() and l.locktype = 'virtualxid' and l.granted;
+					end if;
+					return null;
+				end $audit$;
+				create constraint trigger retry_index_drop_audit after insert on %s
+					deferrable initially deferred for each row execute function retry_index_drop_audit();`,
+				auditTable, auditTable, versionTable),
+			proof:             "retry proof messages",
+			holder:            holdWrite,
+			phase:             "concurrent-drop",
+			bound:             proofIndexBuildTimeout,
+			logged:            fmt.Sprintf("%dms", proofIndexBuildTimeout.Milliseconds()),
+			indexBuildTimeout: proofIndexBuildTimeout,
+			dropped:           "messages_body",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			result, c, template, added := judgeAdded(t, files(migration(row.file), row.sql))
+			result, c, template, added := judgeAddedWithSetup(t, files(migration(row.file), row.sql), row.setupSQL)
+			if row.dropped != "" {
+				for _, v := range result.Report.verdicts() {
+					if !v.Verdict.passed() {
+						t.Errorf("the concurrent drop's %s verdict did not pass: %+v", v.Rule, *v.Verdict)
+					}
+				}
+			}
 			if len(result.Report.Failures) > 0 {
 				t.Fatalf("the migration's runs failed: %v", result.Report.Failures)
 			}
@@ -195,7 +255,18 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 			}) {
 				t.Errorf("the fresh child's commit holds no %s on %s, the migration's own statement's: %+v", row.sqlLock, proof.Options.Relation.Name, commits)
 			}
-			if row.index != "" {
+			if row.dropped != "" {
+				drops := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool {
+					return a.LockType != "index absent" && a.LockType != "index present"
+				})
+				if len(drops) != 1 || drops[0].LockType != "index absent" || drops[0].Object != row.dropped ||
+					drops[0].PID != commits[0].PID || drops[0].Transaction != commits[0].Transaction {
+					t.Errorf("the proof's index-drop audit read %+v; want %s absent in the fresh child's version transaction %+v", drops, row.dropped, commits[0])
+				}
+				if builds := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.LockType != "index target" }); len(builds) != 0 {
+					t.Errorf("the concurrent drop finished index builds %+v; want none", builds)
+				}
+			} else if row.index != "" {
 				builds := slices.DeleteFunc(slices.Clone(proof.Audit), func(a auditRow) bool { return a.LockType != "index target" })
 				if len(builds) != 1 || builds[0].Object != row.index || builds[0].Relation != proof.Options.Relation.OID || builds[0].PID == 0 {
 					t.Errorf("the proof's index audit read the finished builds %+v; want one, of %s on %s, the fresh child's", builds, row.index, proof.Options.Relation.Name)
