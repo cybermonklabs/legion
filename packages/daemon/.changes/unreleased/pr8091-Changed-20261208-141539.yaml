@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The database file-copy source check calls Envoy's shared scanner instead of keeping a copy.
+  Its module root, exclusions and file/line diagnostics are unchanged.
+time: 2026-12-08T14:15:39Z
+custom:
+  Issue: pr8091
