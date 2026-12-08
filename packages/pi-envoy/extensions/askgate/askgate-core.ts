@@ -16,26 +16,35 @@
 //
 // Enforcement is the `dispatch` CLI's, not a scan of the call's text. The gate reads one form, the
 // literal grammar below, and refuses no call by reading any other: a call in another form runs as
-// written. For each literal call it lets run it mints one single-use marker
-// (`@legion/envoy-client/askgate-marker`), keyed by the argv the CLI will receive and, behind a
-// review or a deliberate pass (a rebuttal, a breaker trip), bound to the digest of the dry run's
-// arguments and to the sha256 of each file the argv names, as the gate read it for the review. The
-// CLI posts a gated write in a session whose record a live Oh My Pi process keeps (envoy.ts writes
-// it) only when it consumes such a marker, so a write sent in any other form, from a pipe, a
-// script, `python3 -c`, an eval cell's process or anything else, is refused when it runs. The
-// CLI's check does not cover a direct HTTP request to Dispatch, an older or a different CLI, or a
-// same-user process that removes the record or a marker, acts as another session id or state
-// directory, or otherwise goes around the CLI. Precision comes first: the gate must not refuse a
-// call that holds no Dispatch write, since a false refusal in block mode stops real work.
+// written. For a literal gated call it lets run it normally mints one single-use marker
+// (`@legion/envoy-client/askgate-marker`), keyed by the argv with the host path the bash tool
+// gives in place of each internal URL the gate resolved and, behind a review or a deliberate
+// pass (a rebuttal, a breaker trip), bound to the digest of the dry run's arguments and to the
+// sha256 of each file the argv names, as the gate read it for the review. A call with a failed
+// URL lookup, one whose argv the gate cannot read (which warn mode runs) and one whose own tool
+// ended first get no marker. A URL word the gate did not resolve stays in the key as written,
+// although the bash tool may give the CLI a host path for it, and the CLI then finds no marker
+// that matches (a file operand or upload `--name` of such a URL is unreadable first). In a
+// session whose record a live Oh My Pi process keeps (envoy.ts writes it), the CLI in block mode
+// posts a gated write only when it consumes a matching marker, so a write sent in any other form,
+// from a pipe, a script, `python3 -c`, an eval cell's process or anything else, is refused when
+// it runs; in warn mode it records such a write in the session's ledger and posts it with a
+// warning. The CLI's check does not cover a direct HTTP request to Dispatch, an older or a
+// different CLI, or a same-user process that removes the record or a marker, acts as another
+// session id or state directory, or otherwise goes around the CLI. Precision comes first: the
+// gate must not refuse a call that holds no Dispatch write, since a false refusal in block mode
+// stops real work.
 //
 // Scope: thirteen calls on the command line and six of them as devices, each recorded under one
 // tool name (dispatch_ask, …).
 //   - A `bash` call whose whole command is the literal grammar of one `dispatch` call
 //     (`dispatchCommandHead`): `[cd <literal path> && ] dispatch <subcommand> <literal words…>
 //     [2>&1] [<<'DELIM'] [| head|tail [-n N]]`, the here-document's body on the lines after its
-//     opener's line. The program is `dispatch` by name or by a literal path. Every word is
-//     literal: outside quotes it holds only letters, digits and `._/+@%:,=-` (so no `$`, `{`,
-//     `}`, backtick, glob character, `~` or backslash), inside single quotes anything, and inside
+//     opener's line. The program is `dispatch` or `dispatch.js`, or `bun` followed by
+//     `dispatch.js`, each by name or by a literal path that ends in it (`cliProgramLength`).
+//     Every word is literal: outside quotes it holds only letters, digits and `._/+@%:,=-` (so no
+//     `$`, `{`, `}`, backtick, glob character, `~` or backslash), inside single quotes anything,
+//     and inside
 //     double quotes no `$`, backtick or backslash; a quoted word may run over several lines. A
 //     backslash at the end of a line continues the command, as bash reads it. The one
 //     here-document has a quoted delimiter (`'EOF'` or `"EOF"`), before or after the one `2>&1`.
@@ -55,52 +64,64 @@
 //     `artifact` unless its literal `--name` and literal `--path` together show it is no markdown
 //     document (`uploadMayBeDocument`): its dry run then decides, from the name and path it
 //     prints, and an upload that is no markdown document runs with no entry. The gate learns
-//     the exact arguments by running that command with `--dry-run` after the command name, in the
+//     the exact arguments by running that command with `--dry-run` after its last word, in the
 //     call's working directory (then its `cd`, as the call will) and environment, its
 //     here-document still on stdin and without its `2>&1` and its pipe stage, and reviews the
 //     JSON it prints. The reads (the dry run, and the `cd`'s `pwd -P` probe) run with
-//     DISPATCH_DRY_RUN_LOCAL=1 added to that environment (`spawnDryRun`), which the probe
-//     ignores: the CLI's dry run then checks the arguments alone and contacts no Dispatch server,
-//     where `dispatch artifact --dry-run` otherwise asks Dispatch to check the text as the call
-//     does: how it would store text given inline, read from --content-file or from stdin, or what
-//     it refuses of a Markdown `--path` file's bytes. The call runs without the variable and
-//     itself refuses a text Dispatch would store
-//     under another spelling or refuses for the text alone, so the gate's read needs no round
-//     trip. The reads take at most half
-//     the call's deadline: the first run of each is cut at 20 s, or sooner when that half ends
-//     sooner, and a run cut there is run once more with what is left of that half, when at
-//     least 2 s of it is left (`DRY_RUN_TIMEOUT_MS`). A dry-run that fails, times out again or
+//     DISPATCH_DRY_RUN_LOCAL=1 added to a copy of that environment (`spawnDryRun`), which the
+//     probe ignores. Under it the CLI's dry run still makes its local text checks and its read of
+//     a Markdown upload's source (`documentFileRead`), then checks the arguments and skips the
+//     command's own dry-run step, so it contacts no Dispatch server, where that step of
+//     `dispatch artifact --dry-run` otherwise asks Dispatch to check the text as the call does:
+//     how it would store text given inline, read from --content-file or from stdin, or what it
+//     refuses of a Markdown `--path` file's bytes. The gate gives the variable to its own reads
+//     alone, and the CLI reads it only in a dry run, so the call makes those round trips itself:
+//     it refuses inline text Dispatch would store under another spelling, but for a final line
+//     feed and the order of a typed block's attributes, and a text an upload refuses for the text
+//     alone, and a Markdown `--path` file goes up with no refusal for its spelling. So the gate's
+//     read needs no round trip. The URL lookups and the two scripts take at most half the call's
+//     deadline: the first run of each script is cut at 20 s, or sooner when that half ends
+//     sooner, and a run cut there is run once more with what is left of that half, when at least
+//     2 s of it is left (`DRY_RUN_TIMEOUT_MS`); the gate's own reads of the files are synchronous
+//     and have no limit of their own. With a model role, a dry run that fails, times out again or
 //     prints no JSON object is recorded as `error` and the call runs (the CLI refuses arguments
 //     it cannot parse, before it sends anything); a dry run that timed out tells the agent it
 //     contacts no Dispatch server, so the likely cause is a busy machine, and to read back what
-//     the write posted. A `dispatch` command with `--dry-run` or `--help` stores nothing and is
-//     not reviewed. An upload given with `--path` prints the path, not the text. Every file whose
+//     the write posted. An upload with no model role is refused as `no-model-role` unless its
+//     dry run shows it is no markdown document. A `dispatch` command with `--dry-run` or `--help`
+//     stores nothing and is not reviewed. An upload given with `--path` prints the path, not the
+//     text. Every file whose
 //     text the write posts, that path and each `--<field>-file`, is read in place before the
 //     model is asked, and the call runs as written. The model reviews those bytes (an upload's
 //     as `content`), and the marker binds the sha256 of each file in argv order (behind a review,
 //     a rebuttal or a breaker trip; `UNREVIEWED_OUTCOMES` bind none). The CLI reads each file
-//     again before it posts and refuses one whose bytes changed since the gate read them (a
-//     call earlier in the same message can change it: Oh My Pi runs every `tool_call` hook of a
-//     message before any call of it runs), and an upload sends the bytes the CLI read for that
-//     check. An `--image` file is no part of that: the model reads its path and not its bytes.
+//     again before it posts: bytes changed since the gate read them (a call earlier in the same
+//     message can change them: Oh My Pi runs every `tool_call` hook of a message before any call
+//     of it runs) refuse the write in block mode and post it with a warning and an `unmarked`
+//     entry in warn mode, and an upload sends the bytes the CLI read for that check. An `--image`
+//     file is no part of that: the model reads its path and not its bytes.
 //     Oh My Pi's bash tool gives an external command the host path behind each word that is an
 //     internal URL of a file-backed scheme, one whose handler in the host's URL router declares
 //     its resources files (`local://q.md`, `--x=local://q.md`; `host_arg` in its
 //     `crates/pi-shell/src/host/urls.rs`, `#backingPath` in its `internal-urls/url-filesystem.ts`),
-//     so the CLI receives that path and not the URL. The gate reads that declaration from the same
+//     so the CLI receives that path and not the URL wherever the host backs the URL with a file
+//     (a resource the handler renders has none, and stays as written). The gate reads that
+//     declaration from the same
 //     router (`fileBackedSchemes`, `mappedUrl`). Every other word reaches the CLI as written, a URL
 //     of a scheme with no handler or with one whose resources are virtual, remote or a device
 //     (`https://`) among them, so an upload's type reads such a URL as written, as it reads any
 //     word that is no URL (`https://h/rows.jsonl` is a .jsonl name). For
 //     `local://` and the caller's own `artifact://` the gate asks that scheme's own handler in the
-//     host for the same path once per call (`locateBackingPath`), with the part of
-//     the session an extension's context gives, and its dry run, its reads and its marker all use
-//     the words the CLI receives; a URL no file backs does not exist, and since a link whose
-//     target is another scheme's URL is one, its refusal names the path `realpath` prints for it
-//     too. Every other file-backed scheme needs more of the session than an extension gets
-//     (`RESOLVED_SCHEMES`), as do those two without the context's `local://` mapping; an
-//     `artifact://` outside the caller's artifacts directory is no file of the caller's; and a
-//     path with an empty, `.` or `..` segment the shell would normalise first, which the gate
+//     host for the path once per distinct argv word of the call (`locateBackingPath`), so one URL
+//     written alone and after `--name=` is asked twice, with the part of the session an
+//     extension's context gives, and its dry run, its reads and its marker all use each word's one
+//     answer; a URL no file backs is taken as missing, and since a link whose target is another
+//     scheme's URL is one, its refusal names the path `realpath` prints for it too. The gate
+//     resolves no other file-backed scheme (`RESOLVED_SCHEMES`): their handlers can read more of
+//     the caller's session than an extension's context gives, or state of the whole process, and
+//     some run a provider such as Obsidian's. It also leaves unresolved those two without the
+//     context's `local://` mapping, an `artifact://` outside the caller's artifacts directory, and
+//     a path with an empty, `.` or `..` segment the shell would normalise first, which the gate
 //     does not repeat (`plainUrlPath`). A file operand of these is refused as `unreadable`, with
 //     the path `realpath` prints for the URL to send instead. A file operand the bash tool gives
 //     as written (a scheme with no file-backed handler, `https://`) names no file of the session
@@ -109,11 +130,12 @@
 //     less, which the gate's own timer keeps, since the host's handlers read no signal. An upload's
 //     `--name` URL whose mapping is missing, unavailable or failed takes the same unreadable
 //     policy, even for inline content, but its note suggests a resolved name or a name that is not
-//     an internal URL, not a file source. A failed lookup on any remaining word mints no marker,
-//     since the gate cannot tell the word the CLI receives.
+//     an internal URL, not a file source. A failed lookup on any word mints no marker, a call that
+//     warn mode lets run included, since the gate cannot tell the word the CLI receives.
 //     An upload with mapped words and only a `--path` file is classified before source checks.
 //     Only `--name` and file operands take mapping-refusal checks before classification.
-//     A non-Markdown upload skips those checks and needs no model role.
+//     When its dry run then shows no markdown document, the call skips the source checks and
+//     needs no model role.
 //     The CLI's dry run first calls `documentFileRead`, which reads no non-Markdown source.
 //     For Markdown, it stats the source and can read it, but skips FIFO, device and socket reads.
 //     A directory read fails. The gate's own check still requires a regular file.
@@ -141,13 +163,15 @@
 //     judged against failure 10 alone (askgate-upload.md), since a plan or a report is long by
 //     nature.
 //   - Any other call is not the gate's: a `bash` call in any other form, or an `eval` call, runs
-//     with no entry and no marker, and the CLI refuses a gated write it sends. The gate records
-//     the mode in its marker store at each main-agent `bash` or `eval` call (the CLI reads it:
-//     `warn` lets an unmarked write post with a warning), and envoy.ts records an `unmarked`
-//     entry for each such write the CLI logged. When such a call's text holds a `dispatch` word
-//     and a gated write subcommand, the gate finds the first cause that puts it outside the
-//     grammar (`nonLiteralCause`) and, when the call's result holds the CLI's refusal of a write
-//     with no marker, appends a note that names the cause and the literal form (`causeNote`).
+//     with no entry and no marker, and the CLI refuses a gated write it sends in block mode and
+//     posts it with a warning in warn mode. The gate records the checks' mode in this process's
+//     owner file of the session's record at each main-agent `bash` or `eval` call
+//     (`recordCheckMode`; the CLI reads it: `warn` lets an unmarked write post with a warning),
+//     and envoy.ts records an `unmarked` entry for each such write the CLI logged. When such a
+//     call's text holds a `dispatch` word and a gated write subcommand, the gate finds the first
+//     cause that puts it outside the grammar (`nonLiteralCause`) and, when the call's result holds
+//     the CLI's refusal, or warn mode's warning, of a write with no marker, appends a note that
+//     names the cause and the literal form (`causeNote`).
 //   - `write xd://<device>` calls, seen on the nested `tool_call` event the device wrapper emits
 //     with `toolName = <device>` and the validated arguments, for dispatch_ask, dispatch_message,
 //     dispatch_edit_ask, dispatch_comment, dispatch_doc_edit, and dispatch_issue when its
@@ -155,8 +179,8 @@
 //     They never reach the CLI, so they take no marker.
 // Top-level sessions only (`ctx.agent.kind === "main"`); the factory is rebound in every
 // subagent, which this check keeps out of review. A task subagent shares its parent's session id,
-// so its literal `dispatch` write gets the argv-only marker the CLI needs, with no review and no
-// entry.
+// so its literal `dispatch` write gets an argv-only marker, which block mode needs, with no review
+// and no entry; a failed URL lookup leaves it none.
 //
 // The switch is not here: the session's envoy.json turns AskGate off (`askgate.enabled`, read in
 // envoy.ts), and with it off nothing is bound. The mode, read for each gated call: OMP_ASKGATE when
@@ -191,7 +215,8 @@
 //     call still shows it; that command sent again reads the comment as the same override and
 //     comes back the same. Each override is written as quoted words the shell expands nothing in,
 //     and the gate reads the commented command back as the same call before it hands it over: an
-//     override it cannot write that way is removed instead, and the acknowledgement says so. The
+//     override it cannot write that way is removed instead, and the acknowledgement says so. Once
+//     a model role resolves and, for a `bash` call, its reads give the dry run's arguments, the
 //     call runs unasked, and the agent is told the override as it sent it and that its rebuttal
 //     was recorded. A device's record lacks the field, and its note says AskGate removed it. At
 //     most 64 unspent device rebuttals are remembered.
@@ -255,10 +280,11 @@
 // usage, the aborted one included. That record is what lets a write out unreviewed: when the
 // entry of a call the gate did not review throws, the call is refused in both modes, with a
 // reason naming the failure and the switch. A write the model allowed was reviewed, so its own
-// record failing does not hold it back. Every path fails open but
-// one: a throw inside the handler is recorded as `error` and the call runs, and the deadline keeps
-// the handler inside the runner's ceiling, whose expiry would refuse the call. The exception is a
-// call given up without a verdict. When the call's tool ends first anyway (a user abort, or that
+// record failing does not hold it back. Every other path fails open but two: a throw inside the
+// handler is recorded as `error` and the call runs, and the deadline keeps the handler inside the
+// runner's ceiling, whose expiry would refuse the call. The exceptions are a marker the gate
+// could not mint, which refuses the call in both modes (`mintFailureRefusal`), and a call given
+// up without a verdict. When the call's tool ends first anyway (a user abort, or that
 // ceiling), or the user stops the run while it waits (the path an eval-bridged write takes), the
 // model call is cancelled and the entry reads `abandoned`. When the session shuts down while it
 // waits, or a gated call arrives once shutdown has begun, the entry reads `shutdown`, written
@@ -285,7 +311,7 @@
 // finally runs; then, once the decision settles, the halt count, the rules count, the block
 // reset, the entry, the marker, that record started, the notes. The mint comes only where the
 // decision does not block, so no refused call ever leaves a marker; a call whose own tool ended
-// while the gate still held it — its review is the await such an end falls in — is minted none
+// while the gate still held it, during its lookups, its reads or its review, is minted none
 // either, since nothing of it runs any more, and its entry says `mintSkipped: "call-ended"`. The
 // record starts after the mint, so it carries the decision the call finally got.
 import { createHash } from "node:crypto";
@@ -357,9 +383,9 @@ const SPEC_ONLY_DEVICE = "dispatch_issue";
  * The subcommands whose write AskGate reviews. A correction replaces the text of a post the gate
  * already reviewed, and writes the same text in the same place, so `edit-comment` and
  * `edit-message` stand beside `comment` and `message`, their new body the reviewed text. A delete
- * carries no body of its own: what the gate reviews for it is the call itself, because the
- * reviewed text of every gated call is the arguments its dry run printed (`renderArgs`), which
- * for a delete name the post it takes down - as they already do for a `doc-edit` whose operations
+ * carries no body of its own: what the gate reviews for it is the call itself, the arguments its
+ * dry run printed (`renderArgs`), which for a delete name the post it takes down - as they already
+ * do for a `doc-edit` whose operations
  * only `delete` or `move`. An answer records a person's words in their name: its reviewed text is
  * the options and the text its dry run printed.
  */
@@ -399,12 +425,14 @@ const REBUTTAL_KEY = "advisor_rebuttal";
 const REBUTTAL_FLAG = "--advisor-rebuttal";
 // A read script (the dry run, and the `cd`'s `pwd -P` probe) runs with DISPATCH_DRY_RUN_LOCAL=1
 // (`spawnDryRun`) and contacts no Dispatch server, so a slow one most likely means a busy
-// machine. Its first run is cut at DRY_RUN_TIMEOUT_MS, above every dry run the gate saw finish on
-// a shared dev box in the week of 2026-10-27 (p99 7.2 s, longest 12.3 s; that box ran at about
-// six runnable processes per core while it was measured).
+// machine. Its first run is cut at DRY_RUN_TIMEOUT_MS, or at the end of the reads' share of the
+// call's deadline when that comes sooner. DRY_RUN_TIMEOUT_MS is above every dry run the gate saw
+// finish on a shared dev box in the week of 2026-10-27 (p99 7.2 s, longest 12.3 s; that box ran
+// at about six runnable processes per core while it was measured).
 // A run cut there is run once more with what is left of the reads' share of the call's deadline
-// (READ_SHARE), when that is at least MIN_RETRY_MS; the review keeps the rest, which at the 90 s
-// default is 45 s, above the p95 of a reviewed call's whole gate time (42 s, its dry run included).
+// (READ_SHARE), when that is at least MIN_RETRY_MS. The review gets what is left of the deadline,
+// which at the 90 s default is at least 45 s while the reads keep to their share, above the p95
+// of a reviewed call's whole gate time (42 s, its dry run included).
 export const DRY_RUN_TIMEOUT_MS = 20_000;
 const READ_SHARE = 0.5;
 const MIN_RETRY_MS = 2_000;
@@ -504,11 +532,13 @@ export interface GateEntry {
   toolCallId: string;
   /**
    * `revise`: the call was not passed as sent (a revise verdict; a new ask a rule matched, in
-   * either mode; in block mode a call given up without a verdict, a literal call whose file the
-   * gate could not read, or a gated write the CLI found no marker for, `unmarked`; in any mode no
-   * model role or a gate that did not load). A call was refused exactly when this is `revise` and
-   * either `verdictMode` is `block`, `outcome` is `no-model-role` or `load-failed`, or `rule` is
-   * set.
+   * either mode; in block mode a call given up without a verdict, a literal call whose file or
+   * upload-name mapping the gate could not read, or a gated write the CLI found no matching
+   * marker for, `unmarked`; in any mode no model role or a gate that did not load). A call was
+   * refused exactly when this is `revise` and either `verdictMode` is `block`, `outcome` is
+   * `no-model-role` or `load-failed`, or `rule` is set, but for a call refused after its entry
+   * was written, whose entry keeps its decision: one whose marker could not be minted, and in
+   * block mode one whose argv the gate could not key a marker by (`mintFor`).
    */
   decision: "allow" | "revise";
   outcome:
@@ -707,8 +737,9 @@ interface Deps {
   /** Runs a `dispatch` command's --dry-run script under bash; `spawnDryRun` in the entry. */
   dryRun: (script: string, opts: DryRunOptions) => Promise<DryRunResult>;
   /**
-   * Whether the bash tool maps a URL of a scheme to a host path, by that scheme's handler's own
-   * declaration (`FileBacked`). Both the read of a command's words (`scopedCommand`, which an
+   * Whether the bash tool may map a URL of a scheme to a host path, by that scheme's handler's own
+   * declaration (`FileBacked`), which makes the URL a candidate the host still has to back with a
+   * file. Both the read of a command's words (`scopedCommand`, which an
    * upload's type may wait on) and their lookups (`createUrlResolver`) take this one answer.
    * `askgate.ts` binds `fileBackedSchemes` over the host's own URL router.
    */
@@ -721,8 +752,9 @@ interface Deps {
   backingPath: BackingPath;
   /**
    * This process's AskGate marker store (`@legion/envoy-client/askgate-marker`): the directory
-   * the session's record names, where the gate mints a marker for each literal call it lets run,
-   * and where the CLI consumes the marker.
+   * the session's record names, where the gate mints the marker of a literal gated call it lets
+   * run (none after a failed URL lookup, or for a call whose own tool ended first), and where the
+   * CLI consumes it.
    */
   markerStore: string;
   /**
@@ -820,11 +852,12 @@ export function sessionMode(entries: readonly unknown[]): Mode {
 }
 
 /**
- * The mode of the checks a call's marker carries: no matching marker, a file changed after the
- * review, a file absent at review. `block` only when the session chose block explicitly
- * (OMP_ASKGATE=block, or with OMP_ASKGATE not a mode, its latest `experiments` entry's arm on);
- * else `warn`, which posts with a warning and an entry the report counts. The gate records it in
- * its store, where the CLI reads it.
+ * The mode of the checks on a call's marker and inputs: no matching marker, a file changed after
+ * the review, a file or upload-name mapping the gate could not read at review (`unreadable`).
+ * `block` only when the session chose block explicitly (OMP_ASKGATE=block, or with OMP_ASKGATE
+ * not a mode, its latest `experiments` entry's arm on); else `warn`, which posts with a warning
+ * and an entry the report counts. The gate records it in this process's owner file of the
+ * current session's record (`recordCheckMode`), where the CLI reads it.
  */
 export function checkMode(envMode: Mode | undefined, entries: readonly unknown[]): Mode {
   if (envMode !== undefined) return envMode;
@@ -1468,9 +1501,10 @@ function flagValue(
  * `uploadTypeFrom` does, trimmed as Dispatch trims it with Go's `strings.TrimSpace`,
  * `goTrimSpace`, and the path as the CLI resolves it). A name the bash tool maps, or a
  * path-dependent name over a path it maps, stays possible until `readArgs` classifies both mapped
- * values: the spelling of a URL it maps cannot decide the type. Which URLs it maps is the host's
- * answer (`mappedUrl`, over `fileBacked`), read in the whole argv word, since the bash tool maps
- * an attached flag's value differently from a separate word. Any other word, a URL it gives as
+ * values: the spelling of a URL it maps cannot decide the type. Which URLs it may map is the
+ * host's declaration (`mappedUrl`, over `fileBacked`), read in the whole argv word, since the bash
+ * tool maps an attached flag's value differently from a separate word. Any other word, a URL it
+ * gives as
  * written among them (`https://h/rows.jsonl`, a scheme the session does not serve, `local://`),
  * reaches the CLI as it stands and is read as it stands. Otherwise only literal
  * words that predicate answers no to are not one: an unmapped name with an extension other than
@@ -1508,7 +1542,10 @@ export function uploadMayBeDocument(flags: readonly Word[], fileBacked: FileBack
 
 type UnsafeFile = { flag: string; path: string; reason: string };
 
-/** A scoped `dispatch` command and every file whose bytes it would make Dispatch read. */
+/**
+ * A scoped `dispatch` command and the file operands its marker tracks (`fileOperands`: each
+ * `--<field>-file` operand and an upload's `--path`); an `--image` file is not one of them.
+ */
 export interface ScopedCommand {
   tool: string;
   label: string;
@@ -1593,9 +1630,10 @@ function splitRebuttal(flags: readonly Word[]): { rebuttal?: Rebuttal; removed: 
 }
 
 /**
- * Every file operand the CLI will open after the gate returns: `fileOperands`, the one list the
- * gate and the CLI read. `--path-file` is different: its contents choose another path, which would
- * be a new open outside this proof and is refused.
+ * The file operands the gate and the CLI's marker check both track (`fileOperands`): each
+ * `--<field>-file` operand and an upload's `--path`, which the CLI opens after the gate returns;
+ * an `--image` file, which the CLI opens too, is not one of them. `--path-file` is different: its
+ * contents choose another path, which would be a new open outside this proof and is refused.
  */
 function fileInputs(
   flags: readonly Word[],
@@ -1630,12 +1668,13 @@ function fileInputs(
 /**
  * The `bash` command as a scoped `dispatch` call, or undefined for any other command. Only the
  * literal grammar of one call is read (`dispatchCommandHead`). A call in any other form is no
- * scoped call: it runs, and the CLI refuses a gated write in it, which carries no marker. The
+ * scoped call: it runs with no marker, and the CLI refuses a gated write in it in block mode and
+ * posts it with a warning in warn mode once the session's ledger records it. The
  * override comment that may stand where the call's line ends is read as overrides after the call's own
  * flags, and is left out of `command` and of the dry run, as an override flag is: the gate puts
  * every override back as one comment (`keepOverrideVisible`), so a rebutted command it handed
  * back, sent again, carries the same rebuttal and comes back the same. `fileBacked` says which URL
- * words the bash tool maps, on which an upload's type may wait (`uploadMayBeDocument`).
+ * words the bash tool may map, on which an upload's type may wait (`uploadMayBeDocument`).
  */
 export function scopedCommand(command: unknown, fileBacked: FileBacked): ScopedCommand | undefined {
   if (typeof command !== "string") return undefined;
@@ -1719,8 +1758,9 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 /**
  * The argument vector a `bash` command in the literal grammar writes for the Dispatch CLI: the
  * words after the program, with their quotes removed. The CLI receives it as `Bun.argv.slice(2)`
- * once Oh My Pi's bash tool has put the host path in place of each internal URL it maps
- * (`GivenWords`), and a marker is keyed by the words it receives. Undefined for any other command.
+ * once Oh My Pi's bash tool has put the host path in place of each internal URL it maps, and a
+ * marker is keyed by it with the gate's own answer put in place of each URL (`GivenWords`), which
+ * matches what the CLI receives for every URL the gate resolved. Undefined for any other command.
  */
 export function commandArgv(command: unknown): string[] | undefined {
   if (typeof command !== "string") return undefined;
@@ -1940,19 +1980,23 @@ export interface UnreadableCommand {
  * Runs `script` under bash in a process group of its own, which is killed at the limit, on the
  * signal and once the script's own shell exits, and which ends with this process however it ends
  * (`spawnWatched`): a helper the script left running neither outlives the dry run nor holds its
- * pipes, and so its answer, open until the limit. The script gets `env` with
+ * pipes, and so its answer, open until the limit. The script gets a copy of `env` with
  * DISPATCH_DRY_RUN_LOCAL=1 added: under it the CLI's dry run of an upload
- * (`dispatch artifact --dry-run`) checks the arguments alone and asks Dispatch nothing, where it
- * otherwise asks Dispatch to check the text as the call does: how it would store text given
- * inline, read from --content-file or from stdin (POST /api/v1/markdown/round-trip), or what it
- * refuses of a Markdown `--path` file's bytes
+ * (`dispatch artifact --dry-run`) still makes its local text checks and reads a Markdown `--path`
+ * source (`documentFileRead`) before it checks the arguments, but skips the command's dry-run step
+ * and asks Dispatch nothing, where that step otherwise asks Dispatch to check the text as the call
+ * does: how it would store text given inline, read from --content-file or from stdin
+ * (POST /api/v1/markdown/round-trip), or what it refuses of a Markdown `--path` file's bytes
  * (POST /api/v1/markdown/file-round-trip). The variable leaves a `dispatch result` record's dry
  * run asking Dispatch, as it did before, and the gate reviews no `result`. The gate reads
- * arguments, and the call makes those round trips itself and refuses a text Dispatch would store
- * under another spelling or refuses for the text alone, so the read needs none. The
- * `cd`'s `pwd -P` probe, the other script the gate runs here, ignores the variable. The call
- * never gets it: Oh My Pi runs the call in its own environment, and `env` is copied here, not
- * changed. A `dispatch` older than the variable ignores it and asks nothing either way.
+ * arguments, and the call makes those round trips itself: it refuses inline text Dispatch would
+ * store under another spelling, but for a final line feed and the order of a typed block's
+ * attributes, and a text an upload refuses for the text alone, and a Markdown `--path` file goes
+ * up with no refusal for its spelling, so the read needs none. The `cd`'s `pwd -P` probe, the
+ * other script the gate runs here, ignores the variable. The gate never gives the call the
+ * variable: Oh My Pi runs the call in its own environment, and `env` is copied here, not changed;
+ * and the CLI reads it only in a dry run, so a call that posts checks the same either way. A
+ * `dispatch` older than the variable ignores it and asks nothing either way.
  */
 export async function spawnDryRun(
   script: string,
@@ -1985,30 +2029,37 @@ export async function spawnDryRun(
 }
 
 /**
- * A path that names a file descriptor of whichever process opens it: AskGate would resolve it in
- * Oh My Pi's own process and the command in its shell, so the two read different files. The gate
- * refuses it by name, before any `stat`, since with a regular file on that descriptor the `stat`
- * passes and the gate would review and post Oh My Pi's own file. The name is
- * not the whole check: `resolveForOpen` refuses such a path however the operand spells it.
+ * A path that names a process's file descriptor. `/dev/fd/N`, `/dev/stdin`, `/dev/stdout`,
+ * `/dev/stderr`, `/proc/self/fd/N` and `/proc/thread-self/fd/N` name one of whichever process
+ * opens them: AskGate would resolve them in Oh My Pi's own process and the command in its shell,
+ * so the two read different files. `/proc/<n>/fd/N` and `/proc/<n>/task/<m>/fd/N` name whatever
+ * process `<n>` holds open under that number when each reader opens it. The gate refuses such a
+ * path by name, before any `stat` of its own, since with a regular file on that descriptor the
+ * `stat` passes and the gate would review and post Oh My Pi's own file. The name is not the whole
+ * check: `resolveForOpen` refuses such a path however the operand spells it.
  */
 const PROCESS_FD_PATH =
   /^\/dev\/fd\/|^\/dev\/(stdin|stdout|stderr)$|^\/proc\/(self|thread-self|\d+)\/fd\/|^\/proc\/\d+\/task\/\d+\/fd\//;
 
 /**
- * The directories whose files name whatever the process that opens them holds, not bytes on a
- * disk: a path that reaches one is refused however it spells it (a symlink to `/proc/self/fd/0`,
- * `/proc/thread-self/fd/0`, `/dev/fd/0`).
+ * The directories a path may not reach, however it spells it, a symbolic link included: some of
+ * their files name whatever the process that opens them holds, not bytes on a disk
+ * (`/proc/self/fd/0`, `/proc/thread-self/fd/0`, `/dev/fd/0`), and the gate refuses the whole of
+ * both rather than tell those files from the rest.
  */
 const MAGIC_DIRECTORIES = ["/proc", "/dev"];
 /** How many symbolic links one path may go through, as the kernel's own limit (ELOOP). */
 const MAX_LINKS = 40;
 
 /**
- * The file `source` reaches, resolved as the kernel resolves it for the CLI's own open: each
- * component in turn, a symbolic link followed where it is found (so a `..` after a link leaves
- * the link's target, which `path.resolve` would collapse first). A component that reaches `/proc`
- * or `/dev` throws: such a file names a descriptor of the process that opens it, and AskGate's
- * process is not the command's shell.
+ * The file `source` reaches, each component in turn, a symbolic link followed where it is found,
+ * as the CLI's own open resolves it (so a `..` after a link leaves the link's target, which
+ * `path.resolve` would collapse first). It is no copy of the kernel's resolution: it drops empty
+ * and `.` components and takes a `..` without checking that the component before it is a
+ * directory, so for a `--<field>-file` operand such as `regular.txt/` or `regular.txt/../other` it
+ * names a file where the CLI's own read fails with ENOTDIR. A component that reaches `/proc` or
+ * `/dev` throws: some files there name a descriptor of whichever process opens them, and
+ * AskGate's process is not the command's shell, so the gate refuses both directories whole.
  */
 function resolveForOpen(source: string): string {
   let resolved = "";
@@ -2040,8 +2091,10 @@ function resolveForOpen(source: string): string {
 
 /**
  * The bytes of one file the CLI will read, read in place and only from a regular file. The source
- * is resolved as the kernel resolves it (`resolveForOpen`), which refuses a descriptor path
- * whatever names it; the open is `O_NOFOLLOW`, which guards the last path component only, so a
+ * first passes through the gate's component walk (`resolveForOpen`), which follows symbolic links
+ * in order and refuses any path into `/proc` or `/dev`, a descriptor path among them whatever
+ * names it, but keeps no kernel ENOTDIR error; the open is `O_NOFOLLOW`, which guards the last
+ * path component only, so a
  * link put in the file's place after that walk is refused and never followed (a directory on the
  * path swapped for a link after the walk is followed, which needs a concurrent process of the
  * same user); and `O_NONBLOCK` with an `fstat` on the open descriptor refuses a FIFO, a
@@ -2061,9 +2114,9 @@ function readReviewedFile(source: string): Buffer {
 }
 
 /**
- * Whether a `bash` result only reports a backgrounded job's start, so the command it names has not
- * run yet: `async: true`, or `bash.autoBackground` past its threshold, returns
- * `details.async.state === "running"` and the shell runs the command after that.
+ * Whether a `bash` result reports a job still running in the background: `async: true`, or
+ * `bash.autoBackground` past its threshold, returns `details.async.state === "running"` while the
+ * job runs on, so its command may have run its CLI already, or may not yet.
  */
 function startedInBackground(details: unknown): boolean {
   return isRecord(details) && isRecord(details.async) && details.async.state === "running";
@@ -2294,7 +2347,11 @@ const NO_MODEL_ROLE_REFUSAL = `AskGate did not send this call: it reviews each g
  */
 const recordFailureRefusal = (message: string, configFile: string) =>
   `AskGate did not send this call: no review stands behind it, and AskGate could not record that in the session (${message}). Every gated Dispatch write that posts unreviewed is recorded, so AskGate holds this one back. Send it again once the session takes its entries. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
-/** The refusal for a call whose marker could not be minted: the CLI would refuse it with none. */
+/**
+ * The refusal for a call whose marker could not be minted. The gate refuses it in both modes,
+ * though in warn mode the CLI would post a write with no marker, with a warning, where its record
+ * and ledger are usable.
+ */
 const mintFailureRefusal = (message: string, configFile: string) =>
   `AskGate did not send this call: the dispatch CLI posts a gated Dispatch write in this session only with a marker AskGate mints for it, and AskGate could not mint one (${message}). Send the call again once the CLI's state directory takes files. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
 /**
@@ -2451,10 +2508,10 @@ function resendFlags(flag: string): { stdin: string; regular: string } {
  */
 function renderUnreadable({ file }: UnreadableCommand, mode: Mode): string {
   const ran = mode === "warn";
-  // The file refusals come after AskGate read the call: to find where a relative operand resolves
-  // it ran the command's own `cd` and `pwd -P`, and for some calls the command with `--dry-run`.
-  // Neither sends anything, and nothing else in the call ran, so the claim here says that and not
-  // "nothing ran".
+  // A file refusal can come after AskGate ran parts of the call: the command's own `cd` and
+  // `pwd -P` when a relative operand follows a leading `cd`, and for some calls the command with
+  // `--dry-run`. Neither sends anything, and nothing else in the call ran, so the claim here says
+  // "at most" those and not "nothing ran".
   const read = ran
     ? "The call ran unreviewed."
     : "The write was not sent. To read the call AskGate ran at most the command's own `cd` and `pwd -P`, and the command with `--dry-run`, which send nothing; nothing else in the call ran.";
@@ -2691,7 +2748,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     /**
      * The cause each `bash` call outside the literal grammar that runs a gated write has, as the
      * note its result gets (`causeNote`), by tool call id. The gate refuses nothing for it: the
-     * CLI refuses such a write, and cannot see the shell text that put it outside the grammar.
+     * CLI checks such a write for a marker, refusing it in block mode and posting it with a
+     * warning in warn mode, and cannot see the shell text that put it outside the grammar.
      * So the note goes on the call's result only when that result holds the CLI's refusal (or
      * warn mode's warning) of a write with no marker. At most NOTICE_CAP are kept.
      */
@@ -2748,9 +2806,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       if (handling.has(toolCallId)) ended.add(toolCallId);
     };
     // A marker goes only once the command that consumes it has run, whichever session is current
-    // then. A result that reports a backgrounded job's start comes before the shell runs it
-    // (`startedInBackground`), and nothing later names that call's id, so its marker is kept until
-    // `session_shutdown`; each mint sweeps the markers older than MARKER_MAX_AGE_MS.
+    // then. A result that reports a job still running in the background (`startedInBackground`)
+    // can come before or after that job's CLI runs, and nothing later names that call's id, so its
+    // marker is kept until `session_shutdown`; each mint sweeps the markers older than
+    // MARKER_MAX_AGE_MS.
     pi.on("tool_execution_end", (event: { toolCallId: string; result?: unknown }) => {
       inflight.get(event.toolCallId)?.("abandoned");
       callEnded(event.toolCallId);
@@ -3353,8 +3412,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
      * the argv names with the digest of the bytes the gate read, and a callback for the physical
      * directory the command runs in (`directory`, queried when needed, and undefined when it
      * cannot be determined); or why there are none; or `unscoped`: an upload whose resolved name and
-     * path make no markdown document. The dry run and the reads take the words the CLI receives
-     * (`given`), not the words as written.
+     * path make no markdown document. The dry run and the reads take the gate's answer for the
+     * words (`given`): the host path the bash tool gives for each URL the gate resolved, and every
+     * other word as written.
      */
     type DryRun =
       | {
@@ -3527,9 +3587,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // A lookup that failed (`failed`): the gate cannot tell the value the command receives. A URL no
       // file backs (`missing`): it does not exist, which a call earlier in the message can change,
       // or it is a link whose target is another scheme's URL, which the handler does not follow
-      // and the path `realpath` prints for the URL names. A URL the bash tool maps and the gate
-      // cannot (`unresolved`): the gate reads nothing for it, and the agent can name the file by
-      // the path `realpath` prints for the URL in a bash call.
+      // and the path `realpath` prints for the URL names. A file-backed URL the gate declines to
+      // resolve (`unresolved`), which the bash tool may map: the gate reads nothing for it, and
+      // the agent can name the file by the path `realpath` prints for the URL in a bash call.
       const refuseMapping = (word: string, file: { flag: string; operand: string }) => {
         const message = given.failed.get(word);
         if (message !== undefined)
@@ -3637,7 +3697,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (urlAt !== -1) return refuseFile(urlAt, asWritten);
       }
       if (inputs.length > 0) {
-        // Refused by name, before any `stat`: such a path resolves in whichever process opens it.
+        // Refused by name, before the gate's own `stat`: such a path names a descriptor of
+        // whichever process opens it, or of a numbered one (`PROCESS_FD_PATH`). A classifying dry
+        // run above may already have statted it in its own process.
         const descriptorAt = inputs.findIndex(
           (file) =>
             PROCESS_FD_PATH.test(file.operand) || PROCESS_FD_PATH.test(operandPath(base, file))
@@ -3674,7 +3736,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // needs neither a review nor a marker.
       if (!gatedWrite(scoped.tool, args, base)) return { unscoped: true };
       // An upload's dry run prints its `--path`, not its text: the model reviews the bytes the
-      // gate read from that path, which the marker binds and the CLI uploads.
+      // gate read from that path, which the marker binds; the CLI uploads the bytes of its own
+      // check's read, which match them unless the file changed since, which block mode refuses.
       if (!scoped.upload || typeof args.path !== "string" || args.content !== undefined)
         return { args, review: args, files, directory: commandDirectory };
       if (uploadText === undefined)
@@ -3708,11 +3771,14 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
 
     /**
      * Mints the marker the CLI consumes for a literal call that will run: keyed by the argument
-     * vector the CLI receives from the command that runs, the final one the gate returns, each
-     * word as the bash tool gives it (`given`), bound to the dry run's arguments and the digests
-     * of the files the gate read when a review or a deliberate pass stands behind them (`bound`),
-     * argv-only otherwise. Undefined when it was minted; else the refusal of a mint that failed,
-     * since the CLI would refuse the call anyway. A command whose argument vector the gate cannot
+     * vector of the command that runs, the final one the gate returns, each internal URL the gate
+     * resolved put as the host path the bash tool gives the CLI (`given`; a URL word it did not
+     * resolve stays as written and may not match what the CLI receives), bound to the dry run's
+     * arguments and the digests of the files the gate read when
+     * a review or a deliberate pass stands behind them (`bound`), argv-only otherwise. Undefined
+     * when it was minted; else the refusal of a mint that failed, which holds the call back in
+     * both modes rather than leave it to the CLI, which in warn mode would post it with a warning.
+     * A command whose argument vector the gate cannot
      * read gets no marker: `block` mode refuses it, and `warn` mode lets it run with a note, as
      * the CLI then posts it with a warning. A command one of whose lookups failed gets none
      * either, and undefined: the gate cannot tell the words the CLI receives, so it keys nothing,
@@ -3755,7 +3821,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // A `dispatch` command with its override flag removed and put back as a shell comment,
       // which runs whatever the gate decides.
       let revised: Input | undefined;
-      // The words the CLI receives from the call's command, looked up once (`giveWords`): its
+      // The gate's answer for the words of the call's command, looked up once (`giveWords`): its
       // reads, its dry run and its marker all take them.
       let given: GivenWords | undefined;
       // What the call's dry run printed and the digests of the files the gate read, which a
@@ -3791,21 +3857,27 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           mode = sessionMode(entries);
           checks = checkMode(envMode, entries);
         }
-        // The CLI reads the check mode from the store: every shell or cell could run it.
+        // The CLI reads the check mode from this process's owner file of the session's record
+        // (`recordCheckMode`): every shell or cell could run it.
         if (event.toolName === "bash" || event.toolName === "eval") {
           try {
             recordMode(checks);
           } catch {
-            // A store that takes no mode leaves the CLI's default, warn.
+            // A mode that could not be written leaves the CLI whatever the record holds: the mode
+            // an earlier call or the bind wrote, block included, or a record or store it cannot
+            // use, which it refuses on.
           }
         }
-        // Only a `bash` call in the literal grammar is read. Any other call runs, and the CLI
-        // refuses a gated write in it, which carries no marker.
+        // Only a `bash` call in the literal grammar is read. Any other call runs with no marker,
+        // and the CLI refuses a gated write in it in block mode and posts it with a warning in
+        // warn mode.
         if (event.toolName === "bash") {
           const scoped = scopedCommand(event.input.command, deps.fileBacked);
           if (scoped === undefined) return undefined;
-          // The reads take at most READ_SHARE of the call's deadline, raced from handler entry as
-          // the review is, which keeps the rest; the lookups behind its internal URLs are reads.
+          // The lookups behind the call's internal URLs and the scripts its reads run take at most
+          // READ_SHARE of the call's deadline, raced from handler entry as the review is; the
+          // gate's own file reads are synchronous and have no limit of their own, and the review
+          // gets what is left.
           const deadlineMs = callDeadlineMs();
           const readsEnd = started + Math.floor(deadlineMs * READ_SHARE);
           // The words of the command that runs, its override removed: a URL in an override
@@ -3831,7 +3903,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           }
           base = { ...identity(event, mode), tool: scoped.tool, path: scoped.label };
           // An upload's mapped dry run may show it is ungated even with no model role. Every
-          // other call is already gated, so refuse it before any read when no role resolves.
+          // other call is already gated, so refuse it before its file reads and its dry run when
+          // no role resolves; its URL lookups above have already run.
           const missingRole = resolveRole(ctx) === undefined;
           if (missingRole && !scoped.upload) decision = noModelRole;
           else {
@@ -3964,11 +4037,11 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           // The notice is best effort; the logger has it.
         }
       }
-      // The marker the CLI needs to post a literal write that will run, minted below. A call whose
-      // own tool ended while the gate still held it — its review is the await such an end falls
-      // in, and a marker stands for two hours — gets none: nothing of that call runs any more, so
-      // no marker is owed, and the entry says the mint was skipped. The outcome is unchanged
-      // either way.
+      // The marker the CLI checks before it posts a literal write that will run, minted below:
+      // block mode needs it, and warn mode posts a write with none with a warning. A call whose
+      // own tool ended while the gate still held it, during its lookups, its reads or its review,
+      // gets none: a marker stands for two hours, nothing of that call runs any more, so no marker
+      // is owed, and the entry says the mint was skipped. The outcome is unchanged either way.
       const mints = event.toolName === "bash" && base !== undefined && !decision.result?.block;
       const mintSkipped =
         mints && ended.has(event.toolCallId) ? ("call-ended" as const) : undefined;
@@ -3997,8 +4070,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // A review, or a pass the gate took over the dry run's arguments (a rebuttal, a breaker
       // trip), binds those arguments and the files' digests; a call no verdict stands behind (a
       // halt and another account among them) is argv-only. The mint reads the command the
-      // handler finally returns, the override comment put back, whose argv, each word as the bash
-      // tool gives it (`given`, set wherever `base` is), is what the CLI receives. A call this
+      // handler finally returns, the override comment put back, whose argv, each URL the gate
+      // resolved put as the bash tool gives it (`given`, set wherever `base` is), is what the CLI
+      // receives, save a URL word the gate did not resolve, which stays as written. A call this
       // entry already refused mints nothing: no command of it runs.
       let minted: ToolCallResult;
       if (refusal === undefined && mints && mintSkipped === undefined && given !== undefined) {

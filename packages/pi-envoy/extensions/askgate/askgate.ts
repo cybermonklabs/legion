@@ -73,9 +73,10 @@ const SHARED_ACCOUNT_PROVIDERS_ID = "askgate.sharedAccountProviders";
 /** What the entry hands the gate from its own extension: where the switch lives, and where notices go. */
 export interface AskGateHost {
   /**
-   * The session's envoy.json, found and read once by the extension that loads the gate: its path is
-   * named in the notice for an OMP_ASKGATE the gate ignores, and its Dispatch section is what the
-   * gate's own reads of a document and its decision records go through.
+   * The session's envoy.json, as the path the extension that loads the gate found for it: named in
+   * the notice for an OMP_ASKGATE the gate ignores, and handed to the gate's Dispatch clients
+   * (`sessionDispatchClient`), which read its Dispatch section again each time one is built, for
+   * the gate's own reads of a document and its decision records.
    */
   readonly configFile: Extract<SessionConfigFile, { error: null }>;
   /** Where the gate's bind-time warning goes: the host shows it again at each session start. */
@@ -121,15 +122,17 @@ function appendDump(p: string, text: string): void {
 type ToolCallHandler = (event: ToolCallEvent, ctx: GateCtx) => Promise<ToolCallResult>;
 
 /**
- * What the entry gets back from `registerAskGate`: the load, and the recorder for a write the
- * gate never saw, which the `dispatch` CLI logged in the session's ledger.
+ * What the entry gets back from `registerAskGate`: the load, and the recorder for a gated write
+ * the `dispatch` CLI logged in the session's ledger as unmarked.
  */
 export interface AskGateRegistration {
   /** Settles with the gate's load and rejects with its error, for the caller's notice. */
   readonly loaded: Promise<void>;
   /**
-   * Publishes one Dispatch decision record for a write that reached the CLI outside the form the
-   * gate reads (`decision-record.ts`). The write runs until Dispatch has answered it or the
+   * Publishes one Dispatch decision record for a gated write the CLI logged as unmarked
+   * (`decision-record.ts`): one sent outside the form the gate reads, or a literal one whose
+   * marker the CLI could not consume, its file changed after the review or its marker expired. The
+   * write runs until Dispatch has answered it or the
    * session's shutdown cuts it, and the caller awaits it outside its own handler. Answers the
    * text for the `recordError` of the `advisor-gate-record` follow-up the caller then appends
    * when the write failed or was given up, and undefined when it recorded or when the entry is
