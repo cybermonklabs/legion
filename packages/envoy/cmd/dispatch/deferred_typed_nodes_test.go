@@ -380,14 +380,17 @@ type typedNodesOverdue struct {
 // (runTypedNodesRetypedArm).
 // Edit-route arms add a decision holding a reading in a deferred version, then remove the
 // decision with its reading or the reading alone before any reconciliation
-// (runTypedNodesDroppedArm). Another places the decision in a blockquote with no tie rows:
-// its author is a session whose address the store cannot key. Each typed node starts live under
-// its type's supertag, placed only through part_of, with no block row or in_document. Both
-// indexing passes remain held, and the indexed-version history must not record the deferred
-// version, so paying it first cannot conceal a missed rowless removal. A tab's live text also
-// stays ahead through the edit. Each removed node must be gone under its stored supertag, its
-// placement and any reading authored_by kept and the decision's ties retracted; the census must
-// read no difference, no owed document and nothing left out once the edit indexes its version.
+// (runTypedNodesDroppedArm). Two more remove a decision with no tie rows, written by a session
+// whose address the store cannot key: one in a blockquote, and one directly inside another
+// decision at the document's top, which the deferred write gives no membership either, as it
+// gives the decision inside it none. Each typed node starts live under its type's supertag,
+// placed only through part_of, with no block row or in_document. Both indexing passes remain
+// held, and the indexed-version history must not record the deferred version, so paying it first
+// cannot conceal a missed rowless removal. A tab's live text also stays ahead through the edit.
+// Each removed node must be gone under its stored supertag, its placement and any reading
+// authored_by kept and the decision's ties retracted, and a decision that held the removed one
+// must stay live; the census must read no difference, no owed document and nothing left out once
+// the edit indexes its version.
 //
 // The controls: versions of exactly 2,000 blocks, which their writes index themselves, must pass
 // the same assertions; with the authored pass left out of the first write the case must fail
@@ -486,13 +489,16 @@ func TestADeferredVersionWritesItsTypedNodesInItsOwnCommit(t *testing.T) {
 		requireTypedNodesHold(t, runTypedNodesRetypedArm(t))
 	})
 	t.Run("a decision the edit route removes before reconciliation, the live text ahead, is gone with a clean census", func(t *testing.T) {
-		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedDecision, false))
+		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedDecision, typedNodesDroppedAtTop))
 	})
 	t.Run("a reading the edit route removes before reconciliation, the live text ahead, is gone with a clean census", func(t *testing.T) {
-		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedReading, false))
+		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedReading, typedNodesDroppedAtTop))
 	})
 	t.Run("a nested decision with no tie rows and its reading are gone after an edit before reconciliation, with a clean census", func(t *testing.T) {
-		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedDecision, true))
+		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedDecision, typedNodesDroppedInQuote))
+	})
+	t.Run("a decision with no tie rows directly inside another decision, and its reading, are gone after an edit before reconciliation, with a clean census", func(t *testing.T) {
+		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedDecision, typedNodesDroppedInDecision))
 	})
 	t.Run("debts older than the bound are differences, on four documents of a database of their own", func(t *testing.T) {
 		requireTypedNodesHold(t, runTypedNodesOverdueArm(t, typedNodesOverdueNoFault))
@@ -1224,7 +1230,7 @@ func writeTypedNodesVersion(t *testing.T, process *dispatchProcess, database *st
 	if fault != "" {
 		armTypedNodesFault(t, process, document, fault)
 	}
-	body := typedNodesUploadBody(t, process, document.issue, markdown)
+	body := censusBody(t, typedNodesUploadBody(t, process, document.issue, markdown))
 	ownRead := liveWritePausePath(document.id, docs.PauseBeforeOwnRead)
 	commit := liveWritePausePath(document.id, docs.PauseBeforeCommit)
 	released := map[string]bool{}
@@ -1326,7 +1332,7 @@ func holdTypedNodesPasses(t *testing.T, database *store.Store, process *dispatch
 // document and the number of the version the upload wrote.
 func uploadTypedNodesDocument(t *testing.T, process *dispatchProcess, issue, content string) (typedNodesDocument, int) {
 	t.Helper()
-	answer := process.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", typedNodesUploadBody(t, process, issue, content), asUser(dispatchTestLogin))
+	answer := process.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", censusBody(t, typedNodesUploadBody(t, process, issue, content)), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated {
 		t.Fatalf("upload %s to %s: %s", typedNodesName, issue, answer)
 	}
@@ -1335,18 +1341,14 @@ func uploadTypedNodesDocument(t *testing.T, process *dispatchProcess, issue, con
 
 // typedNodesUploadBody is the body of an upload of content as the issue's document
 // typedNodesName, naming the token of the version it replaces where the document has one
-// (uploadBase).
-func typedNodesUploadBody(t *testing.T, process *dispatchProcess, issue, content string) string {
+// (uploadBase), for the caller to encode (censusBody) once it has set what more it sends.
+func typedNodesUploadBody(t *testing.T, process *dispatchProcess, issue, content string) map[string]any {
 	t.Helper()
 	body := map[string]any{"name": typedNodesName, "content": content}
 	if base := process.uploadBase(t, "/api/v1/issues/"+issue+"/artifacts", typedNodesName); base != nil {
 		body["precondition"] = base
 	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode the upload of %s: %v", typedNodesName, err)
-	}
-	return string(encoded)
+	return body
 }
 
 // decodeTypedNodesUpload reads the document and the version number an upload's answer names.
@@ -2312,6 +2314,25 @@ const (
 	typedNodesRetypedIndexed   = "after the reconciliation of the version that removes the retyped decision"
 	typedNodesDroppedDecision  = "d-dropped"
 	typedNodesDroppedReading   = "g-dropped"
+	typedNodesDroppedOuter     = "d-outer"
+)
+
+// typedNodesDroppedShape is where runTypedNodesDroppedArm's deferred decision stands, and so
+// which ties it holds.
+type typedNodesDroppedShape int
+
+const (
+	// typedNodesDroppedAtTop stands it at the document's top, shaping the requirement, in a
+	// version a person uploads: it holds shaped and decided_by rows, and its reading an
+	// authored_by.
+	typedNodesDroppedAtTop typedNodesDroppedShape = iota
+	// typedNodesDroppedInQuote stands it in a blockquote, shaping nothing, in a version a session
+	// past the store's address bound uploads, so neither typed block holds a tie row.
+	typedNodesDroppedInQuote
+	// typedNodesDroppedInDecision stands it directly inside another decision at the document's
+	// top (typedNodesDroppedOuter), uploaded as typedNodesDroppedInQuote is, so none of the three
+	// typed blocks holds a tie row.
+	typedNodesDroppedInDecision
 )
 
 // typedNodesPointer is the block[] value that points at block id of document on issue.
@@ -2704,14 +2725,14 @@ func typedNodesRetypedFindings(t *testing.T, where string, rows docs.StoreRowsFo
 }
 
 // runTypedNodesDroppedArm adds a decision and its reading in a deferred version, with no block
-// rows or memberships, then removes the decision (and its reading), or only the reading, through
-// the edit route before reconciliation. The held block-index and forms passes keep the deferred
-// version unpaid; the indexed-version-history assertion below proves neither indexed it first.
-// The room's live text also stays ahead, exercising the reconciliation's skip behind the leases.
-// With nested, the decision stands in a blockquote and neither typed block has a tie row.
+// rows or memberships, standing as shape says, then removes the decision (and its reading), or
+// only the reading, through the edit route before reconciliation. The held block-index and forms
+// passes keep the deferred version unpaid; the indexed-version-history assertion below proves
+// neither indexed it first. The room's live text also stays ahead through the edit.
 // Every arm requires the removed nodes gone under their stored supertags, their placement kept,
-// the decision's removed ties retracted, and a clean census once the edit pays the index debt.
-func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodesOutcome {
+// the decision's removed ties retracted, a decision that held the removed one live, and a clean
+// census once the edit pays the index debt.
+func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDroppedShape) typedNodesOutcome {
 	t.Helper()
 	database, process, restart, issue := startTypedNodesArm(t)
 	blocks := typedNodesBound + 1
@@ -2724,17 +2745,22 @@ func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodes
 	holdTypedNodesPasses(t, database, process)
 
 	decisionMarkdown := "::::decision{#" + typedNodesDroppedDecision
-	if !nested {
+	if shape == typedNodesDroppedAtTop {
 		decisionMarkdown += " shaped=\"" + typedNodesPointer(issue, document, "r-kept") + "\""
 	}
 	decisionMarkdown += "}\nThe decision a deferred version adds.\n\n:::reading{#" + typedNodesDroppedReading + "}\nThe reading of that decision.\n:::\n::::\n"
 	var deferred int
-	if nested {
-		head += "> " + strings.ReplaceAll(strings.TrimSuffix(decisionMarkdown, "\n"), "\n", "\n> ") + "\n\n"
-		var body map[string]any
-		if err := json.Unmarshal([]byte(typedNodesUploadBody(t, process, issue, typedNodesFilled(t, head, blocks))), &body); err != nil {
-			t.Fatalf("decode the nested decision's upload body: %v", err)
+	switch shape {
+	case typedNodesDroppedAtTop:
+		head += decisionMarkdown + "\n"
+		_, deferred = uploadTypedNodesDocument(t, process, issue, typedNodesFilled(t, head, blocks))
+	default:
+		if shape == typedNodesDroppedInQuote {
+			head += "> " + strings.ReplaceAll(strings.TrimSuffix(decisionMarkdown, "\n"), "\n", "\n> ") + "\n\n"
+		} else {
+			head += ":::::decision{#" + typedNodesDroppedOuter + "}\nThe decision that holds the one a deferred version adds.\n\n" + decisionMarkdown + ":::::\n\n"
 		}
+		body := typedNodesUploadBody(t, process, issue, typedNodesFilled(t, head, blocks))
 		// A session id has no length bound, but its author node must fit the store's key.
 		// This real upload therefore proves no keyable author and writes no decided_by row.
 		body["actor"] = model.Actor{Kind: "session", ID: strings.Repeat("s", graphstore.MaxAddressBytes+1)}
@@ -2743,21 +2769,23 @@ func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodes
 			t.Fatalf("upload the nested decision without a keyable author: %s", answer)
 		}
 		_, deferred = decodeTypedNodesUpload(t, answer)
-	} else {
-		head += decisionMarkdown + "\n"
-		_, deferred = uploadTypedNodesDocument(t, process, issue, typedNodesFilled(t, head, blocks))
 	}
 	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
 	decision := typedNodesBlockKey(document, typedNodesDroppedDecision)
 	reading := typedNodesBlockKey(document, typedNodesDroppedReading)
+	outer := typedNodesBlockKey(document, typedNodesDroppedOuter)
 	keys := []docs.StoreNodeKey{decision, reading}
+	if shape == typedNodesDroppedInDecision {
+		keys = append(keys, outer)
+	}
 	beforeRows := readTypedNodeRows(t, database, document, keys, typedNodesRestatedDeferred)
 	before := decodeTypedNodesRead(t, beforeRows)
 	if len(beforeRows.Blocks) != 0 {
-		t.Fatalf("the deferred decision and reading already have block rows: %s", beforeRows.Blocks)
+		t.Fatalf("the deferred typed blocks already have block rows: %s", beforeRows.Blocks)
 	}
 	decisionParent := docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}
-	if nested {
+	switch shape {
+	case typedNodesDroppedInQuote:
 		placement := placeTypedNodes(document.ref, typedNodesServed(t, process, document.id))
 		container := placement.parent[typedNodesDroppedDecision]
 		if placement.types[container] != "blockquote" || placement.parent[typedNodesDroppedReading] != typedNodesDroppedDecision {
@@ -2777,15 +2805,39 @@ func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodes
 				t.Fatalf("the deferred nested decision, reading or blockquote already has projection rows: %s", typedNodesJSON(rows))
 			}
 		}
+	case typedNodesDroppedInDecision:
+		placement := placeTypedNodes(document.ref, typedNodesServed(t, process, document.id))
+		if placement.parent[typedNodesDroppedDecision] != typedNodesDroppedOuter || placement.types[typedNodesDroppedOuter] != "decision" ||
+			placement.parent[typedNodesDroppedOuter] != "" || placement.parent[typedNodesDroppedReading] != typedNodesDroppedDecision {
+			t.Fatalf("the nested fixture places the decision under %q (%s), that block under %q and the reading under %q, want the outer decision at the document's top and the decision",
+				placement.parent[typedNodesDroppedDecision], placement.types[typedNodesDroppedOuter], placement.parent[typedNodesDroppedOuter], placement.parent[typedNodesDroppedReading])
+		}
+		decisionParent = outer
+		if len(beforeRows.Texts)+len(beforeRows.Refs) != 0 {
+			t.Fatalf("the deferred decisions or reading already have projection rows: %s", typedNodesJSON(beforeRows))
+		}
 	}
-	for _, want := range []struct {
+	// Each typed block the deferred write placed, with its supertag and the one part_of it holds,
+	// and each tie the case counts on one of them.
+	type placedNode struct {
 		key      docs.StoreNodeKey
 		supertag string
 		parent   docs.StoreNodeKey
-	}{
+	}
+	type nodeTie struct {
+		key  docs.StoreNodeKey
+		kind string
+	}
+	placed := []placedNode{
 		{decision, refs.DecisionSupertag, decisionParent},
 		{reading, refs.ReadingSupertag, decision},
-	} {
+	}
+	ties := []nodeTie{{decision, refs.TupleShaped}, {decision, graphstore.TupleDecidedBy}, {reading, graphstore.TupleAuthoredBy}}
+	if shape == typedNodesDroppedInDecision {
+		placed = append(placed, placedNode{outer, refs.DecisionSupertag, docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}})
+		ties = append(ties, nodeTie{outer, refs.TupleShaped}, nodeTie{outer, graphstore.TupleDecidedBy})
+	}
+	for _, want := range placed {
 		node, held := before.nodes[want.key]
 		if !held || node.State != graphstore.StateLive || node.Supertag != want.supertag {
 			t.Fatalf("the deferred write left %+v of %s, want a live %s node", node, want.key.ID, want.supertag)
@@ -2796,12 +2848,9 @@ func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodes
 				want.key.ID, parents, before.out(want.key, refs.TupleInDocument), want.parent)
 		}
 	}
-	for _, tie := range []struct {
-		key  docs.StoreNodeKey
-		kind string
-	}{{decision, refs.TupleShaped}, {decision, graphstore.TupleDecidedBy}, {reading, graphstore.TupleAuthoredBy}} {
+	for _, tie := range ties {
 		want := 1
-		if nested {
+		if shape != typedNodesDroppedAtTop {
 			want = 0
 		}
 		if held := before.out(tie.key, tie.kind); len(held) != want {
@@ -2816,10 +2865,17 @@ func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodes
 	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
 	dropDecision := block == typedNodesDroppedDecision
 	where := "after the edit route removes the deferred reading"
-	decisionState, wantRows := graphstore.StateLive, 1
+	isRemoved := func(key docs.StoreNodeKey) bool { return key == reading || dropDecision && key == decision }
+	decisionState := graphstore.StateLive
 	if dropDecision {
 		where = "after the edit route removes the deferred decision"
-		decisionState, wantRows = graphstore.StateGone, 0
+		decisionState = graphstore.StateGone
+	}
+	wantRows := 0
+	for _, key := range keys {
+		if !isRemoved(key) {
+			wantRows++
+		}
 	}
 	number := writeTypedNodesEdit(t, process, database, document, deferred, []map[string]any{{"op": "delete", "block": block}})
 	if number != deferred+1 {
@@ -2836,18 +2892,22 @@ func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodes
 	}
 	rows := readTypedNodeRows(t, database, document, keys, where)
 	after := decodeTypedNodesRead(t, rows)
-	outcome.findings = append(outcome.findings, typedNodesStatesFindings(where, after, document, []typedNodesState{
+	states := []typedNodesState{
 		{role: "the deferred decision", id: typedNodesDroppedDecision, state: decisionState},
 		{role: "the deferred reading", id: typedNodesDroppedReading, state: graphstore.StateGone},
-	})...)
+	}
+	if shape == typedNodesDroppedInDecision {
+		states = append(states, typedNodesState{role: "the decision that holds the deferred decision", id: typedNodesDroppedOuter, state: graphstore.StateLive})
+	}
+	outcome.findings = append(outcome.findings, typedNodesStatesFindings(where, after, document, states)...)
 	if len(rows.Blocks) != wantRows {
-		outcome.findings = append(outcome.findings, fmt.Sprintf("%s: the decision and reading have %d block rows, want %d", where, len(rows.Blocks), wantRows))
+		outcome.findings = append(outcome.findings, fmt.Sprintf("%s: the deferred typed blocks have %d block rows, want %d", where, len(rows.Blocks), wantRows))
 	}
 	for _, key := range keys {
 		if node, held := after.nodes[key]; held && node.Supertag != before.nodes[key].Supertag {
 			outcome.findings = append(outcome.findings, fmt.Sprintf("%s: %s has supertag %s, want its stored %s", where, key.ID, node.Supertag, before.nodes[key].Supertag))
 		}
-		removed := key == reading || dropDecision
+		removed := isRemoved(key)
 		if removed && len(after.out(key, refs.TupleInDocument)) != 0 {
 			outcome.findings = append(outcome.findings, fmt.Sprintf("%s: the removed node %s acquired an in_document", where, key.ID))
 		}

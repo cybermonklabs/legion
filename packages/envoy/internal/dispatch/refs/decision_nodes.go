@@ -630,13 +630,17 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // Candidates come through document_blocks and block_refs rows, current part_of into the
 // document, and current part_of into a block whose current in_document names this document.
 // The last read reaches deferred decisions nested in ordinary containers with no tie row or
-// membership of their own. Each incoming tuple read is keyed by its holder, and each candidate
-// probes graph_nodes by its primary key. Readings also come through current part_of into a
-// candidate decision or an ask whose block this document holds. The document's address prefix
-// keeps a reading of a copied ask on another document out of this document's candidates.
+// membership of their own. From each present decision the read then follows current part_of
+// down to the decisions and readings it holds, and on through each decision it reaches, at any
+// depth: a decision directly inside a decision has no membership either, since the deferred
+// write's climb stops at a decision. That descent keeps to this document's addresses. Readings
+// also come through current part_of into an ask whose block this document holds. Each incoming
+// tuple read is keyed by its holder, and each candidate probes graph_nodes by its primary key.
+// The document's address prefix keeps a reading of a copied ask on another document out of this
+// document's candidates.
 func placedTypedNodes(ctx context.Context, q Queryer, artifactID, refKey string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
-		with candidates as (
+		with recursive candidates as (
 			select d.node_address as id from document_blocks d
 			where d.artifact_id = $1::uuid and d.node_kind = $3 and d.type = any($4::text[])
 			union
@@ -662,22 +666,31 @@ func placedTypedNodes(ctx context.Context, q Queryer, artifactID, refKey string)
 				offset 0
 			) node
 		),
-		holders as (
-			select $3::text as kind, id from typed where supertag = $6
-			union all
-			select $7::text, q.id::text from asks q where q.block_artifact_id = $1::uuid
+		placed (id, supertag) as (
+			select id, supertag from typed where left(id, length($2) + 1) = $2 || '#'
+			union
+			select node.id, node.supertag from placed p
+			cross join lateral (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = $3 and t.to_id = p.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
+			cross join lateral (
+				select g.id, g.supertag from graph_nodes g
+				where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = any($4::text[])
+				offset 0
+			) node
+			where p.supertag = $6 and part.asserted and part.from_kind = $3
+			  and left(part.from_id, length($2) + 1) = $2 || '#'
 		)
-		select id, supertag from typed
+		select id, supertag from placed
 		union
-		select node.id, node.supertag from holders h
+		select node.id, node.supertag from asks q
 		cross join lateral (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = h.kind and t.to_id = h.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
+		`t.to_kind = $7 and t.to_id = q.id::text and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
 		cross join lateral (
 			select g.id, g.supertag from graph_nodes g
 			where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = $8
 			offset 0
 		) node
-		where part.asserted and part.from_kind = $3
+		where q.block_artifact_id = $1::uuid and part.asserted and part.from_kind = $3
 	`, artifactID, refKey, BlockNodeKind, []string{DecisionSupertag, ReadingSupertag}, graphstore.StateGone,
 		DecisionSupertag, graphstore.KindAsk, ReadingSupertag)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -687,94 +688,144 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 	}
 }
 
-// Both passes find an untied decision under an ordinary container through that container's
-// membership, and then find its reading through the decision. Neither typed node has a row or
-// membership of its own. A deferred retype still gives the decision's block its new membership.
+// Both passes find untied decisions and readings that no row and no membership of their own
+// place: a decision in an ordinary container through that container's membership, and from each
+// decision the decisions and readings it holds, at every depth, through current part_of alone.
+// The second shape nests a decision directly in a decision, whose climb gives neither a
+// membership, and a third decision in that one. A deferred retype of the shape's retyped block
+// gives that block its new membership and leaves every other block gone.
 func TestANestedDeferredDecisionWithoutTiesIsRemovedOrRetyped(t *testing.T) {
 	t.Parallel()
-	for _, indexed := range []bool{false, true} {
-		for _, retyped := range []bool{false, true} {
-			t.Run(fmt.Sprintf("indexed=%t/retyped=%t", indexed, retyped), func(t *testing.T) {
-				ctx := context.Background()
-				database := parentDatabase(t)
-				document := newParentDocument(t, database, "NEST", "notes")
-				alice := model.Actor{Kind: "user", ID: "alice"}
-				deferred := func(number int, version typedVersion, written versionRecord) {
-					t.Helper()
-					commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
-						facts, err := versionFacts(ctx, tx, document.artifact, number, version, TypedSources{})
-						if err != nil {
-							return graphstore.Uncaused{}, err
-						}
-						index, err := ReadBlockIndex(ctx, tx, document.artifact)
-						if err != nil {
-							return graphstore.Uncaused{}, err
-						}
-						record, err := ReadIndexedVersion(ctx, tx, document.artifact, number)
-						if err != nil {
-							return graphstore.Uncaused{}, err
-						}
-						plan, err := PlanDecisionNodes(ctx, tx, index, document.artifact, number, written.at, facts, graphstore.Uncaused{}, &AuthoredVersion{
-							Record: record, Blocks: version.blocks, Pointers: version.pointers,
-						})
-						if err != nil {
-							return graphstore.Uncaused{}, err
-						}
-						return plan.Stated(), store.RunWrite(ctx, tx, plan.Queue)
-					}, written.event)
-				}
-				first := renderTypedVersion(t, "> ::::decision{#d1}\n> The choice.\n>\n> :::reading{#g1}\n> The reading.\n> :::\n> ::::\n")
-				firstRecord := document.writeVersion(t, 1, first.markdown, alice)
-				deferred(1, first, firstRecord)
-				held, err := placedTypedNodes(ctx, database.Pool, document.artifact, document.refKey)
-				if want := map[string]string{"d1": DecisionSupertag, "g1": ReadingSupertag}; err != nil || !reflect.DeepEqual(held, want) {
-					t.Fatalf("the nested deferred nodes read %v, %v, want %v", held, err, want)
-				}
-				before := readAuthored(t, database.Pool, document, []string{"d1", "g1"})
-				for _, id := range []string{"d1", "g1"} {
-					if before.rows[id] != 0 || len(currentTies(t, database.Pool, BlockNodeKind, document.address(id), TupleInDocument)) != 0 {
-						t.Fatalf("the deferred block %s already has a row or membership", id)
+	for _, shape := range []struct {
+		name, markdown string
+		// typed is each decision and reading with its supertag; parents the block each one's
+		// part_of names, where that is a block with an id of its own; retype the block a
+		// retyped version keeps as a requirement.
+		typed   map[string]string
+		parents map[string]string
+		retype  string
+	}{
+		{
+			name:     "a decision and its reading in a blockquote",
+			markdown: "> ::::decision{#d1}\n> The choice.\n>\n> :::reading{#g1}\n> The reading.\n> :::\n> ::::\n",
+			typed:    map[string]string{"d1": DecisionSupertag, "g1": ReadingSupertag},
+			parents:  map[string]string{"g1": "d1"},
+			retype:   "d1",
+		},
+		{
+			name: "decisions nested directly in decisions, each with a reading",
+			markdown: "::::::decision{#d1}\nThe outer choice.\n\n" +
+				":::::decision{#d2}\nThe inner choice.\n\n" +
+				"::::decision{#d3}\nThe innermost choice.\n\n:::reading{#g3}\nThe innermost reading.\n:::\n::::\n\n" +
+				":::reading{#g2}\nThe inner reading.\n:::\n:::::\n\n:::reading{#g1}\nThe outer reading.\n:::\n::::::\n",
+			typed: map[string]string{
+				"d1": DecisionSupertag, "d2": DecisionSupertag, "d3": DecisionSupertag,
+				"g1": ReadingSupertag, "g2": ReadingSupertag, "g3": ReadingSupertag,
+			},
+			parents: map[string]string{"d2": "d1", "d3": "d2", "g1": "d1", "g2": "d2", "g3": "d3"},
+			retype:  "d2",
+		},
+	} {
+		ids := slices.Sorted(maps.Keys(shape.typed))
+		for _, indexed := range []bool{false, true} {
+			for _, retyped := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/indexed=%t/retyped=%t", shape.name, indexed, retyped), func(t *testing.T) {
+					ctx := context.Background()
+					database := parentDatabase(t)
+					document := newParentDocument(t, database, "NEST", "notes")
+					alice := model.Actor{Kind: "user", ID: "alice"}
+					deferred := func(number int, version typedVersion, written versionRecord) {
+						t.Helper()
+						commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+							facts, err := versionFacts(ctx, tx, document.artifact, number, version, TypedSources{})
+							if err != nil {
+								return graphstore.Uncaused{}, err
+							}
+							index, err := ReadBlockIndex(ctx, tx, document.artifact)
+							if err != nil {
+								return graphstore.Uncaused{}, err
+							}
+							record, err := ReadIndexedVersion(ctx, tx, document.artifact, number)
+							if err != nil {
+								return graphstore.Uncaused{}, err
+							}
+							plan, err := PlanDecisionNodes(ctx, tx, index, document.artifact, number, written.at, facts, graphstore.Uncaused{}, &AuthoredVersion{
+								Record: record, Blocks: version.blocks, Pointers: version.pointers,
+							})
+							if err != nil {
+								return graphstore.Uncaused{}, err
+							}
+							return plan.Stated(), store.RunWrite(ctx, tx, plan.Queue)
+						}, written.event)
 					}
-				}
-				if rows := typedRows(t, database.Pool, document.artifact); len(rows) != 0 {
-					t.Fatalf("the untied decision already has tie rows: %+v", rows)
-				}
-				requireAuthoredNode(t, before, document.address("d1"), DecisionSupertag, graphstore.StateLive)
-				requireAuthoredNode(t, before, document.address("g1"), ReadingSupertag, graphstore.StateLive)
+					first := renderTypedVersion(t, shape.markdown)
+					firstRecord := document.writeVersion(t, 1, first.markdown, alice)
+					deferred(1, first, firstRecord)
+					// The premise, read off the store itself: each typed node live under its
+					// supertag with one current placement, and no row, membership or tie row.
+					before := readAuthored(t, database.Pool, document, ids)
+					for _, id := range ids {
+						requireAuthoredNode(t, before, document.address(id), shape.typed[id], graphstore.StateLive)
+						if before.rows[id] != 0 || len(currentTies(t, database.Pool, BlockNodeKind, document.address(id), TupleInDocument)) != 0 {
+							t.Fatalf("the deferred block %s already has a row or membership", id)
+						}
+						parents := currentTies(t, database.Pool, BlockNodeKind, document.address(id), graphstore.TuplePartOf)
+						if len(parents) != 1 {
+							t.Fatalf("the deferred block %s is placed at %v, want one current part_of", id, parents)
+						}
+						if parent, named := shape.parents[id]; named && parents[0] != graphstore.TuplePartOf+" -> "+BlockNodeKind+" "+document.address(parent) {
+							t.Fatalf("the deferred block %s is placed at %v, want the block %s", id, parents, parent)
+						}
+					}
+					if rows := typedRows(t, database.Pool, document.artifact); len(rows) != 0 {
+						t.Fatalf("the untied decisions already have tie rows: %+v", rows)
+					}
+					heldBefore, err := placedTypedNodes(ctx, database.Pool, document.artifact, document.refKey)
+					if err != nil {
+						t.Fatalf("read the nested deferred nodes before removal: %v", err)
+					}
 
-				markdown := "The decision and its reading are removed.\n"
-				if retyped {
-					markdown = ":::requirement{#d1}\nThe same id, now a requirement.\n:::\n"
-				}
-				second := renderTypedVersion(t, markdown)
-				secondRecord := document.writeVersion(t, 2, second.markdown, alice)
-				if indexed {
-					indexWhole(t, database, document, 2, second, secondRecord)
-				} else {
-					deferred(2, second, secondRecord)
-				}
-				after := readAuthored(t, database.Pool, document, []string{"d1", "g1"})
-				state, supertag := graphstore.StateGone, DecisionSupertag
-				if retyped {
-					state, supertag = graphstore.StateLive, BlockSupertag
-					if want := []string{TupleInDocument + " -> artifact " + document.refKey}; !slices.Equal(currentTies(t, database.Pool, BlockNodeKind, document.address("d1"), TupleInDocument), want) {
-						t.Errorf("the retyped decision does not state its membership of %s", document.refKey)
+					markdown := "The decisions and their readings are removed.\n"
+					if retyped {
+						markdown = ":::requirement{#" + shape.retype + "}\nThe same id, now a requirement.\n:::\n"
 					}
-				}
-				requireAuthoredNode(t, after, document.address("d1"), supertag, state)
-				requireAuthoredNode(t, after, document.address("g1"), ReadingSupertag, graphstore.StateGone)
-				for relation, asserted := range before.current {
-					if relation.kind == graphstore.TuplePartOf && (!retyped || relation.fromID == document.address("g1")) && after.current[relation] != asserted {
-						t.Errorf("the removal changed the stored placement %+v", relation)
+					second := renderTypedVersion(t, markdown)
+					secondRecord := document.writeVersion(t, 2, second.markdown, alice)
+					if indexed {
+						indexWhole(t, database, document, 2, second, secondRecord)
+					} else {
+						deferred(2, second, secondRecord)
 					}
-				}
-			})
+					after := readAuthored(t, database.Pool, document, ids)
+					for _, id := range ids {
+						if retyped && id == shape.retype {
+							requireAuthoredNode(t, after, document.address(id), BlockSupertag, graphstore.StateLive)
+							if want := []string{TupleInDocument + " -> artifact " + document.refKey}; !slices.Equal(currentTies(t, database.Pool, BlockNodeKind, document.address(id), TupleInDocument), want) {
+								t.Errorf("the retyped decision %s does not state its membership of %s", id, document.refKey)
+							}
+							continue
+						}
+						requireAuthoredNode(t, after, document.address(id), shape.typed[id], graphstore.StateGone)
+					}
+					for relation, asserted := range before.current {
+						if relation.kind == graphstore.TuplePartOf && !(retyped && relation.fromID == document.address(shape.retype)) && after.current[relation] != asserted {
+							t.Errorf("the removal changed the stored placement %+v", relation)
+						}
+					}
+					// Check discovery after the gone-state assertions: an old-query control
+					// must reach those assertions, not stop at a discovery-based premise.
+					if !reflect.DeepEqual(heldBefore, shape.typed) {
+						t.Errorf("the nested deferred nodes read %v before removal, want %v", heldBefore, shape.typed)
+					}
+				})
+			}
 		}
 	}
 }
 
-// Candidate membership follows current tuples, not an address prefix or a historical parent.
-// An ask's reading in a second document is not borrowed from that copy into the ask's document.
+// Candidate membership follows current tuples, not an address prefix or a historical parent, at
+// every level a decision holds decisions and readings. An ask's reading in a second document, and
+// a decision of a second document placed under this document's decision, are not borrowed.
 func TestPlacedTypedNodesRespectsCurrentContainerAndDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -800,6 +851,10 @@ func TestPlacedTypedNodesRespectsCurrentContainerAndDocument(t *testing.T) {
 	foreignContainer := add(other, "quote", BlockSupertag, graphstore.StateLive)
 	decision := add(document, "d1", DecisionSupertag, graphstore.StateProposed)
 	reading := add(document, "g1", ReadingSupertag, graphstore.StateOvertaken)
+	inner := add(document, "d2", DecisionSupertag, graphstore.StateSettled)
+	innerReading := add(document, "g2", ReadingSupertag, graphstore.StateLive)
+	foreignInner := add(other, "d-copy", DecisionSupertag, graphstore.StateLive)
+	foreignInnerReading := add(other, "g-copy-inner", ReadingSupertag, graphstore.StateLive)
 	elsewhere := add(document, "d-elsewhere", DecisionSupertag, graphstore.StateLive)
 	elsewhereReading := add(document, "g-elsewhere", ReadingSupertag, graphstore.StateLive)
 	askReading := add(document, "g-ask", ReadingSupertag, graphstore.StateLive)
@@ -809,6 +864,10 @@ func TestPlacedTypedNodesRespectsCurrentContainerAndDocument(t *testing.T) {
 		membership(foreignContainer, other.refKey, first.at, alice).Tuple,
 		parentTuple(decision, BlockNodeKind, container, first.at, alice, true).Tuple,
 		parentTuple(reading, BlockNodeKind, decision, first.at, alice, true).Tuple,
+		parentTuple(inner, BlockNodeKind, decision, first.at, alice, true).Tuple,
+		parentTuple(innerReading, BlockNodeKind, inner, first.at, alice, true).Tuple,
+		parentTuple(foreignInner, BlockNodeKind, decision, first.at, alice, true).Tuple,
+		parentTuple(foreignInnerReading, BlockNodeKind, foreignInner, first.at, alice, true).Tuple,
 		parentTuple(elsewhere, BlockNodeKind, foreignContainer, first.at, alice, true).Tuple,
 		parentTuple(elsewhereReading, BlockNodeKind, elsewhere, first.at, alice, true).Tuple,
 		parentTuple(askReading, graphstore.KindAsk, ask, first.at, alice, true).Tuple,
@@ -834,7 +893,7 @@ func TestPlacedTypedNodesRespectsCurrentContainerAndDocument(t *testing.T) {
 			t.Fatalf("%s: placed nodes %v, %v, want %v", stage, held, err, want)
 		}
 	}
-	all := map[string]string{"d1": DecisionSupertag, "g1": ReadingSupertag, "g-ask": ReadingSupertag}
+	all := map[string]string{"d1": DecisionSupertag, "g1": ReadingSupertag, "d2": DecisionSupertag, "g2": ReadingSupertag, "g-ask": ReadingSupertag}
 	onlyAsk := map[string]string{"g-ask": ReadingSupertag}
 	write(1, nodes, tuples)
 	requirePlaced("the initial placement", all)
@@ -848,8 +907,34 @@ func TestPlacedTypedNodesRespectsCurrentContainerAndDocument(t *testing.T) {
 		parentTuple(decision, BlockNodeKind, container, first.at, alice, true).Tuple,
 	})
 	requirePlaced("after restoring the decision's own container", all)
+	write(4, nil, []graphstore.Tuple{
+		parentTuple(inner, BlockNodeKind, decision, first.at, alice, false).Tuple,
+		parentTuple(inner, BlockNodeKind, foreignContainer, first.at, alice, true).Tuple,
+	})
+	requirePlaced("after moving the inner decision to another document's container",
+		map[string]string{"d1": DecisionSupertag, "g1": ReadingSupertag, "g-ask": ReadingSupertag})
 	member := membership(container, document.refKey, first.at, alice).Tuple
 	member.Asserted = false
-	write(4, nil, []graphstore.Tuple{member})
+	write(5, nil, []graphstore.Tuple{member})
 	requirePlaced("after retracting the container's membership", onlyAsk)
+}
+
+// A block both reads name is subtracted once, and neither read loses its links or supertags.
+func TestGoneSinceStatedSubtractsBothReadsWithoutChangingThem(t *testing.T) {
+	t.Parallel()
+	members := map[string][]heldLink{"b": nil, "a": {{kind: TupleShaped}}, "c": nil}
+	placed := map[string]string{"b": DecisionSupertag, "d": ReadingSupertag, "e": DecisionSupertag}
+	nodes := []model.ArtifactBlock{{ID: "a"}, {ID: "d"}}
+	if got := goneSinceStated(members, placed, nodes, []string{"c"}); !slices.Equal(got, []string{"b", "e"}) {
+		t.Errorf("the blocks gone since stated are %v, want [b e], each once in id order", got)
+	}
+	if want := map[string][]heldLink{"b": nil, "a": {{kind: TupleShaped}}, "c": nil}; !reflect.DeepEqual(members, want) {
+		t.Errorf("the subtraction changed members to %v, want %v", members, want)
+	}
+	if want := map[string]string{"b": DecisionSupertag, "d": ReadingSupertag, "e": DecisionSupertag}; !maps.Equal(placed, want) {
+		t.Errorf("the subtraction changed placed nodes to %v, want %v", placed, want)
+	}
+	if got := goneSinceStated(nil, nil, nodes, nil); got != nil {
+		t.Errorf("with neither read holding a block, the subtraction is %v, want nil", got)
+	}
 }

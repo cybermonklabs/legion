@@ -266,8 +266,8 @@ func (b *BlockIndexing) planBlockNodes(
 	// Where the pass reads the store's statement, heldDocumentBlocks names the document's
 	// members and their links, and placedTypedNodes names its decisions and readings, including
 	// those a deferred write placed through part_of alone. A block either read names that the
-	// version no longer holds may have no row for deleted to name. Their combined identities
-	// go through goneSinceStated once. Every stored address fits the store's bound.
+	// version no longer holds may have no row for deleted to name. goneSinceStated takes both
+	// reads and subtracts the version from them once. Every stored address fits the store's bound.
 	// Such a pass also reads each kept row's node (keptRows), which a deferred write may have
 	// stated gone or under another supertag without changing its row.
 	var statement heldStatement
@@ -279,14 +279,11 @@ func (b *BlockIndexing) planBlockNodes(
 			return heldStatement{}, nil, err
 		}
 		statement.read = true
-		held, err := placedTypedNodes(ctx, q, b.artifactID, refKey)
+		placed, err := placedTypedNodes(ctx, q, b.artifactID, refKey)
 		if err != nil {
 			return heldStatement{}, nil, err
 		}
-		for id := range statement.links {
-			held[id] = ""
-		}
-		sinceStated = goneSinceStated(held, nodes, b.deleted)
+		sinceStated = goneSinceStated(statement.links, placed, nodes, b.deleted)
 		kept = b.keptRows(nodes, texts)
 	}
 	// A block the version no longer holds has its node stated gone, whatever state it held: a

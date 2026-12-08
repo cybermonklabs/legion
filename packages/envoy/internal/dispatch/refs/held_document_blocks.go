@@ -248,13 +248,15 @@ func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) (map[stri
 	return held, rows.Err()
 }
 
-// goneSinceStated is, in id order, each block the store holds present in the document (the
-// combined ids of heldDocumentBlocks and placedTypedNodes) that the version holds no node of
-// (nodes, its unique blocks) and whose row the pass did not drop (deleted, which the pass states
-// gone itself). It includes a block another release dropped without retracting its node and a
-// block a deferred write stated without a row. The held map's values do not affect membership.
-func goneSinceStated(held map[string]string, nodes []model.ArtifactBlock, deleted []string) []string {
-	if len(held) == 0 {
+// goneSinceStated is, in id order, each block the store holds present in the document - a member
+// heldDocumentBlocks read (members) or a decision or reading placedTypedNodes read (placed) -
+// that the version holds no node of (nodes, its unique blocks) and whose row the pass did not
+// drop (deleted, which the pass states gone itself). It includes a block another release dropped
+// without retracting its node and a block a deferred write stated without a row. It visits the
+// members, then each placed block that is no member, so a block both reads name is counted once,
+// and neither map is copied or changed.
+func goneSinceStated(members map[string][]heldLink, placed map[string]string, nodes []model.ArtifactBlock, deleted []string) []string {
+	if len(members) == 0 && len(placed) == 0 {
 		return nil
 	}
 	holds := make(map[string]struct{}, len(nodes)+len(deleted))
@@ -265,7 +267,15 @@ func goneSinceStated(held map[string]string, nodes []model.ArtifactBlock, delete
 		holds[id] = struct{}{}
 	}
 	var gone []string
-	for id := range held {
+	for id := range members {
+		if _, kept := holds[id]; !kept {
+			gone = append(gone, id)
+		}
+	}
+	for id := range placed {
+		if _, member := members[id]; member {
+			continue
+		}
 		if _, kept := holds[id]; !kept {
 			gone = append(gone, id)
 		}
