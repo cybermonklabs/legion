@@ -34,7 +34,7 @@ const teardownEndChildTimeout = 60 * time.Second
 
 // teardownEndTemplate is the line in which the child names the template it made, so this row can
 // drop it whatever the child's Run did with it.
-var teardownEndTemplate = regexp.MustCompile(`the child made the template (dispatch_template_[0-9a-f]+)`)
+var teardownEndTemplate = regexp.MustCompile(`the child made the template (dispatch_template_[0-9a-f]{16}_[0-9a-f]{16})`)
 
 // teardownEndBound is the line in which the child's Run names a database whose drop was still
 // waiting at the teardown's bound, with Run's own record of when that bound came: how long after

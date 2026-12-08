@@ -115,7 +115,7 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 		t.Fatalf("read the template's size: %v", err)
 	}
 
-	name := randomName(t, "dispatch_test_")
+	name := newPrivateDatabaseName(t, "dispatch_test_")
 	before := backendWALBytes(t, conn)
 	if _, err := conn.Exec(ctx, cloneStatement(name, template)); err != nil {
 		t.Fatalf("clone the template: %v", err)

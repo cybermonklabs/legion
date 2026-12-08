@@ -40,7 +40,7 @@ const rowChildTimeout = 2 * time.Minute
 var openTemplateLine = regexp.MustCompile(`storetest: Open's template (\S+) on (\S+) (made|found) in \S+`)
 
 // cloneLine is a copy's line for each clone (clone, under -test.v): the clone and its template.
-var cloneLine = regexp.MustCompile(`storetest: (dispatch_test_[0-9a-f]+) cloned from (\S+) in \S+`)
+var cloneLine = regexp.MustCompile(`storetest: (dispatch_test_[0-9a-f]{16}_[0-9a-f]{16}) cloned from (\S+) in \S+`)
 
 // sharedTemplatesLine is a copy's listing after its tests (listSharedTemplates): the server's host
 // and port, and the databases under the copy's scheme's prefix.
