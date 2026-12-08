@@ -560,9 +560,10 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 //
 // 20261203165026_question_revisions_project_access_triggers and
-// 20261203165027_question_revisions_projects_triggers, both first in legion-envoy-v35.138.2, and
-// 20261203183106_issue_role_holders_by_session, 20261203200310_pull_request_attribution_tried and
-// 20261204124951_events_issue_sessions, all three first in legion-envoy-v35.138.0, create functions
+// 20261203165027_question_revisions_projects_triggers, both first in legion-envoy-v35.138.2,
+// 20261203183106_issue_role_holders_by_session and 20261203200310_pull_request_attribution_tried,
+// both first in legion-envoy-v35.138.0, and 20261204124951_events_issue_sessions, first in
+// legion-envoy-v35.123.1, create functions
 // and triggers. The census reads no function's or trigger's body, so while any of those five is
 // pending it admits no later pending migration for bounded writes of graph_tuples beside its
 // question triggers (cmd/dispatch/README.md, "Pre-deploy census"). The release that holds

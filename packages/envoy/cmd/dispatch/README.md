@@ -5568,26 +5568,31 @@ It refuses:
       The columns `kind` and `to_kind` must compare by deterministic collations.
       The report then names none of the three triggers.
       Otherwise the refusal keeps the list's words, followed by why the census cannot prove it.
-      For example: `…, and the census cannot prove that none of them runs for the migration's writes of graph_tuples: row 1 of statement 1 is a copied_from tuple to an ask, which graph_tuples_question_revisions_inserted runs for`.
+      For example: `…, and the census cannot prove that none of them runs for the migration's writes of graph_tuples: statement 1 of the migration inserts into graph_tuples, and its row 1 is a copied_from tuple to an ask, which graph_tuples_question_revisions_inserted runs for`.
 
     - The census reads no function's or trigger's body, so the proof reads every statement of the migration, and each must be one of these:
-      an `insert` into `graph_tuples` that names `kind` and `to_kind` in its column list and gives each as a bare string constant in every row, none of them a `copied_from` tuple to an `ask`;
-      an `insert` of literal rows into an ordinary table (`relkind` `r`) the database holds before the pending migrations apply, or an `update` of one that sets columns to literals;
+      a bounded `insert` into `graph_tuples` that names `kind` and `to_kind` in its column list and gives each as a bare string constant in every row, none of them a `copied_from` tuple to an `ask`;
+      a bounded write, as above, of an ordinary table (`relkind` `r`) the database holds before the pending migrations apply: an `insert` of literal rows, or an `update` by its primary key;
       or a `set` or `reset` of `lock_timeout` or `statement_timeout`.
-      Such an `insert` or `update` calls no function outside `pg_catalog`, and names no view, partitioned or foreign table, nor a table only a pending migration creates.
-      Anything else is refused, naming the statement by its place: an `update` of `graph_tuples`, a `create function`, `create table`, `create trigger` or `create view`, a `select`, a `drop`, a `call` and a `do` block among them.
+      Such an `update` sets no column of the table's primary key and no column a foreign key references, so it starts no `on update` action of a foreign key, which would write another table the census does not judge.
+      A bounded write names no relation but the table it writes, and it calls a function only in a literal, so an operator other than the key's `=` or `in`, a cast of a key column, a cast to a domain and a call of a function outside `pg_catalog` are refused, in its values and in its `where` clause.
+      A write of a view, of a partitioned or a foreign table, or of a table only a pending migration creates is refused, naming the relation.
+      Every other statement on the list of statements that keep the catalog reads on is refused, naming the statement by its place: an `update` of `graph_tuples`, a `create function`, `create table`, `create trigger` or `create view`, a `select`, a `drop` and an `alter table` among them.
+      The census refuses the others before the proof, since each takes every bounded-write admission of the migration away (above): a `call`, a `do` block, a `create rule` or `create policy`, an `alter domain`, an event trigger, a `prepare`, and a `set` or `reset` of any other setting.
+      That refusal names what the migration does, but no statement's place (`…, and the migration calls a procedure, and the census cannot read what such a statement changes of the table before the writes run`).
       A delete of `graph_tuples` is refused as `…, and delete is not one`, not on the size alone: `graph_tuples_question_revisions_deleted` runs for a delete by the rows it meets, so no delete takes this route, however few rows it names.
 
     - The proof reads each statement's parse tree for `graph_tuples`, in any schema and spelling, the names a `drop` gives included.
       A statement that names it in a spelling the census's reader of touched tables does not read as the table, such as `public . graph_tuples` or `public."graph_tuples"`, is refused, naming the statement and its spelling.
-      That reader matches names by their text for every admission, and it is unchanged here: reading every table's names from the parse tree is separate work.
+      That reader matches names by their text for every admission.
 
     - No earlier pending migration may name `graph_tuples`, in any spelling, but in such an `insert`.
-      Nor may it name any other relation the migration names but in an `insert` of literal rows or an `update` that sets columns to literals, calling no function outside `pg_catalog`.
-      Nor may it create, replace, alter, rename, move or enable a view, function, procedure, trigger, rule or event trigger, or alter a domain.
-      So a view over `graph_tuples` that the migration writes through, a rename of `kind` or `to_kind`, and a foreign key from the table `on update cascade` each refuse the migration, naming the earlier migration and its statement.
-      So do a default, a check or a trigger that an earlier migration gives a table the migration writes, and another table's foreign key `on update cascade` to it.
-      A `create policy`, an `alter domain` and a `create rule` take every bounded-write admission of the later migrations away, and the refusal names the earlier migration and what it does.
+      Nor may it name a relation that a statement of the migration names but in a bounded write of it, as the migration may write it.
+      Nor may it create or replace a view, function, procedure or trigger, or enable or disable a trigger or a rule.
+      The proof refuses each of these naming the earlier migration and its statement.
+      So a view over `graph_tuples` that the migration writes through, a rename of `kind` or `to_kind`, and a foreign key from the table `on update cascade` each refuse the migration.
+      So do a default, a check or a trigger that an earlier migration gives a relation that a statement of the migration names, and another table's foreign key `on update cascade` to it.
+      An earlier migration that holds a statement off the list of statements that keep the catalog reads on, a `create rule`, a `create policy`, an `alter domain`, an event trigger, an `alter` or a rename of a function or a view, a `call` and a `do` block among them, takes every bounded-write admission of the later migrations away, and that refusal names the earlier migration and what it does, but no statement's place.
       Code the catalog already holds before the pending migrations apply, a trigger, rule, default or policy of an ordinary table the migration writes, is not read, as for every bounded-write admission.
 
 - a session holding a lock on a touched table whose transaction has been open at least a minute (`pgmigrate.CensusLongTransaction`):
