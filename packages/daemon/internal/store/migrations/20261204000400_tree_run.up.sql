@@ -28,21 +28,16 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in a rollback to a release that does not hold this migration, after the ways
--- back of the releases that reached main later, 20261203182606_release_suspends_claims,
--- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the newer
--- releases above it, and before the way back of each older one below it, since a rollback runs
--- the ways back newest release first, whatever their stamps. Which ways back run depends on the
--- release the rollback goes to:
+-- database stopped, in a rollback to a release that does not hold this migration.
+-- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order),
+-- including the project-specific conditions for the done-by-checks blocks.
+-- Which ways back run depends on the release the rollback goes to:
 -- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback runs the way back of each
--- migration that the store recorded and that release does not hold, newest first, whatever its
--- version (such as 20261201090000_run_retro_beside_merge, below 20261201223437_done_by_checks),
--- and at the place of 20261201223437_done_by_checks in that order block A of that migration for
--- each project, and its block B only where that release does not hold 20261201223437 either.
--- Block B drops
--- tree_generation, which the functions this migration writes read. This way back gives each
+-- (select version from schema_version order by version desc).
+-- A release that holds 20261201223437_done_by_checks need not hold 20261201090000_run_retro_beside_merge.
+-- Block B of done_by_checks drops tree_generation, which the functions this migration writes read.
+-- This way back gives each
 -- issue_bundle, issue_release and issue_suspend row the outbox still holds the tree generation the
 -- release before reads, its root's generation: after the way back a member of a tree whose root
 -- ran a next change can be told one item of design news again, since its credits name the old tree

@@ -14,8 +14,8 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped. A rollback past 20261202072600_task_copies or 20261201223438_merged_new_work
--- runs it before the way back of either, since the ways back of a rollback run newest first. It
+-- database stopped. Use the
+-- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order). It
 -- deletes the unsent branch-refused notices, which the release before does not decode, drops the
 -- table, and deletes this migration's schema_version row, so the roll forward applies this file
 -- again. Each statement runs again with no error.

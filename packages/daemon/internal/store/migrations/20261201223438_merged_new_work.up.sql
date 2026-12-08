@@ -18,10 +18,10 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it at the rollback, with every
--- project's daemon on that database stopped and before the earlier image is pinned; a rollback
--- past the done-by-checks release runs it before the two blocks of 20261201223437_done_by_checks,
--- and is correct after them too, where block B has dropped the defects table and taken that
--- migration's schema_version row.
+-- project's daemon on that database stopped and before the earlier image is pinned.
+-- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- The guarded statements also tolerate a missing defects table and schema_version row of
+-- 20261201223437_done_by_checks.
 -- It first prints three lists that a person keeps, as notices: each open request, each issue whose
 -- merge read was pending, and each issue whose confirmation no todo took. An issue of the second
 -- list is closed and Dispatch shows it todo, so the release before would run its whole tree again:
@@ -30,8 +30,8 @@
 -- kind checks as 20261201223437 wrote them, drops the column, and deletes this migration's
 -- schema_version row, so the roll forward applies this file again. The open-request notice, the
 -- delete of the requests and the restore of the two kind checks run only while 20261201223437 is
--- still applied, and the statement that names the column only where it still exists, so the block
--- run again, or after the done-by-checks blocks, prints nothing it cannot read.
+-- still applied, and the statement that names the column only where it still exists.
+-- A repeated run or a missing done-by-checks table or version row prints nothing it cannot read.
 --
 -- begin;
 -- do $$ begin

@@ -27,11 +27,8 @@
 -- takes no default. Every daemon on the database moves together, and the way back below drops the
 -- column before that release starts.
 --
--- At a rollback, run 20261203182606_release_suspends_claims first, then this way back,
--- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
--- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
--- release holds, claim start, cap prompt, then the older releases, in that order.
--- Newest means the newest to reach main, not the largest migration stamp.
+-- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order)
+-- for each migration the store recorded that the destination release does not hold.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

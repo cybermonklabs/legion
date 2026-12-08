@@ -28,13 +28,12 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped and before the one the phase entry's own header carries
--- (20261111225552_phase_entry.up.sql). It is the way back of the four migrations of contract 146:
--- this one, 20261114061900_phase_entry_verbatim, 20261113182000_architect_entry_upgrade and
--- 20261113181500_architect_stalled_notices, whose headers carry the same block. docs/kubernetes.md
--- carries it as the step an operator runs before the phase entry's, and the header of
--- 20261113182000_architect_entry_upgrade says what each statement prints and why the block runs
--- first.
+-- stopped. Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- It is the way back of the four migrations of contract 146: this one,
+-- 20261114061900_phase_entry_verbatim, 20261113182000_architect_entry_upgrade and
+-- 20261113181500_architect_stalled_notices, whose headers carry the same block.
+-- docs/kubernetes.md carries it too, and 20261113182000_architect_entry_upgrade's
+-- header explains each statement's output and dependencies.
 --
 --   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 --   begin;

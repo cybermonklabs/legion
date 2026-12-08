@@ -26,11 +26,11 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
--- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1;
--- a rollback past 20261202072600_task_copies too runs this block before that migration's own: this
--- version stands above it, the ways back of a rollback run newest first, and this block reads
--- plan_tasks.branch, which that one drops. The release before writes each row with `on conflict
--- (issue)`, which needs the key of one row for each issue, and its record reads and writes the
+-- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1.
+-- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- This block reads plan_tasks.branch, which the way back of 20261202072600_task_copies drops.
+-- The release before writes each row with `on conflict (issue)`,
+-- which needs the key of one row for each issue, and its record reads and writes the
 -- settled heads by the issue alone. So the block keeps, of each issue, the row on the branch of the
 -- task that merges (the one task of its plan at its generation that no task needs, on the branch
 -- its row holds or on legion/<KEY> where it holds none) or on legion/<KEY> where the issue has no

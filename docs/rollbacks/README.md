@@ -25,3 +25,314 @@ The entries of the migrations up to the guide list's last guide entry, and their
 A migration that adds an outbox kind inserts one row into `outbox_kinds`, `insert into outbox_kinds (kind) values ('<kind>') on conflict do nothing`, and rewrites no list of kinds.
 
 The tests in `packages/daemon/internal/textcheck` read the guide's list and these files as one list and hold both to the migrations the daemon embeds.
+
+## Rollback order
+
+The numbered list below is the one place that gives the order in which a rollback across releases runs the ways back of its migrations.
+Each other page that holds a way back links here for its place, and gives no order of its own.
+`TestRollbackOrderList` in `packages/daemon/internal/textcheck` holds the list to the rules of this section.
+
+### Which ways back a rollback runs
+
+A rollback runs the way back of an entry only where three things hold:
+
+- The store recorded its migration.
+
+- The release that the rollback goes to does not hold that migration.
+
+- The text that the entry links gives a step for that rollback.
+
+Where that text gives no step for the rollback, such as a migration whose header says that a rollback onto the release before it takes no step, the rollback runs nothing for the entry.
+
+`select version from schema_version order by version desc` lists what the store recorded.
+`git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` the tag of that release, lists what that release holds.
+
+Keep the conditions, the project scope, the transactions and the daemon stops that the linked section or page gives.
+Where a linked section gives a drain or a read that needs a running daemon, finish it before the first way back of the list runs.
+A way back that deletes a version row stops that daemon from starting again without its migration.
+Do not start an earlier image until each way back that the rollback needs has run.
+
+A step that undoes no migration, such as a delete of queued rows that a release writes with no migration of its own, has no entry.
+Where its section gives it a place among the ways back, the entry beside that place says so.
+
+### What an entry is
+
+The list holds an entry for each migration whose way back a rollback across releases runs.
+It holds each migration for which `migrations.WayBack(version)` returns a way back.
+It also holds each migration whose way back stands in a fenced block of `docs/kubernetes.md` or of a page in this directory, or in a header block that is not the header's last paragraph.
+A migration that the docs say carries no way back has no entry.
+A way back that the docs offer as optional has an entry, with a line that opens `Optional:` and gives the condition its section states.
+
+An entry is one numbered item that opens with the migration's name in a link to its way back.
+The link goes to its rollback section where it has one, else to its page in this directory, else to its migration file.
+`migrations.WayBack` returns the last paragraph of that file's header.
+Where a section or a page refers to `migrations.WayBack`, run that paragraph.
+
+An entry whose way back `migrations.WayBack` does not return carries a line that opens ``Not returned by `migrations.WayBack` ``.
+It links the section or the page that holds its way back in a fenced block.
+That block stands directly under one line of the form ``Way back of `<migration>`:``, which names the migration.
+A block that holds the ways back of several migrations names each of them in this line, in the order the block runs them, such as ``Way back of `<first>`, `<second>` and `<third>`:``.
+Where no section holds the block, the entry links its migration file instead, whose header holds `delete from schema_version where version = <its version>`.
+
+### Groups
+
+Where one block runs the ways back of several migrations in one transaction, their entries form a group.
+A group is one numbered item that opens with `Group:` and links the block.
+Under it stands one bullet for each member, in the order of the block, and the block's `Way back of` line names the members in that order.
+A rollback still selects each member on its own.
+It runs the group's block only where the block's own section says that the rollback crosses every member.
+Otherwise it runs the way back of each member that it selects, in the group's order, through the member's own link and under that link's conditions.
+A member whose entry says that it has no way back of its own takes no step outside the group's block.
+
+### The order
+
+The list runs in descending version order.
+A group counts as one entry with the version of its highest member.
+An entry or a group that stands above an entry of higher version carries a line that opens `Out of version order:` and says why.
+For a place that a migration's own header or rollback section, or a section of the guide, stated at the base of this list, that line names the text that stated it.
+An entry or a group that stands above no entry of higher version carries no such line.
+
+Where one way back reads a table or a column that another way back drops, the reader runs first, and its line says so.
+
+A new migration's entry goes at the place of its version.
+Where its way back must run before the way back of a higher version, its author puts its entry there, with the line that says why.
+Versions identify migration files, not the releases that carry them, so the order follows neither the dates on which releases reached `main` nor the dates of their tags.
+
+### The list
+
+1. [`20261203182606_release_suspends_claims`](20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens)
+   Out of version order: its page runs this way back first among the ways back that a rollback runs.
+   The line of `20261129041016_drop_merge_holds` in the migration list of [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) also runs it first.
+
+2. [`20261203182604_pod_resume_claim`](20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim)
+   Out of version order: its page and that line of `20261129041016_drop_merge_holds` run it right after `20261203182606_release_suspends_claims`.
+
+3. [`20261203131223_step_suspension_and_delivery_agent`](20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent)
+   Out of version order: its page and that line of `20261129041016_drop_merge_holds` run it right after `20261203182604_pod_resume_claim` and before `20261207001429_production_check_of_each_merge`.
+
+4. [`20261207001429_production_check_of_each_merge`](20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge)
+
+5. [`20261205212853_claim_launch_failure_times`](20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour)
+
+6. [`20261205174728_release_cyber_policy_holds`](20261205174728_release_cyber_policy_holds.md)
+
+7. [`20261205154717_claim_starting_since`](20261205154717_claim_starting_since.md)
+
+8. [`20261204085751_cap_prompt`](20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent)
+
+9. [`20261204000500_stacked_merge_snapshots`](20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots)
+
+10. [`20261204000400_tree_run`](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run)
+
+11. [`20261204000300_delivery_branch`](20261204000300_delivery_branch.md)
+
+12. [`20261204000201_waited_starts`](20261204000201_waited_starts.md)
+
+13. [`20261204000200_step_wait`](20261204000200_step_wait.md)
+
+14. [`20261204000100_task_held`](20261204000100_task_held.md)
+
+15. [`20261203110224_claim_session_agent`](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)
+
+16. [`20261203085337_phase_step_key`](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)
+
+17. [`20261203030347_outbox_kinds`](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table)
+
+18. [`20261203030000_merged_into_issue_base`](20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges)
+
+19. [`20261202160500_branch_refusals`](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good)
+
+20. [`20261202072700_pull_requests_by_task`](20261202072700_pull_requests_by_task.md)
+
+21. [`20261202072600_task_copies`](../../packages/daemon/internal/store/migrations/20261202072600_task_copies.up.sql)
+
+22. [`20261201223438_merged_new_work`](../kubernetes.md#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column)
+
+23. [`20261201223437_done_by_checks`](../kubernetes.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass)
+    Run its block A once for each project.
+    Run its block B once, after block A has run for every project, and only where the release that the rollback goes to does not hold `20261201223437_done_by_checks`.
+    A rollback to a release that holds it runs block A alone, as its section says.
+
+24. [`20261201160224_outbox_awaits_pod`](../../packages/daemon/internal/store/migrations/20261201160224_outbox_awaits_pod.up.sql)
+
+25. [`20261201135504_slot_binding`](../kubernetes.md#rolling-back-the-release-that-binds-an-admission-slot-to-a-review-approval)
+
+26. [`20261201090000_run_retro_beside_merge`](../../packages/daemon/internal/store/migrations/20261201090000_run_retro_beside_merge.up.sql)
+
+27. [`20261201072042_plan_key_names`](../../packages/daemon/internal/store/migrations/20261201072042_plan_key_names.up.sql)
+
+28. [`20261201070351_design_news_agents`](../kubernetes.md#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version)
+
+29. [`20261201022639_project_controller_publish`](../kubernetes.md#deleting-the-pending-controller-publications)
+    Not returned by `migrations.WayBack`: its delete of the pending publications.
+    Keep the other steps of **Rolling back or recovering controller publication**, which stop the publishers and clear the project's binding in Dispatch.
+
+30. [`20261129041016_drop_merge_holds`](../kubernetes.md#rolling-back-the-release-that-removes-the-project-merge-holds)
+    Out of version order: the migration list's line for a store that the release of `20261126164240_run_retros` migrated runs this way back after the delete of the pending controller publications and right before `20261125171320_launch_model_totals`, which must stand above `20261130141605_deployment_roles`.
+
+31. [`20261125171320_launch_model_totals`](../kubernetes.md#rolling-back-the-release-that-counts-each-steps-models)
+    Out of version order: the steps of a rollback to contract 144 in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run this way back before every other block there, the steps of `20261130141605_deployment_roles` among them.
+    The migration list's line for a store that the release of `20261126164240_run_retros` migrated runs it right before `20261126164240_run_retros`.
+
+32. [`20261126164240_run_retros`](../kubernetes.md#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close)
+    Out of version order: that line of the migration list runs this way back right after `20261125171320_launch_model_totals` and right before `20261127193428_claim_left`.
+
+33. [`20261127193428_claim_left`](../kubernetes.md#rolling-back-the-release-that-releases-a-left-sessions-claim)
+    Out of version order: that line of the migration list runs this way back right after `20261126164240_run_retros`, and the ways back of `20261125163328_message_wake_pacing` and of the saved-workspace group after it.
+
+34. [`20261130141611_observed_step_role`](../../packages/daemon/internal/store/migrations/20261130141611_observed_step_role.up.sql)
+
+35. [`20261130141605_deployment_roles`](../../packages/daemon/internal/store/migrations/20261130141605_deployment_roles.up.sql)
+    Not returned by `migrations.WayBack`: the block of its header, which is not the header's last paragraph.
+    [Rolling back the release whose deployment defines roles](../kubernetes.md#rolling-back-the-release-whose-deployment-defines-roles) says which issues and rows to clear before it runs.
+
+36. [`20261130114611_claim_start_work`](../../packages/daemon/internal/store/migrations/20261130114611_claim_start_work.up.sql)
+
+37. [`20261130100000_stacked_check_waits`](../../packages/daemon/internal/store/migrations/20261130100000_stacked_check_waits.up.sql)
+
+38. [`20261127171352_production_check_look_id`](../kubernetes.md#rolling-back-the-release-whose-look-report-gives-its-look-id)
+    Out of version order: the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run the kept-look reset of the release whose check report names its check first, and the section linked here runs this way back before that reset.
+    Where the rollback also crosses [the release whose check report names its check](../kubernetes.md#rolling-back-the-release-whose-check-report-names-its-check), run that section's kept-look reset right after this way back.
+
+39. [`20261125163328_message_wake_pacing`](../../packages/daemon/internal/store/migrations/20261125163328_message_wake_pacing.up.sql)
+    Out of version order: the steps of daemon API contract entry `20261125181104` run this way back first.
+    The migration list's line for a store that the release of `20261125023100_pod_replacements` migrated runs it before the ways back of that release's two migrations.
+    Where the rollback crosses the release of `20261120210000_issue_release_committed`, run that release's strip of `wakeDetail`, [Rolling back idle release](../kubernetes.md#rolling-back-idle-release), right before this way back.
+
+40. [`20261120055717_dispatch_issue_value_sequences`](../kubernetes.md#rolling-back-the-release-that-fences-each-value-of-the-copy-of-dispatchs-issues)
+    Out of version order: the steps of a rollback to contract 144 and to contract 87 in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run this statement before the four statements of `20261119203047_design_news`.
+
+41. [`20261120042902_claim_agent_resume_generation`](../../packages/daemon/internal/store/migrations/20261120042902_claim_agent_resume_generation.up.sql)
+    Out of version order: those steps run this way back before the four statements of `20261119203047_design_news`.
+
+42. [`20261120012547_set_back_observed_seq`](../kubernetes.md#rolling-back-the-release-that-lets-the-owning-architects-status-stand)
+    Out of version order: those steps run this statement before the four statements of `20261119203047_design_news`.
+
+43. [`20261119203047_design_news`](../kubernetes.md#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version)
+    Not returned by `migrations.WayBack`: the four statements of its section.
+    Out of version order: the steps of daemon API contract entry `20261125181104` in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) run these four statements before that release's own statements, the next three entries.
+
+44. [`20261118073048_phase_entry_awaiting`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+    Not returned by `migrations.WayBack`: the block of the steps of daemon API contract entry `20261125181104`.
+    Run that section's update of the controller's relays of design decisions with it, which undoes no migration.
+    Out of version order: those steps run the statements of that release after the four statements of `20261119203047_design_news`, and before the ways back that the section runs after them, the saved-workspace group and `20261126110259_merge_holds_changed` among them.
+
+45. [`20261112215432_delivery_resume`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+    Not returned by `migrations.WayBack`: the update of `parked_decisions` in the steps of daemon API contract entry `20261125181104`.
+    Out of version order: it is one of the statements of that release, which those steps run before the ways back that the section runs after them.
+
+46. [`20261122212816_readmitted_approval_artifact`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+    Not returned by `migrations.WayBack`: the update of `readmitted_approvals` in the steps of daemon API contract entry `20261125181104`.
+    Out of version order: it is one of the statements of that release, which those steps run before the ways back that the section runs after them.
+
+47. Group: [the saved-workspace block](../kubernetes.md#rolling-back-the-release-that-keeps-no-saved-workspace)
+    Its section runs the block where the rollback crosses all four members, in one transaction.
+    Otherwise run the header way back of each selected member, in this order.
+    Finish the section's drain and its copies of saved work first, while a daemon still runs.
+    - [`20261129151407_pod_replacement_pause_hold`](../../packages/daemon/internal/store/migrations/20261129151407_pod_replacement_pause_hold.up.sql)
+    - [`20261125023100_pod_replacements`](../../packages/daemon/internal/store/migrations/20261125023100_pod_replacements.up.sql)
+    - [`20261125023041_idle_release_declines_told_pod`](../../packages/daemon/internal/store/migrations/20261125023041_idle_release_declines_told_pod.up.sql)
+    - [`20261123050533_idle_release_keeps_no_workspace`](../../packages/daemon/internal/store/migrations/20261123050533_idle_release_keeps_no_workspace.up.sql)
+
+48. [`20261129140936_pull_request_conflict_notice`](../../packages/daemon/internal/store/migrations/20261129140936_pull_request_conflict_notice.up.sql)
+
+49. [`20261128211638_step_owner_told`](../kubernetes.md#rolling-back-below-the-release-whose-owner-does-a-step)
+    Run its section's statement for each project that rolls back.
+    Run the way back of its header only where every daemon of the database rolls back.
+
+50. [`20261128145833_plan_step_agent`](../../packages/daemon/internal/store/migrations/20261128145833_plan_step_agent.up.sql)
+
+51. [`20261127204213_design_gate_verdict`](../kubernetes.md#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)
+
+52. [`20261126110259_merge_holds_changed`](../kubernetes.md#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold)
+    Not returned by `migrations.WayBack`: its section's delete of the `merge_holds_changed` rows and the `merge-holds-changed` notices.
+    Run that section's delete of the `provider-errors` notices with it, which undoes no migration.
+
+53. [`20261115060739_claim_suspended_by_controller`](../kubernetes.md#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold)
+    Not returned by `migrations.WayBack`: its section's move of each suspension that the controller holds to the operator.
+    Out of version order: the steps of daemon API contract entry `20261125181104` place #4065's statements after the contract entry's own statements.
+    They run before the way back of `20261123224717_members_owed`.
+
+54. [`20261125000600_production_check_failed_looks`](../../packages/daemon/internal/store/migrations/20261125000600_production_check_failed_looks.up.sql)
+
+55. [`20261124033010_plan_earlier_givers`](../../packages/daemon/internal/store/migrations/20261124033010_plan_earlier_givers.up.sql)
+
+56. [`20261117064152_step_starts_roll_forward`](../kubernetes.md#rolling-back-the-release-that-records-each-step)
+    Out of version order: its section runs its block before the block of any older release below it, and the issue-plans group below holds the block of `20261117034837_issue_plans`.
+
+57. [`20261114232555_awaiting_children`](../kubernetes.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)
+    Not returned by `migrations.WayBack`: the blocks of its section, each under the condition that the section gives, but for the delete of the `pending_basis_seed` and `reparent_seed` rows, which belongs to `20261122154643_outbox_kinds_with_the_basis_seeds`.
+    Out of version order: the move out of `awaiting_children` in its section reads `plan_tasks` and `plan_steps`, which the block of the next group drops.
+
+58. Group: [the issue-plans block](../kubernetes.md#rolling-back-the-release-whose-owners-plan-picks-the-steps)
+    The block is the way back of `20261117034837_issue_plans`, and it also deletes the version row of `20261124022547_plan_tasks_parent_ref`, whose column goes with `plan_tasks`.
+    Run it once for each project, as its section says.
+    - [`20261117034837_issue_plans`](../../packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql)
+    - [`20261124022547_plan_tasks_parent_ref`](../kubernetes.md#rolling-back-the-release-whose-owners-plan-picks-the-steps)
+      Not returned by `migrations.WayBack`: the group's block deletes its version row.
+      It has no way back of its own, so a rollback that keeps `20261117034837_issue_plans` takes no step for it.
+
+59. [`20261123224717_members_owed`](../../packages/daemon/internal/store/migrations/20261123224717_members_owed.up.sql)
+
+60. [`20261122154643_outbox_kinds_with_the_basis_seeds`](../kubernetes.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)
+    Not returned by `migrations.WayBack`: the delete of the `pending_basis_seed` and `reparent_seed` rows in the first block of its section.
+    The other statements of that block belong to `20261114232555_awaiting_children`.
+
+61. [`20261121170714_dispatch_issue_applied_seq`](../../packages/daemon/internal/store/migrations/20261121170714_dispatch_issue_applied_seq.up.sql)
+
+62. [`20261121103000_slots_reading_times`](../kubernetes.md#rolling-back-the-release-that-reads-the-slots)
+
+63. [`20261120144241_intake_failures`](../kubernetes.md#rolling-back-the-release-that-gives-up-on-intake-messages)
+
+64. [`20261119232419_pod_backstop_armed_at`](../../packages/daemon/internal/store/migrations/20261119232419_pod_backstop_armed_at.up.sql)
+    Not returned by `migrations.WayBack`: the two statements of its header, which is not the header's last paragraph.
+    Optional: a rollback needs no statement for it, and its header gives the drop of its column by hand, with the daemon stopped.
+
+65. [`20261119003157_conflict_reads_and_merge_forward`](../kubernetes.md#rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase)
+    Not returned by `migrations.WayBack`: the first block of its section.
+
+66. [`20261117112334_pull_request_statuses`](../../packages/daemon/internal/store/migrations/20261117112334_pull_request_statuses.up.sql)
+    Not returned by `migrations.WayBack`: the transaction of its header, which is not the header's last paragraph.
+
+67. [`20261117023932_outbox_kinds_with_the_plan_record`](../kubernetes.md#rolling-back-the-release-that-rates-each-plan)
+
+68. [`20261116234034_phase_reviewed_head`](../../packages/daemon/internal/store/migrations/20261116234034_phase_reviewed_head.up.sql)
+    Not returned by `migrations.WayBack`: the way back of its header, which [Rolling back the release that keeps the commit a reviewer last read](../kubernetes.md#rolling-back-the-release-that-keeps-the-commit-a-reviewer-last-read) runs.
+
+69. [`20261116165926_role_holders_publish`](../kubernetes.md#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch)
+    Not returned by `migrations.WayBack`: the block of its section.
+    Optional: a row of its kind can stay through a rollback, and to leave no row behind, run the block with the daemon stopped, before the earlier image is pinned.
+
+70. [`20261115194357_project_pause`](../kubernetes.md#rolling-back-the-project-pause)
+
+71. Group: [the contract 146 block](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+    The four migrations came in one commit, so a rollback crosses all of them or none, and runs the block once.
+    - [`20261114061900_phase_entry_verbatim`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+      Not returned by `migrations.WayBack`: the group's block.
+    - [`20261114020537_claim_entry_handshake`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+      Not returned by `migrations.WayBack`: the group's block.
+    - [`20261113182000_architect_entry_upgrade`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+      Not returned by `migrations.WayBack`: the group's block.
+    - [`20261113181500_architect_stalled_notices`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+      Not returned by `migrations.WayBack`: the group's block.
+
+72. [`20261114031356_merge_queue_removal`](../kubernetes.md#rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal)
+    Not returned by `migrations.WayBack`: the block of its section.
+
+73. [`20261113110610_drop_claim_update_answer_marks`](../kubernetes.md#rolling-back-the-release-whose-update-round-ends-at-its-bound)
+    Not returned by `migrations.WayBack`: the block of its section.
+
+74. [`20261111225552_phase_entry`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+    Not returned by `migrations.WayBack`: the eleven statements of the rollback to contract 87.
+
+75. [`20261109060737_drop_awaiting_slot_notice`](../kubernetes.md#rolling-back-the-release-that-keeps-a-slot-to-the-merge)
+    Not returned by `migrations.WayBack`: the first block of its section, for a rollback to a release from `legion-v19.45.0` on.
+
+76. [`20261103183833_issue_slots`](../kubernetes.md#rolling-back-the-release-whose-cap-counts-issues)
+    Not returned by `migrations.WayBack`: the two blocks of its section, which it runs with a restore of a dump or without one.
+
+77. [`20261101144900_handoff_records`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+    Not returned by `migrations.WayBack`: the block of the rollback to contract 44.
+
+78. [`0054_issue_pod_roles_container`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
+    Not returned by `migrations.WayBack`: the locator block of the rollback of the release that adds it.

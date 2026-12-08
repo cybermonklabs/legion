@@ -41,9 +41,10 @@
 -- too.
 --
 -- The release before this one is the release before 20261204000200_step_wait too, since the two
--- migrations ship in one release, so a rollback to it runs both ways back, newest first: this
--- one, then that of 20261204000200_step_wait. That release names each column of plan_tasks in
--- every statement it runs (its record's PutPlan, CarryPlan and planTaskColumns) and names none of
+-- migrations ship in one release, so a rollback to it runs both ways back using the
+-- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- That release names each column of plan_tasks in every statement it runs
+-- (its record's PutPlan, CarryPlan and planTaskColumns) and names none of
 -- the four, nor any column 20261204000200 adds, so it boots and writes a task with the columns in
 -- place, each at its default, and boots after each transaction too. But it neither writes nor
 -- clears them, so a value written before the rollback would stand through every move that release

@@ -24,12 +24,11 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped and before the one the phase entry's own header carries
--- (20261111225552_phase_entry.up.sql). It is the way back of this migration, of
--- 20261113182000_architect_entry_upgrade, of 20261114020537_claim_entry_handshake and of
--- 20261114061900_phase_entry_verbatim, whose headers carry the same block. 20261113182000's
--- header says what each statement prints, why the block runs first and why it drops the wakes
--- still unsent.
+-- stopped. Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- It is the way back of this migration, of 20261113182000_architect_entry_upgrade,
+-- of 20261114020537_claim_entry_handshake and of 20261114061900_phase_entry_verbatim,
+-- whose headers carry the same block. 20261113182000's header says what each statement prints
+-- and why it drops the wakes still unsent.
 --
 --   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 --   begin;

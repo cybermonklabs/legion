@@ -23,13 +23,13 @@
 -- ON_ERROR_STOP=1. It drops the foreign key, writes outbox_kind_check again from the table's rows
 -- through dynamic SQL, so the check admits exactly the kinds the table holds, one a later
 -- migration inserted among them, drops the table, and deletes this migration's schema_version
--- row, so the roll forward applies this file again. A rollback past an older migration whose way
--- back writes outbox_kind_check, 20261202072600_task_copies, 20261201223438_merged_new_work,
--- 20261201223437_done_by_checks or 20261129041016_drop_merge_holds, runs this transaction before
--- the way back of that migration: the ways back of a rollback run newest first, and each of theirs
--- writes the check again, so run while this version stayed recorded, it would leave the database
--- with the check and the foreign key together. The roll forward inserts this file's forty-one
--- kinds alone, so the way back of a later migration that inserted a kind runs before this one: it
+-- row, so the roll forward applies this file again. Use the
+-- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- The ways back of 20261202072600_task_copies, 20261201223438_merged_new_work,
+-- 20261201223437_done_by_checks and 20261129041016_drop_merge_holds write outbox_kind_check.
+-- The check and the foreign key must not remain together on the rolled-back database.
+-- The roll forward inserts this file's forty-one kinds alone.
+-- Each migration that inserted another kind has its own way back, which
 -- deletes the queued outbox rows of that kind first, since the foreign key refuses the delete of a
 -- kind a row still carries, then that kind's row of outbox_kinds, and that migration's version
 -- row, so the roll forward inserts the kind again. Each statement of the transaction runs again

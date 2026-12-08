@@ -47,9 +47,9 @@
 -- release decodes no such row and the check written again without the kind refuses it. It then
 -- writes the check again as 20261201223438 wrote it, which keeps every other kind admitted, drops
 -- the two columns where plan_tasks still stands and the table, and deletes this migration's row.
--- A rollback past 20261201223438_merged_new_work or 20261201223437_done_by_checks runs this
--- transaction before the way back of either: the ways back of a rollback run newest first, and
--- each of theirs writes the check again without task_branch.
+-- Use the [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- The ways back of 20261201223438_merged_new_work and 20261201223437_done_by_checks
+-- write the check again without task_branch.
 --
 -- The release before this one names each column of plan_tasks in every statement it runs (its
 -- record's PutPlan, CarryPlan and planTaskColumns) and names neither plan_branches nor task_branch,

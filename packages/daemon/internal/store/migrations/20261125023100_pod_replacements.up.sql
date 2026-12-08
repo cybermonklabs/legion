@@ -30,9 +30,10 @@
 -- The release before reads and writes no such row. A rollback to it drops the table with whatever
 -- rows it holds, and each of them is a notice the architect is not sent: run the way back below,
 -- the last paragraph of this header (migrations.WayBack), with every daemon of the database
--- stopped, before the earlier image is pinned, and a rollback past 20261123050533 runs it first
--- (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace"). It drops the table
--- and deletes this migration's version row, so a roll forward runs this file again.
+-- stopped, before the earlier image is pinned. Use the
+-- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order), including a rollback
+-- past 20261123050533 (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
+-- It drops the table and deletes this migration's version row, so a roll forward runs this file again.
 --
 -- drop table if exists public.pod_replacements;
 -- delete from public.schema_version where version = 20261125023100;

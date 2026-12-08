@@ -34,10 +34,10 @@
 -- its retro's row stands, which a later entry raised above it, and that costs nothing the release
 -- before reads, since that release keeps one implementer row, which the retro's completion writes
 -- over (docs/rollbacks/20261203085337_phase_step_key.md, "Rolling back the release that keys a
--- phases row by its step"). A rollback past 20261117034837_issue_plans, which drops step_task and
--- step_place and this key with them, runs this way back first, and so does a rollback past the
--- release that records each step, whose way back reads one row of each role (step_run_witness,
--- 20261117004117_step_starts).
+-- phases row by its step"). Use the
+-- [rollback order](../../../../../docs/rollbacks/README.md#rollback-order).
+-- This way back needs step_task and step_place, which 20261117034837_issue_plans's way back drops.
+-- The step_run_witness of 20261117004117_step_starts needs one phases row of each role.
 --
 -- begin;
 -- delete from phases p using phases q where p.issue = q.issue and p.role = q.role and (p.entry, p.step_task collate "C", p.step_place) < (q.entry, q.step_task collate "C", q.step_place);
