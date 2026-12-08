@@ -1,5 +1,5 @@
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
 import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
@@ -34,6 +34,7 @@ import { columnFilterSpec, type Item } from "./issues-table-model";
 export function IssueRow({
   across = false,
   busy,
+  drag,
   index,
   measure,
   moved,
@@ -46,6 +47,9 @@ export function IssueRow({
    *  checks find a row by (`e2e/issues-list-seed.ts`). */
   across?: boolean;
   busy: boolean;
+  /** Optional sortable-row props supplied by the listing. Its ref includes `measure`; ordinary
+   *  project rows neither register a drag nor load a sortable hook. */
+  drag?: ComponentProps<"tr">;
   index: number;
   measure: (element: Element | null) => void;
   /** The issues this action has just changed, which the row shows until the next one. */
@@ -60,14 +64,15 @@ export function IssueRow({
   const changed = moved.has(issue.key);
   return (
     <tr
+      {...drag}
       aria-label={across ? undefined : `${issue.key} ${issue.title}`}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
+      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""} ${drag === undefined ? "" : "cursor-grab"}`}
       data-index={index}
       data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
       data-issue-key={across ? issue.key : undefined}
       data-issue-row={issue.key}
       data-moved={changed || undefined}
-      ref={measure}
+      ref={drag?.ref ?? measure}
       tabIndex={-1}
     >
       <DataTableCells

@@ -43,6 +43,7 @@ import {
 } from "../../theme/shell-classes";
 import { controlSet, type ListGrouping } from "../issues-list/list-declaration";
 import { ISSUES_KEYS } from "../issues-list/list-keys";
+import { ListMoveRows, SortableListRow, useListMoves } from "../issues-list/list-moves";
 import { type ListIssue, listGroupValue } from "../issues-list/list-order";
 import { useIssueListPages } from "../issues-list/list-pages";
 import { useAgentText } from "../refs/AgentName";
@@ -1020,14 +1021,15 @@ function WholeIssuesTable({
  * a page at a time, in the order, the groups and the narrowing the server gives them
  * (`useIssueListPages`). Its groups, in this order, each on a line of its own: Controls (the
  * caller's `controls`: the view, the filters, the grouping and the order, drawn in every state),
- * Notices (a read that failed, with its retry) and Table (the rows, in their own box that scrolls
+ * Notices (failed reads and moves, with a read's retry) and Table (the rows, in their own box that scrolls
  * sideways with its key columns pinned at the left, the data-table exception of the Layout rule
  * in `web/src/AGENTS.md`, and the name of a group over its first row). While its first page is
  * out, its loading state stands in the table's place. It reads the next page when the rows the
  * box shows come within 20 of the last row it holds and a page follows (`DataTable`'s
  * `onNearEnd`), and on no timer. It draws no status bar, no count and no pager: the server's
- * `total` says only whether a page follows. No reader selects its rows, and no table action
- * writes from it.
+ * `total` says only whether a page follows. No reader selects its rows. In board order, drag
+ * and Shift+J/K rank them through the board's shared move core, without leaving their group;
+ * the live region announces each placement and a refused move rolls back with its reason.
  */
 function AcrossIssuesTable({
   controls,
@@ -1078,6 +1080,10 @@ function AcrossIssuesTable({
     state: SERVER_VIEW,
     viewKey: listingName(listing),
   });
+  const moves = useListMoves(listing.across, pages.items, layout.scrollRef, (key) => {
+    const index = model.displayRows.findIndex((entry) => entry.row.id === key);
+    if (index !== -1) model.virtualizer.scrollToIndex(index, { align: "auto" });
+  });
   // A page after the first that failed leaves the rows before it on the screen, under the
   // notice of its failure, whose retry reads the failed page alone (`useIssueListPages`).
   const held = pages.items.length > 0;
@@ -1093,38 +1099,55 @@ function AcrossIssuesTable({
             </button>
           </p>
         ) : null}
+        {moves.error === undefined ? null : (
+          <p className={dangerText} role="alert">
+            {moves.error}
+          </p>
+        )}
+        <p aria-label="Issue move" aria-live="polite" className="sr-only" role="status">
+          {moves.announcement}
+        </p>
       </div>
       {pages.state === "loading" ? <LoadingSkeleton label="Loading issues" /> : null}
       {held || pages.state === "empty" ? (
         <OpenedLabelsContext.Provider value={openedLabels}>
-          <DataTable
-            empty={empty ?? "No issues match these filters."}
-            filterCounts={EMPTY_FACETS}
-            hasMore={pages.hasMore}
-            label={`${name} table`}
-            model={model}
-            noun={ISSUE_TABLE_NOUN}
-            onNearEnd={pages.loadNext}
-            onOpenFilterChange={KEEP_NOTHING}
-            openFilter={undefined}
-            // The server groups the rows, and the table draws each group's name itself
-            // (`serverOrder`), so no line of it is a group of the client's.
-            renderGroup={() => null}
-            renderRow={({ row, index, measure }) => (
-              <IssueRow
-                across
-                busy={false}
-                index={index}
-                measure={measure}
-                moved={NOTHING_MOVED}
-                onStartNext={undefined}
-                row={row}
-              />
-            )}
-            scrollTestId="issues-table-scroll"
-            size="compact"
-            stackColumn="title"
-          />
+          <ListMoveRows moves={moves}>
+            <DataTable
+              empty={empty ?? "No issues match these filters."}
+              filterCounts={EMPTY_FACETS}
+              hasMore={pages.hasMore}
+              label={`${name} table`}
+              model={model}
+              noun={ISSUE_TABLE_NOUN}
+              onNearEnd={pages.loadNext}
+              onOpenFilterChange={KEEP_NOTHING}
+              openFilter={undefined}
+              // The server groups the rows, and the table draws each group's name itself
+              // (`serverOrder`), so no line of it is a group of the client's.
+              renderGroup={() => null}
+              renderRow={({ row, index, measure }) => {
+                const props = {
+                  across: true,
+                  busy: false,
+                  index,
+                  measure,
+                  moved: NOTHING_MOVED,
+                  onStartNext: undefined,
+                  row,
+                };
+                return moves.enabled ? (
+                  <SortableListRow issueKey={row.id} measure={measure}>
+                    {(drag) => <IssueRow {...props} drag={drag} />}
+                  </SortableListRow>
+                ) : (
+                  <IssueRow {...props} />
+                );
+              }}
+              scrollTestId="issues-table-scroll"
+              size="compact"
+              stackColumn="title"
+            />
+          </ListMoveRows>
         </OpenedLabelsContext.Provider>
       ) : null}
     </section>

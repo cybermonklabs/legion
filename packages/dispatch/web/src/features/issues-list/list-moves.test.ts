@@ -1,0 +1,458 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import type { DragEndEvent } from "@dnd-kit/core";
+import { QueryClient, QueryClientProvider, useQueries } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createElement, type ReactNode, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { issue } from "../../__tests__/issue-picks";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerIssuePatches } from "../../__tests__/send-answers";
+import { ApiError, api, type ListIssuesV2Page } from "../../api/client";
+import { projectIssuesQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
+import type { Issue } from "../../api/types";
+import { staleBoardMessage } from "../issue/rank-moves";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymapScope } from "../shell/keymap";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { IssuesListPage } from "./IssuesListPage";
+import { defaultListAddress, issuesListQueryKey, type ListAddress } from "./list-declaration";
+import { ListMoveRows, type ListMoves, useListMoves } from "./list-moves";
+import type { ListIssue } from "./list-order";
+import { issueListPageQuery } from "./list-pages";
+
+const restores: (() => void)[] = [];
+afterEach(() => {
+  for (const restore of restores.splice(0).reverse()) restore();
+});
+
+/** This table tests cache boundaries, not server rank generation: two explicit 100-row pages
+ *  with alternating projects, plus one unobserved page that no move may read or overwrite. */
+function rows(count = 200): ListIssue[] {
+  return Array.from({ length: count }, (_, index) => ({
+    ...issue,
+    key: `${index % 2 === 0 ? "A" : "B"}-${index + 1}`,
+    rank: `r${String(index).padStart(4, "0")}`,
+    title: `Row ${index}`,
+    created_at: "2026-09-09T00:00:00Z",
+    open_asks: 0,
+    progress: { tasks: null, children: null },
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  }));
+}
+
+function page(items: ListIssue[], offset: number, total = 300): ListIssuesV2Page {
+  return { items, offset, limit: 100, total, visible_projects: ["A", "B"] };
+}
+
+/** A headless instance of the real list controls, page queries and project rank writers. Keys
+ *  go through KeymapProvider; drops call the very onDragEnd installed on DndContext. */
+function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
+  const address = { ...defaultListAddress, ...overrides };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let server = source;
+  const original = [page(source.slice(0, 100), 0), page(source.slice(100), 100)];
+  for (const answer of original) {
+    client.setQueryData(issuesListQueryKey(address, answer.offset), answer);
+  }
+  const untouched = page(rows(1), 200);
+  client.setQueryData(issuesListQueryKey(address, 200), untouched);
+  const reads = spyOn(api, "listIssuesV2").mockImplementation(async (query) => {
+    const offset = query.offset ?? 0;
+    return page(server.slice(offset, offset + 100), offset);
+  });
+  const gates: ReturnType<typeof Promise.withResolvers<Issue>>[] = [];
+  const patch = answerIssuePatches().mockImplementation(() => {
+    const gate = Promise.withResolvers<Issue>();
+    gates.push(gate);
+    return gate.promise;
+  });
+  let moves: ListMoves;
+  function Harness(): ReactNode {
+    useKeymapScope("issues");
+    const root = useRef<HTMLDivElement>(null);
+    const queries = useQueries({
+      queries: [0, 100].map((offset) => ({
+        ...issueListPageQuery(address, offset),
+        staleTime: Infinity,
+      })),
+    });
+    const held = queries.flatMap((query) => query.data?.items ?? []);
+    moves = useListMoves(address, held, root, () => {});
+    return createElement(
+      "div",
+      { ref: root },
+      createElement(ListMoveRows, {
+        moves,
+        children: held.map((row) =>
+          createElement(
+            "button",
+            {
+              "data-issue-row": row.key,
+              key: row.key,
+              type: "button",
+            },
+            row.key
+          )
+        ),
+      }),
+      createElement("output", null, moves.announcement),
+      moves.error === undefined ? null : createElement("p", { role: "alert" }, moves.error)
+    );
+  }
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(KeymapProvider, null, createElement(Harness))
+    )
+  );
+  restores.push(() => {
+    view.unmount();
+    client.clear();
+    reads.mockRestore();
+    patch.mockRestore();
+  });
+  const held = () =>
+    [0, 100].flatMap(
+      (offset) =>
+        client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(address, offset))?.items ?? []
+    );
+  const press = async (index: number, direction = "J") => {
+    const key = source[index]!.key;
+    const row = view.container.querySelector<HTMLElement>(`[data-issue-row="${key}"]`)!;
+    act(() => row.focus());
+    await userEvent.setup().keyboard(`{Shift>}${direction}{/Shift}`);
+  };
+  const drop = async (from: number, to: number) => {
+    await act(async () => {
+      moves.onDragEnd({
+        active: { id: source[from]!.key },
+        over: { id: source[to]!.key },
+      } as DragEndEvent);
+    });
+  };
+  const answer = async (index = 0, refusal?: Error) => {
+    await waitFor(() => expect(gates[index]).toBeDefined());
+    const mutation = client
+      .getMutationCache()
+      .findAll({ mutationKey: ["board-move"], status: "pending" })[0]!;
+    if (refusal === undefined) server = held();
+    await act(async () => {
+      if (refusal === undefined) gates[index]!.resolve({ ...issue, key: source[0]!.key });
+      else gates[index]!.reject(refusal);
+    });
+    await waitFor(() => expect(mutation.state.status).not.toBe("pending"));
+    await waitFor(() => expect(client.isFetching({ queryKey: ["issues-list"] })).toBe(0));
+  };
+  return {
+    address,
+    answer,
+    client,
+    drop,
+    held,
+    original,
+    patch,
+    press,
+    reads,
+    source,
+    untouched,
+  };
+}
+
+/** The real page with explicit measurements, since happy-dom lays out no row. */
+function drawPage(initialEntry = "/issues") {
+  // happy-dom lays out nothing: give the virtualizer the same explicit box/row measurements
+  // as IssuesListPage.test.tsx, so this row reaches the move rather than an empty window.
+  for (const name of ["clientHeight", "offsetHeight"] as const) {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get() {
+        return this.dataset.index === undefined ? 800 : 64;
+      },
+    });
+    restores.push(() => {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    });
+  }
+  const source = rows(10);
+  const read = spyOn(api, "listIssuesV2").mockResolvedValue(page(source, 0, 10));
+  const gate = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => gate.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: [initialEntry] },
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(KeymapProvider, null, createElement(IssuesListPage))
+      )
+    )
+  );
+  restores.push(() => {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+    patch.mockRestore();
+  });
+  const drawn = () =>
+    [...view.container.querySelectorAll("[data-issue-key]")].map((row) =>
+      row.getAttribute("data-issue-key")
+    );
+  return { client, drawn, gate, patch, source, view };
+}
+
+/** This drives the real page: removing its move wiring must fail the placement assertion. */
+test("M1: Shift+J places row 5 after row 6 at once and PATCHes its shown neighbours", async () => {
+  const { client, drawn, gate, patch, source, view } = drawPage();
+  await waitFor(() => expect(drawn()).toHaveLength(10));
+  const row = view.container.querySelector<HTMLElement>(`[data-issue-key="${source[5]!.key}"]`)!;
+  act(() => row.focus());
+  await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+  const expected = source.map((row) => row.key);
+  [expected[5], expected[6]] = [expected[6]!, expected[5]!];
+  expect(drawn()).toEqual(expected);
+  expect(row).toHaveFocus();
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  expect(patch).toHaveBeenCalledWith(
+    source[5]!.key,
+    { rank: { after: source[6]!.key, before: source[7]!.key } },
+    keyedAttempt
+  );
+  expect(screen.getByRole("status", { name: "Issue move" })).toHaveTextContent(
+    `${source[5]!.key} → position 7 of 10`
+  );
+  await act(async () => gate.resolve(issue));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+});
+
+test("M2: Shift+K on row zero does nothing", async () => {
+  const r = rig();
+  await r.press(0, "K");
+  expect(r.held()).toEqual(r.source);
+  expect(r.patch).not.toHaveBeenCalled();
+  expect(r.reads).not.toHaveBeenCalled();
+});
+
+test("M3: Shift+K on row one places it first and sends only before", async () => {
+  const r = rig();
+  await r.press(1, "K");
+  expect(r.held()[0]?.key).toBe(r.source[1]!.key);
+  await waitFor(() =>
+    expect(r.patch).toHaveBeenCalledWith(
+      r.source[1]!.key,
+      { rank: { before: r.source[0]!.key } },
+      keyedAttempt
+    )
+  );
+  await r.answer();
+});
+
+test("M4: Shift+J on the last held row does nothing even when more pages follow", async () => {
+  const r = rig();
+  await r.press(199);
+  expect(r.held()).toEqual(r.source);
+  expect(r.patch).not.toHaveBeenCalled();
+  expect(r.reads).not.toHaveBeenCalled();
+});
+
+test("M5: row 99 crosses into page one's query and both changed pages read again", async () => {
+  const r = rig();
+  await r.press(99);
+  expect(
+    r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 100))?.items?.[0]?.key
+  ).toBe(r.source[99]!.key);
+  expect(
+    r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 0))?.items?.[99]?.key
+  ).toBe(r.source[100]!.key);
+  await waitFor(() =>
+    expect(r.patch).toHaveBeenCalledWith(
+      r.source[99]!.key,
+      { rank: { after: r.source[100]!.key, before: r.source[101]!.key } },
+      keyedAttempt
+    )
+  );
+  expect(r.reads).not.toHaveBeenCalled();
+  await r.answer();
+  expect(r.reads.mock.calls.map(([query]) => query.offset).sort()).toEqual([0, 100]);
+});
+
+test("M6: dropping a1 between b1 and b2 sends the cross-project pair", async () => {
+  const source = rows();
+  source[2] = { ...source[2]!, key: "B-3" };
+  const r = rig({}, source);
+  await r.drop(0, 1);
+  expect(
+    r
+      .held()
+      .slice(0, 3)
+      .map((row) => row.key)
+  ).toEqual(["B-2", "A-1", "B-3"]);
+  await waitFor(() =>
+    expect(r.patch).toHaveBeenCalledWith(
+      "A-1",
+      { rank: { after: "B-2", before: "B-3" } },
+      keyedAttempt
+    )
+  );
+  await r.answer();
+});
+
+test("M7: an accepted answer reads only changed pages and shows the server's rows", async () => {
+  const r = rig();
+  await r.press(5);
+  await r.answer();
+  expect(r.reads.mock.calls.map(([query]) => query.offset)).toEqual([0]);
+  expect(r.held()[6]?.key).toBe(r.source[5]!.key);
+  expect(r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 100))).toBe(
+    r.original[1]
+  );
+  expect(r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 200))).toBe(
+    r.untouched
+  );
+});
+
+test("M8: RANK_INPUT rolls back, says staleBoardMessage and reads changed pages again", async () => {
+  const r = rig();
+  await r.press(99);
+  await r.answer(
+    0,
+    new ApiError(400, { code: "RANK_INPUT", error: "rank neighbors are not ordered" })
+  );
+  expect(r.held()).toEqual(r.source);
+  expect(screen.getByRole("alert")).toHaveTextContent(staleBoardMessage);
+  expect(r.reads.mock.calls.map(([query]) => query.offset).sort()).toEqual([0, 100]);
+});
+
+test("M9: another API refusal or stopped send rolls back and says the exact shared message", async () => {
+  const r = rig();
+  await r.press(5);
+  await r.answer(0, new ApiError(403, { code: "FORBIDDEN", error: "You cannot move this issue." }));
+  expect(r.held()).toEqual(r.source);
+  expect(screen.getByRole("alert")).toHaveTextContent("You cannot move this issue.");
+  await r.press(5);
+  await r.answer(1, new SendStoppedError());
+  expect(r.held()).toEqual(r.source);
+  expect(screen.getByRole("alert").textContent).toBe(
+    stoppedWriteNote(`the move of ${r.source[5]!.key}`, "made", {
+      anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
+    })
+  );
+});
+
+test("M10: a second Shift+J waits and plans from the first move's rows", async () => {
+  const r = rig();
+  await r.press(5);
+  await waitFor(() => expect(r.patch).toHaveBeenCalledTimes(1));
+  await r.press(5);
+  expect(r.patch).toHaveBeenCalledTimes(1);
+  expect(r.held()[6]?.key).toBe(r.source[5]!.key);
+  await r.answer();
+  await waitFor(() => expect(r.patch).toHaveBeenCalledTimes(2));
+  expect(r.patch.mock.calls[1]).toEqual([
+    r.source[5]!.key,
+    { rank: { after: r.source[7]!.key, before: r.source[8]!.key } },
+    keyedAttempt,
+  ]);
+  expect(r.held()[7]?.key).toBe(r.source[5]!.key);
+  await r.answer(1);
+});
+
+test("M11: an event-marked page reads after the answer, never over the placed row", async () => {
+  const r = rig();
+  await r.press(5);
+  await waitFor(() => expect(r.patch).toHaveBeenCalledTimes(1));
+  act(() =>
+    refreshQueries(r.client, [{ queryKey: issuesListQueryKey(r.address, 0), exact: true }])
+  );
+  await waitFor(() => expect(r.client.isFetching()).toBe(1));
+  expect(r.reads).not.toHaveBeenCalled();
+  expect(r.held()[6]?.key).toBe(r.source[5]!.key);
+  await r.answer();
+  expect(r.reads.mock.calls.map(([query]) => query.offset)).toEqual([0]);
+});
+
+test("M12: priority sort has no move by key or drag and draws no drag handle", async () => {
+  const { drawn, patch, source, view } = drawPage("/issues?sort=priority");
+  await waitFor(() => expect(drawn()).toHaveLength(10));
+  const first = view.container.querySelector<HTMLElement>(`[data-issue-key="${source[0]!.key}"]`)!;
+  const second = view.container.querySelector<HTMLElement>(`[data-issue-key="${source[1]!.key}"]`)!;
+  act(() => first.focus());
+  const user = userEvent.setup();
+  await user.keyboard("{Shift>}J{/Shift}");
+  await user.pointer([
+    { target: first, keys: "[MouseLeft>]", coords: { x: 10, y: 10 } },
+    { target: second, coords: { x: 20, y: 80 } },
+    { keys: "[/MouseLeft]" },
+  ]);
+  expect(drawn()).toEqual(source.map((row) => row.key));
+  expect(patch).not.toHaveBeenCalled();
+  expect(view.container.querySelector("[data-list-drag-handle]")).toBeNull();
+});
+
+test("M13: key and drag cannot cross a status group, while a move inside it can", async () => {
+  const source = rows().map((row, index) => ({ ...row, status: index < 10 ? "triage" : "todo" }));
+  const r = rig({ group: "status" }, source);
+  await r.press(9);
+  await r.drop(9, 10);
+  expect(r.held()).toEqual(r.source);
+  expect(r.patch).not.toHaveBeenCalled();
+  await r.press(8);
+  await waitFor(() =>
+    expect(r.patch).toHaveBeenCalledWith(
+      r.source[8]!.key,
+      { rank: { after: r.source[9]!.key } },
+      keyedAttempt
+    )
+  );
+  await r.answer();
+});
+
+test("M14: nolabel neighbours are exactly the filtered rows shown", async () => {
+  const r = rig(
+    { nolabel: ["L"] },
+    rows().filter((_row, index) => index !== 6)
+  );
+  await r.press(5);
+  await waitFor(() =>
+    expect(r.patch).toHaveBeenCalledWith(
+      r.source[5]!.key,
+      { rank: { after: r.source[6]!.key, before: r.source[7]!.key } },
+      keyedAttempt
+    )
+  );
+  expect(r.patch.mock.calls[0]?.[1]).toEqual({ rank: { after: "B-8", before: "A-9" } });
+  await r.answer();
+});
+
+test("M15: moving A uses its board-move mutation key and holds A's board read", async () => {
+  const r = rig();
+  const board = spyOn(api, "listIssues").mockResolvedValue([]);
+  restores.push(() => board.mockRestore());
+  await r.press(0);
+  await waitFor(() => expect(r.patch).toHaveBeenCalledTimes(1));
+  expect(
+    r.client
+      .getMutationCache()
+      .findAll({ status: "pending" })
+      .map((mutation) => mutation.options.mutationKey)
+  ).toEqual([["board-move", "A"]]);
+  let read: Promise<unknown> = Promise.resolve();
+  act(() => {
+    read = r.client.fetchQuery(projectIssuesQuery("A", []));
+  });
+  expect(board).not.toHaveBeenCalled();
+  await r.answer();
+  await act(async () => {
+    await read;
+  });
+  expect(board).toHaveBeenCalledTimes(1);
+});
