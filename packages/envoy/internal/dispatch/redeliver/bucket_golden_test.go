@@ -16,8 +16,9 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -91,7 +92,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.clock.Set(goldenStart)
-	h.webhook.SetRedeliver(func(attempt githubapptest.Attempt) int {
+	h.webhook.SetRedeliver(func(attempt githubtest.Attempt) int {
 		if attempt.GUID == goldenBackoffGUID {
 			return http.StatusServiceUnavailable
 		}
@@ -163,7 +164,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	if slices.Contains(h.keys(), "guid."+goldenUndoneGUID) {
 		t.Fatalf("the bucket holds a record of %s before its first claim", goldenUndoneGUID)
 	}
-	githubapptest.PassLimits(t, h.database)
+	ratelimittest.PassLimits(t, h.database)
 	report = h.sweep(redeliver.Options{})
 	requireGoldenOutcomes(t, "the sweep at 10:01:50", report, map[string]redeliver.Outcome{
 		goldenUndoneGUID: redeliver.RateLimited,
