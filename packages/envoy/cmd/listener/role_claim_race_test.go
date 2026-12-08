@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // claimRace has every id in ids claim role through handler at the same moment, and returns each
@@ -29,7 +30,8 @@ func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string
 // claimRaceBodies posts every request in requests to handler at the same moment, and returns each
 // answer's status and body in the order of requests. It is claimRace for a race whose claimants
 // differ in more than their session id - the processes of one session id, each stating a client
-// instance of its own.
+// instance of its own. It waits for every claimant's answer with the test binary's deadline as its
+// only bound (testwait.Returns), so a claim the route never answers fails the row naming the burst.
 func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) (codes []int, bodies []string) {
 	t.Helper()
 	codes = make([]int, len(requests))
@@ -47,7 +49,7 @@ func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) 
 		}()
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, fmt.Sprintf("the answers of all %d claims of the burst", len(requests)), wg.Wait)
 	return codes, bodies
 }
 

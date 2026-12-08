@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -27,7 +29,7 @@ const unreadableLegionRecord = "not a registry record"
 func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -92,6 +94,12 @@ func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	}
 
 	server.Stop(t)
+	// Wait for the transport failure, not the registry handle's request guard: a read sent
+	// before this connection sees the stop can otherwise wait on the dead socket.
+	testwait.Until(t, "the client to see the stopped server", func() (string, bool) {
+		status := client.Conn.Status()
+		return status.String(), status != nats.CONNECTED
+	})
 	for _, tc := range requests {
 		if !tc.read {
 			continue

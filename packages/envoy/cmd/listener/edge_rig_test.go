@@ -220,6 +220,9 @@ func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
 	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
+	// A success-path rig never expires a relay receipt or restart bound. Callers that test one
+	// install and advance their own clock through configureRelay before ownership starts.
+	rig.relays.clock = newRelayBounds()
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
@@ -232,7 +235,7 @@ func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.Connec
 	logger := rig.harness.config.logger
 	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
 	reader.now = clock.now
-	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(testwait.Context(t), rig.harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

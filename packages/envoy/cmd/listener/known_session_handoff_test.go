@@ -46,13 +46,12 @@ func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 }
 
 // withLegionAgent puts a Legion agent registry on d holding entry, states that the project infra
-// answers, and puts the hand-off on d over the registry as main wires it. The registry opens with
-// opts after WithReplicas(1) (handoffRegistryOptions for a row whose registry reads must not end on
-// the store's own bounds). It answers the registry, so a test can write the entry or the project's
-// flag again.
+// answers, and puts the hand-off on d over the registry as main wires it. Store waits and scan
+// bounds use handoffRegistryOptions; caller opts apply last. The hand-off's read clock is held to
+// the shared give-up. The returned store lets a test change the entry or the project's flag.
 func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, opts ...legionagents.Option) *legionagents.Store {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, opts...)...)
+	agents, err := legionagents.Open(testwait.Context(t), d.client.Conn, append(append(handoffRegistryOptions(t), legionagents.WithReplicas(1)), opts...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -60,7 +59,7 @@ func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, op
 	stateAnswering(t, agents, true)
 	wrapped := newLegionAgentRegistry(agents)
 	d.legionAgents = wrapped
-	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("known-session-handoff")}
+	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("known-session-handoff"), clock: heldToTheGiveUp(t)}
 	d.delivery.handoff = d.handoff
 	return agents
 }

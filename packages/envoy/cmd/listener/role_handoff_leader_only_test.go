@@ -109,7 +109,8 @@ func crossCachedHolder(t *testing.T, stopped, holder string, crossing bool) cros
 		clock.judged = start.Add(2 * time.Millisecond)
 	}
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(clock.now))
-	d := harness.publishDeps(t)
+	holdHarnessDeliveryBounds(t, &harness)
+	d := holdRouteBounds(harness.publishDeps(t))
 	entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")
 	withLegionAgent(t, d, entry)
 	claimRoleFor(t, d.registry, d.sessions, holder, entry.RoleToken, nil)
@@ -148,7 +149,7 @@ func (crossed crossedHolderRole) requireReachedHolder(t *testing.T, holder, even
 	if heard := testwait.Receive(t, "the live holder "+holder+" to receive the role message "+eventID, crossed.heardHolder); heard.EventID != eventID {
 		t.Fatalf("the live holder %s received %s, want the role message %s", holder, heard.EventID, eventID)
 	}
-	leader, err := bucketSessionEntry(context.Background(), crossed.deps.clk(), crossed.deps.sessions, holder, roleHolderReadTimeout)
+	leader, err := bucketSessionEntry(testwait.Context(t), crossed.deps.clk(), crossed.deps.sessions, holder, roleHolderReadTimeout)
 	if err != nil {
 		t.Fatalf("read %s from the leader: %v", holder, err)
 	}

@@ -40,16 +40,18 @@ func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 	return r
 }
 
+// newLegionListener gives store requests the shared give-up and holds each listing's idle bound.
+// The separate HTTP route bound in legionAgentReadContext is not controlled by these options.
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(testwait.Context(t), client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

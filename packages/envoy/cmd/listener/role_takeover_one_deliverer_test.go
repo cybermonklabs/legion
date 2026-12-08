@@ -67,7 +67,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	clock := &stateClock{}
+	clock := streamCreatedClock(t, client)
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
 	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
 	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the

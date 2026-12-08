@@ -514,20 +514,6 @@ func (h *heardFrames) all() []string {
 	return events
 }
 
-// await waits up to within for the session to have received a frame of each of eventIDs, and
-// reports whether it did. It is the old form, whose bound is its caller's; awaitEach has none of
-// its own. Callers not yet moved to awaitEach still use this; it goes with its last caller.
-func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
-	return testwait.Holds(within, 20*time.Millisecond, func() bool {
-		for _, eventID := range eventIDs {
-			if h.count(eventID) == 0 {
-				return false
-			}
-		}
-		return true
-	})
-}
-
 // awaitEach waits until the session has received a frame of each of eventIDs, with the test
 // binary's deadline as its only bound (testwait.Until); its failure names what it waited for
 // (what), the events it still missed and every event it received.

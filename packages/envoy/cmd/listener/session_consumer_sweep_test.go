@@ -1,11 +1,12 @@
 package main
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -38,13 +39,16 @@ func newSweepRig(t *testing.T) *sweepRig { return newSweepRigKeeping(t, sweepRec
 // put the pass in front of a session its copy reads gone whose record the bucket still holds.
 func newSweepRigKeeping(t *testing.T, ttl time.Duration) *sweepRig {
 	t.Helper()
-	now := &stateClock{}
-	rig := newSessionConsumerRig(t,
+	client := setupPublishTestClient(t)
+	now := streamCreatedClock(t, client)
+	rig := newSessionConsumerRigOn(t, client, testnats.URL(t),
 		session.WithSessionTTL(ttl),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(sweepSessionWindow),
 		session.WithSessionGoneHorizon(sweepSessionWindow),
 	)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	// A pass runs only on the task holding its machine's durable binding (sessionRelays.owned).
 	// The rig starts no relay - nothing here pulls a consumer - so the binding is held on a relay
 	// set of its own, which the pass reads and nothing else touches.
@@ -102,7 +106,7 @@ func TestTheSweepDeletesTheConsumerOfASessionThatEndedWithoutDeregistering(t *te
 	rig.now.advance(sweepLapse)
 	rig.requireState(t, sessionID, session.Gone)
 
-	rig.sweep.pass(context.Background())
+	rig.sweep.pass(testwait.Context(t))
 
 	rig.requireNoConsumer(t, sessionID)
 }
@@ -117,7 +121,7 @@ func TestTheSweepKeepsTheConsumerOfALiveSession(t *testing.T) {
 	rig.register(t, sessionID)
 	rig.requireState(t, sessionID, session.Live)
 
-	rig.sweep.pass(context.Background())
+	rig.sweep.pass(testwait.Context(t))
 
 	rig.requireConsumer(t, sessionID)
 }
@@ -138,7 +142,7 @@ func TestTheSweepKeepsTheConsumerOfASessionOnAnotherMachine(t *testing.T) {
 	}
 	rig.requireState(t, sessionID, session.Live)
 
-	rig.sweep.pass(context.Background())
+	rig.sweep.pass(testwait.Context(t))
 
 	rig.requireConsumer(t, sessionID)
 }
@@ -159,7 +163,7 @@ func TestTheSweepDeletesNothingWhileAnotherTaskHoldsTheDurableBinding(t *testing
 	// of a machine whose other task took the binding.
 	rig.sweep.relays = &sessionRelays{}
 
-	rig.sweep.pass(context.Background())
+	rig.sweep.pass(testwait.Context(t))
 
 	rig.requireConsumer(t, sessionID)
 }
@@ -176,7 +180,7 @@ func TestTheSweepDeletesNothingWhileTheSessionCacheIsNotReady(t *testing.T) {
 	rig.requireState(t, sessionID, session.Gone)
 	rig.sweep.sessions = coldSessions{rig.harness.sessions}
 
-	rig.sweep.pass(context.Background())
+	rig.sweep.pass(testwait.Context(t))
 
 	rig.requireConsumer(t, sessionID)
 }
@@ -196,11 +200,11 @@ func TestTheSweepKeepsTheConsumerOfASessionTheBucketStillHolds(t *testing.T) {
 	rig.register(t, sessionID)
 	rig.now.advance(sweepLapse)
 	rig.requireState(t, sessionID, session.Gone)
-	if _, err := rig.harness.sessions.Refresh(context.Background(), sessionID); err != nil {
+	if _, err := rig.harness.sessions.Refresh(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("the bucket answers no record for %s (%v); this row needs one it still holds", sessionID, err)
 	}
 
-	rig.sweep.pass(context.Background())
+	rig.sweep.pass(testwait.Context(t))
 
 	rig.requireConsumer(t, sessionID)
 }

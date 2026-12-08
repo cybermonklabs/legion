@@ -5,18 +5,17 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Dispatch's send marked with a role that another session holds live is kept for that holder and
@@ -46,8 +45,7 @@ func TestARoleMarkedSendKeptForTheRoleAnswersTheKeptCopy(t *testing.T) {
 	// until it ends.
 	heldLive := func(t *testing.T, role string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		release, held := rig.deps.delivery.roleKeepDrains.hold(ctx, role)
 		if !held {
 			t.Fatalf("take role %s's handover guard", role)

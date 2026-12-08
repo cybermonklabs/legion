@@ -43,7 +43,7 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 	// A claim this route lands hands the role's kept lane to its new holder (runTakenRoleDrain),
 	// so the route needs the delivery configuration that drain runs on, as every other test that
 	// claims through it gives it.
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
 	for _, sessionID := range sessionIDs {
 		if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine"}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
@@ -54,7 +54,7 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 	// whose GET reports no revision at all, and fails there too rather than only here.
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open jetstream: %v", err)
 	}

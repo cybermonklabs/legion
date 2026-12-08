@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -131,7 +131,7 @@ func TestOIDCAccountsLimitTheProjectedTokenBranch(t *testing.T) {
 			var logged bytes.Buffer
 			recorder := httptest.NewRecorder()
 			authorize := "Bearer " + tc.token
-			apiAuth(listenerAPIAuth{verifier: cluster.verifier, accounts: tc.accounts, logger: logging.NewWithWriter("test-machine", &logged)}, served).
+			apiAuth(listenerAPIAuth{verifier: cluster.verifier, accounts: tc.accounts, logger: logging.NewWithWriter("test-machine", &logged), clock: clocktest.Held()}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", authorize))
 
 			if recorder.Code != tc.wantStatus {
@@ -175,6 +175,7 @@ func TestAListedGoogleIdentityIsAdmitted(t *testing.T) {
 			var logged bytes.Buffer
 			auth := tc.auth
 			auth.logger = logging.NewWithWriter("test-machine", &logged)
+			auth.clock = clocktest.Held()
 			recorder := httptest.NewRecorder()
 			apiAuth(auth, served).ServeHTTP(recorder, bearerRequest("/v1/sessions", tc.authorize))
 
@@ -194,10 +195,12 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL())
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
+	// A key-set read the stand-in answers is never ended by its own 10 s on a loaded machine.
+	keys.FetchTimeout = untilGiveUp(t)
 	google := &googleIdentities{
 		audience: listenerGoogleAudience,
 		verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerGoogleAudience, keys)),
@@ -218,7 +221,7 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 					claims["iss"], claims["email"], claims["email_verified"] = iss, account, true
 					raw := issuer.Mint(t, key, claims)
 					var logged bytes.Buffer
-					auth := listenerAPIAuth{google: google, logger: logging.NewWithWriter("test-machine", &logged)}
+					auth := listenerAPIAuth{google: google, logger: logging.NewWithWriter("test-machine", &logged), clock: clocktest.Held()}
 					if both {
 						auth.verifier = cluster.verifier
 					}
@@ -262,7 +265,7 @@ func TestAnUnlistedGoogleIdentityIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged bytes.Buffer
 			recorder := httptest.NewRecorder()
-			apiAuth(listenerAPIAuth{google: google.identities, logger: logging.NewWithWriter("test-machine", &logged)}, served).
+			apiAuth(listenerAPIAuth{google: google.identities, logger: logging.NewWithWriter("test-machine", &logged), clock: clocktest.Held()}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+tc.token))
 
 			if recorder.Code != http.StatusUnauthorized {
@@ -338,6 +341,7 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 		logger:   logger,
 		requests: requests,
 		route:    gate.route,
+		clock:    clocktest.Held(),
 	}, gate)
 	open := apiAuth(listenerAPIAuth{logger: logger, requests: requests, route: gate.route}, gate)
 	// An open listener that takes broker tokens verifies one and counts it broker, never
@@ -674,10 +678,12 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 	t.Parallel()
 	cluster := newClusterIssuer(t)
-	keys, err := oidc.NewKeys(context.Background(), cluster.issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), cluster.issuer.URL())
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
+	// A key-set read the stand-in answers is never ended by its own 10 s on a loaded machine.
+	keys.FetchTimeout = untilGiveUp(t)
 	claims := cluster.issuer.Claims("118000000000000000001", listenerTestAudience)
 	claims["iss"] = "https://accounts.google.com"
 	raw := cluster.issuer.Mint(t, cluster.key, claims)
@@ -693,7 +699,7 @@ func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged bytes.Buffer
 			recorder := httptest.NewRecorder()
-			apiAuth(listenerAPIAuth{verifier: tc.verifier, logger: logging.NewWithWriter("test-machine", &logged)}, served).
+			apiAuth(listenerAPIAuth{verifier: tc.verifier, logger: logging.NewWithWriter("test-machine", &logged), clock: clocktest.Held()}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+raw))
 			if recorder.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d; log: %s", recorder.Code, tc.wantStatus, logged.String())
@@ -723,7 +729,9 @@ func TestAdmissionWarningsCountConcurrentAdmissions(t *testing.T) {
 			}()
 		}
 	}
-	workers.Wait()
+	// Every admission is counted before the clock moves: the join waits for all of them, with the
+	// test binary's deadline as its only bound (testwait.Returns).
+	testwait.Returns(t, "all 128 concurrent admissions to be counted", workers.Wait)
 	clock = clock.Add(time.Minute)
 	for _, credential := range []string{credentialSharedToken, credentialNone} {
 		warnings.admitted(logger, credential, "/v1/sessions", request)

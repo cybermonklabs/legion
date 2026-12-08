@@ -36,12 +36,12 @@ func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 	if got := get(); got != (readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}) {
 		t.Errorf("/readyz once the gate is open, before /v1's dependencies are published = %+v, want 503 starting", got)
 	}
-	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithName(t.Name()))
+	client, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t, bus.WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	served.Store(&listenerDeps{client: client})
+	served.Store(holdRouteBounds(&listenerDeps{client: client}))
 	if got := get(); got != (readyzAnswer{code: http.StatusOK, status: "serving"}) {
 		t.Errorf("/readyz once /v1 is open and its bus answers = %+v, want 200 serving", got)
 	}
@@ -60,7 +60,7 @@ func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
+	client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the server's relay: %v", err)
 	}
@@ -85,6 +85,12 @@ func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 	armed := fake.AwaitArmed(t, "the /readyz budget", 1)
 	if len(armed) != 1 || !armed[0].Equal(budgetEnd) {
 		t.Fatalf("/readyz with the bus frozen armed %v on the listener's clock, want its budget alone, due at its arrival plus %s: %v", armed, healthzBudget, budgetEnd)
+	}
+	fake.Set(budgetEnd.Add(-time.Nanosecond))
+	select {
+	case early := <-answered:
+		t.Fatalf("/readyz answered %d one nanosecond before its budget ended: %s", early.Code, early.Body.String())
+	default:
 	}
 	fake.Set(budgetEnd)
 	want := readyzAnswer{code: http.StatusServiceUnavailable, status: "unavailable", err: "nats unavailable"}

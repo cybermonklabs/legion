@@ -90,7 +90,7 @@ func releaseFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID str
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.deregister(t, sessionID, fmt.Sprintf("?if_not_registered_after=%d", time.Now().Add(time.Second).UnixMilli()))
 	rig.awaitNoConsumer(t, sessionID)
-	rig.deps.consumers.deletes.Wait()
+	testwait.Returns(t, "the released session's consumer deletes to finish", rig.deps.consumers.deletes.Wait)
 	testwait.Until(t, "the released session to be gone", func() (session.State, bool) {
 		_, state := rig.harness.sessions.Lookup(sessionID)
 		return state, state == session.Gone
