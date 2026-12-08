@@ -702,14 +702,9 @@ func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredM
 // reads the zero cursor - a lane whose every copy left reads as no lane at all, and a lane whose
 // cursor left with the copy reads no cursor - so every walked copy of it reads as past its cursor.
 // A copy the stream no longer holds holds no walk, since no handover can end it. Each copy here is
-// 72 hours and one minute old by the pass's clock, as the copy a production listener held its walk
-// at was. The pass walks every copy first; it then reads the takeover records (takenRoles), where
-// the row removes the oldest messages from the stream as age removes them (ageOutAfterTheWalk); and
-// it then reads each walked lane's head. A listener that judges the copy that left by the zero
-// cursor holds the next walk at it, names its role at WARN as a copy about 259,260 seconds old, and
-// starts the next walk again at the stream's oldest kept copies, which it walks again: in
-// production a walk of 72 hours of copies, minutes long, during which more copies age out and hold
-// the walk again.
+// 72 hours and one minute old by the pass's clock. The pass walks every copy first; it then reads
+// the takeover records (takenRoles), where the row removes the oldest messages from the stream as
+// age removes them (ageOutAfterTheWalk); and it then reads each walked lane's head.
 //
 // In the first subtest the lane's cursor, stored after the copy, stays: the pass holds its walk
 // nowhere, and the next pass walks no copy, as nothing was stored after the first pass's bound. In
@@ -803,9 +798,7 @@ func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.
 // leave the stream as age removes them while the cursor and Y stay (ageOutAfterTheWalk); and it then
 // reads each walked lane's head, which finds R's cursor at W and copies past it. X, which left,
 // holds no walk; Y, which the stream holds past the cursor, holds it, and the pass names Y at WARN as
-// a copy two hours old or older. A listener that compares a walked copy with the stream's first
-// sequence only on a lane whose head read found no cursor holds the next walk at X, names X at WARN,
-// and starts the next walk again at the stream's oldest kept copies.
+// a copy two hours old or older.
 func TestACopyThatLeftTheStreamPastAStoredCursorHoldsNoWalkAndTheLaterCopyDoes(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -846,8 +839,7 @@ func TestACopyThatLeftTheStreamPastAStoredCursorHoldsNoWalkAndTheLaterCopyDoes(t
 // (testnats.Proxy.Withhold) while b's copy leaves the stream as age removes it. That read then finds
 // the lane empty, the zero head (readKeptLaneHead), so b's copy reads as past a cursor of 0 too. The
 // copy that left holds no walk: the walk is held at a's copy, which the stream holds, and the pass
-// names a's copy at WARN as a copy two hours old or older. A listener that reads the stream's first
-// sequence at a's head read, before b's copy left, holds the next walk at b's copy.
+// names a's copy at WARN as a copy two hours old or older.
 func TestACopyThatLeftTheStreamAfterAnEarlierLaneHeadReadHoldsNoWalk(t *testing.T) {
 	t.Parallel()
 	const (
@@ -905,8 +897,7 @@ func TestACopyThatLeftTheStreamAfterAnEarlierLaneHeadReadHoldsNoWalk(t *testing.
 // a minute old by the real clock, inside its hour, so the pass's handover, a walk with no holder,
 // leaves it to wait for the role's next live holder; an ended copy of another lane follows it. The
 // pass holds the next walk at the copy, and envoy_role_kept_sweep_hold_age_seconds reads its age,
-// under a minute. A listener that leaves out every walked copy of a lane whose head read found no
-// cursor, whatever the stream's first sequence, starts the next walk past a copy no handover ended.
+// under a minute.
 func TestALaneNeverDrainedStillHoldsTheWalkAtTheCopyTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

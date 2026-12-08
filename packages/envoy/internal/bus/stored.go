@@ -203,12 +203,11 @@ type KeptRoleCursor struct {
 	// earlier listener's struct has no such field and drops it, and a walk of that listener judges
 	// the copy as one no walk claimed.
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
-	// EndID is the id of the one write that finished a copy no walk claimed, the end of a copy
-	// the walk sends nothing for and of one whose dead letter the stream would refuse before its
-	// publish (cmd/listener/role_keep.go: roleKeepLaneCursor.end), so the walk that wrote it can
-	// tell its own write from another walk's when the stream's answer to it was lost: two walks
-	// that end one copy from one cursor write the same Kept and Claiming, and only one of the two
-	// writes lands (Client.PublishCursorAt). Every other write leaves it out.
+	// EndID is the id of the one write that finished a copy no walk claimed
+	// (cmd/listener/role_keep.go: roleKeepLaneCursor.end), so the walk that wrote it can tell its
+	// own write from another walk's when the stream's answer to it was lost: two walks that end one
+	// copy from one cursor write the same Kept and Claiming, and only one of the two writes lands
+	// (Client.PublishCursorAt). Every other write leaves it out.
 	//
 	// An empty value is left out of the body, so every other body is written exactly as before
 	// the field existed. Dispatch's outbox reads only Kept and Claiming; an earlier listener's

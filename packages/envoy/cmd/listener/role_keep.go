@@ -353,51 +353,36 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 	return true, fmt.Errorf("role %s's kept-lane cursor went on from kept %d, which this walk wrote: %w", c.role, cursor.Kept, bus.ErrCursorMoved)
 }
 
-// end writes {Kept: kept} as the role's drain cursor, as write does, under an id no other write
-// carries (bus.KeptRoleCursor.EndID), for the one write that finishes a copy no walk claimed - a
-// copy the walk sends nothing for, and one whose dead letter the stream would refuse before its
-// publish - and reports whether the stream holds that write - whether the copy is this walk's to
-// report - with the error that ends the walk, if any.
+// end writes {Kept: kept} as the role's drain cursor, as write does, for the one write that
+// finishes a copy no walk claimed - a copy the walk sends nothing for, and one whose dead letter
+// the stream would refuse before its publish - and returns nil once the stream holds that write,
+// so the copy is this walk's to report.
 //
-// A write the stream refused because the cursor moved (bus.ErrCursorMoved) did not land, as write
-// says. Every other failure is read back once, because a publish can be stored with its answer
-// lost - a time-out, or a connection that dropped between the store and the answer - and a walk
-// that took such a write for one that failed would end before it reported the copy while the next
-// walk starts past it, so the copy would get no count and no line. It is not read back as confirm
-// reads its write: this walk holds no claim of the copy, so another listener's walk can have
-// ended the same copy from the same cursor, and that walk's {Kept: kept} reads as this one's
-// would. The compare-and-swap lets exactly one write land after the cursor message this hold last
-// saw (bus.Client.PublishCursorAt), so end reads that one write - the first message on the
-// cursor's subject after it, the first the subject holds for a lane never drained - and its id
-// says whose it is:
-//
-//   - this write's id is this write, stored though the stream's answer was lost: its sequence is
-//     the one the next write names, so end adopts it, logs it at debug, and reports it landed with
-//     no error, and the walk reports the copy and goes on.
-//   - any other body is another walk's write, which landed first, so this one did not: that walk
-//     reports the copy, and end reports it not landed with an error wrapping bus.ErrCursorMoved,
-//     which ends the walk as roleKeepLaneBusy (roleKeepWriteFailed).
-//   - no message there, a read that failed, and a body that does not decode are taken for a write
-//     that did not land: the answer is the write's own error, and the copy is the next walk's to
-//     end again. A read that failed after a write that did land leaves the copy unreported, since
-//     the next walk starts past it: the one case neither confirm nor end can tell.
-func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) (bool, error) {
+// A write that failed other than with bus.ErrCursorMoved is read back once, for the reason confirm
+// reads its write back: the stream may have stored it with its answer lost. confirm's test of the
+// cursor it reads back does not hold here, since this walk holds no claim of the copy: another
+// listener's walk can have ended the same copy from the same cursor, with the same Kept and
+// Claiming. So the write carries an id no other write carries (bus.KeptRoleCursor.EndID), and end
+// reads the one write the compare-and-swap let land after the cursor message this hold last saw
+// (bus.Client.PublishCursorAt), the first message on the cursor's subject after it. A read that
+// fails after a write that did land leaves the copy unreported, since the next walk starts past it.
+func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	cursor := bus.KeptRoleCursor{Kept: kept, EndID: id.New()}
 	expected := c.seq
 	err := c.write(ctx, cursor)
 	if err == nil {
-		return true, nil
+		return nil
 	}
 	if errors.Is(err, bus.ErrCursorMoved) {
-		return false, err
+		return err
 	}
 	stored, readErr := c.cfg.client.NextStoredMessage(ctx, c.subject, expected+1)
 	if readErr != nil {
-		return false, err
+		return err
 	}
 	var landed bus.KeptRoleCursor
 	if json.Unmarshal(stored.Data, &landed) != nil {
-		return false, err
+		return err
 	}
 	if landed.EndID == cursor.EndID {
 		c.seq = stored.Sequence
@@ -406,7 +391,7 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) (bool, error)
 			slog.String("session_id", c.holder),
 			slog.Uint64("kept", kept),
 			slog.String("error", err.Error()))
-		return true, nil
+		return nil
 	}
 	c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found another walk's cursor write stored in place of its end write",
 		slog.String("role", c.role),
@@ -415,7 +400,7 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) (bool, error)
 		slog.Uint64("stored_kept", landed.Kept),
 		slog.Uint64("claiming", landed.Claiming),
 		slog.String("error", err.Error()))
-	return false, fmt.Errorf("role %s's kept-lane cursor holds another walk's write after %d, where this walk's end at kept %d went unanswered: %w", c.role, expected, kept, bus.ErrCursorMoved)
+	return fmt.Errorf("role %s's kept-lane cursor holds another walk's write after %d, where this walk's end at kept %d went unanswered: %w", c.role, expected, kept, bus.ErrCursorMoved)
 }
 
 // release gives up the claim this walk holds on one copy, so the role's next walk reads that copy
@@ -1368,10 +1353,7 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, role string) (kep
 // (envoy_role_kept_expired_total) however many walks read the lane. So is a copy owed a dead
 // letter the stream would refuse before its publish (endKeptCopyWithDeadLetter). That one write is
 // a compare-and-swap as well, and the copy has no side effect to protect between two writes, so it
-// takes no claim. A write the stream stored with its answer lost is read back by its id rather
-// than taken for one that failed, so the walk whose write it is reports the copy and goes on from
-// it, and a walk that finds another walk's write there in place of its own reports nothing and
-// ends as one that found the lane busy.
+// takes no claim.
 //
 // A copy that will be forwarded takes three: the cursor is written to {kept: unchanged, claiming:
 // its sequence}, the copy is forwarded, and the cursor is written to {kept: its sequence,
@@ -1465,7 +1447,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 	kept := head.cursor.Kept
 	endCopy := func(stored bus.StoredMessage, judged keptCopyVerdict) error {
 		if judged.step == keptCopyEnd {
-			if landed, err := lane.end(ctx, stored.Sequence); !landed {
+			if err := lane.end(ctx, stored.Sequence); err != nil {
 				return err
 			}
 			kept = stored.Sequence
@@ -2332,11 +2314,8 @@ func deadLetterRefusal(sender string, letter contracts.Envelope) error {
 // It reports what endKeptCopyWithPublish reports.
 //
 // A refusal known before the publish (deadLetterRefusal) ends the copy in the one write {kept:
-// the copy's sequence}, since there is nothing to claim the copy for, under an id of its own, so
-// that a write the stream stored with its answer lost is read back as this walk's
-// (roleKeepLaneCursor.end). Once that write has landed it reports one Error line and a count, and
-// the dead letter is not sent again; a walk that finds another walk's write in place of its own
-// leaves both to that walk.
+// the copy's sequence}, since there is nothing to claim the copy for (roleKeepLaneCursor.end),
+// with one Error line and a count once that write has landed, and is not sent again.
 func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	cfg, role, item := lane.cfg, lane.role, judged.item
 	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
@@ -2354,7 +2333,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 		},
 	}
 	if refusal := deadLetterRefusal(item.SourceSession, letter); refusal != nil {
-		if landed, err := lane.end(ctx, stored.Sequence); !landed {
+		if err := lane.end(ctx, stored.Sequence); err != nil {
 			return false, false, err
 		}
 		reportKeptCopyEnd(cfg, judged, report, refusal)

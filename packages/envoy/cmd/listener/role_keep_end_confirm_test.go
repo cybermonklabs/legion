@@ -20,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// oneWriteEnd is one of the two ends of a kept copy that finish it in one cursor write, {kept: the
-// copy's sequence}, with no claim before it, and what that end reports once the write has landed:
-// the copy a row keeps for it, told apart by its sender, the line the report writes at ERROR, and
-// the series the report counts one on each of.
+// oneWriteEnd is one of the two ends of a kept copy that finish it in one cursor write that names
+// the copy's sequence as kept, with no claim before it, and what that end reports once the write
+// has landed: the copy a row keeps for it, told apart by its sender, the line the report writes at
+// ERROR, and the series the report counts one on each of.
 type oneWriteEnd struct {
 	// sender is the copy's source_session: none for a copy whose end tells no one, which the walk
 	// ends with no publish (keptCopyEnd), and one that is not one subject token for a copy owed a
@@ -81,10 +81,10 @@ func (end oneWriteEnd) keep(t *testing.T, client *bus.Client, role string) (cont
 	return item, ack.Sequence
 }
 
-// withholdEnd holds back at proxy the one cursor write of these walks that names seq as kept: the
-// end's own write, {"kept":seq,"claiming":0} as encoding/json writes bus.KeptRoleCursor, matched
-// with the comma after the sequence so that a sequence beginning with seq's digits does not match.
-// The hold is let go when the test ends, where the row has not let it go itself.
+// withholdEnd holds back at proxy the one cursor write of these walks that names seq as kept, the
+// end's own write, matched by `"kept":seq,` with the comma after the sequence so that a sequence
+// beginning with seq's digits does not match. The hold is let go when the test ends, where the row
+// has not let it go itself.
 func withholdEnd(t *testing.T, proxy *testnats.Proxy, role string, seq uint64) *testnats.Withheld {
 	t.Helper()
 	write := proxy.Withhold(bus.KeptRoleCursorSubject(role), fmt.Sprintf(`"kept":%d,`, seq))
@@ -102,10 +102,9 @@ type handoverSettled struct {
 
 // settleHandover waits until the handover whose error comes on ended has returned, or has armed on
 // clk the pause of a walk that failed (roleKeepDrainRetryPause) or of one that found the lane busy
-// (bus.KeptRoleClaimWindow), whichever a corrected walk takes after it finds another listener's
-// write; then it cancels the handover, waits until it has returned, and returns its error, which a
-// row logs so that its output says how the walk's write ended. Nothing moves clk, so a handover
-// found in its pause stays there until the cancel, and walks the lane no more.
+// (bus.KeptRoleClaimWindow); then it cancels the handover, waits until it has returned, and returns
+// its error, which a row logs so that its output says how the walk's write ended. Nothing moves
+// clk, so a handover found in its pause stays there until the cancel, and walks the lane no more.
 func settleHandover(t *testing.T, clk *clocktest.Fake, cancel context.CancelFunc, ended <-chan error) error {
 	t.Helper()
 	pauses := []time.Time{clk.Now().Add(roleKeepDrainRetryPause), clk.Now().Add(bus.KeptRoleClaimWindow)}
@@ -197,10 +196,10 @@ func (end oneWriteEnd) lostAck(t *testing.T, role string) {
 // account and waits for each stored publish's answer on a fake acknowledgement clock the row moves
 // (bus.WithPublishAcknowledgementClock); B's connects to the server directly. A's walk starts, and
 // the proxy holds back its terminal write once A has sent it (withholdEnd, Held): the server has
-// not received it, so it can never store. B then walks the lane to its end: B's write of the same
-// cursor, {kept: the copy, claiming: 0}, lands, and B reports the copy. The row then moves A's
+// not received it, so it can never store. B then walks the lane to its end: B's own end write,
+// kept at the copy under B's end_id, lands, and B reports the copy. The row then moves A's
 // acknowledgement clock to the deadline A's write armed, so the write fails unanswered, with an
-// error wrapping bus.ErrUnacknowledged, and a listener that reads the cursor back finds B's write.
+// error wrapping bus.ErrUnacknowledged, and A's read back finds B's write, whose end_id is not A's.
 // Once A's handover has returned or armed a pause (settleHandover), the held write is let go, and
 // the stream refuses it, since the cursor moved. The row requires the end reported once over both
 // listeners and the cursor past the copy.
@@ -235,25 +234,23 @@ func (end oneWriteEnd) twoListeners(t *testing.T, role string) {
 }
 
 // A walk with no holder ends a copy whose hour ended and that names no source session in one
-// cursor write, {kept: its sequence}, and reports it only after that write: the ERROR drop line,
-// one count on envoy_role_kept_expired_total and one on envoy_role_kept_expired_unaccounted_total
-// (walkKeptRole's keptCopyEnd). The copy is a minute past its hour by the walk's clock, so an hour
-// short of roleKeepStaleAge, and the role has no claim. The stream stores listener A's write and
-// the answer to it is lost (lostAck): the proxy holds the write until A has sent it, holds the
-// server's replies to A while it lets the write go, and A reconnects in place once the cursor
-// holds the write, so the bus's resend is refused and A's write fails wrapping
-// bus.ErrUnacknowledged. The uncorrected listener takes that write for one that failed: its walk
-// fails before the report, and the next walk starts past the copy, so the copy ends with no line
-// and no count, and this row fails on it with a count of 0. A listener that reads its own write
-// back reports the copy once.
+// cursor write that names its sequence as kept, and reports it only after that write: the ERROR
+// drop line, one count on envoy_role_kept_expired_total and one on
+// envoy_role_kept_expired_unaccounted_total (walkKeptRole's keptCopyEnd). The copy is a minute
+// past its hour by the walk's clock, so an hour short of roleKeepStaleAge, and the role has no
+// claim. The stream stores listener A's write and the answer to it is lost (lostAck): the proxy
+// holds the write until A has sent it, holds the server's replies to A while it lets the write go,
+// and A reconnects in place once the cursor holds the write, so the bus's resend is refused and
+// A's write fails wrapping bus.ErrUnacknowledged. A reads its write back by its end_id and reports
+// the copy once.
 func TestAKeptCopyEndReportsAStoredCursorAfterItsAckIsLost(t *testing.T) {
 	t.Parallel()
 	untoldEnd.lostAck(t, "end-confirm-untold-ack-lost")
 }
 
 // A walk with no holder ends a copy whose hour ended and whose sender is not one subject token
-// ("ses.not-one-token") in one plain cursor write, {kept: its sequence}, since the stream would
-// refuse the copy's dead letter for good before it is published (endKeptCopyWithDeadLetter,
+// ("ses.not-one-token") in one cursor write that names its sequence as kept, since the stream
+// would refuse the copy's dead letter for good before it is published (endKeptCopyWithDeadLetter,
 // deadLetterRefusal), and reports it only after that write: the ERROR line that the dead letter
 // could not be sent, one count refused on envoy_role_dead_letters_total, and the copy's drop,
 // counted on envoy_role_kept_expired_total. The copy is a minute past its hour by the walk's
@@ -261,10 +258,7 @@ func TestAKeptCopyEndReportsAStoredCursorAfterItsAckIsLost(t *testing.T) {
 // listener A's write and the answer to it is lost (lostAck): the proxy holds the write until A has
 // sent it, holds the server's replies to A while it lets the write go, and A reconnects in place
 // once the cursor holds the write, so the bus's resend is refused and A's write fails wrapping
-// bus.ErrUnacknowledged. The uncorrected listener takes that write for one that failed: its walk
-// fails before the report, and the next walk starts past the copy, so the refusal is never logged
-// or counted, and this row fails on it with a count of 0. A listener that reads its own write back
-// reports the refusal once.
+// bus.ErrUnacknowledged. A reads its write back by its end_id and reports the refusal once.
 func TestADeadLetterRefusalReportsAStoredCursorAfterItsAckIsLost(t *testing.T) {
 	t.Parallel()
 	refusedEnd.lostAck(t, "end-confirm-refused-ack-lost")
@@ -273,15 +267,10 @@ func TestADeadLetterRefusalReportsAStoredCursorAfterItsAckIsLost(t *testing.T) {
 // Two listeners walk one lane with no holder, and its one copy, a minute past its hour by both
 // walks' clocks and naming no source session, is ended in one cursor write that takes no claim
 // (walkKeptRole's keptCopyEnd). Listener A's write is held at the proxy once A has sent it, so it
-// never stores; listener B then walks the lane to its end, its own write of the same cursor lands,
-// and B reports the copy; only then does A's write fail unanswered, wrapping bus.ErrUnacknowledged
-// (twoListeners). B's write reads exactly as A's would have, {kept: the copy, claiming: 0}, so the
-// cursor alone does not say whose end it is. The uncorrected listener reports nothing for a write
-// that failed, and this row passes on it. A listener that confirms this write as a walk confirms
-// the last write of a copy it claimed (roleKeepLaneCursor.confirm), taking {kept: the copy,
-// claiming: 0} read back as proof of its own write - a proof that holds only while its own claim of
-// the copy is outstanding, and this end takes none - reports B's end as its own, and this row fails
-// on it with a count of 2.
+// never stores; listener B then walks the lane to its end, its own write lands, and B reports the
+// copy; only then does A's write fail unanswered, wrapping bus.ErrUnacknowledged (twoListeners).
+// The two writes name the same copy as kept under distinct end_id values, so A's read back finds
+// B's write and A reports nothing: the copy is reported once.
 func TestAKeptCopyEndDoesNotReportAnotherListenersCursor(t *testing.T) {
 	t.Parallel()
 	untoldEnd.twoListeners(t, "end-confirm-untold-two-listeners")
@@ -289,17 +278,12 @@ func TestAKeptCopyEndDoesNotReportAnotherListenersCursor(t *testing.T) {
 
 // Two listeners walk one lane with no holder, and its one copy, a minute past its hour by both
 // walks' clocks and sent by "ses.not-one-token", is owed a dead letter the stream would refuse for
-// good, so it is ended in one plain cursor write that takes no claim (endKeptCopyWithDeadLetter,
+// good, so it is ended in one cursor write that takes no claim (endKeptCopyWithDeadLetter,
 // deadLetterRefusal). Listener A's write is held at the proxy once A has sent it, so it never
-// stores; listener B then walks the lane to its end, its own write of the same cursor lands, and B
-// reports the refusal; only then does A's write fail unanswered, wrapping bus.ErrUnacknowledged
-// (twoListeners). B's write reads exactly as A's would have, {kept: the copy, claiming: 0}, so the
-// cursor alone does not say whose end it is. The uncorrected listener reports nothing for a write
-// that failed, and this row passes on it. A listener that confirms this write as a walk confirms
-// the last write of a copy it claimed (roleKeepLaneCursor.confirm), taking {kept: the copy,
-// claiming: 0} read back as proof of its own write - a proof that holds only while its own claim of
-// the copy is outstanding, and this end takes none - reports B's refusal as its own, and this row
-// fails on it with a count of 2.
+// stores; listener B then walks the lane to its end, its own write lands, and B reports the
+// refusal; only then does A's write fail unanswered, wrapping bus.ErrUnacknowledged
+// (twoListeners). The two writes name the same copy as kept under distinct end_id values, so A's
+// read back finds B's write and A reports nothing: the refusal is reported once.
 func TestADeadLetterRefusalDoesNotReportAnotherListenersCursor(t *testing.T) {
 	t.Parallel()
 	refusedEnd.twoListeners(t, "end-confirm-refused-two-listeners")
