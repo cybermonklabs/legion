@@ -5,6 +5,10 @@ body: |-
   of the same configuration parsed and bound, and parses only the rest. Each program caches its
   module resolutions. The scan's results do not change.
 
+  Workspace imports use the most specific matching export pattern: the longest prefix before
+  `*`, then the longest key. Exact exports still win; a selected `null` export blocks the import
+  instead of falling back to a broader pattern.
+
   Biome's generated-contract exemption now covers every imported descendant.
 time: 2026-12-08T12:50:28Z
 custom:

@@ -237,6 +237,88 @@ describe("the members of a zod object", () => {
     expect(found.declarations.find((one) => one.symbol === "ByNamespace")?.category).toBe("ts-zod");
   });
 
+  const workspaceExports: [string, Record<string, string | null>, string | null][] = [
+    [
+      "prefer a workspace export pattern's longest prefix when listed later, even with a shorter key",
+      { "./*.schema.test": "./broad/*.schema.test.ts", "./features/*": "./prefix/*.ts" },
+      "prefix",
+    ],
+    [
+      "prefer a workspace export pattern's longest prefix when listed first, even with a shorter key",
+      { "./features/*": "./prefix/*.ts", "./*.schema.test": "./broad/*.schema.test.ts" },
+      "prefix",
+    ],
+    [
+      "prefer a workspace export pattern's longer suffix with equal prefixes when listed later",
+      { "./features/*": "./prefix/*.ts", "./features/*.schema.test": "./suffix/*.ts" },
+      "suffix",
+    ],
+    [
+      "prefer a workspace export pattern's longer suffix with equal prefixes when listed first",
+      { "./features/*.schema.test": "./suffix/*.ts", "./features/*": "./prefix/*.ts" },
+      "suffix",
+    ],
+    [
+      "follow an exact workspace export over a wildcard null when listed later",
+      { "./features/*.schema.test": null, "./features/object.schema.test": "./exact.ts" },
+      "exact",
+    ],
+    [
+      "follow an exact workspace export over a wildcard null when listed first",
+      { "./features/object.schema.test": "./exact.ts", "./features/*.schema.test": null },
+      "exact",
+    ],
+    [
+      "leave a workspace import unresolved when a narrower null is listed after a broad export",
+      { "./*": "./broad/*.ts", "./features/*.schema.test": null },
+      null,
+    ],
+    [
+      "leave a workspace import unresolved when a narrower null is listed before a broad export",
+      { "./features/*.schema.test": null, "./*": "./broad/*.ts" },
+      null,
+    ],
+  ];
+  for (const [name, exports, member] of workspaceExports) {
+    test(name, () => {
+      const found = scan(
+        {
+          "pkg/package.json": JSON.stringify({ name: "@fixture/pkg", exports }),
+          "pkg/broad/features/object.schema.test.ts": lines(
+            'import { z } from "zod";',
+            "export const Fields = z.object({ broad: z.string() });"
+          ),
+          "pkg/prefix/object.schema.test.ts": lines(
+            'import { z } from "zod";',
+            "export const Fields = z.object({ prefix: z.string() });"
+          ),
+          "pkg/suffix/object.ts": lines(
+            'import { z } from "zod";',
+            "export const Fields = z.object({ suffix: z.string() });"
+          ),
+          "pkg/exact.ts": lines(
+            'import { z } from "zod";',
+            "export const Fields = z.object({ exact: z.string() });"
+          ),
+          "app/copy.ts": lines(
+            'import { z } from "zod";',
+            'import { Fields } from "@fixture/pkg/features/object.schema.test";',
+            "export const Copy = Fields.extend({ local: z.string() });"
+          ),
+        },
+        { names: ["Copy"], ...ANY }
+      );
+      if (member === null) {
+        const copy = found.declarations.find(
+          (one) => one.path === "app/copy.ts" && one.symbol === "Copy"
+        );
+        expect(copy?.unresolved).toContain("@fixture/pkg/features/object.schema.test");
+      } else {
+        expect(shapes(found.declarations, "app/copy.ts")).toEqual({ Copy: [member, "local"] });
+      }
+    });
+  }
+
   // The type checker reads zod's types in these trees, and still finds no finite set of names.
   test("are unknown, with why, where neither the syntax nor the type checker reads them", () => {
     const found = scan(

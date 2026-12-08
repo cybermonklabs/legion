@@ -1225,16 +1225,24 @@ function exportTarget(exports: unknown, sub: string): string | undefined {
   const keys = Object.keys(exports);
   if (!keys.some((key) => key.startsWith("."))) return sub === "." ? condition(exports) : undefined;
   if (keys.includes(sub)) return condition(Reflect.get(exports, sub));
+  let best: string | undefined;
+  let bestStar = -1;
+  // Select the pattern before reading its target: null blocks broader matches.
   for (const key of keys) {
     const star = key.indexOf("*");
-    if (star < 0) continue;
-    const [prefix, suffix] = [key.slice(0, star), key.slice(star + 1)];
+    if (star < 0 || star < bestStar) continue;
+    if (star === bestStar && best !== undefined && key.length <= best.length) continue;
+    const prefix = key.slice(0, star);
+    const suffix = key.slice(star + 1);
     if (sub.startsWith(prefix) && sub.endsWith(suffix) && sub.length >= key.length - 1) {
-      const target = condition(Reflect.get(exports, key));
-      return target?.replaceAll("*", sub.slice(prefix.length, sub.length - suffix.length));
+      best = key;
+      bestStar = star;
     }
   }
-  return undefined;
+  if (best === undefined) return undefined;
+  const target = condition(Reflect.get(exports, best));
+  const suffixLength = best.length - bestStar - 1;
+  return target?.replaceAll("*", sub.slice(bestStar, sub.length - suffixLength));
 }
 
 // ---------------------------------------------------------------- what a value is
