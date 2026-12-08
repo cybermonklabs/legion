@@ -6,20 +6,14 @@ The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the
 
 ## Which steps run in the pool, and in what order
 
-envoy-go-build queues its fifteen independent check, build, vet and test steps through the harness
-pool, each multi-line script the body of an exported shell function, `pooled_<entry>`, that
-`bash -e -c` runs (`.github/scripts/ci_job_reads.py#pooled_script` says why). Each is queued as soon
-as what it needs has run, longest first. The build of the services and of listenerwire's four
-envoy client packages is queued right before the listenerwire tests, whose clients test runs
-`go list -deps -export` over those packages: it reads the export data the build has written to the
-Go build cache, which serves both commands at once, and compiles what the build has not written
-yet. The darwin vet needs a cache restore of its own,
-`go-envoy-darwin-vet`, which runs after the twelve commands that need only the `go-envoy` restore
-are queued: the pool admits in queue order, so none of the twelve waits for that restore, and the
-vet takes a slot once the twelve have theirs. The edited-migrations check and the pmdoc differential
-(`--minutes 3`) are queued after the plain step that runs .github/scripts/edited-migrations-base.sh
-and writes its `base` output. The setup, cache-restore and base steps stay plain steps: each pooled
-command takes the PATH and caches left before it, the base step is the job's one fetch with a depth,
-and a pooled command cannot write `GITHUB_OUTPUT`. The wait comes before the
-`legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy binaries` and the gotestsum
-steps write those files in the pool.
+envoy-go-build queues its sixteen independent check, build, vet and test steps through the harness pool, each multi-line script the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs (`.github/scripts/ci_job_reads.py#pooled_script` says why).
+Each is queued as soon as what it needs has run, longest first.
+The build of the services and of listenerwire's four envoy client packages is queued right before the listenerwire tests, whose clients test runs `go list -deps -export` over those packages: it reads the export data the build has written to the Go build cache, which serves both commands at once, and compiles what the build has not written yet.
+The darwin vet needs a cache restore of its own, `go-envoy-darwin-vet`, which runs after the twelve commands that need only the `go-envoy` restore are queued: the pool admits in queue order, so none of the twelve waits for that restore, and the vet takes a slot once the twelve have theirs.
+The edited-migrations check, the README guard and the pmdoc differential (`--minutes 3`) are queued, in that order, after the plain step that runs .github/scripts/edited-migrations-base.sh and writes its `base` output.
+The README guard is in the pool so that the pool's bound covers it.
+When a change edits the Dispatch server README, the guard builds envoy-dispatch at the base and at the head.
+A plain step would run those two builds beside the pooled commands, outside `HARNESS_POOL_SLOTS`, and the job would queue the pmdoc differential only after they ended.
+The guard's refusal (exit 1) and its error (exit 2) fail the wait, as every pooled command's nonzero exit does.
+The setup, cache-restore and base steps stay plain steps: each pooled command takes the PATH and caches left before it, the base step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
+The wait comes before the `legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy binaries` and the gotestsum steps write those files in the pool.

@@ -7,7 +7,7 @@
 # directory through the other one, and the guard that no CI file compares the spec files with
 # the approved spec. Its gofmt step reads the whole module, so no closure stands for it.
 #
-# Fifteen independent check, build, vet and test steps queue through .github/scripts/harness-pool.sh
+# Sixteen independent check, build, vet and test steps queue through .github/scripts/harness-pool.sh
 # (pooled / pooled_script), so every pooled step that runs a go command is outside the simple form
 # check-ci-filters.sh reduces: each is pinned whole to its pooled text, with Runs for what it
 # compiles, and the gate reads the pool (harness_pool_reads).
@@ -67,7 +67,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
          "go build of ./internal/pgmigrate/cmd/edited-migrations, whose binary the step then runs to "
          "compare each store's migrations with the base's", {"mode": "build"}),
     ]),
-    pinned_step("envoy-go-build", DISPATCH_README_GUARD_STEP, ENVOY, DISPATCH_README_GUARD_SCRIPT, [
+    pinned_step("envoy-go-build", DISPATCH_README_GUARD_STEP, ENVOY,
+                pooled_script(ENVOY, "dispatch-readme-guard", DISPATCH_README_GUARD_SCRIPT), [
         (ENVOY, ["./cmd/dispatch-readme-guard"], "go build of the README guard", {"mode": "build"}),
         (ENVOY, ["./cmd/dispatch"], "the guard builds the base and head servers if the README changed",
          {"mode": "build"}),
@@ -169,7 +170,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      f"{at('envoy-go-build', './.github/actions/spec-check')}: "
      "`.github/actions/architecture-check/check.sh#build()` and `.github/actions/spec-check/check.sh#build()` run it"),
     (EDITED_MIGRATIONS_BASE,
-     f"{at('envoy-go-build', MIGRATION_BASE_STEP)} runs it for the base the edited-migrations check and the pmdoc differential compare with"),
+     f"{at('envoy-go-build', MIGRATION_BASE_STEP)} runs it for the base the edited-migrations check, "
+     "the README guard and the pmdoc differential compare with"),
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('envoy-go-build', MIGRATION_BASE_STEP)}: "
      "edited-migrations-base.sh fetches the base through it"),

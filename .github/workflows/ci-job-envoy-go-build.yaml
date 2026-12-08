@@ -12,7 +12,7 @@ name: CI job envoy-go-build
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Fifteen independent check, build, vet and test steps run through .github/scripts/harness-pool.sh:
+# Sixteen independent check, build, vet and test steps run through .github/scripts/harness-pool.sh:
 # each of their steps queues its command and returns, the commands run beside each other, no more
 # at once than the runner has cores, and the step "Wait for the script harnesses and judge them"
 # before the uploads and the ci-ok report is their verdict, with each command's log, exit status
@@ -24,11 +24,11 @@ name: CI job envoy-go-build
 # count steps read their outputs), setup-bun, bun install, setup-go, Install gotestsum and the
 # go-envoy cache restore (every pooled command inherits the PATH, installed tools and caches they
 # leave); the go-envoy-darwin-vet cache restore right before darwin-vet is queued (so its GOCACHE
-# is restored before it writes there); and "Write the migration base the edited-migrations check
-# and the pmdoc differential compare with" before those two checks are queued (it is the job's one
-# command that fetches with a depth, through .github/scripts/edited-migrations-base.sh and
-# .github/scripts/fetch-depth-if-shallow.sh, and it writes GITHUB_OUTPUT, which a pooled command
-# cannot write for later steps).
+# is restored before it writes there); and "Write the migration base the edited-migrations check,
+# the README guard and the pmdoc differential compare with" before those three checks are queued
+# (it is the job's one command that fetches with a depth, through
+# .github/scripts/edited-migrations-base.sh and .github/scripts/fetch-depth-if-shallow.sh, and it
+# writes GITHUB_OUTPUT, which a pooled command cannot write for later steps).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -46,9 +46,9 @@ on:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The
-          migration-base step uses it as the base and hands it to the edited-migrations check and
-          the pmdoc differential. A dispatch on main must name it; a dispatch on another branch that
-          names none compares with the branch's merge base with main.
+          migration-base step uses it as the base and hands it to the edited-migrations check, the
+          README guard and the pmdoc differential. A dispatch on main must name it; a dispatch on
+          another branch that names none compares with the branch's merge base with main.
         type: string
         required: false
         default: ''
@@ -161,11 +161,11 @@ jobs:
       # harnesses and judge them" is their verdict and prints each one's log. Each is queued as soon
       # as what it needs has run: these twelve right after the go-envoy restore, longest first; the
       # darwin vet right after its own cache restore, which comes after them so that none of them
-      # waits for it; and the edited-migrations check and the pmdoc differential right after the
-      # step that writes their base. A multi-line script is the body of a shell function,
-      # pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs a step's
-      # own script: nothing of it expands before the pool runs it, and actionlint's ShellCheck reads
-      # it as code (ci_job_reads.py's pooled_script says why).
+      # waits for it; and the edited-migrations check, the README guard and the pmdoc differential
+      # right after the step that writes their base. A multi-line script is the body of a shell
+      # function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs
+      # a step's own script: nothing of it expands before the pool runs it, and actionlint's
+      # ShellCheck reads it as code (ci_job_reads.py's pooled_script says why).
       # These six packages need no database, so they run here on every push. This is their one
       # run: envoy-go's unit legs leave them out, .github/go-legs.yaml naming them under
       # `elsewhere`, which ci_job_reads.py holds to this step's package list, built from
@@ -328,9 +328,9 @@ jobs:
       # base is a line of its own, so under bash -e the script's exit, 2 included, is the step's.
       # This stays a plain step: it is the job's one command that fetches with a depth
       # (edited-migrations-base.sh through fetch-depth-if-shallow.sh), and it writes GITHUB_OUTPUT
-      # for the two pooled checks below, which a pooled command cannot write.
+      # for the three pooled checks below, which a pooled command cannot write.
       - id: migration-base
-        name: Write the migration base the edited-migrations check and the pmdoc differential compare with
+        name: Write the migration base the edited-migrations check, the README guard and the pmdoc differential compare with
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
@@ -350,13 +350,23 @@ jobs:
           export -f pooled_edited_migrations
           ../../.github/scripts/harness-pool.sh start edited-migrations bash -e -c pooled_edited_migrations
         working-directory: packages/envoy
+      # The README guard is queued in the pool, as the edited-migrations check above is, so that
+      # the pool's bound covers it: when the change edits the server README, the guard builds
+      # envoy-dispatch at the base and at the head. A plain step would run those two builds beside
+      # the pooled commands, outside HARNESS_POOL_SLOTS, and the job would queue the pmdoc
+      # differential only after they ended. The guard's refusal (exit 1) and its error (exit 2)
+      # fail the wait step below, as every pooled command's nonzero exit does.
       # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
       - name: Check that a pull request that adds a route or a setting leaves the server README alone
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
-          go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
-          "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
+          pooled_dispatch_readme_guard() {
+            go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
+            "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
+          }
+          export -f pooled_dispatch_readme_guard
+          ../../.github/scripts/harness-pool.sh start dispatch-readme-guard bash -e -c pooled_dispatch_readme_guard
         working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the
@@ -374,7 +384,7 @@ jobs:
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
-      # queued all fifteen, so a wait that finds none fails it; one that failed before its pooled
+      # queued all sixteen, so a wait that finds none fails it; one that failed before its pooled
       # steps has nothing to judge, and --allow-none keeps that from adding a second error to the
       # first. `!cancelled()` rather than `always()`: the runner signals a running step on a cancel
       # only when its condition no longer holds, and the wait answers that signal by naming each

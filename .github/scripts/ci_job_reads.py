@@ -2948,8 +2948,8 @@ def go_cpu_reads(job, workflow=""):
 # pooled script that builds the command with `go build` and runs the binary against BASE, so
 # pinned whole, and the Run stands for the command it compiles. MIGRATION_BASE_STEP runs
 # EDITED_MIGRATIONS_BASE synchronously first, picks and fetches the base, and writes it to
-# GITHUB_OUTPUT for this check and the pmdoc differential.
-MIGRATION_BASE_STEP = "Write the migration base the edited-migrations check and the pmdoc differential compare with"
+# GITHUB_OUTPUT for this check, the README guard and the pmdoc differential.
+MIGRATION_BASE_STEP = "Write the migration base the edited-migrations check, the README guard and the pmdoc differential compare with"
 EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edited without its replaces line"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
