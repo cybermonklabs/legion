@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   DAY,
   type Mark,
@@ -15,7 +16,6 @@ import {
   cli,
   deliveryParts,
   deliveryRow,
-  dirs,
   figures,
   firstScreens,
   login,
@@ -29,6 +29,8 @@ import {
   window,
   withoutDeliverySplits,
 } from "./expert-path-timing-fixtures";
+
+const dirs = temporaryDirectories("expert-path-timing");
 
 test("first screens, delivery and display give the hand-counted median, nearest-rank p90 and maximum", () => {
   const { rows } = makeReport(allSteps());
