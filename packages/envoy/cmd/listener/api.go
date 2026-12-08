@@ -1349,9 +1349,10 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		// The daemon's clean stop is decided before sessionNotBound, which logs every refusal it
 		// makes, so the stop it admits writes no line calling it another session's act. The moment
-		// is read once, so the check and the delete act on the same one.
+		// is read once, so the check and the delete act on the same one, and it is judged against
+		// the listener's clock, as the request budget below is timed on it.
 		moment, named, valid := notRegisteredAfter(r)
-		if !daemonCleanStop(r, moment, valid, time.Now()) {
+		if !daemonCleanStop(r, moment, valid, d.clk().Now()) {
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 				return
