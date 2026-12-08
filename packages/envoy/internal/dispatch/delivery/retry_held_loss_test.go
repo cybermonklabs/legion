@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +61,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	if _, err := client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the durable the step deletes: %v", err)
 	}
-	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold}
+	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: clock.Real()}
 
 	// tries records, for each try of the step, whether the connection was up as it started.
 	var (

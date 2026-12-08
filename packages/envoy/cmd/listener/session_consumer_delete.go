@@ -28,6 +28,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,
@@ -167,10 +168,11 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 	// the lock is held, as a relay restart times its calls from its turn and its lock
 	// (sessionRelays.restart). A budget taken before the wait could be spent in it, and the
 	// read below would then fail for a delay that cost the server nothing, leaving the consumer
-	// to the sweep.
+	// to the sweep. The budget runs on the session delivery's clock (sessionDelivery.clk), the
+	// real clock in production.
 	unlock := m.locks.lock(sessionID)
 	defer func() { unlock() }()
-	ctx, cancel := m.clk().WithTimeout(ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	// Every call made under the lock is made under a context marked so (bus.WithLockHeld): a read
 	// made while the main connection is down answers the loss at once, unsent, rather than waiting
