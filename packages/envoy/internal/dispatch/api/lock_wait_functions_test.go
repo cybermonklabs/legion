@@ -7,8 +7,6 @@
 
 package api
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.up.sql `packages/envoy/internal/dispatch/api/lock_wait_functions_test.go#readServerMigrations` reads every forward migration of the server as text, for the lock functions it defines, when `packages/envoy/internal/dispatch/api/lock_wait_scan_test.go#takeLockWaitInventory` runs for `packages/envoy/internal/dispatch/api/lock_wait_guard_test.go#TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers`, `packages/envoy/internal/dispatch/api/lock_wait_guard_test.go#TestTheLockWaitGuardSeesAPlantedLock`, `packages/envoy/internal/dispatch/api/lock_wait_spelling_test.go#TestTheLockWaitGuardSeesATableLockSpelledWithoutTable` and `packages/envoy/internal/dispatch/api/lock_wait_spelling_test.go#TestTheLockWaitGuardSeesATableLockWithARuntimeNameASemicolonOrAStatementBeforeIt`
-
 import (
 	"cmp"
 	"fmt"

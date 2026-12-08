@@ -11,7 +11,7 @@ go test -timeout 20m ./internal/dispatch/api
 A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
 CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's steps);
-`envoy-go` leaves it out of its unit legs, and `text-checks` runs its source-guard tests by name (`TEXT_CHECK_TESTS` in `.github/scripts/ci_job_reads.py`).
+`envoy-go` leaves it out of its unit legs, and `text-checks` runs its source-guard tests by name through `api_source_guards_test` and `api_repository_walk_test` (`packages/envoy/internal/dispatch/api/BUILD.bazel`).
 `docs` runs under `-race` in `envoy-go-race-docs`, which gives it 60.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
