@@ -56,6 +56,6 @@ The rig was rebuilt from the INFRA-42 recipe in the issue pod — five Debian tr
 `this test's database already orders "a" after "B" (byte order: select 'a' < 'B' is false), so it
 cannot tell migration 0049's collate "C" apart from no fix at all`. After the three statements
 above, `select 'a' < 'B'` in a fresh database returned `t` and the same command returned
-`ok github.com/sjawhar/envoy/internal/dispatch/api 828.915s`, and again `851.152s` at the final
+`ok github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api 828.915s`, and again `851.152s` at the final
 head. The tester inherited that same `template1` — an issue pod's containers share a network
 namespace, so one Postgres serves every role of the issue — and ran its own rounds against it.

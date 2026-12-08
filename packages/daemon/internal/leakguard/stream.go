@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // readOutput runs c under ctx and hands read the child's standard output as the child writes it,

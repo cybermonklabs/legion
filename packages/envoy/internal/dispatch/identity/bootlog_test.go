@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // Each rule's boot line names the issuer through redact.URL: an issuer holding a made-up token in

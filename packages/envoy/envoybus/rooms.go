@@ -3,8 +3,8 @@ package envoybus
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/rooms"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/rooms"
 )
 
 // RoomSubjectPrefix is the prefix of every room subject and reply address.

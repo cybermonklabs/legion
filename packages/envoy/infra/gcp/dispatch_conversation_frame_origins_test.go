@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 )
 
 // conversationFrameOrigins renders DISPATCH_CONVERSATION_FRAME_ORIGINS wherever it is set, in every

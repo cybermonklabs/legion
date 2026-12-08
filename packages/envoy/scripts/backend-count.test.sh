@@ -45,7 +45,7 @@ cat "$STUB_REPORT"
 EOF
 chmod +x "$WORK/bin/go"
 
-ev() { jq -nc --arg a "$1" --arg t "$2" '{Action: $a, Package: "github.com/sjawhar/envoy/cmd/cipher", Test: $t}'; }
+ev() { jq -nc --arg a "$1" --arg t "$2" '{Action: $a, Package: "github.com/cybermonklabs/legion/packages/envoy/cmd/cipher", Test: $t}'; }
 
 count() {
   local name="$1"

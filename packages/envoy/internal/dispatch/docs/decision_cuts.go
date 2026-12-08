@@ -3,8 +3,8 @@ package docs
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/decisionread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 // The cut of a decisions document's markdown into the texts the release before's Decisions read

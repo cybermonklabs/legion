@@ -33,10 +33,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/fileowner"
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fileowner"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 )
 
 // The slots of an airlock name, spelled as the broker's answer spells them

@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // TestMain registers -capture-room-replies (captureRoomReplies), which m.Run parses, and removes

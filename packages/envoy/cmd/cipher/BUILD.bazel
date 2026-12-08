@@ -78,7 +78,7 @@ go_library(
         "source.go",
         "ttl.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipher",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipher",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 )
 
 // signedOutAnswer is a browser with no session's whole answer to GET /approve/{id}: its status, its
