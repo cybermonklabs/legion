@@ -10,10 +10,10 @@
  * anywhere in a line. The runner's own reasons for each step of the rule are in runnerlog's doc.
  *
  * Where the two differ:
- * - A string here holds UTF-16 code units, never bytes, so there is no byte that is not UTF-8 to
- *   write as `\xNN`: the command reads its files and its answers as UTF-8, which gives U+FFFD for
- *   each such byte. The nearest case, a lone surrogate, which a JSON answer can carry as `\ud800`,
- *   is written as its code unit, `\ud800`.
+ * - A string here holds UTF-16 code units, not the input bytes, so this helper cannot write an
+ *   invalid input byte as `\xNN`. The command refuses non-UTF-8 file input before the write.
+ *   A lone surrogate, which a JSON answer can carry as `\ud800`, is written as that code unit,
+ *   `\ud800`.
  * - Which characters are format characters (Cf) is the JavaScript engine's Unicode version here
  *   and Go's `unicode` package there, so a character a later version adds can differ.
  * - `printableLine` also writes a line's leading "::" as `\x3a:`, for a line whose first words are
