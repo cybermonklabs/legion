@@ -57,6 +57,8 @@ import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import {
   ATTEMPT_MESSAGE_ID,
   ATTEMPT_SESSION_ID,
+  ATTEMPT_BODY,
+  ATTEMPT_FRAME_BODY,
   type AttemptKind,
   FakeDispatch,
   type HostDriver,
@@ -111,8 +113,6 @@ export const CODEX_ORDER_VARIANTS: readonly CodexOrderVariant[] = [
 const SESSION = ATTEMPT_SESSION_ID
 const MESSAGE = ATTEMPT_MESSAGE_ID
 const KEY = handledAttemptKey(MESSAGE, 1)
-const PLAIN_BODY = "A person's Send"
-const COMMAND_BODY = "/example"
 
 /** A prompt a `codex queue` call put into Codex's queue: the call, whose return is held, and
  *  whether Codex has taken the prompt into a turn. */
@@ -180,6 +180,7 @@ export class CodexOrderDriver implements HostDriver {
   readonly kind: AttemptKind
   readonly mode = "not-applicable" as const
   readonly dispatch: FakeDispatch
+  readonly nativeInputs: string[] = []
   readonly #directory: string
   readonly #body: string
   /** The session's rollout, which Codex appends each native row to and which outlives restarts. */
@@ -189,7 +190,6 @@ export class CodexOrderDriver implements HostDriver {
   readonly #processes: CodexProcess[] = []
   readonly #frames: RelayFrame[] = []
   #rows = 0
-  #written = 0
   #cards = 0
   #commandRuns = 0
   #acknowledged = false
@@ -200,7 +200,7 @@ export class CodexOrderDriver implements HostDriver {
   private constructor(variant: CodexOrderVariant, directory: string) {
     this.kind = variant.kind
     this.#directory = directory
-    this.#body = variant.kind === "command" ? COMMAND_BODY : PLAIN_BODY
+    this.#body = ATTEMPT_FRAME_BODY[variant.kind]
     this.#rollout = join(directory, "rollout.jsonl")
     this.#admission = {
       stateDirectory: directory,
@@ -212,7 +212,7 @@ export class CodexOrderDriver implements HostDriver {
       url: DISPATCH_URL,
       credential: bearerCredential(fixtureToken),
     }
-    this.dispatch = new FakeDispatch({ body: this.#body })
+    this.dispatch = new FakeDispatch({ body: ATTEMPT_BODY[variant.kind] })
   }
 
   /** A fresh session on `directory`: process-wide owner state reset, an empty rollout, and every
@@ -241,7 +241,7 @@ export class CodexOrderDriver implements HostDriver {
     return this.#acknowledged
   }
   get written(): number {
-    return this.#written
+    return this.#rows
   }
   get cards(): number {
     return this.#cards
@@ -269,6 +269,7 @@ export class CodexOrderDriver implements HostDriver {
       for (const event of transcriptEvents(line)) stream.event(event)
     }
     const native = new NativeCodex((text) => {
+      this.nativeInputs.push(withoutDispatchMarker(text))
       if (withoutDispatchMarker(text).startsWith("/")) this.#commandRuns += 1
     })
     const delivery = createCodexDelivery({
@@ -346,6 +347,12 @@ export class CodexOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
+  /** A native prompt without a Dispatch marker, used to check the isolated host's write census. */
+  async writeUnmarkedPrompt(text: string): Promise<void> {
+    void this.#live.native.queue(text)
+    await this.write()
+  }
+
   /** The hook's claim, then the prompt's row in the rollout where the claim admits it, which
    *  the live view reads at once. A prompt the claim refuses is blocked and writes nothing. */
   #take(process: CodexProcess, prompt: QueuedPrompt): void {
@@ -369,7 +376,6 @@ export class CodexOrderDriver implements HostDriver {
       },
     })
     appendFileSync(this.#rollout, `${line}\n`)
-    if (messageId === MESSAGE) this.#written += 1
     for (const event of transcriptEvents(line)) process.stream.event(event)
   }
 
@@ -457,7 +463,7 @@ export class CodexOrderDriver implements HostDriver {
     }
     return JSON.stringify([
       this.dispatch.observation(),
-      this.#written,
+      this.#rows,
       this.#cards,
       this.#commandRuns,
       this.#live.native.queued.map((queued) => [queued.call.answered, queued.taken]),
@@ -507,8 +513,9 @@ export class CodexOrderDriver implements HostDriver {
       this.#take(process, prompt)
       return true
     }
-    this.#continuations.from(this.#saved())
-    const before = this.#external()
+    const saved = this.#saved()
+    this.#continuations.from(saved)
+    const before = JSON.stringify([this.dispatch.posts.length, saved])
     const frames = this.#frames.filter((frame) => frame.generation === process.generation)
     if (frames.some((frame) => frame.outcome === "acknowledged")) this.#acknowledged = true
     else if (

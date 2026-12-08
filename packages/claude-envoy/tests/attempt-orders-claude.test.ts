@@ -5,49 +5,30 @@
  * fails at the first step where what reached Dispatch, the native host or the outcome differs
  * from the shared table, and names the order and the call that replays it.
  */
-import { afterEach, describe, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdirSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import {
-  advanceOrderState,
-  type AttemptOrder,
-  formatOrderStep,
-  initialOrderState,
-  nextOrderSteps,
-  type OrderStep,
-  type OrderVariant,
-} from "@legion/pi-shared/attempt-table"
-import {
+  ATTEMPT_FRAME_BODY,
   cellCover,
   formatOrder,
   formatSelectedOrder,
+  labelledOrder,
   ordersFor,
   runOrder,
   selectionSummary,
 } from "@legion/pi-shared/test/attempt-orders"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { CLAUDE_ORDER_VARIANTS, ClaudeOrderDriver } from "./attempt-orders-claude-driver"
 
 // The attempt owner's records are this process's, and `bun test` runs every row in one process.
 afterEach(resetUserTurnAcceptsForTests)
 
-const stateDirectories = temporaryDirectories("claude-attempt-orders-")
-
-/** An order from its steps as `formatOrderStep` prints them; each must be a step the model offers. */
-function labelled(variant: OrderVariant, labels: readonly string[]): AttemptOrder {
-  let state = initialOrderState()
-  const order: OrderStep[] = []
-  for (const label of labels) {
-    const step = nextOrderSteps(state, variant).steps.find(
-      (next) => formatOrderStep(next) === label,
-    )
-    if (step === undefined)
-      throw new Error(`${label} is no allowed step after [${formatOrder(order)}]`)
-    order.push(step)
-    state = advanceOrderState(state, step, variant)
-  }
-  return order
-}
+const directory = join(temporaryDirectory("claude-attempt-orders-"), "order")
+beforeEach(() => mkdirSync(directory))
+afterEach(() => rmSync(directory, { recursive: true, force: true }))
 
 describe("Claude Code attempt-order cell cover", () => {
   for (const variant of CLAUDE_ORDER_VARIANTS) {
@@ -57,7 +38,7 @@ describe("Claude Code attempt-order cell cover", () => {
       test(`claude/${variant.kind}/${variant.mode} order ${index} of ${selection.orders.length}`, async () => {
         if (index === 0) console.log(selectionSummary(generated, selection))
         try {
-          await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+          await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
         } catch (error) {
           throw new Error(`${formatSelectedOrder(selection, index)}\n${messageFor(error)}`, {
             cause: error,
@@ -75,7 +56,7 @@ describe("Claude Code attempt-order cell cover", () => {
 // pending, and the observer's own turn then finds it confirmed.
 test("a native write Claude Code makes while a redelivered frame's recovery holds the attempt posts its receipt only through the attempt's owner", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
-  const order = labelled({ host: "claude", ...variant }, [
+  const order = labelledOrder({ host: "claude", ...variant }, [
     "frame@0.1",
     "accept(0/accept/1)",
     "answer(0/accept/1)",
@@ -83,26 +64,26 @@ test("a native write Claude Code makes while a redelivered frame's recovery hold
     "redeliver@0.1",
     "write@0.1",
   ])
-  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
   if (result.key !== "claude/plain/mod-prompt/none/0")
     throw new Error(`${formatOrder(order)} settled as ${result.key}`)
 })
 
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
-    const order = labelled({ host: "claude", ...variant }, [
+    const order = labelledOrder({ host: "claude", ...variant }, [
       "frame@0.1",
       "restart@0.1",
       "stop@1.1",
     ])
-    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
   })
 }
 
 for (const mode of ["bridge", "mod-prompt"] as const) {
   test(`a Stop leaves a duplicate queued frame of a written or mod-held Send taken (${mode})`, async () => {
     const variant = { kind: "plain", mode } as const
-    const order = labelled({ host: "claude", ...variant }, [
+    const order = labelledOrder({ host: "claude", ...variant }, [
       "frame@0.1",
       "redeliver@0.1",
       "accept(0/accept/1)",
@@ -110,25 +91,25 @@ for (const mode of ["bridge", "mod-prompt"] as const) {
       ...(mode === "bridge" ? ["write@0.1"] : []),
       "stop@0.1",
     ])
-    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
   })
 
   test(`a frame of a withdrawn slash Send asks Dispatch what it holds (${mode})`, async () => {
     const variant = { kind: "command", mode } as const
-    const order = labelled({ host: "claude", ...variant }, [
+    const order = labelledOrder({ host: "claude", ...variant }, [
       "frame@0.1",
       "accept(0/accept/1)",
       "answer(0/accept/1)",
       "stop@0.1",
       "redeliver@0.1",
     ])
-    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
   })
 }
 
 test("a later frame of a Send the bridge withdrew posts no second refusal", async () => {
   const variant = { kind: "plain", mode: "bridge" } as const
-  const order = labelled({ host: "claude", ...variant }, [
+  const order = labelledOrder({ host: "claude", ...variant }, [
     "frame@0.1",
     "accept(0/accept/1)",
     "answer(0/accept/1)",
@@ -136,13 +117,13 @@ test("a later frame of a Send the bridge withdrew posts no second refusal", asyn
     "restart@0.1",
     "redeliver@1.1",
   ])
-  await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
 })
 
 for (const mode of ["bridge", "mod-prompt"] as const) {
   test(`a Stop leaves a restored command whose refusal is already being posted alone (${mode})`, async () => {
     const variant = { kind: "command", mode } as const
-    const order = labelled({ host: "claude", ...variant }, [
+    const order = labelledOrder({ host: "claude", ...variant }, [
       "frame@0.1",
       "accept(0/accept/1)",
       "answer(0/accept/1)",
@@ -154,12 +135,12 @@ for (const mode of ["bridge", "mod-prompt"] as const) {
       "reply(1/reply/1)",
       "reply-answer(1/reply/1)",
     ])
-    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
   })
 
   test(`a withdrawn restored command's recovery pass asks Dispatch after its frame (${mode})`, async () => {
     const variant = { kind: "command", mode } as const
-    const order = labelled({ host: "claude", ...variant }, [
+    const order = labelledOrder({ host: "claude", ...variant }, [
       "frame@0.1",
       "accept(0/accept/1)",
       "answer(0/accept/1)",
@@ -169,7 +150,7 @@ for (const mode of ["bridge", "mod-prompt"] as const) {
       "pass@1.1",
       "recover(1/recover/1)",
     ])
-    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
   })
 }
 
@@ -221,8 +202,18 @@ describe("Claude Code saved attempt outcomes", () => {
   ] as const) {
     test(name, async () => {
       const variant = { kind, mode }
-      const order = labelled({ host: "claude", ...variant }, labels)
-      await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+      const order = labelledOrder({ host: "claude", ...variant }, labels)
+      await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
     })
   }
 })
+
+for (const variant of CLAUDE_ORDER_VARIANTS) {
+  test(`the oracle rejects a forwarded stale Claude ${variant.kind}/${variant.mode} body`, async () => {
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    driver.dispatch.acceptedBody = ATTEMPT_FRAME_BODY[variant.kind]
+    await expect(
+      runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver),
+    ).rejects.toThrow("native host input")
+  })
+}

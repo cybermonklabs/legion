@@ -1,26 +1,30 @@
 /** Every selected order drives the real extension and stores; the shared table is the oracle. */
 import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import {
-  advanceOrderState,
+  ATTEMPT_MESSAGE_ID,
+  ATTEMPT_SESSION_ID,
+  ATTEMPT_FRAME_BODY,
   type AttemptOrder,
-  formatOrderStep,
-  initialOrderState,
-  nextOrderSteps,
-} from "@legion/pi-shared/attempt-table";
-import {
   cellCover,
   formatSelectedOrder,
+  labelledOrder,
   ordersFor,
   runOrder,
   selectionSummary,
 } from "@legion/pi-shared/test/attempt-orders";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  COMMAND_RECEIPT_ENTRY,
+  commandReceipts,
+  recordLateCommandReceipt,
+} from "../src/dispatch-command-receipts";
 import { PI_ORDER_KINDS, PiOrderDriver } from "../test/attempt-orders-pi-driver";
 import { useExtensionHarness } from "../test/extension-harness";
 
 useExtensionHarness();
-const directories = temporaryDirectories("pi-attempt-orders-");
 
 describe("Oh My Pi attempt-order cell cover", () => {
   for (const kind of PI_ORDER_KINDS) {
@@ -30,7 +34,7 @@ describe("Oh My Pi attempt-order cell cover", () => {
       test(`pi/${kind}/not-applicable order ${index} of ${selection.orders.length}`, async () => {
         if (index === 0) console.log(selectionSummary(generated, selection));
         try {
-          await runOrder(order, await PiOrderDriver.start(kind, directories()));
+          await runOrder(order, await PiOrderDriver.start(kind));
         } catch (error) {
           throw new Error(`${formatSelectedOrder(selection, index)}\n${messageFor(error)}`, {
             cause: error,
@@ -49,15 +53,8 @@ describe("Oh My Pi native confirmation ownership witnesses", () => {
   ] as const) {
     test(name, async () => {
       const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
-      let state = initialOrderState();
-      const order: AttemptOrder[number][] = [];
-      for (const label of labels) {
-        const step = nextOrderSteps(state, variant).steps.find((next) => formatOrderStep(next) === label);
-        if (step === undefined) throw new Error(`Illegal witness step ${label}`);
-        order.push(step);
-        state = advanceOrderState(state, step, variant);
-      }
-      await runOrder(order, await PiOrderDriver.start("plain", directories()));
+      const order = labelledOrder(variant, labels);
+      await runOrder(order, await PiOrderDriver.start("plain"));
     });
   }
 });
@@ -88,19 +85,19 @@ describe("Oh My Pi Stop and settled-answer witnesses", () => {
           { event: "restart", generation: 0, occurrence: 1 },
           { event: "stop", generation: 1, occurrence: 1 },
         ],
-        await PiOrderDriver.start(kind, directories())
+        await PiOrderDriver.start(kind)
       );
     });
 
     test(`${kind}: a settled accept answer prevents startup recovery of the withdrawal`, async () => {
       await runOrder(
         [...settledAfterStop, { event: "restart", generation: 0, occurrence: 1 }],
-        await PiOrderDriver.start(kind, directories())
+        await PiOrderDriver.start(kind)
       );
     });
 
     test(`${kind}: a settled accept answer prevents recovery after the Stop window`, async () => {
-      const driver = await PiOrderDriver.start(kind, directories());
+      const driver = await PiOrderDriver.start(kind);
       await runOrder(settledAfterStop, driver);
       expect(driver.dispatch.posts.map((post) => `${post.generation}/${post.route}`)).toEqual([
         "0/accept",
@@ -128,7 +125,46 @@ describe("Oh My Pi Stop and settled-answer witnesses", () => {
         { event: "restart", generation: 0, occurrence: 1 },
         { event: "stop", generation: 1, occurrence: 1 },
       ],
-      await PiOrderDriver.start("plain", directories())
+      await PiOrderDriver.start("plain")
     );
   });
 });
+
+test("the oracle rejects a corrupt saved command result after restart", async () => {
+  const driver = await PiOrderDriver.start("command");
+  const restart = driver.restart.bind(driver);
+  driver.restart = async () => {
+    const file = join(driver.directory, "transcript.json");
+    const entries: unknown[] = JSON.parse(readFileSync(file, "utf8"));
+    const saved = commandReceipts(entries, ATTEMPT_SESSION_ID).get(
+      handledAttemptKey(ATTEMPT_MESSAGE_ID, 1)
+    );
+    if (saved?.state !== "reply-pending") throw new Error("No saved command result to corrupt");
+    const corrupt = { ...saved, body: "a corrupt saved command result" };
+    entries.push({ type: "custom", customType: COMMAND_RECEIPT_ENTRY, data: corrupt });
+    writeFileSync(file, JSON.stringify(entries));
+    recordLateCommandReceipt(process.env, corrupt);
+    await restart();
+  };
+  const variant = { host: "pi", kind: "command", mode: "not-applicable" } as const;
+  const order = labelledOrder(variant, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "command-start@0.1",
+    "command-result@0.1",
+    "restart@0.1",
+    "reply(1/reply/1)",
+  ]);
+  await expect(runOrder(order, driver)).rejects.toThrow("commandResult");
+});
+
+for (const kind of PI_ORDER_KINDS) {
+  test(`the oracle rejects a forwarded stale Pi ${kind} body`, async () => {
+    const driver = await PiOrderDriver.start(kind);
+    driver.dispatch.acceptedBody = ATTEMPT_FRAME_BODY[kind];
+    await expect(
+      runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver)
+    ).rejects.toThrow("native host input");
+  });
+}

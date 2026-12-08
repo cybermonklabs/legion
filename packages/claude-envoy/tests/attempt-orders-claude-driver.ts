@@ -58,10 +58,13 @@ import {
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
 } from "@legion/pi-shared/accept-user-turn"
+import { ORDER_COMMAND_OUTPUT } from "@legion/pi-shared/attempt-table"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import {
   ATTEMPT_MESSAGE_ID,
   ATTEMPT_SESSION_ID,
+  ATTEMPT_BODY,
+  ATTEMPT_FRAME_BODY,
   type AttemptHandoffMode,
   type AttemptKind,
   FakeDispatch,
@@ -118,9 +121,6 @@ export const DISPATCH_URL = "http://dispatch.test"
 export const fixtureToken = fixtureSecret("ord")
 /** The turn Claude Code runs when the person's Stop comes. */
 const TURN = "turn-running"
-const PLAIN_BODY = "A person's Send"
-const COMMAND_BODY = "/example"
-const COMMAND_OUTPUT = "the command's output"
 /** The reason the bridge gives for a line its Stop withdrew. */
 const BRIDGE_WITHDREW = `withdrawn by a stop of turn ${TURN}`
 /** The notice Claude Code is still taking while a slash Send waits behind it in the queue. */
@@ -200,10 +200,11 @@ class NativeMod {
   #committed: ModWithdrawal | undefined
   readonly #answers: { readonly [N in ModCallName]?: ModAnswer<N> }
 
-  constructor(commandAsked: () => void) {
+  constructor(commandAsked: (body: string) => void, promptAsked: (body: string) => void) {
     this.#answers = {
       "session.message": async ({ eventId, message }) => {
         if (message.kind !== "person") return { as: "prompt" }
+        promptAsked(message.text)
         // The mod writes one Envoy event once (`writeOnce`, ../hooks/mod-writer.ts).
         const again = this.prompts.find((prompt) => prompt.eventId === eventId)
         if (again !== undefined) return await again.call.promise
@@ -226,8 +227,8 @@ class NativeMod {
           ? { cancelled: false, stop: committed }
           : { cancelled: false }
       },
-      "command.run": async () => {
-        commandAsked()
+      "command.run": async ({ command, args }) => {
+        commandAsked(`/${command}${args === undefined ? "" : ` ${args}`}`)
         const call = new HeldCall<ModCallResults["command.run"]>()
         this.commands.push(call)
         return await call.promise
@@ -433,6 +434,7 @@ export class ClaudeOrderDriver implements HostDriver {
   readonly kind: AttemptKind
   readonly mode: ClaudeOrderVariant["mode"]
   readonly dispatch: FakeDispatch
+  readonly nativeInputs: string[] = []
   readonly #directory: string
   readonly #body: string
   readonly #processes: ClaudeProcess[] = []
@@ -453,8 +455,8 @@ export class ClaudeOrderDriver implements HostDriver {
     this.kind = variant.kind
     this.mode = variant.mode
     this.#directory = directory
-    this.#body = variant.kind === "command" ? COMMAND_BODY : PLAIN_BODY
-    this.dispatch = new FakeDispatch({ body: this.#body })
+    this.#body = ATTEMPT_FRAME_BODY[variant.kind]
+    this.dispatch = new FakeDispatch({ body: ATTEMPT_BODY[variant.kind] })
   }
 
   /** A fresh session on `directory`: process-wide owner state reset, and every timer on the
@@ -502,9 +504,13 @@ export class ClaudeOrderDriver implements HostDriver {
     const processFetch = this.dispatch.fetch
     const warnings: string[] = []
     const lines: InboxLine[] = []
-    const mod = new NativeMod(() => {
-      this.#commandRuns += 1
-    })
+    const mod = new NativeMod(
+      (body) => {
+        this.nativeInputs.push(body)
+        this.#commandRuns += 1
+      },
+      (body) => this.nativeInputs.push(body),
+    )
     const session = modSession({ link: mod.link, warn: (text) => warnings.push(text) })
     /** As `userTurnDispatchClient` builds it (../src/envoy-channel-server.ts), and
      *  `postDeliveryReply` with no deadline of its own. */
@@ -535,6 +541,7 @@ export class ClaudeOrderDriver implements HostDriver {
         ? {
             inbox: (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
               const call = new HeldCall<ChannelNotificationOutcome>()
+              this.nativeInputs.push(line.content)
               lines.push({ call, messageId: line.messageId ?? "" })
               return call.promise
             },
@@ -714,7 +721,7 @@ export class ClaudeOrderDriver implements HostDriver {
   }
 
   commandResult(): Promise<void> {
-    this.#live.mod.commands.find((call) => !call.answered)?.answer({ text: COMMAND_OUTPUT })
+    this.#live.mod.commands.find((call) => !call.answered)?.answer({ text: ORDER_COMMAND_OUTPUT })
     return Promise.resolve()
   }
 
@@ -839,15 +846,16 @@ export class ClaudeOrderDriver implements HostDriver {
     }
     const command = process.mod.commands.find((call) => !call.answered)
     if (command !== undefined) {
-      command.answer({ text: COMMAND_OUTPUT })
+      command.answer({ text: ORDER_COMMAND_OUTPUT })
       return true
     }
     if (process.notice !== undefined && !process.notice.answered) {
       process.notice.answer("taken")
       return true
     }
-    this.#continuations.from(this.#saved())
-    const before = this.#external()
+    const saved = this.#saved()
+    this.#continuations.from(saved)
+    const before = JSON.stringify([this.dispatch.posts.length, saved])
     const frames = this.#frames.filter((frame) => frame.generation === process.generation)
     if (frames.some((frame) => frame.outcome === "acknowledged")) this.#acknowledged = true
     else if (

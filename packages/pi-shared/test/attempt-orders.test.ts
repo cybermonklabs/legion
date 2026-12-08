@@ -24,6 +24,7 @@ import {
   nextOrderSteps,
   ORDER_ATTEMPT_CELLS,
   ORDER_OUTCOMES,
+  ORDER_COMMAND_OUTPUT,
   type OrderEvent,
   type OrderModelState,
   type OrderRequestID,
@@ -42,6 +43,7 @@ import {
   formatOrder,
   formatSelectedOrder,
   type HostDriver,
+  labelledOrder,
   orderCoverage,
   orderSummary,
   ordersFor,
@@ -76,22 +78,6 @@ function scenario(
     state = advanceOrderState(state, step, variant);
   }
   return { order, variant };
-}
-
-/** An order from its steps as `formatOrderStep` prints them; each must be a step the model offers. */
-function labelled(variant: OrderVariant, labels: readonly string[]): AttemptOrder {
-  let state = initialOrderState();
-  const order: OrderStep[] = [];
-  for (const label of labels) {
-    const step = nextOrderSteps(state, variant).steps.find(
-      (next) => formatOrderStep(next) === label
-    );
-    if (step === undefined)
-      throw new Error(`${label} is no allowed step after [${formatOrder(order)}]`);
-    order.push(step);
-    state = advanceOrderState(state, step, variant);
-  }
-  return order;
 }
 
 /**
@@ -220,8 +206,7 @@ for (const host of ATTEMPT_HOSTS) {
               `${host}/${kind}/${mode}: ${matches.length} outcomes for ${JSON.stringify(observed)} after ${witnessOrder(node).map(formatOrderStep).join(" → ")}`
             );
           if (!reachedOutcomes.has(matches[0].key)) {
-            const order = witnessOrder(node);
-            expect(rows.filter((row) => row.when(order)).map((row) => row.key)).toEqual([
+            expect(rows.filter((row) => row.when(final)).map((row) => row.key)).toEqual([
               matches[0].key,
             ]);
             reachedOutcomes.add(matches[0].key);
@@ -614,7 +599,7 @@ test("a pass while an earlier pass still runs the step it started is coalesced, 
             ["1/recover/1", "1/recover/2"],
           ]);
         for (const [labels, recovers] of cases) {
-          const steps = labelled(variant, labels);
+          const steps = labelledOrder(variant, labels);
           const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
           expect({
             order,
@@ -634,7 +619,7 @@ test("a recovery answer captured before the dead process's /written committed ma
       const variant = { host, kind: "plain", mode } as const;
       // Oh My Pi's startup recovery confirms its saved write at the restart, with no recovery
       // read, although the dead process's `/written` has committed.
-      const order = labelled(
+      const order = labelledOrder(
         variant,
         host === "pi"
           ? [
@@ -691,7 +676,7 @@ test("a Claude Code restart answers a command whose result it never saved as int
   ] as const) {
     const variant = { host, kind: "command", mode } as const;
     for (const newFirst of [true, false]) {
-      const order = labelled(variant, [
+      const order = labelledOrder(variant, [
         ...started,
         ...(newFirst
           ? ["reply(1/reply/1)", "reply(0/reply/1)"]
@@ -744,7 +729,7 @@ test("Dispatch's record of the Stop's answer is no host knowledge: the restarted
             ["0/accept/1", "0/recover/1", "0/stop-answer/1"],
           ]);
         for (const [labels, arrivals] of cases) {
-          const steps = labelled(variant, labels);
+          const steps = labelledOrder(variant, labels);
           const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
           expect({ order, arrivals: referenceArrivals(steps, variant) }).toEqual({
             order,
@@ -776,7 +761,7 @@ test("a Stop withdraws no prompt the Claude mod holds, from the router's handoff
     ["bridge", [...handed, "stop@0.1", "stop-answer@0.1", "handoff-complete@0.1"], "withdrawn"],
   ];
   for (const [mode, labels, stored] of cases) {
-    const steps = labelled({ host: "claude", kind: "plain", mode }, labels);
+    const steps = labelledOrder({ host: "claude", kind: "plain", mode }, labels);
     const order = `${mode} ${formatOrder(steps)}`;
     const afterStop = modelAfter(
       steps.slice(0, labels.indexOf("stop@0.1") + 1),
@@ -795,7 +780,7 @@ test("a Stop withdraws no prompt the Claude mod holds, from the router's handoff
     });
   }
   // The table's cell for the Stop's answer of a prompt the Stop left to the mod is Claude's.
-  const prefix = labelled({ host: "claude", kind: "plain", mode: "mod-prompt" }, [
+  const prefix = labelledOrder({ host: "claude", kind: "plain", mode: "mod-prompt" }, [
     ...handed,
     "stop@0.1",
   ]);
@@ -850,14 +835,14 @@ test("a recovering frame posts its own confirmation of a saved write before it r
           ["0/accept/1", "0/written/1", ...recovery, "1/stop-answer/1", "1/written/1"],
         ]);
       for (const [labels, arrivals] of cases) {
-        const answered = labelled(variant, labels);
+        const answered = labelledOrder(variant, labels);
         const order = `${host}/plain/${mode} ${formatOrder(answered)}`;
         expect({ order, arrivals: referenceArrivals(answered, variant) }).toEqual({
           order,
           arrivals: [...arrivals],
         });
         // Once the frame's confirmation is answered, the queued pass finds it and asks nothing.
-        const steps = labelled(variant, [
+        const steps = labelledOrder(variant, [
           ...labels,
           "reply(1/written/1)",
           "reply-answer(1/written/1)",
@@ -876,7 +861,7 @@ test("a Claude Stop settles frames queued behind its unanswered frame request wi
   for (const kind of ATTEMPT_KINDS) {
     for (const mode of handoffModesFor("claude")) {
       const variant = { host: "claude", kind, mode } as const;
-      const steps = labelled(variant, [
+      const steps = labelledOrder(variant, [
         "frame@0.1",
         "redeliver@0.1",
         "stop@0.1",
@@ -915,14 +900,14 @@ test("a recovery pass confirms a saved write inside its own step before it relea
         host === "pi"
           ? ["0/accept/1", "0/written/1", "1/written/1"]
           : ["0/accept/1", "0/written/1", "1/recover/1", "1/written/1"];
-      const answered = labelled(variant, labels);
+      const answered = labelledOrder(variant, labels);
       const order = `${host}/plain/${mode} ${formatOrder(answered)}`;
       expect({ order, arrivals: referenceArrivals(answered, variant) }).toEqual({
         order,
         arrivals,
       });
       // Once the pass's confirmation is answered, the queued frame finds it and asks nothing.
-      const steps = labelled(variant, [
+      const steps = labelledOrder(variant, [
         ...labels,
         "reply(1/written/1)",
         "reply-answer(1/written/1)",
@@ -951,7 +936,7 @@ test("a frame recovering an already handed-off Send claims the handoff for its s
       "pass@0.1",
       "recover(0/recover/1)",
     ];
-    const steps = labelled(variant, labels);
+    const steps = labelledOrder(variant, labels);
     expect({
       order: `${host}/${mode} ${formatOrder(steps)}`,
       arrivals: referenceArrivals(steps, variant),
@@ -1002,7 +987,7 @@ test("an Oh My Pi restart runs its startup recovery at once, one pass's walk tha
         continue;
       for (const mode of handoffModesFor(host)) {
         const variant = { host, kind, mode };
-        const steps = labelled(variant, labels);
+        const steps = labelledOrder(variant, labels);
         const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
         expect({
           order,
@@ -1027,7 +1012,7 @@ test("an Oh My Pi restart runs its startup recovery at once, one pass's walk tha
   // restarted process's passes meanwhile are coalesced into it.
   for (const kind of ATTEMPT_KINDS) {
     const variant = { host: "pi", kind, mode: "not-applicable" } as const;
-    const steps = labelled(variant, [
+    const steps = labelledOrder(variant, [
       "frame@0.1",
       "stop@0.1",
       "restart@0.1",
@@ -1060,7 +1045,7 @@ test("an Oh My Pi pass walks only what its heartbeat walks: nothing for an accep
   ];
   for (const [kind, labels, arrivals, outcome] of cases) {
     const variant = { host: "pi", kind, mode: "not-applicable" } as const;
-    const steps = labelled(variant, labels);
+    const steps = labelledOrder(variant, labels);
     const order = `pi/${kind} ${formatOrder(steps)}`;
     expect({
       order,
@@ -1072,7 +1057,7 @@ test("an Oh My Pi pass walks only what its heartbeat walks: nothing for an accep
   for (const host of ["claude", "codex"] as const) {
     for (const mode of handoffModesFor(host)) {
       const variant = { host, kind: "plain", mode } as const;
-      const steps = labelled(variant, [...accepted, "restart@0.1", "pass@1.1"]);
+      const steps = labelledOrder(variant, [...accepted, "restart@0.1", "pass@1.1"]);
       const order = `${host}/plain/${mode} ${formatOrder(steps)}`;
       expect({ order, arrivals: referenceArrivals(steps, variant) }).toEqual({
         order,
@@ -1090,7 +1075,7 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
       if (host === "codex" && kind === "command") continue;
       for (const mode of handoffModesFor(host)) {
         const variant = { host, kind, mode };
-        const steps = labelled(variant, redelivered);
+        const steps = labelledOrder(variant, redelivered);
         const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
         // Only Oh My Pi leaves the typed input to its queue; its slash command's handoff work
         // returns at the command's start, so that frame holds the attempt until then.
@@ -1105,7 +1090,7 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
   const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
   // A redelivery that waited behind the first frame's accept takes its turn while that frame's
   // handoff work still runs: it finds the frame's claim and asks nothing.
-  const queued = labelled(variant, [
+  const queued = labelledOrder(variant, [
     "frame@0.1",
     "redeliver@0.1",
     "accept(0/accept/1)",
@@ -1116,7 +1101,7 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
     arrivals: ["0/accept/1"],
   });
   // The Pi report's plain order 7.
-  const seven = labelled(variant, [...redelivered, "pass@0.1", "stop@0.1", "handoff-complete@0.1"]);
+  const seven = labelledOrder(variant, [...redelivered, "pass@0.1", "stop@0.1", "handoff-complete@0.1"]);
   expect({
     order: formatOrder(seven),
     arrivals: referenceArrivals(seven, variant),
@@ -1128,7 +1113,7 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
   });
   // The recovery's answer hands nothing over again: the queue's handoff returns, Oh My Pi writes
   // the Send once, and the write's receipt is the only request after the recovery.
-  const written = labelled(variant, [
+  const written = labelledOrder(variant, [
     ...redelivered,
     "recover(0/recover/1)",
     "handoff-complete@0.1",
@@ -1176,7 +1161,7 @@ test("an Oh My Pi frame of an attempt a Stop withdrew reads the saved withdrawal
       for (const mode of handoffModesFor(host)) {
         const variant = { host, kind, mode };
         for (const [labels, arrivals, outcome] of cases) {
-          const steps = labelled(variant, labels);
+          const steps = labelledOrder(variant, labels);
           const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
           // Claude Code's frame asks Dispatch what it holds (ruling C of the second correction).
           expect({
@@ -1303,6 +1288,7 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
       writeReceipt: "written",
       stored: "reply",
       commandOutcome: "ran",
+      commandResult: "first result",
     });
   });
 
@@ -1499,6 +1485,7 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
       writeReceipt: "none",
       stored: "stop-error",
       commandOutcome: null,
+      commandResult: null,
     });
   });
 });
@@ -1515,7 +1502,13 @@ class SettlingDispatch extends FakeDispatch {
 
 /** How a stand-in host departs from the reference: a write's receipt posted at the write
  *  while another request holds the attempt, or one `/recover` at the handoff's return. */
-type Misbehaviour = "early-written" | "extra-recover";
+type Misbehaviour =
+  | "early-written"
+  | "extra-recover"
+  | "no-ack"
+  | "wrong-body"
+  | "wrong-command"
+  | "corrupt-result";
 type ModelRequest = OrderModelState["requests"][number];
 
 /** The body a stand-in host posts for a request the reference makes. */
@@ -1525,7 +1518,7 @@ function requestBody(request: ModelRequest): Record<string, unknown> {
     case "stop-error":
       return { error: "The Stop withdrew this Send." };
     case "ran":
-      return { body: "the command's output", command_outcome: "ran" };
+      return { body: ORDER_COMMAND_OUTPUT, command_outcome: "ran" };
     case "not-sent":
       return { body: "the command was not sent", command_outcome: "not_sent" };
     case "refused":
@@ -1574,7 +1567,7 @@ class ReferenceDriver implements HostDriver {
   }
 
   get relayAckCommitted(): boolean {
-    return this.#state.relayAckCommitted;
+    return this.misbehaviour !== "no-ack" && this.#state.relayAckCommitted;
   }
   get written(): number {
     return this.#state.written ? 1 : 0;
@@ -1584,6 +1577,17 @@ class ReferenceDriver implements HostDriver {
   }
   get withdrawn(): boolean {
     return this.#state.withdrawn;
+  }
+
+  get nativeInputs(): readonly string[] {
+    if (!this.#state.written && this.#state.commandRuns === 0) return [];
+    return [
+      this.misbehaviour === "wrong-body"
+        ? "the stale frame body"
+        : this.misbehaviour === "wrong-command"
+          ? "/wrong-frame-command"
+          : this.dispatch.body,
+    ];
   }
 
   #take(event: OrderEvent, occurrence = 1, request?: OrderRequestID): void {
@@ -1695,7 +1699,10 @@ class ReferenceDriver implements HostDriver {
       if (this.#posted.has(key)) continue;
       const early = this.#early.get(`${generation}/${route}`);
       this.#early.delete(`${generation}/${route}`);
-      this.#posted.set(key, early ?? (await this.#send(route, requestBody(request))));
+      const body = requestBody(request);
+      if (this.misbehaviour === "corrupt-result" && request.purpose === "ran")
+        body["body"] = "a corrupt saved command result";
+      this.#posted.set(key, early ?? (await this.#send(route, body)));
     }
   }
   /** Held HTTP settles at Dispatch, in arrival order (`releaseNext`); then the host steps. */
@@ -1712,7 +1719,7 @@ class ReferenceDriver implements HostDriver {
 
 test("runOrder rejects an early or extra HTTP request at the step after which it arrives", async () => {
   const variant = { host: "claude", kind: "plain", mode: "mod-prompt" } as const;
-  const order = labelled(variant, [
+  const order = labelledOrder(variant, [
     "frame@0.1",
     "accept(0/accept/1)",
     "answer(0/accept/1)",
@@ -1732,5 +1739,43 @@ test("runOrder rejects an early or extra HTTP request at the step after which it
   );
   await expect(runOrder(order, new ReferenceDriver(variant, "extra-recover"))).rejects.toThrow(
     /event handoff-complete@0\.1;[\s\S]*arrived/
+  );
+});
+
+describe("attempt-order oracle negative controls", () => {
+  test("requires a final broker ACK even after delivery and its write receipt", async () => {
+    const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
+    await expect(
+      runOrder([initialFrame], new ReferenceDriver(variant, "no-ack"))
+    ).rejects.toThrow("No final broker-observed relay ACK");
+  });
+
+  for (const kind of ATTEMPT_KINDS) {
+    test(`rejects the forwarded frame ${kind === "plain" ? "body" : "command"}`, async () => {
+      const variant = { host: "pi", kind, mode: "not-applicable" } as const;
+      await expect(
+        runOrder(
+          [initialFrame],
+          new ReferenceDriver(variant, kind === "plain" ? "wrong-body" : "wrong-command")
+        )
+      ).rejects.toThrow("native host input");
+    });
+  }
+
+  test("rejects corrupt known command output with unchanged outcome categories", async () => {
+    const variant = { host: "pi", kind: "command", mode: "not-applicable" } as const;
+    await expect(
+      runOrder([initialFrame], new ReferenceDriver(variant, "corrupt-result"))
+    ).rejects.toThrow("commandResult");
+  });
+});
+
+test("labelledOrder preserves rejection of the first disallowed label and its prefix", () => {
+  const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
+  expect(() => labelledOrder(variant, ["write@0.1"])).toThrow(
+    "write@0.1 is no allowed step after []"
+  );
+  expect(() => labelledOrder(variant, ["frame@0.1", "frame@0.1"])).toThrow(
+    "frame@0.1 is no allowed step after [frame@0.1]"
   );
 });

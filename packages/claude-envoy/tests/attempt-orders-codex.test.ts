@@ -7,26 +7,21 @@
  * shared table, and names the order and every request Dispatch received; a cover's row names the
  * call that replays its order too.
  */
-import { afterEach, describe, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdirSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import {
-  type AttemptOrder,
-  advanceOrderState,
-  formatOrderStep,
-  initialOrderState,
-  nextOrderSteps,
-  type OrderStep,
-} from "@legion/pi-shared/attempt-table"
-import {
+  ATTEMPT_FRAME_BODY,
   cellCover,
-  formatOrder,
   formatSelectedOrder,
+  labelledOrder,
   ordersFor,
   runOrder,
   selectionSummary,
 } from "@legion/pi-shared/test/attempt-orders"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   CODEX_ORDER_VARIANTS,
   CodexOrderDriver,
@@ -36,7 +31,9 @@ import {
 // The attempt owner's records are this process's, and `bun test` runs every row in one process.
 afterEach(resetUserTurnAcceptsForTests)
 
-const stateDirectories = temporaryDirectories("codex-attempt-orders-")
+const directory = join(temporaryDirectory("codex-attempt-orders-"), "order")
+beforeEach(() => mkdirSync(directory))
+afterEach(() => rmSync(directory, { recursive: true, force: true }))
 
 describe("Codex attempt-order cell cover", () => {
   for (const variant of CODEX_ORDER_VARIANTS) {
@@ -45,7 +42,7 @@ describe("Codex attempt-order cell cover", () => {
     for (const [index, order] of selection.orders.entries()) {
       test(`codex/${variant.kind}/${variant.mode} order ${index} of ${selection.orders.length}`, async () => {
         if (index === 0) console.log(selectionSummary(generated, selection))
-        const driver = await CodexOrderDriver.start(variant, stateDirectories())
+        const driver = await CodexOrderDriver.start(variant, directory)
         try {
           await runOrder(order, driver)
         } catch (error) {
@@ -58,22 +55,6 @@ describe("Codex attempt-order cell cover", () => {
     }
   }
 })
-
-/** An order from its steps as `formatOrderStep` prints them; each must be a step the model offers. */
-function labelled(variant: CodexOrderVariant, labels: readonly string[]): AttemptOrder {
-  let state = initialOrderState()
-  const order: OrderStep[] = []
-  for (const label of labels) {
-    const step = nextOrderSteps(state, variant).steps.find(
-      (next) => formatOrderStep(next) === label,
-    )
-    if (step === undefined)
-      throw new Error(`${label} is no allowed step after [${formatOrder(order)}]`)
-    order.push(step)
-    state = advanceOrderState(state, step, variant)
-  }
-  return order
-}
 
 const PLAIN: CodexOrderVariant = { host: "codex", kind: "plain", mode: "not-applicable" }
 const COMMAND: CodexOrderVariant = { host: "codex", kind: "command", mode: "not-applicable" }
@@ -147,8 +128,8 @@ describe("Codex attempt-order regressions", () => {
     ],
   ] as const) {
     test(name, async () => {
-      const order = labelled(variant, labels)
-      const driver = await CodexOrderDriver.start(variant, stateDirectories())
+      const order = labelledOrder(variant, labels)
+      const driver = await CodexOrderDriver.start(variant, directory)
       try {
         await runOrder(order, driver)
       } catch (error) {
@@ -158,4 +139,29 @@ describe("Codex attempt-order regressions", () => {
       }
     })
   }
+})
+
+test("the oracle rejects a second native write even when it lost its Dispatch marker", async () => {
+  const driver = await CodexOrderDriver.start(PLAIN, directory)
+  const write = driver.write.bind(driver)
+  driver.write = async () => {
+    await write()
+    driver.write = write
+    await driver.writeUnmarkedPrompt(driver.dispatch.body)
+  }
+  const order = labelledOrder(PLAIN, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write@0.1",
+  ])
+  await expect(runOrder(order, driver)).rejects.toThrow("native writes = 2")
+})
+
+test("the oracle rejects a forwarded stale Codex prompt body", async () => {
+  const driver = await CodexOrderDriver.start(PLAIN, directory)
+  driver.dispatch.acceptedBody = ATTEMPT_FRAME_BODY.plain
+  await expect(
+    runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver),
+  ).rejects.toThrow("native host input")
 })

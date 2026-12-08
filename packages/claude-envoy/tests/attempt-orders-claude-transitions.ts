@@ -4,6 +4,8 @@
  * Every failure names the model order and the call that rebuilds it.
  */
 import { afterEach, test } from "bun:test"
+import { mkdirSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import {
@@ -18,7 +20,7 @@ import {
   ordersFor,
   runOrder,
 } from "@legion/pi-shared/test/attempt-orders"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   CLAUDE_ORDER_VARIANTS,
   ClaudeOrderDriver,
@@ -46,7 +48,7 @@ afterEach(resetUserTurnAcceptsForTests)
 const shard = orderShard()
 const seed = orderSeed()
 const cover = orderCover()
-const stateDirectories = temporaryDirectories("claude-attempt-transitions-")
+const directory = join(temporaryDirectory("claude-attempt-transitions-"), "order")
 
 test("Claude Code attempt-order transition cover and seeded orders", async () => {
   for (const variant of CLAUDE_ORDER_VARIANTS) {
@@ -60,12 +62,15 @@ test("Claude Code attempt-order transition cover and seeded orders", async () =>
     const spent = { cover: { orders: 0, ms: 0 }, seeded: { orders: 0, ms: 0 } }
     for (const held of plan.orders) {
       const started = performance.now()
+      mkdirSync(directory)
       try {
-        await runOrder(held.order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+        await runOrder(held.order, await ClaudeOrderDriver.start(variant, directory))
       } catch (error) {
         throw new Error(`${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}`, {
           cause: error,
         })
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
       }
       const tally = held.selection.selection === "random" ? spent.seeded : spent.cover
       tally.orders++

@@ -4,6 +4,8 @@
  * Every failure names the model order, its replay call and the requests Dispatch received.
  */
 import { afterEach, test } from "bun:test"
+import { mkdirSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import {
@@ -18,7 +20,7 @@ import {
   ordersFor,
   runOrder,
 } from "@legion/pi-shared/test/attempt-orders"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { CODEX_ORDER_VARIANTS, CodexOrderDriver } from "./attempt-orders-codex-driver"
 
 /**
@@ -37,7 +39,7 @@ afterEach(resetUserTurnAcceptsForTests)
 const shard = orderShard()
 const seed = orderSeed()
 const cover = orderCover()
-const stateDirectories = temporaryDirectories("codex-attempt-transitions-")
+const directory = join(temporaryDirectory("codex-attempt-transitions-"), "order")
 
 test("Codex attempt-order transition cover and seeded orders", async () => {
   for (const variant of CODEX_ORDER_VARIANTS) {
@@ -52,14 +54,17 @@ test("Codex attempt-order transition cover and seeded orders", async () => {
     for (const held of plan.orders) {
       const started = performance.now()
       let driver: CodexOrderDriver | undefined
+      mkdirSync(directory)
       try {
-        driver = await CodexOrderDriver.start(variant, stateDirectories())
+        driver = await CodexOrderDriver.start(variant, directory)
         await runOrder(held.order, driver)
       } catch (error) {
         throw new Error(
           `${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}\nDispatch received ${driver?.posted() ?? "no driver started"}`,
           { cause: error },
         )
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
       }
       const tally = held.selection.selection === "random" ? spent.seeded : spent.cover
       tally.orders++

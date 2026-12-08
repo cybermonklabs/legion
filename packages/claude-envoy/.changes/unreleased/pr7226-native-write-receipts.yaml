@@ -28,6 +28,7 @@ body: |-
   Claude Code records an observed native write immediately, without waiting for an open recovery or blocking the observer. Its receipt is posted under the attempt owner after that record reaches disk. If the recovery confirms the write first, the queued observer action posts nothing again.
   A frame of a confirmed attempt settles as taken without another Dispatch request. A frame saves a settled accept answer before a queued recovery pass takes the attempt. Claude Code and Codex record an answered command reply and confirm its reservation before releasing the owner, so a restart or pass posts no second reply.
   Claude Code starts a slash command as one action on its attempt owner. After earlier state-file writes, it rechecks withdrawal and saved outcomes, then records the start and invokes the native command without yielding between them. It releases the owner without waiting for execution or a reply. A Stop can persist its withdrawal while the start waits for an earlier owner action, and that command never runs.
+  Attempt-order checks require a final relay ACK after host work settles, compare every native input with Dispatch's stored body rather than the stale frame, and compare committed known command output with the fixture's result. Codex's isolated host counts markerless native writes too. Negative controls cover lost ACKs, wrong inputs, duplicate markerless writes and corrupted results.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

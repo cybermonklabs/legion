@@ -29,6 +29,12 @@ export type {
 } from "../src/attempt-table";
 export const ATTEMPT_MESSAGE_ID = "00000000-0000-4000-8000-000000000001";
 export const ATTEMPT_SESSION_ID = "attempt-order-session";
+/** Relay text is deliberately stale; only Dispatch's accepted body may reach the host. */
+export const ATTEMPT_BODY = { plain: "A person's Send", command: "/example" } as const;
+export const ATTEMPT_FRAME_BODY = {
+  plain: "A stale relay copy of the Send",
+  command: "/wrong-frame-command",
+} as const;
 const timestamp = "2026-09-30T00:00:00Z";
 
 export interface ExcludedOrders {
@@ -222,6 +228,7 @@ export interface FakeDispatchOptions {
 export interface DispatchObservation {
   readonly accepted: boolean;
   readonly writeReceipt: "written" | "none";
+  readonly commandResult: string | null;
   readonly stored: "none" | "withdrawn" | "stop-error" | "reply" | "refusal";
   readonly commandOutcome: "ran" | "refused" | "not_sent" | null;
 }
@@ -250,6 +257,8 @@ export class FakeDispatch {
   readonly attempt: number;
   readonly body: string;
   readonly posts: DispatchPost[] = [];
+  /** Negative control: corrupt wire text without changing Dispatch's stored accepted body. */
+  acceptedBody: string | undefined;
   /** A request from a dead runtime is a driver/process-isolation failure. */
   failure: Error | undefined;
   #generation = 0;
@@ -263,6 +272,7 @@ export class FakeDispatch {
   #reply: JsonObject | undefined;
   #followUps = new Map<string, JsonObject>();
   #commandOutcome: DispatchObservation["commandOutcome"] = null;
+  #commandResult: string | null = null;
   #arrivalWaiters: { route: DispatchRoute; count: number; resolve: () => void }[] = [];
 
   constructor(options: FakeDispatchOptions = {}) {
@@ -512,7 +522,7 @@ export class FakeDispatch {
       status: 200,
       body: {
         ...this.#attempt(),
-        body: this.body,
+        body: this.acceptedBody ?? this.body,
         ...(this.#withdrawn || this.#reply !== undefined || this.#error !== null
           ? { answered: true }
           : {}),
@@ -644,6 +654,7 @@ export class FakeDispatch {
         this.#followUps.set(body, reply);
         this.#commandOutcome ??=
           (request.body.command_outcome as DispatchObservation["commandOutcome"]) ?? null;
+        if (request.body.command_outcome === "ran") this.#commandResult = body;
         request.answer = { status: 201, body: reply };
       } else
         request.answer = { status: 200, body: { ...(previous ?? this.#reply), duplicate: true } };
@@ -673,6 +684,8 @@ export class FakeDispatch {
       this.#error = null;
       this.#commandOutcome ??=
         (request.body.command_outcome as DispatchObservation["commandOutcome"]) ?? null;
+      if (request.body.command_outcome === "ran")
+        this.#commandResult = request.body.body as string;
       request.answer = { status: 201, body: this.#reply };
     }
     request.committed = true;
@@ -762,6 +775,7 @@ export class FakeDispatch {
       writeReceipt: this.#writeReceipt === "written" ? "written" : "none",
       stored,
       commandOutcome: this.#commandOutcome,
+      commandResult: this.#commandOutcome === "ran" ? this.#commandResult : null,
     };
   }
 }
@@ -810,6 +824,8 @@ export interface HostDriver {
   readonly written: number;
   readonly cards: number;
   readonly commandRuns: number;
+  /** Actual text at every native prompt or command boundary, cumulative across restart. */
+  readonly nativeInputs: readonly string[];
   /** Read the real session store's saved withdrawal, including before Dispatch records it. */
   readonly withdrawn: boolean;
   frame(): Promise<void>;
@@ -880,6 +896,12 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
   };
   const invariant = (): void => {
     if (dispatch.failure !== undefined) throw dispatch.failure;
+    for (const input of driver.nativeInputs) {
+      if (input !== dispatch.body)
+        throw new Error(
+          `native host input ${JSON.stringify(input)} differs from the accepted body ${JSON.stringify(dispatch.body)}`
+        );
+    }
     if (driver.written > 1)
       throw new Error(`native writes = ${driver.written}, expected at most one`);
     if (driver.cards !== 0) throw new Error(`cards = ${driver.cards}, expected zero`);
@@ -982,7 +1004,8 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
       invariant();
       if (!released && !advanced && dispatch.pending === 0) break;
     }
-    const expected = expectedOutcome(order, host, kind, mode);
+    if (!driver.relayAckCommitted) throw new Error("No final broker-observed relay ACK");
+    const expected = expectedOutcome(order, host, kind, mode, reference);
     const actual = observed();
     if (!isDeepStrictEqual(actual, expected.expect))
       throw new Error(
@@ -1019,6 +1042,22 @@ export function orderSummary(generated: GeneratedOrders, ordersRun?: bigint | nu
 /** One order as the failure messages print it. */
 export function formatOrder(order: AttemptOrder): string {
   return order.map(formatOrderStep).join(" → ");
+}
+
+/** Build an order from printed step labels, rejecting the first disallowed extension. */
+export function labelledOrder(variant: OrderVariant, labels: readonly string[]): AttemptOrder {
+  let state = initialOrderState();
+  const order: OrderStep[] = [];
+  for (const label of labels) {
+    const step = nextOrderSteps(state, variant).steps.find(
+      (next) => formatOrderStep(next) === label
+    );
+    if (step === undefined)
+      throw new Error(`${label} is no allowed step after [${formatOrder(order)}]`);
+    order.push(step);
+    state = advanceOrderState(state, step, variant);
+  }
+  return order;
 }
 
 /** The two covers take every target of their kind; a random selection is a seeded sample. */

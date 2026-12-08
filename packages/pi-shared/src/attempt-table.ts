@@ -2191,6 +2191,8 @@ export const ATTEMPT_CELLS: readonly AttemptCell[] = [
   ...ORDER_ATTEMPT_CELLS,
   ...RECOVERY_ATTEMPT_CELLS,
 ];
+/** The native command fixture's output, fixed before any host posts or saves its reply. */
+export const ORDER_COMMAND_OUTPUT = "the command's output";
 export type AttemptSees =
   | "delivered"
   | "not-run"
@@ -2205,6 +2207,7 @@ export interface AttemptExpectation {
     readonly writeReceipt: "written" | "none";
     readonly stored: "none" | "withdrawn" | "stop-error" | "reply" | "refusal";
     readonly commandOutcome: "ran" | "refused" | "not_sent" | null;
+    readonly commandResult: string | null;
   };
   readonly written: 0 | 1;
   readonly cards: 0;
@@ -2217,7 +2220,7 @@ export interface OrderOutcome {
   readonly hosts: readonly AttemptHost[];
   readonly kinds: readonly AttemptKind[];
   readonly modes: readonly AttemptHandoffMode[];
-  readonly when: (order: AttemptOrder) => boolean;
+  readonly when: (settled: OrderModelState) => boolean;
   readonly expect: AttemptExpectation;
 }
 export function modelExpectation(state: OrderModelState): AttemptExpectation {
@@ -2247,6 +2250,7 @@ export function modelExpectation(state: OrderModelState): AttemptExpectation {
             : stored === "not-sent"
               ? "not_sent"
               : null,
+      commandResult: stored === "ran" ? ORDER_COMMAND_OUTPUT : null,
     },
     written: state.written ? 1 : 0,
     cards: 0,
@@ -2299,14 +2303,8 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
                 hosts: [host],
                 kinds: [kind],
                 modes: [mode],
-                when: (order: AttemptOrder) => {
-                  const final = settleOrderState(modelAfter(order, host, kind, mode), {
-                    host,
-                    kind,
-                    mode,
-                  });
-                  return final.stored === stored && final.replyPosts === replyPosts;
-                },
+                when: (final: OrderModelState) =>
+                  final.stored === stored && final.replyPosts === replyPosts,
                 expect: modelExpectation(sample),
               };
             }
@@ -2319,14 +2317,16 @@ export function expectedOutcome(
   order: AttemptOrder,
   host: AttemptHost,
   kind: AttemptKind,
-  mode: AttemptHandoffMode = handoffModesFor(host)[0]
+  mode: AttemptHandoffMode = handoffModesFor(host)[0],
+  reference: OrderModelState = modelAfter(order, host, kind, mode)
 ): Pick<OrderOutcome, "key" | "expect"> {
+  const final = settleOrderState(reference, { host, kind, mode });
   const rows = ORDER_OUTCOMES.filter(
     (row) =>
       row.hosts.includes(host) &&
       row.kinds.includes(kind) &&
       row.modes.includes(mode) &&
-      row.when(order)
+      row.when(final)
   );
   const [row] = rows;
   if (row === undefined || rows.length !== 1)

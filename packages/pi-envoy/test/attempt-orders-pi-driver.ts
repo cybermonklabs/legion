@@ -11,7 +11,7 @@
 import { jest, mock, setSystemTime } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -26,6 +26,7 @@ import {
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
 } from "@legion/pi-shared/accept-user-turn";
+import { ORDER_COMMAND_OUTPUT } from "@legion/pi-shared/attempt-table";
 import {
   handledAttemptKey,
   handledAttempts,
@@ -36,6 +37,8 @@ import type { PiApi, UserInputResult } from "@legion/pi-shared/pi-types";
 import {
   ATTEMPT_MESSAGE_ID,
   ATTEMPT_SESSION_ID,
+  ATTEMPT_BODY,
+  ATTEMPT_FRAME_BODY,
   type AttemptKind,
   FakeDispatch,
   type HostDriver,
@@ -62,7 +65,6 @@ const MESSAGE = ATTEMPT_MESSAGE_ID;
 const KEY = handledAttemptKey(MESSAGE, 1);
 const DIRECT = `notifications.agent.${SESSION}`;
 const fixtureToken = fixtureSecret("ord");
-const OUTPUT = "the command's output";
 let moduleNumber = 0;
 
 class HeldCall<T> {
@@ -84,6 +86,7 @@ interface PiProcess {
     write(tag: string): void;
   };
   readonly entries: unknown[];
+  readonly textByTag: ReadonlyMap<string, string>;
   readonly inputs: HeldCall<UserInputResult>[];
   readonly start: HeldCall<void>;
   readonly intervals: (() => void)[];
@@ -146,6 +149,7 @@ export class PiOrderDriver implements HostDriver {
   readonly host = "pi" as const;
   readonly mode = "not-applicable" as const;
   readonly dispatch: FakeDispatch;
+  readonly nativeInputs: string[] = [];
   readonly #body: string;
   readonly #file: string;
   readonly #receiptFile: string;
@@ -165,8 +169,8 @@ export class PiOrderDriver implements HostDriver {
     readonly kind: AttemptKind,
     readonly directory: string
   ) {
-    this.#body = kind === "command" ? "/example" : "A person's Send";
-    this.dispatch = new FakeDispatch({ body: this.#body });
+    this.#body = ATTEMPT_FRAME_BODY[kind];
+    this.dispatch = new FakeDispatch({ body: ATTEMPT_BODY[kind] });
     this.#file = join(directory, "transcript.json");
     this.#receiptFile = join(
       sessionDirectory(process.env, SESSION),
@@ -196,7 +200,11 @@ export class PiOrderDriver implements HostDriver {
     process.env.DISPATCH_TOKEN = fixtureToken;
   }
 
-  static async start(kind: AttemptKind, directory: string): Promise<PiOrderDriver> {
+  static async start(kind: AttemptKind): Promise<PiOrderDriver> {
+    const stateRoot = process.env.DISPATCH_STATE_DIR;
+    if (stateRoot === undefined) throw new Error("Pi orders require the harness's DISPATCH_STATE_DIR");
+    const directory = join(stateRoot, "attempt-order");
+    mkdirSync(directory);
     jest.useFakeTimers();
     resetUserTurnAcceptsForTests();
     const driver = new PiOrderDriver(kind, directory);
@@ -245,7 +253,10 @@ export class PiOrderDriver implements HostDriver {
   async #startProcess(): Promise<void> {
     const fixture = createPi();
     const inputs: HeldCall<UserInputResult>[] = [];
-    const host = createQueuedInputHost(() => {
+    const textByTag = new Map<string, string>();
+    const host = createQueuedInputHost((text, options) => {
+      this.nativeInputs.push(text);
+      if (options?.tag !== undefined) textByTag.set(options.tag, text);
       const input = new HeldCall<UserInputResult>();
       inputs.push(input);
       if (this.kind === "command") {
@@ -259,6 +270,7 @@ export class PiOrderDriver implements HostDriver {
       fetch: this.dispatch.fetch,
       fixture,
       host,
+      textByTag,
       inputs,
       entries: existsSync(this.#file) ? JSON.parse(readFileSync(this.#file, "utf8")) : [],
       start: new HeldCall<void>(),
@@ -412,12 +424,14 @@ export class PiOrderDriver implements HostDriver {
     // Only the native host's actual queue can produce a row; an accept or a returned input
     // handler promise is not evidence. A withdrawn or already-taken item is absent.
     if (!process.host.queued.some((input) => input.tag === MESSAGE)) return;
+    const text = process.textByTag.get(MESSAGE);
+    if (text === undefined) throw new Error("The queued native input lost its text");
     process.host.write(MESSAGE);
     const message = {
       role: "user",
       tag: MESSAGE,
       timestamp: Date.now(),
-      content: [{ type: "text", text: this.#body }],
+      content: [{ type: "text", text }],
     };
     process.entries.push({ type: "message", message });
     this.#persist(process);
@@ -435,7 +449,7 @@ export class PiOrderDriver implements HostDriver {
   commandResult(): Promise<void> {
     this.#live.inputs
       .find((input) => !input.answered)
-      ?.answer({ handled: "command", output: OUTPUT });
+      ?.answer({ handled: "command", output: ORDER_COMMAND_OUTPUT });
     return Promise.resolve();
   }
   async restart(): Promise<void> {
@@ -526,7 +540,9 @@ export class PiOrderDriver implements HostDriver {
     const input = process.inputs.find((input) => !input.answered);
     if (input !== undefined) {
       input.answer(
-        this.kind === "command" ? { handled: "command", output: OUTPUT } : { handled: "prompt" }
+        this.kind === "command"
+          ? { handled: "command", output: ORDER_COMMAND_OUTPUT }
+          : { handled: "prompt" }
       );
       return true;
     }
@@ -539,7 +555,7 @@ export class PiOrderDriver implements HostDriver {
       this.#continuedFrom = saved;
       this.#continued.clear();
     }
-    const before = JSON.stringify([this.dispatch.posts.length, this.#saved()]);
+    const before = JSON.stringify([this.dispatch.posts.length, saved]);
     const frames = this.#frames.filter((frame) => frame.generation === process.generation);
     if (frames.some((frame) => this.#answers(frame.inbox).includes("done")))
       this.#acknowledged = true;

@@ -19,7 +19,6 @@ import {
   ordersFor,
   runOrder,
 } from "@legion/pi-shared/test/attempt-orders";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { PI_ORDER_KINDS, PiOrderDriver } from "./attempt-orders-pi-driver";
 import { useExtensionHarness } from "./extension-harness";
 
@@ -37,7 +36,6 @@ useExtensionHarness();
 const shard = orderShard();
 const seed = orderSeed();
 const cover = orderCover();
-const directories = temporaryDirectories("pi-attempt-transitions-");
 
 for (const kind of PI_ORDER_KINDS) {
   const plan = shardPlan(
@@ -54,7 +52,7 @@ for (const kind of PI_ORDER_KINDS) {
     test(name, async () => {
       const started = performance.now();
       try {
-        await runOrder(held.order, await PiOrderDriver.start(kind, directories()));
+        await runOrder(held.order, await PiOrderDriver.start(kind));
       } catch (error) {
         throw new Error(`${name}\n${messageFor(error)}`, { cause: error });
       }
