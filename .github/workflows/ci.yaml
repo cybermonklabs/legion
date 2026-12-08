@@ -114,6 +114,9 @@ jobs:
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
       docs: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.docs }}
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
+      # Native image admission excludes specialized alone dispatches, not unreached targets.
+      browser_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.merge_window_image }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.contracts }}
@@ -977,7 +980,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-browser-images-build-runs-on-a-merge-group-too
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: &image-build
@@ -996,7 +999,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs-on-every-change
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: *image-build

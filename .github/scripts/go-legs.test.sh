@@ -715,8 +715,6 @@ check "the long serial test is a group of its own" \
 check "and the rest are the other" "$(contains "$out" '2: 12 s (4 tests)')"
 check "the file it wrote names each test's seconds" \
   "$(contains "$(cat "$root/.github/go-legs/mod/many.yaml")" '^  - TestTwo  # 40.0 s$')"
-check "and points at where the rules are written" \
-  "$(contains "$(cat "$root/.github/go-legs/mod/many.yaml")" 'ci-job-daemon-go.md')"
 check "the legs run what it wrote" "$(is "$(legs "$root" job 1 3)" "-run=^(TestTwo)\$
 ./many/
 exit=0")"

@@ -383,12 +383,15 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files, and the fixture table tests/live-headless-parity.test.ts holds the editor's
-# reading to.
+# the schema files, the fixture table for tests/live-headless-parity.test.ts, and the hard-break
+# grid for tests/hard-break-before-html.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = glob(["schema/**"]) + ["testdata/fixtures.json"],
+    srcs = glob(["schema/**"]) + [
+        "testdata/fixtures.json",
+        "testdata/hard-break-before-html-grid.json",
+    ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
