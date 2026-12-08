@@ -4167,11 +4167,11 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 	if len(asking) == 0 {
 		return
 	}
-	reasons := s.roundTerms(group, round)
+	// One text for every role the round asks: UpdateTask reads no role.
+	text := supervise.UpdateTask(round, s.roundTerms(group, round), *bound)
 	rows := make([]record.OutboxPayload, len(asking))
 	for i, c := range asking {
-		rows[i] = record.UpdateAsk{Role: c.Role, Claim: intake.NamedClaim(c), Round: round, Pod: pod,
-			Text: supervise.UpdateTask(c.Role, round, reasons, *bound)}
+		rows[i] = record.UpdateAsk{Role: c.Role, Claim: intake.NamedClaim(c), Round: round, Pod: pod, Text: text}
 	}
 	written, err := s.plan.enqueue(ctx, issue, rows...)
 	if err != nil {
