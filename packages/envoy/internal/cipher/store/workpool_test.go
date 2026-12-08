@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -350,14 +351,14 @@ func TestWorkPoolConnectionFailureNeverUsesTheRequestPool(t *testing.T) {
 // acquisition is not written yet skips, naming the plan task that writes it and replaces the skip
 // with the member's run: such a skip is no pass of the member.
 func TestContractAcquisitionsUseTheWorkPool(t *testing.T) {
-	const marks, boundedPages = "marks", "bounded-pages (after frozen-reader and wire)"
+	const boundedPages = "bounded-pages (after frozen-reader and wire)"
 	for _, member := range []struct {
 		name string
 		run  func(t *testing.T)
 	}{
-		{"mark tick", acquisitionNotWritten(marks, "the mark tick (elected under its store/advisory lock, inserting the active generation's mark)")},
-		{"pruning", acquisitionNotWritten(marks, "mark pruning (marks older than 24 hours, the newest kept)")},
-		{"closure read", acquisitionNotWritten(marks, "the closure read (PERIOD_NOT_CLOSED, its own short statement before the page transaction)")},
+		{"mark tick", markTickAcquiresOnlyTheWorkPool},
+		{"pruning", markPruningAcquiresOnlyTheWorkPool},
+		{"closure read", periodClosureAcquiresOnlyTheWorkPool},
 		{"legacy page", legacyPageAcquiresOnlyTheWorkPool},
 		{"bounded page", acquisitionNotWritten(boundedPages, "the bounded page (a bounded-v1 page's READ ONLY source transaction)")},
 		{"classification", acquisitionNotWritten(boundedPages, "the classification (an event as ordinary or parts, within the 4-MiB page budget)")},
@@ -463,4 +464,187 @@ func legacyPageAcquiresOnlyTheWorkPool(t *testing.T) {
 		t.Fatal("legacy page after the work connections were released acquired no work connection")
 	}
 	untouched("after the work connections were released")
+}
+
+// contractWorkPoolHold keeps every work connection until release. Its snapshots distinguish a
+// cancelled work acquisition from any request-pool fallback, including a fallback that fails.
+type contractWorkPoolHold struct {
+	t                  *testing.T
+	store              *Store
+	work               *pgxpool.Pool
+	request, saturated *pgxpool.Stat
+	held               []*pgxpool.Conn
+}
+
+func holdContractWorkPool(t *testing.T, s *Store) *contractWorkPoolHold {
+	t.Helper()
+	ctx := testwait.Context(t)
+	work, err := s.WorkPool(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := &contractWorkPoolHold{t: t, store: s, work: work}
+	t.Cleanup(hold.release)
+	for range WorkPoolSize {
+		conn, err := work.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("hold work connection %d of %d: %v", len(hold.held)+1, WorkPoolSize, err)
+		}
+		hold.held = append(hold.held, conn)
+	}
+	var one int
+	if err := s.Pool.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("request statement with every work connection held = %d, %v", one, err)
+	}
+	hold.request, hold.saturated = s.Pool.Stat(), work.Stat()
+	if hold.request.AcquiredConns() != 0 || hold.saturated.AcquiredConns() != WorkPoolSize {
+		t.Fatalf("request pool holds %d connections and work pool %d; want free request capacity and %d held work connections",
+			hold.request.AcquiredConns(), hold.saturated.AcquiredConns(), WorkPoolSize)
+	}
+	return hold
+}
+
+func (hold *contractWorkPoolHold) release() {
+	for _, conn := range hold.held {
+		conn.Release()
+	}
+	hold.held = nil
+}
+
+func (hold *contractWorkPoolHold) requireRequestUntouched(when string) {
+	hold.t.Helper()
+	now := hold.store.Pool.Stat()
+	if now.AcquireCount() != hold.request.AcquireCount() || now.CanceledAcquireCount() != hold.request.CanceledAcquireCount() {
+		hold.t.Fatalf("%s acquired %d request connections and gave up %d; want the request pool untouched",
+			when, now.AcquireCount()-hold.request.AcquireCount(), now.CanceledAcquireCount()-hold.request.CanceledAcquireCount())
+	}
+}
+
+func (hold *contractWorkPoolHold) requireBlocked() {
+	hold.t.Helper()
+	if gaveUp := hold.work.Stat().CanceledAcquireCount() - hold.saturated.CanceledAcquireCount(); gaveUp != 1 {
+		hold.t.Fatalf("with every work connection held, gave up %d work acquisitions; want one at the call's deadline", gaveUp)
+	}
+	hold.requireRequestUntouched("with every work connection held")
+}
+
+func (hold *contractWorkPoolHold) requireUsed() {
+	hold.t.Helper()
+	now := hold.work.Stat()
+	if now.AcquireCount() <= hold.saturated.AcquireCount() || now.AcquiredConns() != 0 {
+		hold.t.Fatalf("after release, work acquisitions grew by %d and %d connections remain held; want a completed work acquisition",
+			now.AcquireCount()-hold.saturated.AcquireCount(), now.AcquiredConns())
+	}
+	hold.requireRequestUntouched("after the work connections were released")
+}
+
+func markTickAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	generation := readGenerations(t, s).Active
+	before := auditMarkDatabaseTime(t, s)
+	hold := holdContractWorkPool(t, s)
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	written, err := WriteAuditMark(call, s)
+	cancel()
+	if written || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("mark tick with every work connection held = %t, %v; want false and the work acquisition's deadline", written, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	if written, err := WriteAuditMark(ctx, s); err != nil || !written {
+		t.Fatalf("mark tick after work release = %t, %v; want a committed mark", written, err)
+	}
+	hold.requireUsed()
+	after := auditMarkDatabaseTime(t, s)
+	marks := readAuditMarks(t, s)
+	if len(marks) != 1 || marks[0].Generation != generation || marks[0].At.Before(before) || marks[0].At.After(after) {
+		t.Fatalf("mark tick committed %+v; want one mark in generation %s at [%s, %s]", marks, generation, before, after)
+	}
+}
+
+func markPruningAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	generation := readGenerations(t, s).Active
+	mustExec(t, s.Pool, `insert into audit_marks (marked_at, marker_xid, source_generation) values
+		(statement_timestamp() - interval '72 hours', '1'::xid8, $1),
+		(statement_timestamp() - interval '49 hours', '2'::xid8, $1),
+		(statement_timestamp() - interval '25 hours', '3'::xid8, $1)`, generation)
+	marksBefore := readAuditMarks(t, s)
+	// Keep real audit and frozen-facts rows beside the disposable marks. Pruning must leave
+	// both present and byte-for-byte unchanged, not merely delete the right mark count.
+	const credential = "workpool-mark-pruning"
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := AppendAudit(ctx, tx, loginEvent(credential)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s.Pool, `insert into audit_facts_backfill (source_generation, audit_id, at, facts, frozen_at)
+		select source_generation, id, at, '{}'::jsonb, statement_timestamp() from audit where actor = $1`, "launcher:"+credential)
+	const preservedRows = `select to_jsonb(a)::text, to_jsonb(b)::text
+		from audit a join audit_facts_backfill b
+		on b.source_generation = a.source_generation and b.audit_id = a.id and b.at = a.at
+		where a.actor = $1`
+	var auditBefore, factsBefore string
+	if err := s.Pool.QueryRow(ctx, preservedRows, "launcher:"+credential).Scan(&auditBefore, &factsBefore); err != nil {
+		t.Fatal(err)
+	}
+	hold := holdContractWorkPool(t, s)
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	deleted, err := PruneAuditMarks(call, s)
+	cancel()
+	if deleted != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("pruning with every work connection held = %d, %v; want zero and the work acquisition's deadline", deleted, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	if deleted, err := PruneAuditMarks(ctx, s); err != nil || deleted != 2 {
+		t.Fatalf("pruning after work release = %d, %v; want two deleted expired marks", deleted, err)
+	}
+	hold.requireUsed()
+	if marks := readAuditMarks(t, s); !slices.Equal(marks, marksBefore[2:]) {
+		t.Fatalf("pruning kept %+v; want only the newest expired mark %+v", marks, marksBefore[2:])
+	}
+	var auditAfter, factsAfter string
+	if err := s.Pool.QueryRow(ctx, preservedRows, "launcher:"+credential).Scan(&auditAfter, &factsAfter); err != nil {
+		t.Fatalf("read audit and frozen facts after pruning: %v", err)
+	}
+	if auditAfter != auditBefore || factsAfter != factsBefore {
+		t.Fatalf("pruning changed audit or frozen facts: audit %q -> %q, facts %q -> %q", auditBefore, auditAfter, factsBefore, factsAfter)
+	}
+}
+
+func periodClosureAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	until := auditMarkDatabaseTime(t, s)
+	auditMarkTimeAfter(t, s, until)
+	requireAuditPeriodClosed(t, s, until, false)
+	hold := holdContractWorkPool(t, s)
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	closed, err := AuditPeriodClosed(call, s, until)
+	cancel()
+	if closed || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("closure with every work connection held = %t, %v; want false and the work acquisition's deadline", closed, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	requireAuditPeriodClosed(t, s, until, false)
+	if written, err := WriteAuditMark(ctx, s); err != nil || !written {
+		t.Fatalf("write the closure proof after work release = %t, %v", written, err)
+	}
+	waitForAuditPeriodClosure(t, s, until)
+	hold.requireUsed()
+	marks := readAuditMarks(t, s)
+	if len(marks) != 1 {
+		t.Fatalf("closure fixture has %+v; want the one committed mark", marks)
+	}
+	requireAuditPeriodClosed(t, s, marks[0].At, false)
 }

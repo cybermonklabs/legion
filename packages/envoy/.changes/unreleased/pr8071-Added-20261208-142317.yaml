@@ -1,0 +1,8 @@
+kind: Added
+body: |
+  The audit store provides generation-scoped period marks, transaction-horizon closure reads,
+  and expired-mark pruning through its separate work pool. Pruning keeps the newest mark and
+  changes no audit row or frozen fact. These store operations add no ticker or HTTP policy change.
+time: 2026-12-08T14:23:17Z
+custom:
+  Issue: pr8071

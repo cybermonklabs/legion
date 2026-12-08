@@ -108,8 +108,10 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 			}
 		}
 	}
+	// migration-runner and audit-mark are head-only classes: the archived base has no operation
+	// for either. Every one of the eight deployed classes still runs in both directions above.
 	for _, class := range advisory.Classes() {
-		if class.Name != "migration-runner" && !seen[class.Name] {
+		if class.Name != "migration-runner" && class.Name != "audit-mark" && !seen[class.Name] {
 			t.Errorf("no real cross-release flow for %s", class.Name)
 		}
 	}

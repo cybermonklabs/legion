@@ -180,6 +180,18 @@ which a database-URL `idle_in_transaction_session_timeout` overrides.
 The existing metrics endpoint exposes `broker_db_pool_max_connections{pool="request|work"}`
 from the actual pool configurations.
 
+The store also provides disposable period marks in `audit_marks`, separate from audit rows and frozen facts.
+`WriteAuditMark` first reads the database clock in a completed statement.
+It then starts a fresh READ COMMITTED transaction and elects it through the canonical `AuditMark()` lock.
+It locks the active generation through `audit_source_generation()` and stores its own allocated transaction id with the earlier time.
+`AuditPeriodClosed` uses one short work-pool statement.
+An active-generation mark must be later than the period end, with a transaction id no greater than the snapshot's `xmin`.
+`PruneAuditMarks` removes marks older than 24 hours across generations.
+It keeps the newest time, including ties, and changes no audit row or frozen fact.
+All three operations use the Store-owned work pool and never borrow request capacity.
+These store operations launch no ticker and change no HTTP admission policy.
+Serving must receive the canonical policy's table rights before those callers are enabled.
+
 `envoy-broker audit-facts backfill` freezes into `audit_facts_backfill` the facts of every audit
 row whose own `facts` is SQL NULL, the row an older broker wrote, in every source generation:
 the rows the previous release appends after the expansion, which hold a transaction id, are

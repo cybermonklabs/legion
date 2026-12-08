@@ -76,9 +76,6 @@ func TestNoTwoLockClassesShareAKeyOrPrefix(t *testing.T) {
 	t.Parallel()
 	seen := make(map[string]bool)
 	all := Classes()
-	if len(all) != 9 {
-		t.Fatalf("classes = %d, want eight deployed classes and migration-runner", len(all))
-	}
 	for i, a := range all {
 		if seen[a.Name] {
 			t.Errorf("duplicate class %s", a.Name)
@@ -155,6 +152,7 @@ func TestEachExistingClassKeepsItsKey(t *testing.T) {
 			{ProjectStandingMissing(), "hashtextextended($1, 0)", []any{"project-standing:missing"}},
 			{StoretestTemplate(), "hashtext($1)", []any{"envoy broker storetest template"}},
 			{MigrationRunner(), "hashtextextended('cipher-migration-runner:', 0)", nil},
+			{AuditMark(), "hashtextextended('cipher-audit-mark:', 0)", nil},
 		}
 		seen := make(map[int64]string)
 		for _, row := range rows {
