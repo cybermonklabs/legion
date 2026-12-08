@@ -6,38 +6,54 @@ import { flushSync } from "react-dom";
  * layout, each set by the header's own `ref`.
  */
 export interface CardLineParts {
-  /** Who asked and when (`[data-ask-card-asked]`): its least width is the line's floor for the
-   *  name, a session's state mark, host control, attribution and live link, and the time.
-   *  Its measured min-content width includes the currently shown badge wrapper. */
+  /** Who asked and when (`[data-ask-card-asked]`), which has no box under a hidden ancestor. */
   readonly asked: RefObject<HTMLSpanElement | null>;
-  /** The badge's wrapper after the time: the algorithm subtracts its outer width from the
-   *  measured `asked` min-content width before adding the widest state's outer width (`sizes`). */
-  readonly badge: RefObject<HTMLSpanElement | null>;
   /** The state label's dot where no kind leads, which the wide line draws in the label/copy
    *  group and the narrow rows take out (`AskHeader`'s `LineLayout.labelDot`). */
   readonly dot: RefObject<HTMLSpanElement | null>;
   /** The line's end (`[data-ask-card-end]`). */
   readonly end: RefObject<HTMLDivElement | null>;
-  /** A box that wears the wide line's gap after the kind (`AskHeader`'s `KIND_GAP`). */
+  /** A box laid out only from 32rem of ask body, where the line has a layout to choose, that
+   *  wears the wide line's gap after the kind (`AskHeader`'s `WIDE_GAP`). */
   readonly gap: RefObject<HTMLSpanElement | null>;
   /** The kind, where it leads the line. */
   readonly kind: RefObject<HTMLSpanElement | null>;
   /** The state label and the copy control. */
   readonly label: RefObject<HTMLSpanElement | null>;
+  /** The line who asked and when stand on: who asked as its first child - the asker's name, or a
+   *  session's control with its state mark, attribution and live link - then the time's group,
+   *  which holds the time and the badge after it. */
+  readonly line: RefObject<HTMLSpanElement | null>;
   /** The room the label and the copy control float over on the wide line, whose margin is the
    *  gap before them there. */
   readonly room: RefObject<HTMLSpanElement | null>;
   /** Every state of the rewrite badge in its wrapper, as wide as the widest
-   *  (`RewriteBadgeSizes`). */
+   *  (`RewriteBadgeSizes`): in the line's sizes (`strip`), or inside `NoTooltips` beside the
+   *  badge's wrapper after the time, where it holds the widest state's room on the time's line. */
   readonly sizes: RefObject<HTMLSpanElement | null>;
-  /** The line's sizes: as wide as the end, out of its flow, and laid out only from 32rem of ask
-   *  body (`AskHeader`'s `LINE_SIZES`). */
+  /** The line's sizes: as wide as the end, out of its flow and of no height (`AskHeader`'s
+   *  `LINE_SIZES`). */
   readonly strip: RefObject<HTMLSpanElement | null>;
 }
+
+/** The lines an ask card's line takes (`useCardLineFit`): its narrow rows from 32rem of ask body
+ *  too (`stacked`), and the time with the badge on a line of their own under who asked
+ *  (`split`). */
+export interface CardLineChoice {
+  readonly split: boolean;
+  readonly stacked: boolean;
+}
+
+/** The lines the container's own rules draw, which a line takes where it has nothing to read. */
+const AS_DRAWN: CardLineChoice = { split: false, stacked: false };
 
 /** How far the line's need may pass its width and still be read as fitting: under the 1/64 px
  *  a layout places a box's edges on, and over what summing their floating-point values loses. */
 const ROUNDING = 1 / 128;
+
+/** The inline styles that lay a part out at its least width, and whole on one line. */
+const LEAST: Readonly<Record<string, string>> = { flex: "none", width: "min-content" };
+const WHOLE: Readonly<Record<string, string>> = { flex: "none", width: "max-content" };
 
 /** A length `getComputedStyle` gives in px, and 0 for `normal`. */
 function px(length: string): number {
@@ -70,83 +86,109 @@ function withStyles<T>(
 }
 
 /**
- * Whether the line's wide layout cannot hold every part at once, read from `parts`; undefined
- * where the line is not laid out - under a hidden ancestor - so there is nothing to read and the
- * choice stands. Below 32rem of ask body the line's sizes are not laid out (`strip`) and the
- * container's own narrow rows stand, so the answer is false.
+ * The lines the card's line takes, read from `parts`; undefined where the line is not laid out -
+ * under a hidden ancestor - so there is nothing to read and the choice stands.
  *
- * The need is the line's parts side by side at their least: where a kind leads, the kind at its
- * widest and the gap after it, who asked and when at its least width without the badge that
- * shows now, the widest badge state with its wrapper's margins, and the label/copy group with
- * the room's margin before it; where none leads, who asked and when, the widest badge, the end's
- * column gap and the label/copy group. Each is read at the size the page draws it, a touch
- * floor's 44 px boxes included, and none depends on the layout chosen or on the badge shown:
- * the kind, who asked and when and the label/copy group are read at their intrinsic widths, the
- * label/copy group with the state label's dot drawn as the wide line draws it (`dot`), so the
- * narrow rows, which take that dot out, read the wide line's group too.
+ * Who asked and when need, side by side: who asked, the line's gap, the time, and the widest
+ * badge state with its wrapper's margin (`sizes`); the time's separator takes no width of its own
+ * (`AskHeader`'s `SEPARATOR`). Who asked is read at its least width - the name's floor, a
+ * session's state mark, host control, attribution and live link - and inside `NoTooltips`
+ * (`whole`), where the name and the time are never cut, also whole, on one line. Each part is
+ * read at the size the page draws it, a touch floor's 44 px boxes included, and none depends on
+ * the lines chosen or on the badge shown: who asked and the time are read at their intrinsic
+ * widths, and the badge by its widest state alone, never by the wrapper of the one that shows.
+ *
+ * From 32rem of ask body, where the gap's box is laid out, the line is wide - the kind, who asked
+ * and when, and the label/copy group on one line - only where it holds the kind at its widest and
+ * the gap after it, who asked and when at their least, and the label/copy group with the room's
+ * margin before it; where no kind leads, who asked and when, the end's column gap and the
+ * label/copy group. The label/copy group is read with the state label's dot drawn as the wide
+ * line draws it (`dot`), so the narrow rows, which take that dot out, read the wide line's group
+ * too. Where the wide line cannot hold them, the line takes its narrow rows (`stacked`), in which
+ * who asked and when have the end's whole width, as they have below 32rem.
+ *
+ * Where who asked and when do not fit the width they have - at their least, or inside
+ * `NoTooltips` whole - the time and the badge take a line of their own under who asked
+ * (`split`), so no badge state stands past the card's edge.
  */
-function overflows(parts: CardLineParts, led: boolean): boolean | undefined {
+function lineChoice(
+  parts: CardLineParts,
+  led: boolean,
+  whole: boolean
+): CardLineChoice | undefined {
   const asked = parts.asked.current;
   const end = parts.end.current;
+  const line = parts.line.current;
   const strip = parts.strip.current;
-  if (asked === null || end === null || strip === null) return false;
+  if (asked === null || end === null || line === null || strip === null) return AS_DRAWN;
   if (asked.getBoundingClientRect().width === 0) return undefined;
-  if (strip.getClientRects().length === 0) return false;
+  // Who asked is the line's first child; with no asker drawn the first child is the time's own
+  // group, which holds nothing to measure apart from the time.
+  const named = line.firstElementChild;
+  const time = line.querySelector("time");
+  if (!(named instanceof HTMLElement) || time === null || named.contains(time)) return AS_DRAWN;
   const width = strip.getBoundingClientRect().width;
-  // The badge that shows now is in who asked's least width, and the widest state stands in for
-  // it; a wrapper with nothing in it, or hidden, has no box and takes no width.
-  const badge = parts.badge.current;
-  let shown = 0;
-  if (badge !== null && badge.getClientRects().length > 0) {
-    const style = getComputedStyle(badge);
-    shown = badge.getBoundingClientRect().width + px(style.marginLeft) + px(style.marginRight);
-  }
+  const gap = parts.gap.current;
+  const wide = gap !== null && gap.getClientRects().length > 0;
   const badges = parts.sizes.current?.getBoundingClientRect().width ?? 0;
   const kind = led ? parts.kind.current : null;
-  const gap = parts.gap.current;
   const label = parts.label.current;
   const dot = parts.dot.current;
   const room = parts.room.current;
   const writes: [HTMLElement, Readonly<Record<string, string>>][] = [
-    [asked, { flex: "none", width: "min-content" }],
+    [named, LEAST],
+    [time, WHOLE],
   ];
-  if (kind !== null) writes.push([kind, { flex: "none", width: "max-content" }]);
-  if (label !== null) writes.push([label, { flex: "none", width: "max-content" }]);
+  if (kind !== null) writes.push([kind, WHOLE]);
+  if (label !== null) writes.push([label, WHOLE]);
   // The wide line's own display of the dot (`UNLED.labelDot`), which the narrow rows hide.
   if (dot !== null) writes.push([dot, { display: "contents" }]);
-  const [least, widest, labelWidth] = withStyles(writes, (): [number, number, number] => [
-    asked.getBoundingClientRect().width,
-    kind?.getBoundingClientRect().width ?? 0,
-    label?.getBoundingClientRect().width ?? 0,
-  ]);
-  // What stands beside who asked and when: the kind's gap after it, then the room the
-  // label/copy group is drawn over, with the room's margin; or, with no kind, the end's column
-  // gap and the label/copy group in the end's own flow.
+  const [least, when, widest, labelWidth] = withStyles(
+    writes,
+    (): [number, number, number, number] => [
+      named.getBoundingClientRect().width,
+      time.getBoundingClientRect().width,
+      kind?.getBoundingClientRect().width ?? 0,
+      label?.getBoundingClientRect().width ?? 0,
+    ]
+  );
+  const most = whole
+    ? withStyles([[named, WHOLE]], () => named.getBoundingClientRect().width)
+    : least;
+  // What follows who asked on their line: the line's gap, the time and the widest badge state.
+  const after = px(getComputedStyle(line).columnGap) + when + badges;
+  // What stands beside who asked and when on the wide line: the kind and the gap after it, then
+  // the room the label/copy group is drawn over, with the room's margin; or, with no kind, the
+  // end's column gap and the label/copy group in the end's own flow.
   const beside = led
-    ? (kind === null || gap === null ? 0 : px(getComputedStyle(gap).marginRight)) +
+    ? widest +
+      (kind === null || gap === null ? 0 : px(getComputedStyle(gap).marginRight)) +
       (room === null ? 0 : labelWidth + px(getComputedStyle(room).marginLeft))
     : label === null
       ? 0
       : labelWidth + px(getComputedStyle(end).columnGap);
-  return widest + least - shown + badges + beside - width > ROUNDING;
+  const stacked = wide && least + after + beside - width > ROUNDING;
+  // Who asked and when stand between the kind and the label/copy room on the wide line, and
+  // across the end's whole width in the narrow rows.
+  const across = wide && !stacked ? width - beside : width;
+  return { split: most + after - across > ROUNDING, stacked };
 }
 
-/** What `useCardLineFit` answers: whether the line takes its narrow rows from 32rem too, and
- *  the parts whose sizes say so, which the header sets by its own refs. */
-export interface CardLineFit {
+/** What `useCardLineFit` answers: the lines the card's line takes, and the parts whose sizes say
+ *  so, which the header sets by its own refs. */
+export interface CardLineFit extends CardLineChoice {
   readonly parts: CardLineParts;
-  readonly stacked: boolean;
 }
 
 /**
- * Whether an ask card's line takes its narrow rows from 32rem of ask body too. Only a line its
- * host hands the rewrite badge (`badged`), which draws nothing before Rewrite, makes the choice:
- * there the line is wide only where it holds the kind, who asked and when at its least, the
- * widest state of the badge and the label/copy group (`overflows`). A line handed no badge - an
- * approval request's - keeps the container's own layout. The choice is read before the first
- * paint, from sizes that depend neither on it nor on which badge shows, so no badge state, no
- * Original toggle and no hidden badge changes it, and a change of the choice is never read back
- * as a reason to change it again.
+ * The lines an ask card's line takes (`lineChoice`). Only a line its host hands the rewrite badge
+ * (`badged`), which draws nothing before Rewrite, makes the choice, as only the badge's widest
+ * state is counted before it shows: a line handed no badge - an approval request's - keeps the
+ * container's own layout. The choice is read before the first paint, from sizes that depend
+ * neither on it nor on which badge shows, so no badge state, no Original toggle and no hidden
+ * badge changes it, and a change of the choice is never read back as a reason to change it
+ * again. `whole` is true inside `NoTooltips`, where the asker's name and the time wrap rather
+ * than being cut.
  *
  * It is read again where what it reads can change: a size the `ResizeObserver` watches; a text
  * or a part of the line coming or going - a name, a time, a label - which the `MutationObserver`
@@ -154,53 +196,66 @@ export interface CardLineFit {
  * touch floor's condition; and a typeface that loaded. Each answer is drawn before the frame is
  * painted, and only where it differs from the choice in force.
  */
-export function useCardLineFit({ badged, led }: { badged: boolean; led: boolean }): CardLineFit {
+export function useCardLineFit({
+  badged,
+  led,
+  whole,
+}: {
+  badged: boolean;
+  led: boolean;
+  whole: boolean;
+}): CardLineFit {
   const [parts] = useState<CardLineParts>(() => ({
     asked: createRef<HTMLSpanElement>(),
-    badge: createRef<HTMLSpanElement>(),
     dot: createRef<HTMLSpanElement>(),
     end: createRef<HTMLDivElement>(),
     gap: createRef<HTMLSpanElement>(),
     kind: createRef<HTMLSpanElement>(),
     label: createRef<HTMLSpanElement>(),
+    line: createRef<HTMLSpanElement>(),
     room: createRef<HTMLSpanElement>(),
     sizes: createRef<HTMLSpanElement>(),
     strip: createRef<HTMLSpanElement>(),
   }));
-  const [stacked, setStacked] = useState(false);
-  const chosen = useRef(false);
+  const [choice, setChoice] = useState(AS_DRAWN);
+  const chosen = useRef(AS_DRAWN);
   useLayoutEffect(() => {
     const end = parts.end.current;
     const strip = parts.strip.current;
     // A line with no badge keeps the container's layout, and so does a DOM that no style sheet
     // lays out - the unit suite's, where the sizes stand in the line's flow - which has no sizes
-    // to read and no touch floor to watch. A line that stops drawing a badge gives up a choice
-    // of the narrow rows it made while it drew one.
+    // to read and no touch floor to watch. A line that stops drawing a badge gives up the lines
+    // it chose while it drew one.
     if (
       !badged ||
       end === null ||
       strip === null ||
       getComputedStyle(strip).position !== "absolute"
     ) {
-      if (chosen.current) {
-        chosen.current = false;
-        setStacked(false);
+      if (chosen.current.split || chosen.current.stacked) {
+        chosen.current = AS_DRAWN;
+        setChoice(AS_DRAWN);
       }
       return;
     }
     const choose = (flush: boolean) => {
-      const next = overflows(parts, led);
-      if (next === undefined || next === chosen.current) return;
+      const next = lineChoice(parts, led, whole);
+      if (
+        next === undefined ||
+        (next.split === chosen.current.split && next.stacked === chosen.current.stacked)
+      ) {
+        return;
+      }
       chosen.current = next;
-      if (flush) flushSync(() => setStacked(next));
-      else setStacked(next);
+      if (flush) flushSync(() => setChoice(next));
+      else setChoice(next);
     };
     const refit = () => choose(true);
     const sizes = new ResizeObserver(refit);
     let watched: readonly Element[] = [];
     // The boxes whose size the choice reads and that no choice resizes, so no answer to one of
-    // them resizes another in the frame it is drawn in: the sizes (the end's width, and from
-    // 32rem every badge state's), the state label and the copy control.
+    // them resizes another in the frame it is drawn in: the sizes (the end's width, and every
+    // badge state's), the state label and the copy control.
     const watchSizes = () => {
       const label = parts.label.current;
       const boxes = [
@@ -237,6 +292,6 @@ export function useCardLineFit({ badged, led }: { badged: boolean; led: boolean 
       touchFloor.removeEventListener("change", refit);
       document.fonts.removeEventListener("loadingdone", refit);
     };
-  }, [badged, led, parts]);
-  return { parts, stacked };
+  }, [badged, led, parts, whole]);
+  return { parts, split: choice.split, stacked: choice.stacked };
 }

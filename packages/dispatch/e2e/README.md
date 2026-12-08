@@ -182,17 +182,19 @@ From 32rem, the header draws that second line too wherever one line cannot hold 
 The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
 The header chooses its lines before Rewrite, from sizes that no badge state changes, so the choice holds in every state and with the badge's wrapper hidden.
 The timestamp's long and short forms still switch at 32rem.
-At every body width, provenance stays on one line.
-The time and badge do not wrap or shrink.
-The name and a session's attribution truncate when the line has insufficient room.
+Where who asked at its least width, the time and the widest state of the badge do not fit on one line, the time and the badge take the next line together in every state, before Rewrite too.
+Outside `NoTooltips`, the time and badge do not wrap or shrink.
+There the name and a session's attribution truncate when the line has insufficient room.
 Then only the name's width and the time's horizontal position change.
 When the line has enough room, the name and time stay fixed.
+Inside `NoTooltips`, the name, its attribution and the time wrap whole, and their line breaks hold the widest badge state's room, so none of them moves.
 The spec measures room before Rewrite and does not use displacement.
 It includes the state/copy group and its reserved float.
 When the failed badge is hidden, every box returns to its position before Rewrite.
 When the badge is shown again, every box returns to its failed-state position.
-Run it with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts`.
-`e2e:ask-card:run` does not name it, so it runs on the full lane.
+`e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
+Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
+`e2e:ask-card:run` does not name them, so they run on the full lane.
 
 The ask card's 25 pictures (check e9277b51) are one row of
 `e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its

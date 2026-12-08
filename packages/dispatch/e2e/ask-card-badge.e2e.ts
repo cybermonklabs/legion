@@ -630,33 +630,34 @@ async function badgeOn(
   // Size the body as ask-header-reader does, without a host's max-width or flex sizing
   // overriding it: the card's own ask body, or the card itself where it is one (the issue
   // page's views). The normal readings below assert its content width, not this assignment.
-  const expectedBodyWidth =
-    bodyWidthRem === undefined
-      ? undefined
-      : await hand.card.evaluate((card, rem) => {
-          const bodies = card.matches("[data-ask-body]")
-            ? [card]
-            : [...card.querySelectorAll("[data-ask-body]")];
-          const [body] = bodies;
-          if (bodies.length !== 1 || !(body instanceof HTMLElement)) {
-            throw new Error(`${bodies.length} ask bodies ([data-ask-body]) stand in the card`);
-          }
-          const style = getComputedStyle(body);
-          const content =
-            rem * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-          const frame =
-            style.boxSizing === "border-box"
-              ? Number.parseFloat(style.paddingLeft) +
-                Number.parseFloat(style.paddingRight) +
-                Number.parseFloat(style.borderLeftWidth) +
-                Number.parseFloat(style.borderRightWidth)
-              : 0;
-          body.style.width = `${content + frame}px`;
-          body.style.maxWidth = "none";
-          body.style.minWidth = "0px";
-          body.style.flex = "none";
-          return content;
-        }, bodyWidthRem);
+  let expectedBodyWidth: number | undefined;
+  if (bodyWidthRem !== undefined) {
+    // This evaluate writes the width it returns, so its one answer is the width it set and
+    // waits on no state of the page; the settled readings below assert the width drawn.
+    expectedBodyWidth = await hand.card.evaluate((card, rem) => {
+      const bodies = card.matches("[data-ask-body]")
+        ? [card]
+        : [...card.querySelectorAll("[data-ask-body]")];
+      const [body] = bodies;
+      if (bodies.length !== 1 || !(body instanceof HTMLElement)) {
+        throw new Error(`${bodies.length} ask bodies ([data-ask-body]) stand in the card`);
+      }
+      const style = getComputedStyle(body);
+      const content = rem * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const frame =
+        style.boxSizing === "border-box"
+          ? Number.parseFloat(style.paddingLeft) +
+            Number.parseFloat(style.paddingRight) +
+            Number.parseFloat(style.borderLeftWidth) +
+            Number.parseFloat(style.borderRightWidth)
+          : 0;
+      body.style.width = `${content + frame}px`;
+      body.style.maxWidth = "none";
+      body.style.minWidth = "0px";
+      body.style.flex = "none";
+      return content;
+    }, bodyWidthRem);
+  }
   if (askerTitle !== undefined) {
     // The stamped title, whole, in who asked as every reading selects it.
     await expect(hand.frame.locator(PARTS["who asked"])).toContainText(askerTitle);

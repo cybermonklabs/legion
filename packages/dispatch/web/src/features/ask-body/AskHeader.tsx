@@ -519,19 +519,27 @@ const LINE_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
 const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
 
 /** The gap between the kind and who asked on the wide line: the kind's own margin there (`LED`),
- *  which the line's sizes read off a box of their own that wears this class too
- *  (`useCardLineFit`), so both stay one length whichever layout the line has. */
+ *  which the line's sizes read off a box of their own that wears this class too (`WIDE_GAP`),
+ *  so both stay one length whichever layout the line has. */
 const KIND_GAP = "@min-[32rem]/ask-body:mr-3";
+
+/** The box of the line's sizes that wears the kind's gap (`KIND_GAP`), laid out only from 32rem
+ *  of ask body, where the line has a layout to choose (`useCardLineFit`). */
+const WIDE_GAP = `hidden @min-[32rem]/ask-body:block ${KIND_GAP}`;
 
 /** The badge's wrapper after the time, which every state's size stands in too
  *  (`RewriteBadgeSizes`): a box of the copy control's height, the badge centred in it. */
 const BADGE_BOX = "ml-1 flex h-(--copy-box) shrink-0 items-center";
 
+/** Inside `NoTooltips`, the cell after the time that holds every state's size
+ *  (`RewriteBadgeSizes`) and the badge's wrapper over one another: as wide as the widest state
+ *  whichever shows, or none, so the time's line breaks as if the widest state were drawn. */
+const BADGE_ROOM = "grid *:col-start-1 *:row-start-1";
+
 /** The line's sizes (`useCardLineFit`): drawn nowhere, out of the line's flow, as wide as the
- *  line's end and of no height, and laid out only from 32rem of ask body, where the line has a
- *  layout to choose. */
-const LINE_SIZES =
-  "pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden @max-[32rem]/ask-body:hidden";
+ *  line's end and of no height, and laid out at every width, since below 32rem of ask body too
+ *  the widest badge state decides whether the time and the badge take a line of their own. */
+const LINE_SIZES = "pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden";
 
 /** The classes of each part of the card's line (`CardAskHeader`) in one of its layouts. */
 interface LineLayout {
@@ -559,10 +567,12 @@ interface LineLayout {
   readonly room: string;
 }
 
-/** Who asked and when below 32rem of ask body: the grid's whole second row, one copy control
- *  high. */
+/** Who asked and when below 32rem of ask body: the grid's whole second row, as tall as what it
+ *  holds. Each of its parts is the copy control's height, so the row is one such line, or two
+ *  where the time and the badge take a line of their own (`useCardLineFit`'s `split`); inside
+ *  `NoTooltips` a name or a time that wraps adds the lines it takes. */
 const NARROW_ASKED =
-  "@max-[32rem]/ask-body:col-span-full @max-[32rem]/ask-body:row-start-2 @max-[32rem]/ask-body:h-(--copy-box) @max-[32rem]/ask-body:w-full @max-[32rem]/ask-body:max-w-none";
+  "@max-[32rem]/ask-body:col-span-full @max-[32rem]/ask-body:row-start-2 @max-[32rem]/ask-body:w-full @max-[32rem]/ask-body:max-w-none";
 
 /** A header led by the kind, as the ask body's width lays it out. Below 32rem of ask body, the
  *  kind and the label/copy group take the grid's first row and provenance takes its full second
@@ -602,7 +612,7 @@ const UNLED: LineLayout = {
  *  condition and none of its wide ones. From 32rem the line takes them where its wide line
  *  cannot hold all its parts with the widest state of the rewrite badge (`useCardLineFit`). */
 const LED_STACKED: LineLayout = {
-  asked: "col-span-full row-start-2 h-(--copy-box) w-full max-w-none",
+  asked: "col-span-full row-start-2 w-full max-w-none",
   askedTips: "",
   asker: LED.asker,
   end: "relative grid basis-full grid-cols-[minmax(0,1fr)_auto]",
@@ -629,36 +639,47 @@ const UNLED_STACKED: LineLayout = {
  * block's frame already draws the kind and question, so its card omits them here.
  *
  * Below 32rem of the ask body's container (`@container/ask-body`), the kind and state/copy group
- * occupy the first line; provenance always occupies its own full-width second line, including
- * before Rewrite. Both lines use the copy control's height (`--copy-box`).
+ * occupy the first line; provenance always occupies its own full-width line under them, including
+ * before Rewrite. Each line is the copy control's height (`--copy-box`), but where a value wraps
+ * inside `NoTooltips`.
  *
  * From 32rem, a line its host hands the rewrite badge (`badge`), which draws nothing before
  * Rewrite, is wide where it holds every part at once: the kind, who asked at its least width -
  * the name's floor, a session's state mark, host control, attribution and live link - the time,
  * the widest state of the rewrite badge with its margin (`RewriteBadgeSizes`), and the
  * label/copy group, each at the size the page draws it, touch floor included. The kind,
- * provenance and state/copy group then share the first line, and a badge that comes takes its
- * width from the name. Where the line cannot hold them all, the header keeps the two narrow lines
- * at that width too (`LED_STACKED`, `UNLED_STACKED`), from before any badge and through every
- * state of it: which badge shows, if any, never chooses the layout (`useCardLineFit`). A line
- * handed no badge - an approval request's - keeps the wide layout from 32rem, where provenance
- * moves below the floats if its least width does not fit beside them.
+ * provenance and state/copy group then share the first line. Where the line cannot hold them
+ * all, the header keeps the narrow lines at that width too (`LED_STACKED`, `UNLED_STACKED`). A
+ * line handed no badge - an approval request's - keeps the wide layout from 32rem, where
+ * provenance moves below the floats if its least width does not fit beside them.
  *
- * At every width, provenance is one line of the copy control's height. The asker's name and a
- * session's attribution truncate on that line before the time or badge gives up width, so a
- * badge state cannot add a line or move the question. The time and badge never wrap or shrink.
- * Provenance keeps its top and left; the time may move horizontally. Outside `NoTooltips`, names
- * keep their full tooltip and the time uses its short form below 32rem, its long form above,
- * whichever layout the line takes there.
- * Inside `NoTooltips`, no title is added and the time keeps its full long form at every width.
- * Truncated names and attribution keep their full accessible text in both modes.
+ * On every body, where the width provenance has cannot hold who asked - at its least outside
+ * `NoTooltips`, whole inside it - the time and the widest badge state, the time and the badge
+ * take the next line together, under who asked, in every state (`useCardLineFit`'s `split`), so
+ * no badge state stands past the card's edge. The header makes each of these choices before any
+ * badge shows, from sizes no badge state changes, and keeps it through every state of the badge:
+ * which badge shows, if any, never chooses the layout (`useCardLineFit`).
+ *
+ * Outside `NoTooltips`, who asked and the time each stand on one line of the copy control's
+ * height. The asker's name and a session's attribution truncate before the time or the badge
+ * gives up width, the name with its whole text as its tooltip, and the time and the badge never
+ * wrap or shrink: a badge that comes takes its width from the name, and the time may move along
+ * its line. No room is held for a badge before it appears: only the choice of lines counts it.
+ * The time says its short form below 32rem and its long form above, whichever layout the line
+ * takes there. Truncated names and attribution keep their full accessible text.
+ *
+ * Inside `NoTooltips`, where no title gives back cut text, the asker's name, its attribution and
+ * the time are values that wrap inside their own elements, whole, and the time keeps its long
+ * form at every width. The time's line holds the widest badge state's room after the time
+ * whether a badge shows or not (`BADGE_ROOM`), so those lines break as if it were drawn and no
+ * badge state, nor the badge's wrapper taken out of the layout, moves them; the room paints
+ * nothing.
  *
  * A session's host control, state mark and separate live link keep their own minimum widths.
- * The badge follows the time in a `--copy-box`-high wrapper (`BADGE_BOX`),
- * centred in every state and absent from layout while empty. No room is held for a badge before
- * it appears: only the choice of layout counts it. Dots belong to the part after them
- * (`SEPARATOR`); provenance's leading dot is hidden on its own narrow line, as is the state
- * label's dot where no kind precedes it.
+ * The badge follows the time in a `--copy-box`-high wrapper (`BADGE_BOX`), centred in every
+ * state and absent from layout while empty. Dots belong to the part after them (`SEPARATOR`);
+ * provenance's leading dot is hidden on its own narrow line, the time's where the time starts a
+ * line of its own, and the state label's where no kind precedes it.
  * Each word and dot keeps the host's text marks, and `data-quote-skip` excludes the header from
  * Quote reply selections.
  */
@@ -678,35 +699,46 @@ function CardAskHeader({
   const author = ask?.author;
   const session = author?.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);
-  const separator = <span className={SEPARATOR}>{dot}</span>;
   // A decision block's frame supplies the kind; its card still keeps the narrow provenance row.
   const leads = leading !== null && leading !== undefined;
-  const fit = useCardLineFit({ badged: badge != null, led: leads });
+  const fit = useCardLineFit({ badged: badge != null, led: leads, whole: !tooltips });
   const lines = fit.stacked ? (leads ? LED_STACKED : UNLED_STACKED) : leads ? LED : UNLED;
-  // Keep the name's full text in the DOM and its title only where tooltips are allowed. A
-  // one-line clamp gives the flex control a small text floor without making the whole name its
-  // minimum width.
+  // The asker's name keeps its whole text in the DOM. Outside `NoTooltips` it is one line
+  // clamped at its end, with the whole name as its title: the clamp's min-content width is its
+  // text floor (`min-w-4`), where `truncate` would ask for the whole name, so the name gives up
+  // width first without making the whole name its minimum. Inside it no title gives back what
+  // a clamp cut, so the name is a value that breaks anywhere and wraps inside its own element.
   const askerPart = `max-w-max ${lines.asker}`;
   const askerName = (name: ReactNode, part = "") => (
-    // The clamp's min-content width is its text floor; `truncate` would ask for the whole name.
     <span
-      className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${tooltips ? part : "max-w-max grow basis-[min-content]"}`}
+      className={
+        tooltips
+          ? `min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${part}`
+          : `min-w-0 text-start [overflow-wrap:anywhere] ${LINE_WORDS}`
+      }
       data-ask-asker-name=""
       title={tooltips ? (asker?.title ?? ASK_LINE_WORDS.asked) : undefined}
     >
       {name}
     </span>
   );
-  // A live session draws its attribution after the host control. It uses the name's one-line
-  // clamp, so its least width is a small text floor rather than the whole suffix. The control
-  // keeps its content minimum and the live link its width.
+  // Outside `NoTooltips` a session's name stands in a box of its own, the copy control's height,
+  // which gives live and cached controls the same flex sizing and sizes a live session's own
+  // parts (`AgentName`'s root's children), so that root keeps the classes every form of it
+  // draws: the host control keeps its content minimum and the live link its width, and the
+  // attribution takes the name's one-line clamp, so its least width is a small text floor rather
+  // than the whole suffix. Inside `NoTooltips`, where the name, its attribution and the time are
+  // values that wrap, the name is the line's part itself.
   const sessionParts =
-    "[&>button]:min-w-min [&>a]:shrink-0 [&>[data-agent-attribution]]:min-w-3 [&>[data-agent-attribution]]:line-clamp-1 [&>[data-agent-attribution]]:whitespace-pre-wrap";
-  // The wrapper gives live and cached controls the same flex sizing. The live link remains
-  // outside the control.
-  const sessionName = (name: ReactNode) => (
-    <span className={`flex min-h-(--copy-box) items-center ${askerPart}`}>{name}</span>
-  );
+    "[&>[data-agent-name]>button]:min-w-min [&>[data-agent-name]>a]:shrink-0 [&>[data-agent-name]>[data-agent-attribution]]:min-w-3 [&>[data-agent-name]>[data-agent-attribution]]:line-clamp-1 [&>[data-agent-name]>[data-agent-attribution]]:whitespace-pre-wrap";
+  const sessionName = (name: ReactNode) =>
+    tooltips ? (
+      <span className={`flex min-h-(--copy-box) items-center ${sessionParts} ${askerPart}`}>
+        {name}
+      </span>
+    ) : (
+      name
+    );
   const named =
     author === undefined
       ? null
@@ -721,9 +753,12 @@ function CardAskHeader({
           )
         : session !== undefined && agentNames === "live"
           ? sessionName(
+              // `whitespace-pre` keeps the space before an attribution suffix, which a flex item
+              // would drop; inside `NoTooltips` `whitespace-pre-wrap` keeps it too, and lets the
+              // name and its attribution wrap.
               <AgentName
                 actor={session}
-                className={`flex min-h-(--copy-box) min-w-0 items-center whitespace-pre ${sessionParts}`}
+                className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
                 control={(name) => control(askerName(name))}
                 kind="control"
               />
@@ -799,19 +834,30 @@ function CardAskHeader({
               ref={fit.parts.asked}
             >
               {leads ? <span className={`${SEPARATOR} ${lines.hidden}`}>{dot}</span> : null}
-              {/* One-line names and times are centred on each other, so their tops stay fixed. */}
-              <span className={`flex min-w-0 grow items-center gap-x-3 ${CLIPPED_START}`}>
+              {/* Who asked, then the time with the badge after it, on one line, or on two where
+                  they do not fit it with the widest badge state (`fit.split`). Outside
+                  `NoTooltips` one-line names and times are centred on each other, so their tops
+                  stay fixed; inside it a name or a time that wraps keeps its first line at the
+                  top. */}
+              <span
+                className={`flex min-w-0 grow gap-x-3 ${tooltips ? "items-center" : "items-start"} ${fit.split ? "flex-wrap" : ""} ${CLIPPED_START}`}
+                ref={fit.parts.line}
+              >
                 {named}
-                {/* The time and badge never split, wrap or shrink. The name and attribution give
-                    up width instead. */}
-                <span className="flex shrink-0 items-start whitespace-nowrap">
-                  {separator}
+                {/* The time and the badge never split. Outside `NoTooltips` they never wrap or
+                    shrink, and the name and attribution give up width instead; inside it the
+                    time is a value that wraps. On a line of their own they start it, so the dot
+                    before them is taken out. */}
+                <span
+                  className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${fit.split ? "basis-full" : ""}`}
+                >
+                  <span className={`${SEPARATOR} ${fit.split ? "hidden" : ""}`}>{dot}</span>
                   {tooltips ? (
                     <Timestamp at={ask.created_at} className="shrink-0" shortUnder="ask-body" />
                   ) : (
-                    <Timestamp at={ask.created_at} className={`shrink-0 ${LINE_WORDS}`} />
+                    <Timestamp at={ask.created_at} className={LINE_WORDS} />
                   )}
-                  {badge == null ? null : (
+                  {badge == null ? null : tooltips ? (
                     // A box of the copy control's height whatever the badge's state, its badge
                     // centred in it: Rewriting…'s 20 px pill and a pressable state's button, a
                     // 44 px tap target where the box is 44 px too (`styles.css`), both stand
@@ -819,8 +865,15 @@ function CardAskHeader({
                     // draws (`RewriteBadge` draws nothing with no rewrite), so the box takes
                     // itself out of the layout while it holds nothing (`empty:hidden`) and a card
                     // with no badge keeps no room for one.
-                    <span className={`${BADGE_BOX} empty:hidden`} ref={fit.parts.badge}>
-                      {badge}
+                    <span className={`${BADGE_BOX} empty:hidden`}>{badge}</span>
+                  ) : (
+                    // Inside `NoTooltips` the name and the time wrap rather than give up width, so
+                    // the line holds the widest state's room after the time whether a badge shows
+                    // or not (`BADGE_ROOM`): they break as if it were drawn, and the badge, or its
+                    // wrapper taken out of the layout, moves neither. The room paints nothing.
+                    <span className={BADGE_ROOM}>
+                      <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} />
+                      <span className={`${BADGE_BOX} empty:hidden`}>{badge}</span>
                     </span>
                   )}
                 </span>
@@ -856,11 +909,11 @@ function CardAskHeader({
         {!facts.provenance || ask === undefined || badge == null ? null : (
           // What the line's layout is chosen by (`useCardLineFit`), outside the badge's wrapper
           // so that whether a badge shows never chooses it: the line's end's width, the gap
-          // after the kind, and every state of the badge in the wrapper it shows in. Nothing
-          // here draws, holds text or takes a press.
+          // after the kind, and, outside `NoTooltips`, every state of the badge in the wrapper
+          // it shows in. Nothing here draws, holds text or takes a press.
           <span aria-hidden="true" className={LINE_SIZES} ref={fit.parts.strip}>
-            {leads ? <span className={KIND_GAP} ref={fit.parts.gap} /> : null}
-            <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} />
+            <span className={WIDE_GAP} ref={fit.parts.gap} />
+            {tooltips ? <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} /> : null}
           </span>
         )}
       </div>
