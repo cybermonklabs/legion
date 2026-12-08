@@ -278,10 +278,6 @@ func onHeldClock(srv *server) *server {
 	return srv
 }
 
-// binaryDeadlineMargin is what the shared wait leaves of the test binary's deadline for a failed
-// case's cleanups (testwait's margin), named here for the callers in other files that print it.
-const binaryDeadlineMargin = 30 * time.Second
-
 // binaryDeadlineGuard fires at the moment the shared wait gives up (testwait.GiveUpAt), and never
 // when the binary runs without a deadline (-timeout 0), for the callers in other files that select
 // on a channel. It takes no bound of its own: the moment is the shared wait's.

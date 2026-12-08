@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1000,12 +1001,23 @@ func requireLiveTree(t *testing.T, documents *docs.Service, document string, par
 	}
 }
 
-// awaitSettled waits until none of documents owes a settlement. Its one bound is the test binary's
-// deadline (testwait.UntilPolling): a settlement a loaded machine starts late still ends the wait,
-// and one that never runs fails it by name, with the count still owed.
+// awaitSettled waits until none of documents owes a settlement. It moves the fake document clocks
+// of the servers registered on database when the wait begins (quietServersOn): after each read it
+// moves each one to its earliest deadline within reach, and it returns only once none has a
+// deadline left within reach (awaitSettledOn). Unlike the quiet wait, it refuses no database: on
+// one with no registered server, or whose servers run on the real clock, it moves nothing and reads
+// while settlements run on the real timer. Its one bound is the test binary's deadline
+// (testwait.Until): a settlement a loaded machine starts late still ends the wait, and one that
+// never runs fails it by name, with the count still owed.
 func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
+	var clocks []*clocktest.Fake
+	for _, quiet := range quietServersOn(database.Pool.Config().ConnConfig.Database) {
+		if quiet.documentClock != nil {
+			clocks = append(clocks, quiet.documentClock)
+		}
+	}
+	awaitSettledOn(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
 		var pending int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
@@ -1013,7 +1025,7 @@ func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 			t.Fatalf("read pending settlements: %v", err)
 		}
 		return pending, pending == 0
-	})
+	}, clocks...)
 }
 
 // askRowTexts is each ask's whole row as the database stores it.

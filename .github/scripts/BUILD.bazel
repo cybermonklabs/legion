@@ -383,6 +383,16 @@ harness_test(
     ],
 )
 
+# Job test: the throwaway Postgres login's one-iteration SCRAM password.
+harness_test(
+    name = "postgres_scram_one_iteration_test",
+    src = "postgres-scram-one-iteration.test.sh",
+    data = [
+        "postgres-scram-one-iteration.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the private-name check. Its merge-group case runs the pr-title step's script,
 # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
 # merge-group-entries.sh that one runs for the group's pull requests, and the
@@ -1283,6 +1293,7 @@ exports_files(
         "pg-connection-ceiling.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
+        "postgres-scram-one-iteration.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
         "race_memory.py",

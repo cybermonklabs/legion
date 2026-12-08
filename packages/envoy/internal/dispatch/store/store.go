@@ -62,16 +62,17 @@ type Store struct {
 	// pgmigrate.LockTimeout, pgmigrate.IndexBuildLockTimeout and the real clock. Only a test sets
 	// it, to shorten or lengthen a bound, such as a concurrent build's, and to run the runner's
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
-	// takes decides nothing.
+	// takes decides nothing. MigrateOn sets its Timeout and Clock on a copy for storetest's template
+	// build.
 	locking pgmigrate.Locking
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the held
 // time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions fill's
 // retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other timer of
-// the store: the Clock of locking, the clock a test set, or clock.Real where none is set, as in
-// every Store Open returns. pgmigrate reads the same field itself for the runner's own timers, a
-// nil Clock as clock.Real() too (locking's doc lists them).
+// the store: the Clock of locking, the clock a test or MigrateOn set, or clock.Real where none is
+// set, as in every Store Open returns. pgmigrate reads the same field itself for the runner's own
+// timers, a nil Clock as clock.Real() too (locking's doc lists them).
 func (s *Store) clk() clock.Clock {
 	if s.locking.Clock == nil {
 		return clock.Real()
@@ -261,6 +262,17 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // before it have been applied (pgmigrate.LoadBuilt says why the start reads the set that way).
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrate(ctx, migrationFiles)
+}
+
+// MigrateOn runs Migrate with the store's lock discipline on c and lockTimeout, without changing s:
+// each bound and pause the runner arms on the store's clock (locking, lockMigrations) runs on c,
+// and lockTimeout is the Timeout pgmigrate.Locking takes. Only storetest's template build calls
+// it. Deployments call Migrate, on the real clock and pgmigrate.LockTimeout.
+func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout time.Duration) error {
+	on := *s
+	on.locking.Clock = c
+	on.locking.Timeout = lockTimeout
+	return on.Migrate(ctx)
 }
 
 // MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves

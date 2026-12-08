@@ -79,10 +79,10 @@ type closedEditFixture struct {
 	documents *docs.Service
 	spec      string
 	peer      *syncedPeer
-	// clocks holds the fake clock the document service's timers run on (newClosedSettlementHandler's),
-	// which settleClosedEdit and reopenAndSettle move through each settlement they wait for; it is
-	// empty for a service on the real clock, whose settle delay runs the settlement by itself
-	// (spec_form_reopen_test.go's).
+	// clocks holds the fake clock the document service's timers run on (newClosedSettlementHandler's,
+	// or the server's documentClock in spec_form_reopen_test.go), which settleClosedEdit and
+	// reopenAndSettle move through each settlement they wait for; it is empty for a service on the
+	// real clock, whose settle delay runs the settlement by itself (answer_node_test.go's).
 	clocks []*clocktest.Fake
 }
 

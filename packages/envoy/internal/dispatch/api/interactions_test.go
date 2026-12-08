@@ -1456,61 +1456,6 @@ func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, 
 	}
 }
 
-// documentSettleReach is how far ahead of a document service's fake clock (docs.Deps.Clock) a
-// deadline may stand for awaitSettledOn to move the clock to it, as time passing would:
-// production's settle delay (docs.DefaultSettle), which every service on a fake clock runs, so a
-// deadline standing exactly that far ahead is moved to. A settlement that stops short, or that
-// writes into the document, arms the next one as far again. The compaction queue's first check
-// of a room (compactTail, two minutes) stands further ahead and never fires here. A mark's wait
-// (MarkWait, a second where the service sets none) and a room query's wait for the other
-// processes' answers (roomQueryWait, 500 ms) stand within reach: no test that calls awaitSettledOn
-// verifies a mark, and a move past a room query's wait ends it as a machine too slow for those
-// answers would. TestARemovedDocumentsRoomClosesOnEveryProcess is the one test that moves a clock
-// here while another process runs room sync, and it says why each room query its settlements ask
-// is answered at once, before the clock moves.
-const documentSettleReach = docs.DefaultSettle
-
-// settleReading is one reading of awaitSettledOn: what its read answered, and how far ahead of
-// each clock, in the order awaitSettledOn was given them, every deadline armed on it stood.
-type settleReading[T any] struct {
-	Read  T
-	Ahead [][]time.Duration
-}
-
-// awaitSettledOn waits until read holds and no deadline stands armed within documentSettleReach on
-// any of clocks, the fake clocks of the document services under test, and answers the value read
-// last answered. Time passes for those services only as this moves their clocks: at each reading,
-// each clock on which a deadline stands armed within reach is moved to the first such deadline
-// (SetWhen), which runs the settlement armed for then, and that reading does not end the wait. A
-// move returns once the function of each timer it fired has (clocktest), so the reading after it
-// sees what the settlement did. A read that holds at once runs only the settlements armed within
-// reach, for an absence check that must read the state after them. Its one bound is the shared
-// wait's (testwait.Until): a settlement that never brings read about, or one that arms the next
-// within reach for ever, fails the test there with the last reading and how far ahead of each
-// clock every deadline armed on it stood.
-func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
-	t.Helper()
-	last := testwait.Until(t, what+", with no settlement left within reach on the document services' clocks", func() (settleReading[T], bool) {
-		value, holds := read()
-		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
-		moved := false
-		for index, settles := range clocks {
-			_, moves := settles.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-				for _, at := range armed {
-					reading.Ahead[index] = append(reading.Ahead[index], at.Sub(now))
-				}
-				if len(armed) == 0 || armed[0].Sub(now) > documentSettleReach {
-					return time.Time{}, false
-				}
-				return armed[0], true
-			})
-			moved = moved || moves
-		}
-		return reading, holds && !moved
-	})
-	return last.Read
-}
-
 // settleArmed runs only the settlements armed within reach on clocks (awaitSettledOn with a read
 // that holds at once), for a check that something did not happen, which must read the state after
 // them.

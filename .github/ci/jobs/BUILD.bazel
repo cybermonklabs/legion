@@ -726,6 +726,7 @@ job_steps_test(
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:postgres-roundtrips.sh",
+        "//.github/scripts:postgres-scram-one-iteration.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//packages/envoy:go.mod",
@@ -795,6 +796,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":postgres_service_settings",
+        "//.github/scripts:postgres-scram-one-iteration.sh",
     ],
 )
 
@@ -819,6 +821,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
+        "//.github/scripts:postgres-scram-one-iteration.sh",
         "//:bun_install_inputs",
         "//packages/contracts:api_documents",
         # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG

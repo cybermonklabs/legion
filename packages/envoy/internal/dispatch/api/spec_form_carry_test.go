@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -56,13 +57,15 @@ func approvedVersions(t *testing.T, tree specFormTree, artifactID string) []int 
 // and the spec's id once version 3 is written.
 func answeredUnderTheRoot(t *testing.T, statement string) (specFormTree, string) {
 	t.Helper()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	document := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
-	asks := insertDecisionBlocks(t, tree.handler, document.Key, document.PrimaryArtifactID, carryBlock(statement), 2,
-		map[string]string{"which": "Which statement does this spec keep?"})
+	insertDecisionMarkdown(t, tree.handler, document.PrimaryArtifactID, carryBlock(statement), 2)
+	awaitSettled(t, tree.database, document.PrimaryArtifactID)
+	asks := indexedDecisionBlocks(t, tree.handler, document.Key, document.PrimaryArtifactID, map[string]string{"which": "Which statement does this spec keep?"})
 	approveVersion(t, tree.handler, document.PrimaryArtifactID, "alice", 2)
 	reparentFormIssue(t, tree.handler, document.Key, tree.root)
 	answerDecisionBlock(t, tree.handler, asks["which"], "alice", []string{"Keep it"}, "", nil)
+	awaitSettled(t, tree.database, document.PrimaryArtifactID)
 	waitForArtifactVersion(t, tree.handler, document.PrimaryArtifactID, 3)
 	return tree, document.PrimaryArtifactID
 }
@@ -82,18 +85,21 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 		{carryThreeSentences, true},
 		{carryTwoSentences, false},
 	} {
-		tree, artifactID := answeredUnderTheRoot(t, test.statement)
-		findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings
-		if broken := len(findings) > 0; broken != test.breaks {
-			t.Fatalf("%q: the read of version 3 has findings %+v; want a break: %t", test.statement, findings, test.breaks)
-		}
-		if !test.breaks {
-			requireReviewCarriedWith(t, tree.handler, artifactID, 3, 2, attributeRemovalSentence(2), nil)
-			continue
-		}
-		if got := approvedVersions(t, tree, artifactID); len(got) != 1 || got[0] != 2 {
-			t.Errorf("%q: the approved versions are %v; want only version 2, which the person approved", test.statement, got)
-		}
+		t.Run(test.statement, func(t *testing.T) {
+			t.Parallel()
+			tree, artifactID := answeredUnderTheRoot(t, test.statement)
+			findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings
+			if broken := len(findings) > 0; broken != test.breaks {
+				t.Fatalf("%q: the read of version 3 has findings %+v; want a break: %t", test.statement, findings, test.breaks)
+			}
+			if !test.breaks {
+				requireReviewCarriedWith(t, tree.handler, artifactID, 3, 2, attributeRemovalSentence(2), nil)
+				return
+			}
+			if got := approvedVersions(t, tree, artifactID); len(got) != 1 || got[0] != 2 {
+				t.Errorf("%q: the approved versions are %v; want only version 2, which the person approved", test.statement, got)
+			}
+		})
 	}
 }
 
@@ -122,27 +128,30 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 		{"the control: a changed word, in a text of two sentences", carryTwoSentences,
 			replaceOp("Dispatch keeps", "Dispatch stores"), replaceOp("Dispatch stores", "Dispatch keeps"), false, false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
-		document := createFormIssue(t, tree.handler, tree.outside, "Keep each comment", carrySpec(test.statement))
-		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
-		reparentFormIssue(t, tree.handler, document.Key, tree.root)
-		agentEdit(t, tree.handler, document.PrimaryArtifactID, 2, test.change)
-		if broken := len(specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 2).Findings) > 0; broken != test.changedBreaks {
-			t.Fatalf("%s: the read of version 2 breaks the form: %t; want %t", test.name, broken, test.changedBreaks)
-		}
-		agentEdit(t, tree.handler, document.PrimaryArtifactID, 3, test.back)
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+			document := createFormIssue(t, tree.handler, tree.outside, "Keep each comment", carrySpec(test.statement))
+			reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
+			reparentFormIssue(t, tree.handler, document.Key, tree.root)
+			agentEdit(t, tree.handler, document.PrimaryArtifactID, 2, test.change)
+			if broken := len(specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 2).Findings) > 0; broken != test.changedBreaks {
+				t.Fatalf("%s: the read of version 2 breaks the form: %t; want %t", test.name, broken, test.changedBreaks)
+			}
+			agentEdit(t, tree.handler, document.PrimaryArtifactID, 3, test.back)
 
-		findings := specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 3).Findings
-		if broken := len(findings) > 0; broken != test.breaks {
-			t.Fatalf("%s: the read of version 3 has findings %+v; want a break: %t", test.name, findings, test.breaks)
-		}
-		if !test.breaks {
-			requireReviewCarriedWith(t, tree.handler, document.PrimaryArtifactID, 3, 1, restoreSentence(1), nil)
-			continue
-		}
-		if got := approvedVersions(t, tree, document.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
-			t.Errorf("%s: the approved versions are %v; want only version 1, which the person approved outside the root", test.name, got)
-		}
+			findings := specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 3).Findings
+			if broken := len(findings) > 0; broken != test.breaks {
+				t.Fatalf("%s: the read of version 3 has findings %+v; want a break: %t", test.name, findings, test.breaks)
+			}
+			if !test.breaks {
+				requireReviewCarriedWith(t, tree.handler, document.PrimaryArtifactID, 3, 1, restoreSentence(1), nil)
+				return
+			}
+			if got := approvedVersions(t, tree, document.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
+				t.Errorf("%s: the approved versions are %v; want only version 1, which the person approved outside the root", test.name, got)
+			}
+		})
 	}
 }
 
@@ -164,47 +173,50 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 		{"The check passes when pull request #12 merges.", true},
 		{"The check passes when the change merges.", false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
-		issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
-		verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md", "# Verification\n\n:::check{#c-merge}\n"+test.claim+"\n:::\n")
-		reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
-		reviewDocument(t, tree.handler, verification.ID, "alice", "approved", "")
-		agentEdit(t, tree.handler, issue.PrimaryArtifactID, 2, replaceOp("Dispatch keeps each message.", "Dispatch stores each message."))
-		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true})).Ask
-		if len(request.Approval.Documents) != 2 {
-			t.Fatalf("%q: the request names %+v, want the spec and the Verification document", test.claim, request.Approval.Documents)
-		}
-		reparentFormIssue(t, tree.handler, issue.Key, tree.root)
-		if broken := len(specFormReadAtVersion(t, tree, verification.ID, 1).Findings) > 0; broken != test.breaks {
-			t.Fatalf("%q: verification.md version 1 under the root breaks the form: %t, want %t", test.claim, broken, test.breaks)
-		}
-		if test.breaks {
-			refused := answerFormApproval(t, tree.handler, request.ID, docs.ApprovalOptionApprove, "")
-			if refused.Code != http.StatusConflict {
-				t.Fatalf("control: the person's own Approve of the request: status=%d body=%s, want 409", refused.Code, refused.Body.String())
+		t.Run(test.claim, func(t *testing.T) {
+			t.Parallel()
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+			issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
+			verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md", "# Verification\n\n:::check{#c-merge}\n"+test.claim+"\n:::\n")
+			reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
+			reviewDocument(t, tree.handler, verification.ID, "alice", "approved", "")
+			agentEdit(t, tree.handler, issue.PrimaryArtifactID, 2, replaceOp("Dispatch keeps each message.", "Dispatch stores each message."))
+			request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true})).Ask
+			if len(request.Approval.Documents) != 2 {
+				t.Fatalf("%q: the request names %+v, want the spec and the Verification document", test.claim, request.Approval.Documents)
 			}
-			body := decodeBody[specFormError](t, refused)
-			if body.Code != "SPEC_FORM" || len(body.Findings) != 1 || body.Findings[0].Document != "verification.md" || body.Findings[0].Version != 1 {
-				t.Fatalf("control: the person's own Approve of the request is refused with %+v, want SPEC_FORM for verification.md version 1", body)
+			reparentFormIssue(t, tree.handler, issue.Key, tree.root)
+			if broken := len(specFormReadAtVersion(t, tree, verification.ID, 1).Findings) > 0; broken != test.breaks {
+				t.Fatalf("%q: verification.md version 1 under the root breaks the form: %t, want %t", test.claim, broken, test.breaks)
 			}
-		}
+			if test.breaks {
+				refused := answerFormApproval(t, tree.handler, request.ID, docs.ApprovalOptionApprove, "")
+				if refused.Code != http.StatusConflict {
+					t.Fatalf("control: the person's own Approve of the request: status=%d body=%s, want 409", refused.Code, refused.Body.String())
+				}
+				body := decodeBody[specFormError](t, refused)
+				if body.Code != "SPEC_FORM" || len(body.Findings) != 1 || body.Findings[0].Document != "verification.md" || body.Findings[0].Version != 1 {
+					t.Fatalf("control: the person's own Approve of the request is refused with %+v, want SPEC_FORM for verification.md version 1", body)
+				}
+			}
 
-		agentEdit(t, tree.handler, issue.PrimaryArtifactID, 3, replaceOp("Dispatch stores each message.", "Dispatch keeps each message."))
+			agentEdit(t, tree.handler, issue.PrimaryArtifactID, 3, replaceOp("Dispatch stores each message.", "Dispatch keeps each message."))
 
-		state := readBlockAsk(t, tree.handler, request.ID).State
-		if !test.breaks {
-			requireReviewCarriedWith(t, tree.handler, issue.PrimaryArtifactID, 3, 1, restoreSentence(1), &request.ID)
-			if state != "answered" {
-				t.Fatalf("%q: the request after the carry is %q, want answered", test.claim, state)
+			state := readBlockAsk(t, tree.handler, request.ID).State
+			if !test.breaks {
+				requireReviewCarriedWith(t, tree.handler, issue.PrimaryArtifactID, 3, 1, restoreSentence(1), &request.ID)
+				if state != "answered" {
+					t.Fatalf("%q: the request after the carry is %q, want answered", test.claim, state)
+				}
+				return
 			}
-			continue
-		}
-		if got := approvedVersions(t, tree, issue.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
-			t.Errorf("%q: the approved versions of the spec are %v; want only version 1, which the person approved", test.claim, got)
-		}
-		if state != "open" {
-			t.Errorf("%q: the carry answered the request that names verification.md version 1, which breaks the form: the request is %q, want open", test.claim, state)
-		}
+			if got := approvedVersions(t, tree, issue.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
+				t.Errorf("%q: the approved versions of the spec are %v; want only version 1, which the person approved", test.claim, got)
+			}
+			if state != "open" {
+				t.Errorf("%q: the carry answered the request that names verification.md version 1, which breaks the form: the request is %q, want open", test.claim, state)
+			}
+		})
 	}
 }
 
@@ -232,11 +244,13 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testi
 	t.Parallel()
 	for _, fault := range formFaults {
 		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
 			tree, artifactID := answeredUnderTheRoot(t, fault.broken)
 			requireNoCarryOver(t, tree, artifactID, fault, 2)
 		})
 	}
 	t.Run("the control: two sentences of 25 words each", func(t *testing.T) {
+		t.Parallel()
 		tree, artifactID := answeredUnderTheRoot(t, twentyFiveWords)
 		if findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings; len(findings) != 0 {
 			t.Fatalf("the read of version 3 has findings %+v; want none", findings)
@@ -254,7 +268,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	t.Parallel()
 	restored := func(t *testing.T, fault formFault, approved string) (specFormTree, string) {
 		t.Helper()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 		document := createFormIssue(t, tree.handler, tree.outside, "Restore "+fault.name, fault.document(approved))
 		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
 		reparentFormIssue(t, tree.handler, document.Key, tree.root)
@@ -267,11 +281,13 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	}
 	for _, fault := range formFaults {
 		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
 			tree, artifactID := restored(t, fault, fault.broken)
 			requireNoCarryOver(t, tree, artifactID, fault, 1)
 		})
 	}
 	t.Run("the control: two sentences of 25 words each", func(t *testing.T) {
+		t.Parallel()
 		control := formFault{name: "the control", node: "show-person", kind: specform.KindStatement, clean: "Dispatch shows the person each question."}
 		tree, artifactID := restored(t, control, twentyFiveWords)
 		if findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings; len(findings) != 0 {

@@ -110,7 +110,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
@@ -162,25 +162,21 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
-	// settle is the document closer delay. The default keeps settlement-dependent
-	// tests fast; a test that holds an issue row lock across the seeded spec's
-	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test. It
-	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
-	// (newRegisteredTestServer refuses the two together).
+	// settle overrides the document settle delay on the real clock only. The default keeps
+	// settlement-dependent tests fast. A test that holds an issue row lock across the seed's
+	// settlement passes a delay that cannot fire before it finishes, since settlement takes
+	// that same lock.
 	settle time.Duration
 	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
 	// built with; zero is production's.
 	deferBlockIndexBlocks int
-	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
-	// timer runs on beside the service's other bounds and waits (a mark's wait, MarkWait, a room
-	// query's wait, the compaction queue's checks, an issue close's settlement budget and
-	// Shutdown's drain budget); nil is the real clock. Where it is set the service runs production's
-	// settle delay (Deps.Settle stays zero, docs.DefaultSettle): a test that drives a settlement
-	// moves the fake to the timer's deadline (awaitSettledOn, runCreatedSpecSettlement), and a test
-	// that needs no settlement passes a fake it never moves (clocktest.Held()), so no settlement
-	// runs during the test. Set, it is also the moment the reference excerpt reconciliation stamps
-	// and judges its retries at.
+	// documentClock is the document service's clock; see docs.Deps.Clock for what runs on it.
+	// Nil uses the real clock. Timers owned by ygo, such as its idle room sweep, stay on the
+	// real clock.
+	// When documentClock is set, settle must be zero: the service runs production's docs.DefaultSettle.
+	// A test passes its own clocktest.Fake, for example clocktest.New(time.Now()), and moves it
+	// through awaitSettledOn, awaitSettledDocuments or awaitQuietDatabase. To keep the settle
+	// timer from firing, pass a fake and never move it.
 	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
@@ -492,7 +488,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
 	}
 	settle := options.settle
-	if options.documentClock == nil && settle == 0 {
+	if settle == 0 && options.documentClock == nil {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -500,6 +496,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		lifetime = t.Context()
 	}
 	database := options.store
+	// A database the server's own setup opened is dropped once the test ends, so its document
+	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+	// A server on a store the test passes shuts down as a production one does: a parent's database
+	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
+	leaveOwed := database == nil
 	if database == nil {
 		database = storetest.Open(t)
 	}
@@ -523,6 +524,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		ShutdownLeavesOwedSettlements: leaveOwed,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -630,7 +632,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.
-	registerQuietServerUntil(atEnd, database, served, documentService)
+	documentClock, _ := options.documentClock.(*clocktest.Fake)
+	registerQuietServerUntil(atEnd, database, served, documentService, documentClock)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
@@ -639,25 +642,24 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	return mux, database, deps, served
 }
 
-// waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a
-// release only a later cleanup runs - one its test's heldUntilReleased registered before this
-// server, as a test that failed while the handler waited leaves it - so the test's releases run
-// first (releaseHeld): the test is over, and they would run next anyway. A test's wait has one
-// bound, the test binary's deadline less testwait's margin; a benchmark's waits as long as the
-// work runs.
+// waitBackgroundOf waits for served's background work through the shared wait. A handler may
+// still be held when the test ends, so run the test's releases before waiting.
 func waitBackgroundOf(t testing.TB, served *server) {
+	t.Helper()
 	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
-		served.waitBackground()
-		return
-	}
-	waited := make(chan struct{})
-	go func() {
-		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+	testwait.Returns(t, "the server's background work to end", served.waitBackground)
+}
+
+// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// the test's context, and waits out its background work at the test's end (waitBackgroundOf). The
+// cleanup marks itself a helper too, so a give-up names the line that called registerJoined.
+func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() {
+		t.Helper()
+		waitBackgroundOf(t, served)
+	})
 }
 
 // directServer is a server a test calls a handler or a delivery step on directly, without the
@@ -817,10 +819,10 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 	return response
 }
 
-// databaseFingerprint hashes every row of every table, so a test can tell a request wrote nothing
-// anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
-// waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
-// fingerprints reads as the write of the request between them.
+// databaseFingerprint hashes every row of every table in one statement and one snapshot, so a
+// test can tell whether a request inserted, updated or deleted any row. A test whose earlier
+// requests left writes running waits them out before its first fingerprint (awaitBackgroundWrites):
+// a write that commits between two fingerprints looks like a write by the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -835,18 +837,85 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
+	var query strings.Builder
+	args := make([]any, len(tables)+1)
+	args[0] = pgx.QueryExecModeExec // Send the statement without a separate prepare round trip.
+	for i, table := range tables {
+		if i > 0 {
+			query.WriteString(" union all ")
+		}
+		fmt.Fprintf(&query,
+			`select $%d::text, count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
+			i+1, pgx.Identifier{table}.Sanitize(),
+		)
+		args[i+1] = table
+	}
+	rows, err = database.Pool.Query(ctx, query.String(), args...)
+	if err != nil {
+		t.Fatalf("query table fingerprints: %v", err)
+	}
 	fingerprint := make(map[string]string, len(tables))
+	var table, digest string
+	_, err = pgx.ForEachRow(rows, []any{&table, &digest}, func() error {
+		fingerprint[table] = digest
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read table fingerprints: %v", err)
+	}
+	return fingerprint
+}
+
+// TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart: the one statement of
+// databaseFingerprint covers every public table, gives each the digest the one-table statement
+// gives it, and a row inserted into one table changes that table's digest and no other's.
+func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	before := databaseFingerprint(t, database)
+
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("list public tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read public table names: %v", err)
+	}
+	slices.Sort(tables)
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
+	}
 	for _, table := range tables {
-		var digest string
+		var want string
 		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
 			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
 			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
+		)).Scan(&want); err != nil {
+			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
 		}
-		fingerprint[table] = digest
+		if got := before[table]; got != want {
+			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
+		}
 	}
-	return fingerprint
+
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
+		t.Fatalf("insert a project: %v", err)
+	}
+	after := databaseFingerprint(t, database)
+	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		if table == "projects" {
+			if after[table] == before[table] {
+				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
+			}
+		} else if after[table] != before[table] {
+			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
+		}
+	}
 }
 
 // assertUnchanged fails for each table whose rows differ between two fingerprints of one database.
@@ -1117,7 +1186,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1128,7 +1197,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	registerJoined(t, mux, deps)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2150,9 +2219,9 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	t.Parallel()
-	// The seeded specs' settlement would lock the child row this test holds; keep it
-	// out of the lock queue so only the two status patches are counted as waiters.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	// The seeded specs' settlement would lock the child row this test holds. The test never
+	// moves the fake document clock, so no settlement runs and only the status patches queue.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -2461,10 +2530,11 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	sessions := store.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
+	// These tests never move the fake document clock, so no settlement runs during the test.
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Store: database, Events: broker, Identity: cookieIdentity, Clock: clocktest.New(time.Now()),
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
@@ -2475,7 +2545,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	handler := http.NewServeMux()
 	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
 	// too.
-	t.Cleanup(Register(handler, t.Context(), deps).Wait)
+	registerJoined(t, handler, deps)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2675,12 +2745,67 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	}
 }
 
+// documentSettleReach reaches production's settle delay, including a deadline exactly at it.
+// A move fires earlier deadlines first, including a room query's 500 ms wait, a mark's 1 s wait,
+// an issue close's 20 ms retry pause and a room sync's 2 s send. When first armed, the compaction
+// queue's first check (2 min), the cold read's fold (60 s), the published-loss check (10 s) and
+// Shutdown's drain budget (9 s) are outside the reach.
+const documentSettleReach = docs.DefaultSettle
+
+// settleReading holds the last value read and the distance to every deadline armed on each fake
+// before it moved, in the order the wait was given the clocks.
+type settleReading[T any] struct {
+	Read  T
+	Ahead [][]time.Duration
+}
+
+// awaitSettledOn reads until read holds and no clock has a deadline within documentSettleReach.
+// With no clocks, it just waits for read to hold. The quiet wait can call it with its own testing.TB.
+// After each read, each fake with a deadline within reach moves forward to its earliest deadline,
+// never back. An overdue deadline fires where the fake stands. On a held fake, a timer's function
+// that takes wall time leaves the clock at or after what it saw. A move waits for each AfterFunc
+// it fires to return, so the next read sees what those callbacks did.
+// The wait returns the last value read. If the reads return but the wait gives up, testwait.Until
+// reports the last reading and each armed deadline's distance on each clock. A settlement runs
+// inside its AfterFunc. If the settlement cannot return, the read stays inside AdvanceWhen.
+// Until cannot report in that case, and clocktest's sharedWait panics at its give-up.
+// Do not call this wait while the test holds a lock that a settlement takes. The same applies
+// to awaitSettledDocuments and awaitQuietDatabase on a server with documentClock.
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+	t.Helper()
+	if len(clocks) == 0 {
+		return testwait.Until(t, what, read)
+	}
+	last := testwait.Until(t, what+", with no deadline left within reach on the document services' clocks", func() (settleReading[T], bool) {
+		value, holds := read()
+		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
+		moved := false
+		for index, fake := range clocks {
+			_, moves := fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 {
+					return time.Time{}, false
+				}
+				ahead := make([]time.Duration, len(armed))
+				for i, at := range armed {
+					ahead[i] = at.Sub(now)
+				}
+				reading.Ahead[index] = ahead
+				return armed[0], ahead[0] <= documentSettleReach
+			})
+			moved = moved || moves
+		}
+		return reading, holds && !moved
+	})
+	return last.Read
+}
+
 // The two waits below live here, in a file every build compiles, because tests built with and
 // without -race both call them.
 
 // awaitSettledDocuments waits until no document owes a settlement, nothing the servers on database
 // run past their requests is left and no other backend holds an xid (awaitQuietDatabase), so a
 // test that needed settlement to run first measures its request alone.
+// It moves the fake document clocks registered on database when the wait begins.
 func awaitSettledDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	awaitQuietDatabase(t, database, true)
@@ -2699,10 +2824,10 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // project's statistics runs (termStats) and whether its document service has work
 // (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
 // settled, a pending settlement. A read that finds work says which, and the wait reads again at
-// testwait's pace, so a writer that starts while it waits is waited for too. Its one bound is the
-// test binary's deadline (testwait.Until), whose failure names what the last read found busy. A
-// database no server is registered on fails at once, naming it: the wait would know nothing of
-// the work that runs on it.
+// testwait's pace, so a writer that starts while it waits is waited for too. In either mode the wait
+// moves the fake document clocks registered on database when it begins (awaitSettledOn).
+// Its one bound is the shared wait's, whose failure names what the last read found busy and any
+// deadlines on those clocks. A database with no registered server fails at once, naming it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
 	awaitQuiet(t, database, settled, nil)
@@ -2722,8 +2847,15 @@ type quietRead struct {
 func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(quietRead)) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
-	if len(quietServersOn(name)) == 0 {
+	servers := quietServersOn(name)
+	if len(servers) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
+	}
+	var clocks []*clocktest.Fake
+	for _, quiet := range servers {
+		if quiet.documentClock != nil {
+			clocks = append(clocks, quiet.documentClock)
+		}
 	}
 	if heard == nil {
 		heard = func(quietRead) {}
@@ -2733,11 +2865,11 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 	if settled {
 		what = "every document to settle, " + what
 	}
-	testwait.Until(t, what, func() (string, bool) {
+	awaitSettledOn(t, what, func() (string, bool) {
 		busy := quietBusy(t, ctx, database, name, settled, heard)
 		heard(quietRead{busy: busy})
 		return busy, busy == ""
-	})
+	}, clocks...)
 }
 
 // quietBusy is one read of the quiet wait (awaitQuietDatabase) on database, whose name is name:
@@ -2841,11 +2973,13 @@ func (m *mentionSender) idle() bool {
 	return len(m.held) == 0
 }
 
-// quietServer is a server the quiet wait waits out, with the document service it serves, nil for
-// a server with none of its own.
+// quietServer is a server the quiet wait waits out. documents is nil if the server has no
+// document service of its own. documentClock is its service's fake clock, if available, for the
+// quiet wait to move.
 type quietServer struct {
-	served    *server
-	documents *docs.Service
+	served        *server
+	documents     *docs.Service
+	documentClock *clocktest.Fake
 }
 
 // quietServers is every server an API test stood up through newRegisteredTestServer or
@@ -2861,18 +2995,18 @@ var quietServers = struct {
 // registerQuietServer records served, and documents, the document service it serves, as running
 // on database until t ends (registerQuietServerUntil).
 func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(t.Cleanup, database, served, documents)
+	registerQuietServerUntil(t.Cleanup, database, served, documents, nil)
 }
 
-// registerQuietServerUntil records served, and documents, the document service it serves, as
-// running on database until the step it hands atEnd runs. It also counts the read workers served
-// starts past their requests (readWorkers, goReadWorker), which production leaves uncounted, so the
-// wait sees them; a test that sets a counter of its own afterwards, as the drive rig does, replaces
-// this one, and the wait reads whichever the field holds when it reads.
-func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
+// registerQuietServerUntil records served, its document service and its fake document clock, if
+// it has one, until the step it hands atEnd runs. The quiet wait moves the registered fake clocks.
+// Registration also counts the read workers served starts past their requests (readWorkers,
+// goReadWorker), which production leaves uncounted. A test that sets its own counter afterwards,
+// as the drive rig does, replaces this one. The wait reads whichever counter the field holds.
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, documentClock *clocktest.Fake) {
 	served.readWorkers = &backgroundWork{}
 	name := database.Pool.Config().ConnConfig.Database
-	entry := &quietServer{served: served, documents: documents}
+	entry := &quietServer{served: served, documents: documents, documentClock: documentClock}
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
 	quietServers.Unlock()

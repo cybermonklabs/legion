@@ -1068,6 +1068,7 @@ go_test(
         "document_search_oracle_test.go",
         "document_search_test.go",
         "document_search_trigger_test.go",
+        "document_settle_clock_test.go",
         "document_size_test.go",
         "document_socket_heartbeat_test.go",
         "document_window_tick_test.go",
