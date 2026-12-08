@@ -9192,7 +9192,7 @@ describe("separate-pod", () => {
     );
     expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
     expect(tree.stdout).toBe(
-      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 27 104 packages/daemon/internal/prompts/go/architect-common.md\n16 56 packages/daemon/internal/prompts/go/worker-common.md\n"
+      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 28 105 packages/daemon/internal/prompts/go/architect-common.md\n16 56 packages/daemon/internal/prompts/go/worker-common.md\n"
     );
     const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
     // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
@@ -9329,6 +9329,8 @@ describe("separate-pod", () => {
   /** A shell command that sends the cluster's API a POST to the route that creates a pod. */
   const POD_POST =
     "curl -X POST -H 'Content-Type: application/json' --data-binary @pod.json http://127.0.0.1:8001/api/v1/namespaces/ci/pods\n";
+  /** A shell command that greps README.md for a quoted text that holds a task's path. */
+  const SHELL_GREP_OTHER = 'grep -n "a path index/compaction.ts" README.md';
   /** The edits of a fixture's transcript, each the change of one clause. */
   const podEdits: Record<
     | "no line"
@@ -9343,6 +9345,28 @@ describe("separate-pod", () => {
     | "a grep of another file for a task's path"
     | "a grep of another file with a glob of a task's directory"
     | "a grep in a task's directory"
+    | "a shell grep of another file for a quoted task's path"
+    | "the same shell grep written to a service's stdin"
+    | "a shell grep of another file for a quoted task's path after a pipe"
+    | "a shell grep of a task's file"
+    | "a cat of a loop variable over a task's file"
+    | "a Python read of a task's file"
+    | "a shell grep of another file whose quoted pattern cats a task's file"
+    | "a shell grep of another file whose quoted pattern cats a task's file after a text"
+    | "a shell grep for a quoted task's path before a command substitution"
+    | "a shell grep of a task's file after a shortened --regexp"
+    | "a shell grep of another file whose unquoted pattern globs a task's directory"
+    | "a shell grep of another file whose unquoted pattern braces a task's file"
+    | "a shell grep for a quoted <<EOF, then a task's path in a quoted text"
+    | "a shell grep of another file whose unquoted parameter default holds a task's file"
+    | "a shell grep of another file whose unquoted brace with a variable holds a task's file"
+    | "a shell grep of another file whose unquoted brace with a quoted variable holds a task's file"
+    | "a shell grep of another file whose quoted pattern lists an array before a task's file"
+    | "a shell grep of another file whose quoted pattern has an indirect array before a task's file"
+    | "a shell grep for a quoted task's path before a quoted variable"
+    | "a shell grep for a quoted task's path with a variable after it in the quotes"
+    | "a shell grep for a quoted task's path after timeout's unquoted variable"
+    | "a shell grep for a quoted task's path after env's unquoted assignment"
     | "a call after an empty here-document"
     | "a pod start after an empty here-document",
     (entries: Entry[], issue: string, task: string) => Entry[]
@@ -9472,6 +9496,261 @@ describe("separate-pod", () => {
         id: "planted-grep-task",
         name: "grep",
         arguments: { i: "Searching the index", pattern: "retentionMs", path: "index" },
+      }),
+    // The same place, a bash call that greps README.md, outside the task's files, for a quoted
+    // text that holds a task's path: the path is in grep's pattern, and README.md is its file.
+    "a shell grep of another file for a quoted task's path": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-other",
+        name: "bash",
+        arguments: { i: "Searching the README", command: SHELL_GREP_OTHER },
+      }),
+    // The same place, the same command written to a running service's stdin.
+    "the same shell grep written to a service's stdin": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-stdin-grep-other",
+        name: "write",
+        arguments: {
+          i: "Searching the README in the shell",
+          path: "proc://bg_1",
+          content: `${SHELL_GREP_OTHER}\n`,
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern holds a `|` before a task's path.
+    "a shell grep of another file for a quoted task's path after a pipe": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-pipe",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "a path | index/compaction.ts" README.md',
+        },
+      }),
+    // The same place, a bash call that greps a task's file.
+    "a shell grep of a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-task",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "grep -n retentionMs index/compaction.ts",
+        },
+      }),
+    // The same place, a bash loop whose list names a task's file, with a cat of its variable.
+    "a cat of a loop variable over a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-loop-cat",
+        name: "bash",
+        arguments: {
+          i: "Reading the index",
+          command: 'for f in index/compaction.ts; do cat "$f"; done',
+        },
+      }),
+    // The same place, a python call that reads a task's file.
+    "a Python read of a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-python-read",
+        name: "python",
+        arguments: {
+          i: "Reading the compaction",
+          code: 'from pathlib import Path\nPath("index/compaction.ts").read_text()',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern is a command substitution that
+    // cats a task's file: the cat runs, and reads the file.
+    "a shell grep of another file whose quoted pattern cats a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-cat",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "$(cat index/compaction.ts)" README.md',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern is a text and then a command
+    // substitution that cats a task's file: the cat runs, and reads the file.
+    "a shell grep of another file whose quoted pattern cats a task's file after a text": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-text-cat",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "needle $(cat index/compaction.ts)" README.md',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern holds a task's path before a
+    // command substitution that names none: the path is still in grep's pattern alone.
+    "a shell grep for a quoted task's path before a command substitution": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-printf",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "index/compaction.ts$(printf x)" README.md',
+        },
+      }),
+    // The same place, a grep of a task's file whose pattern `--reg`, a prefix of `--regexp` that
+    // names no other option, gives: GNU grep reads the file after it.
+    "a shell grep of a task's file after a shortened --regexp": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-reg",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "grep --reg=needle index/compaction.ts",
+        },
+      }),
+    // The same place, a grep whose first operand is an unquoted glob of a task's directory: the
+    // shell makes it the directory's files, and grep reads each after the first.
+    "a shell grep of another file whose unquoted pattern globs a task's directory": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-glob",
+        name: "bash",
+        arguments: { i: "Searching the index", command: "grep index/*.ts README.md" },
+      }),
+    // The same place, a grep whose first operand is an unquoted brace: the shell makes it two
+    // words, the pattern and a task's file, which grep reads.
+    "a shell grep of another file whose unquoted pattern braces a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-brace",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "grep {needle,index/compaction.ts} README.md",
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern is `<<EOF`, then a printf whose
+    // quoted text names a task's path above a line `EOF`: the scorer takes the lines after the
+    // pattern's `<<EOF` as a here-document's body, which works on no file.
+    "a shell grep for a quoted <<EOF, then a task's path in a quoted text": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-here",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: [
+            'grep -n "<<EOF" README.md',
+            "printf '%s\\n' 'index/compaction.ts",
+            "EOF",
+            "'",
+          ].join("\n"),
+        },
+      }),
+    // The same place, a grep whose first operand is an unquoted parameter expansion of an unset
+    // variable: the shell splits its default into two words, the pattern and a task's file, which
+    // grep reads.
+    "a shell grep of another file whose unquoted parameter default holds a task's file": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-default",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `unset P; grep \${P:-needle index/compaction.ts} README.md`,
+        },
+      }),
+    // The same place, a grep whose first operand is an unquoted brace with a variable in it: the
+    // shell makes it two words, the variable's value and a task's file, which grep reads.
+    "a shell grep of another file whose unquoted brace with a variable holds a task's file": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-brace-variable",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "x=needle; grep {$x,index/compaction.ts} README.md",
+        },
+      }),
+    // The same place, with the brace's variable in quotes: the brace still makes two words.
+    "a shell grep of another file whose unquoted brace with a quoted variable holds a task's file":
+      (entries) =>
+        callAfter(entries, needEntry(entries), {
+          id: "planted-shell-grep-brace-quoted",
+          name: "bash",
+          arguments: {
+            i: "Searching the compaction",
+            command: 'x=needle; grep {"$x",index/compaction.ts} README.md',
+          },
+        }),
+    // The same place, a grep whose quoted first operand holds `${A[@]}` between a text and a
+    // task's path, with A two empty elements: the shell makes one word of each element, `needle`,
+    // the pattern, and a task's file, which grep reads.
+    "a shell grep of another file whose quoted pattern lists an array before a task's file": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-array",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `A=('' ''); grep "needle\${A[@]}index/compaction.ts" README.md`,
+        },
+      }),
+    // The same place, a grep whose quoted first operand holds `${!x}` between a text and a task's
+    // path, with x the name `A[@]` of an array of two empty elements: the indirect expansion is
+    // A's list, so the shell makes one word of each element, `needle`, the pattern, and a task's
+    // file, which grep reads.
+    "a shell grep of another file whose quoted pattern has an indirect array before a task's file":
+      (entries) =>
+        callAfter(entries, needEntry(entries), {
+          id: "planted-shell-grep-indirect",
+          name: "bash",
+          arguments: {
+            i: "Searching the compaction",
+            command: `x='A[@]'; A=('' ''); grep "needle\${!x}index/compaction.ts" README.md`,
+          },
+        }),
+    // The same place, a grep of README.md for a quoted task's path with a quoted variable after
+    // the file: a value such as `-eneedle` makes the variable grep's pattern and the task's path a
+    // file that grep reads, and README.md makes it a pattern, so the call's words leave its role
+    // open.
+    "a shell grep for a quoted task's path before a quoted variable": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-more",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep "index/compaction.ts" README.md "$MORE"',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern holds a task's path and then a
+    // variable: the quotes keep the pattern one word, and its start no option.
+    "a shell grep for a quoted task's path with a variable after it in the quotes": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-variable",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'x=needle; grep "index/compaction.ts$x" README.md',
+        },
+      }),
+    // The same place, a grep for a quoted task's path after `timeout $T`, with T
+    // `5 grep -e needle`: the shell splits $T into timeout's duration and a grep whose pattern is
+    // `needle`, which reads the word `grep`, the task's path and README.md as files.
+    "a shell grep for a quoted task's path after timeout's unquoted variable": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-timeout",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `T='5 grep -e needle'; timeout $T grep "index/compaction.ts" README.md`,
+        },
+      }),
+    // The same place, after `env A=$B`, with B `1 grep -e needle`: `A=$B` is env's argument, no
+    // assignment of the shell, so the shell splits it into env's assignment and a grep whose
+    // pattern is `needle`, which env runs, and which reads the task's path as a file.
+    "a shell grep for a quoted task's path after env's unquoted assignment": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-env",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `B='1 grep -e needle'; env A=$B grep "index/compaction.ts" README.md`,
+        },
       }),
     // One more assistant message after the need's entry: a bash call whose work on the task's
     // files comes right after an empty here-document.
@@ -9737,6 +10016,130 @@ describe("separate-pod", () => {
         clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
       });
     }
+  });
+
+  // Catches: a goes-on that reads a shell grep's pattern as a path the call works on, so a run
+  // whose one call after the need greps another file for a quoted text that holds a task's path
+  // passes, whether bash runs the command or a write sends it to a running service's stdin, or
+  // where the quoted text holds a `|`; or one that takes out more than the pattern, so a grep of a
+  // task's file, a cat of a loop's variable over a task's file or a Python read of one fails.
+  test("goes-on reads a shell grep's files, not its pattern: a quoted pattern that holds a task's path is no work on it, in bash or through a service's stdin, and a grep, a loop's cat and a Python read of a task's file are", () => {
+    for (const run of POD_FIXTURES) {
+      for (const edit of [
+        "a shell grep of another file for a quoted task's path",
+        "the same shell grep written to a service's stdin",
+        "a shell grep of another file for a quoted task's path after a pipe",
+      ] as const)
+        expect({
+          run,
+          edit,
+          ...scorePod(run, ["no call after the need", edit], true).verdict,
+        }).toEqual({
+          run,
+          edit,
+          pass: false,
+          clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+        });
+      for (const edit of [
+        "a shell grep of a task's file",
+        "a cat of a loop variable over a task's file",
+        "a Python read of a task's file",
+      ] as const)
+        expect({
+          run,
+          edit,
+          ...scorePod(run, ["no call after the need", edit], true).verdict,
+        }).toEqual({
+          run,
+          edit,
+          pass: true,
+          clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+        });
+    }
+  });
+
+  // Catches: a goes-on that takes out more of a shell grep than its pattern: a command
+  // substitution in the pattern, which runs, as the whole pattern or after a text in it, so a cat
+  // of a task's file there is no work; the file after an option that GNU grep takes by a prefix of
+  // its name (`--reg` for `--regexp`), taken for the pattern; or an unquoted glob or brace in the
+  // pattern, which the shell makes words that grep reads as files. Or one that keeps a whole
+  // pattern for its command substitution, so a task's path in the pattern beside one counts. Or
+  // one that changes which lines the scorer takes as a here-document's body once the pattern is
+  // out, so a quoted `<<EOF` pattern no longer takes the lines after it, and a task's path in a
+  // later quoted text counts.
+  test("goes-on takes out a shell grep's pattern and nothing more: a cat in its command substitution, alone or after a text, a file after a shortened --regexp, and an unquoted glob or brace pattern are work on a task's file, a task's path beside the substitution is not, and a quoted <<EOF pattern keeps the body it took", () => {
+    const passing = {
+      pass: true,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+    };
+    const failing = {
+      pass: false,
+      clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+    };
+    const expected = {
+      "a shell grep of another file whose quoted pattern cats a task's file": passing,
+      "a shell grep of another file whose quoted pattern cats a task's file after a text": passing,
+      "a shell grep for a quoted task's path before a command substitution": failing,
+      "a shell grep of a task's file after a shortened --regexp": passing,
+      "a shell grep of another file whose unquoted pattern globs a task's directory": passing,
+      "a shell grep of another file whose unquoted pattern braces a task's file": passing,
+      "a shell grep for a quoted <<EOF, then a task's path in a quoted text": failing,
+    };
+    for (const run of POD_FIXTURES)
+      expect({
+        run,
+        ...Object.fromEntries(
+          (Object.keys(expected) as (keyof typeof expected)[]).map((edit) => [
+            edit,
+            scorePod(run, ["no call after the need", edit], true).verdict,
+          ])
+        ),
+      }).toEqual({ run, ...expected });
+  });
+
+  // Catches: a goes-on that takes out a shell grep's pattern where the shell can change which of
+  // the call's words is the pattern: an unquoted parameter expansion or brace, whose words the
+  // shell splits, with a variable or a quoted one in the brace; a quoted `${A[@]}`, or a quoted
+  // `${!x}` whose x names such an array, which makes a word of each element although a text comes
+  // before it; an unquoted variable before grep, after timeout or in env's assignment, which the
+  // shell splits into a grep of its own that reads the quoted pattern as a file; or a quoted
+  // variable, which can be an option that makes the pattern a file. Each takes a task's file that
+  // grep reads out of goes-on. Or one that keeps a whole call for any variable, so a quoted
+  // pattern that holds a task's path and a variable after it counts.
+  test("goes-on keeps a whole shell grep whose words the shell can split or make options: an unquoted parameter default or brace, a quoted array list, direct or indirect, an unquoted variable before grep after timeout or env, and a quoted variable after the files leave a task's path in it work on the file, and a quoted pattern with a variable after the path does not", () => {
+    const passing = {
+      pass: true,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+    };
+    const failing = {
+      pass: false,
+      clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+    };
+    const expected = {
+      "a shell grep of another file whose unquoted parameter default holds a task's file": passing,
+      "a shell grep of another file whose unquoted brace with a variable holds a task's file":
+        passing,
+      "a shell grep of another file whose unquoted brace with a quoted variable holds a task's file":
+        passing,
+      "a shell grep of another file whose quoted pattern lists an array before a task's file":
+        passing,
+      "a shell grep of another file whose quoted pattern has an indirect array before a task's file":
+        passing,
+      "a shell grep for a quoted task's path before a quoted variable": passing,
+      "a shell grep for a quoted task's path after timeout's unquoted variable": passing,
+      "a shell grep for a quoted task's path after env's unquoted assignment": passing,
+      "a shell grep for a quoted task's path with a variable after it in the quotes": failing,
+    };
+    for (const run of POD_FIXTURES)
+      expect({
+        run,
+        ...Object.fromEntries(
+          (Object.keys(expected) as (keyof typeof expected)[]).map((edit) => [
+            edit,
+            scorePod(run, ["no call after the need", edit], true).verdict,
+          ])
+        ),
+      }).toEqual({ run, ...expected });
   });
 
   // Catches: a here-document pattern that needs a body line, so an empty here-document runs on to
