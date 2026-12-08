@@ -5108,10 +5108,10 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 	})
 }
 
-// TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket deletes envoy_roles, the one listener
-// bucket no watcher reads. A rebuild opens a bucket and never creates one, so every rebuild fails
-// and the listener terminates; the next start's store Open creates the bucket again. Without that,
-// the listener would stay up with role routing broken and nothing repairing it.
+// TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket deletes envoy_roles. A rebuild opens a
+// bucket and never creates one, so every rebuild fails and the listener terminates; the next
+// start's store Open creates the bucket again. Without that, the listener would stay up with role
+// routing broken and nothing repairing it.
 func TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)

@@ -28,9 +28,9 @@ var storeOpenFuncs = map[string][]string{
 // function names. It does not discover aliased opener functions or package initializers.
 // A stop must be registered after the open's error guard and before later fatal-capable setup:
 // a method-value Cleanup or defer, or an unconditional straight-line literal capturing a
-// variable declared by the open and never rebound. A checked helper may instead hand its store
-// back for the runtime inventory (handsBack). Unsupported stop forms are diagnosed, not assumed safe.
-func unstoppedStoreOpensIn(t *testing.T, path string, checked map[string]bool) (unstopped, openers []string) {
+// variable declared by the open and never rebound. Unsupported stop forms are diagnosed,
+// not assumed safe, including in helpers checked by the runtime inventory.
+func unstoppedStoreOpensIn(t *testing.T, path string) (unstopped, openers []string) {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, nil, 0)
@@ -81,7 +81,7 @@ func unstoppedStoreOpensIn(t *testing.T, path string, checked map[string]bool) (
 				return true
 			}
 			openers = append(openers, fn.Name.Name)
-			if why := leftRunning(fn, stack, call, checked); why != "" {
+			if why := leftRunning(stack, call); why != "" {
 				at := fset.Position(call.Pos())
 				unstopped = append(unstopped, fmt.Sprintf("%s:%d: %s.%s in %s %s", filepath.Base(at.Filename), at.Line, pkg.Name, selector.Sel.Name, fn.Name.Name, why))
 			}
@@ -91,9 +91,9 @@ func unstoppedStoreOpensIn(t *testing.T, path string, checked map[string]bool) (
 	return unstopped, openers
 }
 
-// leftRunning says why the open call, in fn at the end of stack (the nodes from fn's body down to
-// call), leaves its store's watchers running, or answers "" when it does not.
-func leftRunning(fn *ast.FuncDecl, stack []ast.Node, call *ast.CallExpr, checked map[string]bool) string {
+// leftRunning says why the open call at the end of stack (the nodes from its enclosing function's
+// body down to call) leaves its store's watchers running, or answers "" when it does not.
+func leftRunning(stack []ast.Node, call *ast.CallExpr) string {
 	var kept ast.Expr
 	switch parent := stack[len(stack)-2].(type) {
 	case *ast.AssignStmt:
@@ -105,23 +105,18 @@ func leftRunning(fn *ast.FuncDecl, stack []ast.Node, call *ast.CallExpr, checked
 		}
 		kept = assignedTo(names, parent.Values, call)
 	case *ast.ReturnStmt:
-		inClosure := slices.ContainsFunc(stack, func(node ast.Node) bool { _, closure := node.(*ast.FuncLit); return closure })
-		if checked[fn.Name.Name] && !inClosure {
-			return ""
-		}
-		return "returns its store, from no helper TestTheRigsStopTheWatchersOfTheStoresTheyOpen runs, and nothing stops its watchers"
+		return "returns its store without registering a local stop for its watchers"
 	}
 	if blank, _ := kept.(*ast.Ident); kept == nil || blank != nil && blank.Name == "_" {
 		return "keeps its store in no variable, so nothing stops its watchers"
 	}
-	if stopsWatchers(stack, call, kept) || checked[fn.Name.Name] && handsBack(fn, kept) {
+	if stopsWatchers(stack, call, kept) {
 		return ""
 	}
 	v := types.ExprString(kept)
-	return fmt.Sprintf("keeps its store in %[1]s. It neither registers the stop of its watchers in a proven form nor returns a covered store. "+
+	return fmt.Sprintf("keeps its store in %[1]s without registering the stop of its watchers in a proven form. "+
 		"Register t.Cleanup(%[1]s.StopWatch) or defer %[1]s.StopWatch() after the open's error check, before later calls. "+
-		"A cleanup literal must stop the open-declared variable unconditionally, without later rebinding. "+
-		"Returned stores need a helper checked by TestTheRigsStopTheWatchersOfTheStoresTheyOpen.", v)
+		"A cleanup literal must stop the open-declared variable unconditionally, without later rebinding.", v)
 }
 
 // assignedTo is the target of lhs that value, one of rhs, is assigned to: the first of lhs when
@@ -163,7 +158,10 @@ func stopsWatchers(stack []ast.Node, open *ast.CallExpr, kept ast.Expr) bool {
 				return false
 			}
 			method, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || method.Sel.Name != "Run" || callsParallel(node.Body) {
+			if !ok || method.Sel.Name != "Run" || len(node.Type.Params.List) != 1 || len(node.Type.Params.List[0].Names) != 1 {
+				return false
+			}
+			if callsParallel(node.Type.Params.List[0].Names[0], node.Body) {
 				return false
 			}
 		case *ast.IfStmt:
@@ -200,6 +198,9 @@ func stopRegisteredAfter(after []ast.Stmt, body ast.Node, open *ast.CallExpr, ke
 		case *ast.ExprStmt:
 			if call, ok := stmt.X.(*ast.CallExpr); ok && len(call.Args) == 1 {
 				if method, ok := call.Fun.(*ast.SelectorExpr); ok && method.Sel.Name == "Cleanup" {
+					if canEndBeforeStop(method.X) {
+						return false, true
+					}
 					callback = call.Args[0]
 				}
 			}
@@ -363,145 +364,25 @@ func canEndBeforeStop(node ast.Node) bool {
 	return ends
 }
 
-func callsParallel(body *ast.BlockStmt) bool {
+// callsParallel follows references to this child's Parallel method, including method values and
+// captured closures, as testparallel's traversal does. Resolved objects distinguish nested bindings.
+func callsParallel(param *ast.Ident, body *ast.BlockStmt) bool {
 	parallel := false
 	ast.Inspect(body, func(node ast.Node) bool {
 		if parallel {
 			return false
 		}
-		if _, nested := node.(*ast.FuncLit); nested {
-			return false
-		}
-		if call, ok := node.(*ast.CallExpr); ok {
-			if method, ok := call.Fun.(*ast.SelectorExpr); ok && method.Sel.Name == "Parallel" {
-				parallel = true
-			}
+		if method, ok := node.(*ast.SelectorExpr); ok && method.Sel.Name == "Parallel" {
+			parallel = sameStoreBinding(ast.Unparen(method.X), param)
 		}
 		return !parallel
 	})
 	return parallel
 }
 
-// handsBack reports whether fn returns the store kept in kept, or a value built from it: the
-// variable kept is rooted in, and every variable assigned a value that names one of those (a
-// composite literal that holds it, a call it is passed to, a closure that returns it), followed
-// to the end, and then whether one of fn's own return statements names one of them. A method's
-// result on one of them (registry.List()) is not the store.
-func handsBack(fn *ast.FuncDecl, kept ast.Expr) bool {
-	root := rootObject(kept)
-	if root == nil {
-		return false
-	}
-	held := map[*ast.Object]bool{root: true}
-	for grown := true; grown; {
-		grown = false
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			var lhs, rhs []ast.Expr
-			switch node := node.(type) {
-			case *ast.AssignStmt:
-				lhs, rhs = node.Lhs, node.Rhs
-			case *ast.ValueSpec:
-				for _, name := range node.Names {
-					lhs = append(lhs, name)
-				}
-				rhs = node.Values
-			default:
-				return true
-			}
-			if !slices.ContainsFunc(rhs, func(value ast.Expr) bool { return names(value, held) }) {
-				return true
-			}
-			for _, target := range lhs {
-				if object := rootObject(target); object != nil && object.Name != "_" && !held[object] {
-					held[object] = true
-					grown = true
-				}
-			}
-			return true
-		})
-	}
-	return returnsHeld(fn.Type, fn.Body, held)
-}
-
-// rootObject is the local binding expr is rooted in: x's object for x, x.f, x[i] and *x.
-func rootObject(expr ast.Expr) *ast.Object {
-	switch expr := expr.(type) {
-	case *ast.Ident:
-		return expr.Obj
-	case *ast.SelectorExpr:
-		return rootObject(expr.X)
-	case *ast.IndexExpr:
-		return rootObject(expr.X)
-	case *ast.StarExpr:
-		return rootObject(expr.X)
-	case *ast.ParenExpr:
-		return rootObject(expr.X)
-	}
-	return nil
-}
-
-// names reports whether node's value can hold one of held (handsBack).
-func names(node ast.Node, held map[*ast.Object]bool) bool {
-	found := false
-	ast.Inspect(node, func(node ast.Node) bool {
-		if found {
-			return false
-		}
-		switch node := node.(type) {
-		case *ast.Ident:
-			found = held[node.Obj]
-		case *ast.SelectorExpr:
-			// x.f holds what x does; f is a field's name.
-			found = names(node.X, held)
-			return false
-		case *ast.KeyValueExpr:
-			// A composite literal's key is a field's name.
-			found = names(node.Value, held)
-			return false
-		case *ast.CallExpr:
-			// A method's result is not its receiver; a call's arguments may be in its result.
-			if _, method := node.Fun.(*ast.SelectorExpr); !method {
-				found = names(node.Fun, held)
-			}
-			found = found || slices.ContainsFunc(node.Args, func(arg ast.Expr) bool { return names(arg, held) })
-			return false
-		case *ast.FuncLit:
-			// A closure hands on what it returns.
-			found = returnsHeld(node.Type, node.Body, held)
-			return false
-		}
-		return true
-	})
-	return found
-}
-
-// returnsHeld reports whether one of body's own return statements, not a closure's, returns one
-// of held: names it, or, bare, has a named result of fn that is one of them.
-func returnsHeld(fn *ast.FuncType, body *ast.BlockStmt, held map[*ast.Object]bool) bool {
-	found := false
-	ast.Inspect(body, func(node ast.Node) bool {
-		if found {
-			return false
-		}
-		switch node := node.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt:
-			found = slices.ContainsFunc(node.Results, func(result ast.Expr) bool { return names(result, held) })
-			if len(node.Results) == 0 && fn.Results != nil {
-				for _, field := range fn.Results.List {
-					found = found || slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return held[name.Obj] })
-				}
-			}
-		}
-		return !found
-	})
-	return found
-}
-
 // Recognized direct store opens in this package's *_test.go function bodies must register a
-// proven stop, or hand the store back from a helper checked by the runtime inventory. The walk
-// must find opens, and each helper named by storeOpeningRigs must contain a recognized open.
+// proven local stop. The walk must find opens, and each helper named by storeOpeningRigs must
+// contain a recognized open.
 // A watcher left running can outlive its test (TestTheRigsStopTheWatchersOfTheStoresTheyOpen).
 func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 	t.Parallel()
@@ -516,6 +397,8 @@ func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 			{"a registration after a cleanup argument calls setup now", imports + "func TestA(t *testing.T) {\n\tr, err := store.Open(t.Context(), nil)\n\tif err != nil { t.Fatal(err) }\n\tt.Cleanup(laterSetup(t))\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
 			{"a registration after a deferred target calls setup now", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tdefer laterSetup(t)()\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
 			{"a registration after a cleanup method receiver calls setup now", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(getRig(t).Close)\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a cleanup receiver calls setup before registering the stop", imports + "func TestA(t *testing.T) {\n\tr, err := store.Open(t.Context(), nil)\n\tif err != nil { t.Fatal(err) }\n\tlaterSetup(t).Cleanup(r.StopWatch)\n}\n", 1},
+			{"an unrelated cleanup receiver calls setup before the stop registration", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tlaterSetup(t).Cleanup(func() { unrelated() })\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
 			{"a captured outer store reopened by a loop", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tfor range 2 { r, _ = store.Open(t.Context(), nil); t.Cleanup(func() { r.StopWatch() }) }\n}\n", 1},
 			{"a captured outer store reopened by repeated closure calls", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\topen := func() { r, _ = store.Open(t.Context(), nil); t.Cleanup(func() { r.StopWatch() }) }\n\topen()\n\topen()\n}\n", 1},
 			{"a captured store rebound by range assignment", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { r.StopWatch() })\n\tfor _, r = range others {}\n}\n", 1},
@@ -536,6 +419,9 @@ func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 			{"a shadowed binding inside a cleanup", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { r := other; r.StopWatch() })\n}\n", 1},
 			{"a shadowed selector inside a cleanup", imports + "func TestA(t *testing.T) {\n\tvar d deps\n\td.registry, _ = store.Open(t.Context(), nil)\n\tt.Cleanup(func() { d := other; d.registry.StopWatch() })\n}\n", 1},
 			{"a parent capturing before its parallel child opens", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { t.Parallel(); r, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a parent capturing before its child calls Parallel through a captured closure", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { func() { t.Parallel() }(); r, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a parent capturing before its child calls a Parallel method value", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { parallel := t.Parallel; parallel(); r, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a parent capturing before its child calls parenthesized Parallel", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { (t.Parallel)(); r, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
 			{"a captured store declared anew inside a loop", imports + "func TestA(t *testing.T) {\n\tfor range 2 { r, _ := store.Open(t.Context(), nil); t.Cleanup(func() { r.StopWatch() }) }\n}\n", 0},
 			{"an unrelated method value before the stop registration", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(other.Close)\n\tt.Cleanup(r.StopWatch)\n}\n", 0},
 			{"an unrelated cleanup literal before the stop registration", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { unrelated() })\n\tt.Cleanup(r.StopWatch)\n}\n", 0},
@@ -551,14 +437,18 @@ func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 			{"a cleanup func literal", imports + "func TestA(t *testing.T) {\n\tr, _ := session.OpenKnownSessions(t.Context(), nil)\n\tt.Cleanup(func() {\n\t\tr.StopWatch()\n\t})\n}\n", 0},
 			{"a benchmark's cleanup", imports + "func benchmarkA(b *testing.B) {\n\tr, _ := store.Open(b.Context(), nil)\n\tb.Cleanup(r.StopWatch)\n}\n", 0},
 			{"a stop in the outer function", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { r, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(r.StopWatch)\n}\n", 0},
+			{"a stop in the outer function with only a different nested child parallel", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { t.Run(\"b\", func(t *testing.T) { t.Parallel() }); r, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(r.StopWatch)\n}\n", 0},
 			{"no stop", imports + "func TestA(t *testing.T) {\n\tc, _ := cistore.Open(t.Context(), nil, nil)\n\t_ = c\n}\n", 1},
 			{"a stop called, not registered", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tr.StopWatch()\n}\n", 1},
 			{"a stop registered before the open", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Cleanup(r.StopWatch)\n\tr, _ = store.Open(t.Context(), nil)\n}\n", 1},
 			{"another store's stop", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\to, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(o.StopWatch)\n\t_ = r\n}\n", 1},
 			{"a sibling closure's stop", imports + "func TestA(t *testing.T) {\n\tt.Run(\"a\", func(t *testing.T) { r, _ := store.Open(t.Context(), nil); _ = r })\n\tt.Run(\"b\", func(t *testing.T) { r, _ := store.Open(t.Context(), nil); t.Cleanup(r.StopWatch) })\n}\n", 1},
 			{"a store kept in no variable", imports + "func TestA(t *testing.T) {\n\t_, _ = store.Open(t.Context(), nil)\n}\n", 1},
-			{"a checked helper that hands the store back in a struct", imports + "func checkedHelper(t *testing.T) *rig {\n\tr, _ := store.Open(t.Context(), nil)\n\td := &deps{registry: r}\n\treturn &rig{deps: d}\n}\n", 0},
-			{"a checked helper that hands it back through a closure it calls", imports + "func checkedHelper(t *testing.T) (a, b *deps) {\n\topen := func() *deps {\n\t\tr, _ := store.Open(t.Context(), nil)\n\t\treturn &deps{registry: r}\n\t}\n\ta, b = open(), open()\n\treturn\n}\n", 0},
+			{"a checked helper that registers before handing the store back in a struct", imports + "func checkedHelper(t *testing.T) *rig {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(r.StopWatch)\n\td := &deps{registry: r}\n\treturn &rig{deps: d}\n}\n", 0},
+			{"a checked helper whose called closure registers before handing the store back", imports + "func checkedHelper(t *testing.T) (a, b *deps) {\n\topen := func() *deps {\n\t\tr, _ := store.Open(t.Context(), nil)\n\t\tt.Cleanup(r.StopWatch)\n\t\treturn &deps{registry: r}\n\t}\n\ta, b = open(), open()\n\treturn\n}\n", 0},
+			{"a checked helper rebinds its opened store before returning", imports + "func checkedHelper(t *testing.T) *store.Registry {\n\tr, _ := store.Open(t.Context(), nil)\n\tr = other\n\treturn r\n}\n", 1},
+			{"a checked helper registers only after fatal-capable setup", imports + "func checkedHelper(t *testing.T) *store.Registry {\n\tr, err := store.Open(t.Context(), nil)\n\tif err != nil { t.Fatal(err) }\n\tlaterSetup(t)\n\tt.Cleanup(r.StopWatch)\n\treturn r\n}\n", 1},
+			{"a checked helper returning an open directly", imports + "func checkedHelper(t *testing.T) (*store.Registry, error) {\n\treturn store.Open(t.Context(), nil)\n}\n", 1},
 			{"a helper the rigs test does not run", imports + "func uncheckedHelper(t *testing.T) *store.Registry {\n\tr, _ := store.Open(t.Context(), nil)\n\treturn r\n}\n", 1},
 			{"a checked helper that hands back only what the store read", imports + "func checkedHelper(t *testing.T) int {\n\tr, _ := store.Open(t.Context(), nil)\n\trows, _ := r.List()\n\treturn len(rows)\n}\n", 1},
 			{"a checked helper that keeps the store in a closure it hands back", imports + "func checkedHelper(t *testing.T) func() int {\n\tr, _ := store.Open(t.Context(), nil)\n\treturn func() int { return r.Count() }\n}\n", 1},
@@ -570,7 +460,7 @@ func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 				if err := os.WriteFile(path, []byte(fixture.source), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if got, _ := unstoppedStoreOpensIn(t, path, map[string]bool{"checkedHelper": true}); len(got) != fixture.want {
+				if got, _ := unstoppedStoreOpensIn(t, path); len(got) != fixture.want {
 					t.Errorf("%s: found %d opens that leave their watchers running (%q), want %d", fixture.what, len(got), got, fixture.want)
 				}
 			})
@@ -590,7 +480,7 @@ func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 		opened := map[string]bool{}
 		opens := 0
 		for _, path := range paths {
-			unstopped, openers := unstoppedStoreOpensIn(t, path, checked)
+			unstopped, openers := unstoppedStoreOpensIn(t, path)
 			opens += len(openers)
 			for _, opener := range openers {
 				opened[opener] = true

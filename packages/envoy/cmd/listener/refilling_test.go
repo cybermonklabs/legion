@@ -122,12 +122,12 @@ func (w *heldScanWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.up
 // replaceWatcher ends the cache watcher in owner's field named field (the watcher of a
 // *session.SessionRegistry, a *store.Registry or a *session.KnownSessions, or a *store.Registry's
 // roleWatcher) and puts in its place a new one named name, watching through the jetstream handle
-// wrap makes of the old one's, feeding the same cache, built with options, and started: its first
-// read is the copy's first. It runs before anything else reads owner. The stores take no clock or
-// watch option for their watchers, so this is how a test injects one, as stallSessionReads swaps
-// the session handle. The field is read and written under the lock owner's other readers of it
-// hold (watcherGuard), and the old watcher is ended outside that lock, as the session package's
-// own swap does (useKV).
+// wrap makes of the old one's, feeding the same cache, built with options, and started. The
+// replacement starts with its own unread watcher state, even if the cache was already warm.
+// Callers replace during setup, before starting readers that rely on the replacement. Unlike the
+// role watcher (store.WithRoleClaimWatch), interest and session watchers take no kvwatch.Option.
+// The field is read and written under the lock owner's other readers of it hold (watcherGuard),
+// and the old watcher is ended outside that lock, as the session package's own swap does (useKV).
 func replaceWatcher(t *testing.T, owner any, field, name string, wrap func(jetstream.KeyValue) jetstream.KeyValue, options ...kvwatch.Option) {
 	t.Helper()
 	slotField := reflect.ValueOf(owner).Elem().FieldByName(field)
@@ -241,9 +241,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	// Each store's watchers are stopped when the test ends, registered right after its open so a
-	// wait below that fails leaves none running; StopWatch stops the watcher replaceWatcher put in
-	// the store's field by then.
+	// StopWatch reads the store's current watcher fields, including replaceWatcher's replacements.
 	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {

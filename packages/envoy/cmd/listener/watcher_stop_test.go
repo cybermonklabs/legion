@@ -24,9 +24,9 @@ type storeOpeningRig struct {
 }
 
 // storeOpeningRigs names the store-opening helpers checked at runtime. Each case returns the
-// stores its helpers hand back; an open not covered by these cases must register its own stop
-// (TestEveryStoreAListenerTestOpensStopsItsWatchers). Helpers that hand back none of their stores
-// cannot be checked by this table.
+// stores its helpers hand back. The source inventory independently requires a local stop for
+// each recognized open (TestEveryStoreAListenerTestOpensStopsItsWatchers). Helpers that hand back
+// none of their stores cannot be checked by this table.
 var storeOpeningRigs = []storeOpeningRig{
 	{name: "newListenerDeliveryHarness", helpers: []string{"newListenerDeliveryHarnessWith"}, open: func(t *testing.T) []any {
 		harness := newListenerDeliveryHarness(t)
