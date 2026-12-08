@@ -374,7 +374,7 @@ jobs:
       - name: Apply test for airlock-mutants.sh's patches (git apply --check of each; no database, model or Lean)
         run: ../../.github/scripts/harness-pool.sh start scripts/airlock-mutants-apply.test.sh bash scripts/airlock-mutants-apply.test.sh
         working-directory: packages/envoy
-      - name: One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go and uv; no stack)
+      - name: One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go and a PostgreSQL 18 bin directory; no stack)
         run: ../../.github/scripts/harness-pool.sh start loadtest/run-step.test.sh bash loadtest/run-step.test.sh
         working-directory: packages/envoy
       - name: Stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in broker; no stack)

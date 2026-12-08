@@ -2,7 +2,8 @@
 # packages/envoy/loadtest/run-step.test.sh
 #
 # Proves that one LOADTEST_ROOT runs one step or series at a time, without a real stack: fakes `go`
-# on PATH. The fake `go` records each call with the name of the run that made it, and the
+# on PATH and supplies PostgreSQL 18 prerequisite metadata in a fake bin directory.
+# The fake `go` records each call with the name of the run that made it, and the
 # first run's call blocks on a FIFO, so the first run stays inside `stack.sh setup` while the test
 # starts a second run on the same root.
 #
@@ -79,6 +80,31 @@ fi
 exit 1
 EOF
 chmod +x "${fake_bin_dir}/go"
+
+# Setup checks the native installation before its build. Supply only that prerequisite metadata:
+# no database starts, and the fake go above still fails or waits at the first build.
+readonly fake_pg_bin_dir="${temporary_dir}/pg/bin"
+mkdir -p "$fake_pg_bin_dir" "${temporary_dir}/pg/share/extension" "${temporary_dir}/pg/lib"
+cat >"${fake_pg_bin_dir}/pg_config" <<'EOF'
+#!/usr/bin/env bash
+case ${1:-} in
+  --version) printf 'PostgreSQL 18.1\n' ;;
+  --sharedir) printf '%s/../share\n' "${0%/*}" ;;
+  --pkglibdir) printf '%s/../lib\n' "${0%/*}" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "${fake_pg_bin_dir}/pg_config"
+for tool in postgres initdb psql pg_dump pg_restore; do
+  ln -s pg_config "${fake_pg_bin_dir}/$tool"
+done
+for extension in vector btree_gin pg_textsearch; do
+  : >"${temporary_dir}/pg/share/extension/${extension}.control"
+  : >"${temporary_dir}/pg/lib/${extension}.so"
+done
+printf "default_version = '1.5.1'\n" >"${temporary_dir}/pg/share/extension/pg_textsearch.control"
+: >"${temporary_dir}/pg/share/extension/pg_textsearch--1.5.1.sql"
+export LOADTEST_PG_BINDIR="$fake_pg_bin_dir"
 
 # A checkout that holds what run-step.sh and stack.sh look for before the build.
 readonly src="${temporary_dir}/src"

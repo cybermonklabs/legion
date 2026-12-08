@@ -179,27 +179,28 @@ check_pg_data() {
   fi
   if [ -d "$recorded" ]; then recorded=$(cd -- "$recorded" && pwd -P); fi
   [ "$recorded" = "$bin" ] ||
-    die "$ROOT/stack.json records pg_bindir=$recorded, but LOADTEST_PG_BINDIR selects $bin. Unset the override to use the recorded installation. $transition"
+    die "$ROOT/stack.json records pg_bindir=$recorded, but LOADTEST_PG_BINDIR selects $bin. Unset the override to use the recorded installation."
 }
 
-# pg_tool NAME: only this stack's PostgreSQL 18 executable, never a client from PATH or /usr/bin.
+# pg_tool BINDIR NAME: a PostgreSQL 18 executable from BINDIR, never PATH or /usr/bin.
+# The caller checks the data and installation identity before database work (check_pg_data).
 # Check each client's major too: a copied client or a wrapper must not select a different major.
 pg_tool() {
-  local bin version
-  bin=$(pg_bindir) || return 1
-  check_pg_data "$bin"
-  [ -x "$bin/$1" ] ||
-    die "no executable $bin/$1. Install native PostgreSQL 18 with its clients, vector, btree_gin and pg_textsearch 1.5.1, or set LOADTEST_PG_BINDIR before setup. No system-client fallback is used."
-  version=$("$bin/$1" --version) || die "cannot read the version of $bin/$1"
+  local bin=$1 tool=$2 version
+  [ -x "$bin/$tool" ] ||
+    die "no executable $bin/$tool. Install native PostgreSQL 18 with its clients, vector, btree_gin and pg_textsearch 1.5.1, or set LOADTEST_PG_BINDIR before setup. No system-client fallback is used."
+  version=$("$bin/$tool" --version) || die "cannot read the version of $bin/$tool"
   [[ $version =~ PostgreSQL\)?[[:space:]]+18([.[:space:]]|$) ]] ||
-    die "$bin/$1 reports '$version', not PostgreSQL 18. Select one PostgreSQL 18 installation for the server and all clients."
-  printf '%s\n' "$bin/$1"
+    die "$bin/$tool reports '$version', not PostgreSQL 18. Select one PostgreSQL 18 installation for the server and all clients."
+  printf '%s\n' "$bin/$tool"
 }
 
 # sql_dispatch PSQL_ARGS...: psql on database dispatch of ROOT's stack (the header says how).
 sql_dispatch() {
-  local psql port
-  psql=$(pg_tool psql) || return 1
+  local bin psql port
+  bin=$(pg_bindir) || return 1
+  check_pg_data "$bin"
+  psql=$(pg_tool "$bin" psql) || return 1
   port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "$ROOT/stack.json names no .ports.postgres"
   env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS=--client-min-messages=warning \
     "$psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"

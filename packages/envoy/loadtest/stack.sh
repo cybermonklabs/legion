@@ -147,6 +147,17 @@ PGDIR=$ROOT/pg
 PGDATA=$PGDIR/data
 STACK=$ROOT/stack.json
 PGBIN=$(pg_bindir)
+# Identify the recorded server once, even when an override selects another installation.
+# A root without pg_bindir uses the old wheel path for stop/status cleanup only.
+POSTGRES_BINARY=$(
+  bin=$PGBIN
+  if [ -f "$STACK" ]; then
+    bin=$(jq -r '.pg_bindir // empty' "$STACK") || die "cannot read $STACK"
+    bin=${bin:-$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin}
+  fi
+  # A native installation can expose the executable through a symlink.
+  readlink -f -- "$bin/postgres" 2>/dev/null || printf '%s/postgres\n' "$bin"
+)
 SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
@@ -208,10 +219,11 @@ loadgen() {
 }
 
 # psql_db DB ARGS...: a psql client on the stack's Postgres, no ~/.psqlrc, no PG* from this shell.
+# The command dispatcher validates the data and installation before any caller reaches this.
 psql_db() {
   local db=$1 psql
   shift
-  psql=$(pg_tool psql) || return 1
+  psql=$(pg_tool "$PGBIN" psql) || return 1
   env -i "${base_env[@]}" PGOPTIONS=--client-min-messages=warning "$psql" -X -q -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
 }
@@ -314,18 +326,7 @@ pidfile() { printf '%s/%s.pid\n' "$RUN" "$1"; }
 # envoy-dispatch or one of the replay seed's builds.
 binary_of() {
   case $1 in
-    postgres)
-      # The recorded binary identifies a running server even with a conflicting override.
-      # The old wheel path is only for stop/status on roots made before pg_bindir was recorded.
-      local bin=""
-      [ ! -f "$STACK" ] || bin=$(jq -r '.pg_bindir // empty' "$STACK")
-      if [ -z "$bin" ] && [ -f "$STACK" ]; then
-        bin=$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin
-      fi
-      bin=${bin:-$PGBIN}
-      # A native installation can expose the executable through a symlink.
-      readlink -f -- "$bin/postgres" 2>/dev/null || printf '%s/postgres\n' "$bin"
-      ;;
+    postgres) printf '%s\n' "$POSTGRES_BINARY" ;;
     proxy | envoy_proxy) printf '%s\n' "$BIN/loadgen" ;;
     nats) printf '%s\n' "$BIN/nats-server" ;;
     listener) printf '%s\n' "$BIN/envoy-listener" ;;
@@ -811,7 +812,7 @@ build_dispatch_at() {
 check_pg_bindir() {
   local tool share lib ext
   for tool in postgres initdb pg_config psql pg_dump pg_restore; do
-    pg_tool "$tool" >/dev/null
+    pg_tool "$PGBIN" "$tool" >/dev/null
   done
   share=$("$PGBIN/pg_config" --sharedir)/extension
   lib=$("$PGBIN/pg_config" --pkglibdir)
@@ -837,6 +838,10 @@ cmd_setup() {
   command -v jq >/dev/null || die "jq is required"
   [ -d "$ENVOY_SRC/cmd/dispatch" ] || die "LOADTEST_SRC=$SRC holds no packages/envoy/cmd/dispatch"
   [ -d "$DISPATCH_SRC/packages/envoy/cmd/dispatch" ] || die "LOADTEST_DISPATCH_SRC=$DISPATCH_SRC holds no packages/envoy/cmd/dispatch"
+  check_pg_bindir
+  local postgres_version
+  postgres_version=$("$PGBIN/postgres" --version)
+  note "$postgres_version"
   mkdir -p -- "$BIN" "$RUN" "$LOGS" "$PGDIR/log" "$STACK_HOME" "$ROOT/tmp" "$ROOT/runs"
 
   if [ -n "$commit" ]; then
@@ -874,9 +879,6 @@ cmd_setup() {
   [ -x "$BIN/nats-server" ] || die "no executable nats-server in $BIN after go install"
   note "$("$BIN/nats-server" --version)"
 
-  check_pg_bindir
-  note "$("$PGBIN/postgres" --version)"
-
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
     note "initdb $PGDATA"
     env -i "${base_env[@]}" "$PGBIN/initdb" -D "$PGDATA" -U postgres --auth=trust -E UTF8 --locale=C >"$LOGS/initdb.out" 2>&1 ||
@@ -890,6 +892,8 @@ unix_socket_directories = ''
 max_connections = 800
 shared_buffers = 1GB
 fsync = on
+full_page_writes = on
+synchronous_commit = on
 track_commit_timestamp = on
 logging_collector = on
 log_directory = '$PGDIR/log'
@@ -901,7 +905,7 @@ EOF
   fi
   write_stack_json
   # shellcheck disable=SC2016 # $b and $v belong to jq.
-  stack_set '.pg_bindir = $b | .postgres_version = $v' --arg b "$PGBIN" --arg v "$("$PGBIN/postgres" --version)"
+  stack_set '.pg_bindir = $b | .postgres_version = $v' --arg b "$PGBIN" --arg v "$postgres_version"
   check_ephemeral_ports "$(recorded_ports)"
 }
 
@@ -1174,7 +1178,7 @@ cmd_status() {
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
 esac
-# Refuse a different installation or data major before a build, a stop or a database change.
+# Refuse a different installation or data major before a build or a database change.
 # stop/status remain available without PostgreSQL installed and on legacy roots.
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)

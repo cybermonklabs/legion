@@ -226,7 +226,7 @@ cmd_replay_seed() {
   local name dump_log=$LOGS/replay-seed-dump.log candidates=() spec file best="" best_bytes=0 best_spec="" i=0
   name=linux-replay-seed-$(printf '%04d' "$REPLAY_MIGRATION")
   local pg_dump compression='[]'
-  pg_dump=$(pg_tool pg_dump) || return 1
+  pg_dump=$(pg_tool "$PGBIN" pg_dump) || return 1
   : >"$dump_log"
   for spec in gzip:9 zstd:19 zstd:level=19,long; do
     file=$ROOT/tmp/$name.dump.$i
@@ -364,7 +364,7 @@ restore_replay_seed() {
     return 0
   fi
   local pg_restore
-  pg_restore=$(pg_tool pg_restore) || return 1
+  pg_restore=$(pg_tool "$PGBIN" pg_restore) || return 1
   if [ -f "$restored" ] || db_exists "$REPLAY_SEED_DB"; then
     note "$REPLAY_SEED_DB holds another seed dump or an unfinished restore: dropping it and every prepared template"
     drop_prepared_templates
