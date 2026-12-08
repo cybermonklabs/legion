@@ -9,12 +9,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // How a Define's side question ends when its writes cross: two sends of it out at once, the
 // Define's own and the delivery sweep's (resumeSideQuestion), each finalized as it ends
 // (settleSideQuestion, recordSideQuestionNotSent); a resend whose turn comes after the side
-// question's wait has ended; and an answer whose write waits behind a clear of the side question.
+// question's wait has ended; an answer whose write waits behind a clear of the side question; and
+// a clear whose write waits behind a send's settle.
 // Each test drives the server's own finalizers and routes on the rig of rewrite_define_test.go, and
 // writes SQL only to stand a row where a send still out, or a wait that ended, leaves it.
 
@@ -66,6 +68,17 @@ func (rig *rewriteRig) oweSideQuestion(id string) {
 	rig.t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `update definitions set question_owed = true where id = $1::uuid`, id); err != nil {
 		rig.t.Fatalf("mark definition %s's side question owed: %v", id, err)
+	}
+}
+
+// endSideQuestionWait dates definition id's created_at a second further back than its side
+// question's wait (sideQuestionWait), so that wait has ended.
+func (rig *rewriteRig) endSideQuestionWait(id string) {
+	rig.t.Helper()
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		update definitions set created_at = now() - $2::interval - interval '1 second' where id = $1::uuid`,
+		id, intervalOf(sideQuestionWait)); err != nil {
+		rig.t.Fatalf("end definition %s's wait: %v", id, err)
 	}
 }
 
@@ -189,11 +202,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	ctx := context.Background()
 	// The row as a process that stopped before its send leaves it, a second past its wait.
 	rig.oweSideQuestion(defined.ID)
-	if _, err := rig.database.Pool.Exec(ctx, `
-		update definitions set created_at = now() - $2::interval - interval '1 second' where id = $1::uuid`,
-		defined.ID, intervalOf(sideQuestionWait)); err != nil {
-		t.Fatalf("end definition %s's wait: %v", defined.ID, err)
-	}
+	rig.endSideQuestionWait(defined.ID)
 	if err := rig.served.resumeSideQuestion(ctx, defined.ID); err != nil {
 		t.Fatalf("resume definition %s's side question: %v", defined.ID, err)
 	}
@@ -235,9 +244,8 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 		t.Fatalf("begin the clear: %v", err)
 	}
 	defer clearing.Rollback(ctx)
-	cleared, err := clearing.Exec(ctx, `
-		update definitions set question_owed = false, writer = null, agent_question = null
-		where id = $1::uuid and question_owed and agent_answer is null`, defined.ID)
+	cleared, err := clearing.Exec(ctx,
+		`update definitions set `+settleUnsentSideQuestionSet+` where id = $1::uuid and question_owed`, defined.ID)
 	if err != nil || cleared.RowsAffected() != 1 {
 		t.Fatalf("clear definition %s's side question: %d rows, %v", defined.ID, cleared.RowsAffected(), err)
 	}
@@ -264,5 +272,55 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 	}
 	if agent := rig.agentOf(defined.ID); agent.State != definitionAgentNone || agent.Session != "" || agent.Question != "" || agent.Answer != "" {
 		t.Fatalf("the definition's agent after the refused answer = %+v, want no side question", agent)
+	}
+}
+
+// A send can settle while the delivery sweep clears side questions whose wait ended. The clear
+// reads its batch before it waits on the send's row lock, so it must read question_owed again
+// once the send commits (settleSideQuestion). The listener took the side question: the clear
+// leaves its writer and question, with the owed mark settled, and the definition reads unanswered
+// after its wait. The test holds the send's own update (settleSideQuestionSQL) until the clear's
+// backend (oneConnectionStore) queues behind it (storetest.WaitForQueuedBehind).
+func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	defined, question := rig.sentSideQuestion(askID)
+	// The Define's send is one still out when its wait ends.
+	rig.oweSideQuestion(defined.ID)
+	ctx := context.Background()
+	rig.endSideQuestionWait(defined.ID)
+	settling, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the side question's settle: %v", err)
+	}
+	defer settling.Rollback(ctx)
+	settled, err := settling.Exec(ctx, settleSideQuestionSQL, defined.ID, askWriter, question)
+	if err != nil || settled.RowsAffected() != 1 {
+		t.Fatalf("settle definition %s's side question as sent: %d rows, %v", defined.ID, settled.RowsAffected(), err)
+	}
+	callStore, pid := oneConnectionStore(t, rig.served.deps)
+	deps := rig.served.deps
+	deps.Store = callStore
+	callServer := directServer(deps)
+	cleared := make(chan error, 1)
+	go func() {
+		cleared <- callServer.settleLapsedSideQuestions(ctx)
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, settling, pid, cleared); early {
+		t.Fatalf("the clear answered %v before its write queued behind the send's settle", err)
+	}
+	if err := settling.Commit(ctx); err != nil {
+		t.Fatalf("commit the side question's settle: %v", err)
+	}
+	if err := testwait.Receive(t, "the lapsed side question's clear", cleared); err != nil {
+		t.Fatalf("settle the lapsed side questions: %v", err)
+	}
+	if stored := rig.storedSideQuestion(defined.ID); !stored.asks(askWriter, question) || stored.owed {
+		t.Fatalf("the definition's row after the clear = %v, want %s's side question %q, settled, with no answer", stored, askWriter, question)
+	}
+	if agent := rig.agentOf(defined.ID); agent.State != definitionAgentUnanswered || agent.Session != askWriter ||
+		agent.Question != question || agent.Answer != "" {
+		t.Fatalf("the definition's agent after the clear = %+v, want %s's unanswered side question %q", agent, askWriter, question)
 	}
 }

@@ -494,6 +494,10 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 	return settled.State != "pending", nil
 }
 
+// lapsedSideQuestion holds for an owed side question an answer reached or whose wait ended;
+// $1 is sideQuestionWait as an interval.
+const lapsedSideQuestion = `question_owed and (agent_answer is not null or created_at + $1::interval <= now())`
+
 // settleLapsedSideQuestions settles every side question owed still (question_owed) that nothing
 // sends any more: one an answer reached, which keeps its writer and its question (an answer the
 // release before this one took leaves the mark), and one whose wait (sideQuestionWait) ended
@@ -504,14 +508,18 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 // pass leaves, one whose wait ends after its last round, is the next pass's, and no send takes it
 // meanwhile: the send read (owedDeliveries) takes only a side question whose wait is open, and
 // its send reads the wait again when its turn comes (resumeSideQuestion).
+// The update reads its subselect once. If it waits on a row's lock, only its own where is read
+// again against the row that committed, so it repeats lapsedSideQuestion there. A send that
+// settled the row meanwhile (settleSideQuestion) leaves question_owed false and is left as it
+// settled it.
 func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 	var total int64
 	for {
 		settled, err := s.deps.Store.Pool.Exec(ctx, `
 			update definitions set `+settleUnsentSideQuestionSet+`
-			where id in (
+			where `+lapsedSideQuestion+` and id in (
 				select id from definitions
-				where question_owed and (agent_answer is not null or created_at + $1::interval <= now())
+				where `+lapsedSideQuestion+`
 				order by created_at
 				limit $2
 			)`, intervalOf(sideQuestionWait), s.sweepBatchSize())

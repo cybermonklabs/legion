@@ -331,6 +331,12 @@ func (s *server) sendSideQuestion(ctx context.Context, id, writer, question stri
 	return true, nil
 }
 
+// settleSideQuestionSQL records the writer and question a successful send carried and settles the
+// owed mark: $1 is the definition's id, $2 its writer session and $3 its question.
+const settleSideQuestionSQL = `
+		update definitions set question_owed = false, writer = $2, agent_question = $3
+		where id = $1 and (question_owed or agent_question is null)`
+
 // settleSideQuestion records that the listener took the frame of the definition id's side
 // question, question, for the session writer: it settles the owed mark (question_owed) the
 // definition's insert wrote, so the delivery sweep sends it no more, and keeps writer and question,
@@ -353,9 +359,7 @@ func (s *server) settleSideQuestion(id, writer, question string) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `
-		update definitions set question_owed = false, writer = $2, agent_question = $3
-		where id = $1 and (question_owed or agent_question is null)`, id, writer, question); err != nil {
+	if _, err := tx.Exec(ctx, settleSideQuestionSQL, id, writer, question); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
