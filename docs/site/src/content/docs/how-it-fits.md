@@ -148,11 +148,13 @@ business.
    steps, the planner, implementer, tester and reviewer. A review that requests changes sends it
    back to the implementer, and through the steps after it again.
 6. Where the plan has the architect's acceptance step (in the default steps, once the reviewer
-   approves), the architect reads the evidence and accepts the change (or sends it back); once the
-   plan's last step passes, the retrospective runs. The merger then reads the pull request and merges it
-   itself, at the head it read, under a message it writes rather than GitHub's default; it lands
-   under the repository's own rules. The merge closes nothing by itself: the issue waits for its
-   checks, with the status Testing.
+   approves), the architect reads the evidence and accepts the change (or sends it back). Once the
+   plan's last step passes, the retrospective and the merger start together, and the merger waits
+   for no retrospective. An issue whose run started before the retrospective moved beside the
+   merge is the exception: it runs its retrospective first, and its merge follows. The merger
+   reads the pull request and merges it itself, at the head it read, under a message it writes
+   rather than GitHub's default; it lands under the repository's own rules. The merge closes
+   nothing by itself: the issue waits for its checks, with the status Testing.
 7. After the merge, the role `projects.<KEY>.production_check` names — the tester, by default —
    drives the change in production and records what it observed, as results of the issue's checks
    and on the pull request. The first read of the issue's checks after the merge starts the first
