@@ -27,11 +27,13 @@ go_library(
         "cireconcile.go",
         "conn_age.go",
         "delivery_audit.go",
+        "doc.go",
         "embedder.go",
         "frame_origins.go",
         "lens_kind_add.go",
         "main.go",
         "merge_window_tail.go",
+        "mounted_paths.go",
         "pprof.go",
         "premortem_convert.go",
         "project_owner.go",
@@ -73,6 +75,8 @@ go_library(
         "startup_store_loops.go",
         "startup_wakes.go",
         "storedorder.go",
+        "subcommand_mounted_paths.go",
+        "subcommand_operating_limits.go",
         "subcommands.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch",
@@ -117,6 +121,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
@@ -140,7 +145,10 @@ go_library(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenfd",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
+        "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -214,6 +222,7 @@ go_test(
         "memory_shapes_test.go",
         "memory_test.go",
         "merge_window_tail_test.go",
+        "mounted_paths_test.go",
         "multiprocess_test.go",
         "nats_exit_leased_pass_test.go",
         "nats_shutdown_test.go",
@@ -221,6 +230,7 @@ go_test(
         "nosniff_test.go",
         "older_build_test.go",
         "one_answer_test.go",
+        "operating_limits_test.go",
         "outbox_load_steps_test.go",
         "parallelism_memory_test.go",
         "parent_status_fix_boot_test.go",
@@ -380,6 +390,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
@@ -463,9 +474,11 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this README's
-# citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of the dispatch-ui job, whose census of the Dispatch web package's guides holds this
+# README's citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps), and of
+# the envoy-go-build job, whose README guard step checks an edit of it
+# (//.github/ci/jobs:envoy-go-build_steps).
 # keep
 exports_files(
     [
@@ -473,10 +486,7 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//packages/envoy/internal/dispatch/delivery:__pkg__",
-        "//packages/envoy/internal/dispatch/processes:__pkg__",
-        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/cmd/dispatch-readme-guard:__pkg__",
     ],
 )
 

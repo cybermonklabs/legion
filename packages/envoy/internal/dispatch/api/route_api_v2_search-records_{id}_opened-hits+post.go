@@ -17,7 +17,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent " +
 			"again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another " +
 			"caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; " +
-			"each refusal stores nothing.",
+			"each refusal stores nothing." +
+			" Send {kind, id, rank} for a hit in the caller's own search, with its search_id in the path. rank is " +
+			"the hit's 1-based position in results plus offset. The response is 201 with {search_id, rank, kind, " +
+			"id, opened_at}. A hit belongs to the caller's search, not to a project. A project-scoped credential " +
+			"can report hits from its own searches.",
 		Handler:  s.createSearchOpenedHit,
 		Resource: "opened-hits", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: searchOpenedHitInput{}},

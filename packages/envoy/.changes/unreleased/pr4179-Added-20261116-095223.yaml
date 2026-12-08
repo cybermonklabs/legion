@@ -9,9 +9,9 @@ body: |-
   that they run carries an approval through the same form gate. A reopen and the repair pass judge
   a request at the versions that it names when they end, and leave a request that breaks the form
   resolved. GET /api/v1/artifacts/{id}/spec-form shows the same findings before a request, and the
-  lines that list them (finding_lines), each finding's line as the refusal writes it. The form
-  section of cmd/dispatch/README.md states each rule and how it reads a name, a link and an
-  address.
+  lines that list them (finding_lines), each finding's line as the refusal writes it.
+  The description of POST /api/v1/artifacts/{id}/approval-requests states each form rule.
+  See the HTTP API v1 reference: https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/.
   The judgment of the form of The Spec judges each footnote one time for each document, also when
   many texts refer to it, and gives each of its findings one time, under the first text that
   refers to it and whose kind the rule reads, in the order that it judges the texts: each text but

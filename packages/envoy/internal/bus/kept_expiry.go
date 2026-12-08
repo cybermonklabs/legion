@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
@@ -14,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// KeptRoleWindow bounds forwarding a kept role copy and retries of a refused role-marked send.
-const KeptRoleWindow = time.Hour
 
 // KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
 // Dispatch's outbox reads all of them by, from the stream sequence it last read

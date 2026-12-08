@@ -7,10 +7,12 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodDelete,
-	Pattern:     "/api/v1/me/agent-tokens/{id}",
-	Auth:        authAny,
-	Description: "Revoke a personal agent token, read-only or not; a revoked token answers 401 TOKEN_REVOKED.",
+	Method:  http.MethodDelete,
+	Pattern: "/api/v1/me/agent-tokens/{id}",
+	Auth:    authAny,
+	Description: "Revoke a personal agent token, read-only or not; a revoked token answers 401 TOKEN_REVOKED." +
+		" A token that does not exist or belongs to a different person returns 404 NOT_FOUND. The " +
+		"BROWSER_SIGN_IN_REQUIRED refusal for a confirmed box sign-in token does not apply to revocation.",
 	Handler:     (*server).revokeAgentToken,
 	Successor:   successorIs(http.MethodDelete, "/me/agent-tokens/{id}"),
 	WriteClass:  scopeSession,

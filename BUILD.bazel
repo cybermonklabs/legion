@@ -337,17 +337,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".dispatch/architecture/dispatch-store.md",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
-    ],
-)
-
 # Files the tests of other packages read, each named in the data of that test, and the step
 # targets of //.github/ci/jobs (dispatch-browser-latest-blobs.sh reads the workflow).
 # keep
@@ -750,6 +739,7 @@ filegroup(
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
+        "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/listener:all_files",
@@ -942,6 +932,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/model:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
+        "//packages/envoy/internal/dispatch/platform/routing:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:all_files",
@@ -1072,6 +1063,7 @@ filegroup(
         "//packages/envoy/natsurl:all_files",
         "//packages/envoy/natsversion:all_files",
         "//packages/envoy/natsversion/cmd/natsfloor:all_files",
+        "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",

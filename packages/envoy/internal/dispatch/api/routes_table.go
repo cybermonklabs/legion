@@ -10,10 +10,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 )
 
 // routeAuth names who may call a route. It describes the check the handler performs; the
@@ -381,6 +384,52 @@ var routeRegistry []routeDecl
 func declareRoute(route routeDecl) routeDecl {
 	routeRegistry = append(routeRegistry, route)
 	return route
+}
+
+var routeDescriptionNumbers = message.NewPrinter(language.English)
+
+// wholeDurationUnits refuses a duration that would be truncated in a route description.
+func wholeDurationUnits(d, unit time.Duration) int {
+	if d%unit != 0 {
+		panic(fmt.Sprintf("route description: %s is not a whole number of %s units", d, unit))
+	}
+	return int(d / unit)
+}
+
+// countInWords spells out a small count and pluralizes a regular unit.
+func countInWords(n int, unit string) string {
+	if n != 1 {
+		unit += "s"
+	}
+	return countWord(n) + " " + unit
+}
+
+// countWord spells out a small count.
+func countWord(n int) string {
+	words := [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen"}
+	if n >= 0 && n < len(words) {
+		return words[n]
+	}
+	return strconv.Itoa(n)
+}
+
+// intervalInWords omits "one" after "every" or "the last."
+func intervalInWords(n int, unit string) string {
+	if n == 1 {
+		return unit
+	}
+	return countInWords(n, unit)
+}
+
+func countAsFrequency(n int) string {
+	switch n {
+	case 1:
+		return "once"
+	case 2:
+		return "twice"
+	default:
+		return countInWords(n, "time")
+	}
 }
 
 // rowRegistry is the constructor of every routeRow a /api/v2 row file declares, in the order the

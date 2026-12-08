@@ -2470,9 +2470,9 @@ envoy's Go build, vet, format, generated-code and migration checks: the Go forma
 generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
 compiles it, the check that no migration a database may have run is edited, and the build and pack
 of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
-internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
-cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
-check over this repository's own .dispatch/architecture through the composite action
+internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check,
+cmd/ci-report and cmd/dispatch-readme-guard, whose one run this is (envoy-go's unit step leaves them out).
+It runs the architecture-note check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
@@ -2517,6 +2517,34 @@ The test fails when Go's rendering of a document in `testdata/corpus/*.md` chang
 message asks for a `RendererVersion` increase.
 It hashes no other rendering: not Go's rendering of the engine's tree, and not
 `testdata/corpus-display`.
+
+### Why envoy-go-build checks operating limit declarations
+
+An operating limit enters the reference only if `envoy-dispatch` imports the package that declares it, directly or through another package.
+The build job compares Git's list of tracked `operating_limits.go` files with `go -C packages/envoy list -deps ./cmd/dispatch`.
+It refuses a declaration outside that import list, so a package can add a limit without editing a central list.
+
+`//.github/ci/jobs:envoy-go-build_steps` declares `//packages/envoy:tree`, not just Dispatch's import closure, so a new unlinked declaration selects the job too.
+Its `:envoy_go_build_go_srcs` input holds the sources of Dispatch, the README guard and every package they import; `//:go_work` holds the workspace and module files the host Go commands read.
+The link script is an input through `//.github/scripts:all_files`.
+The worker image reads `//packages/envoy:context_tree`, which holds each package's non-test context files, including `oplimit/oplimit.go`.
+Gazelle and `bazel/tree-aggregates.sh` add new packages to these aggregates; no selector or limit-owner list needs an edit.
+
+### Why envoy-go-build guards the Dispatch server README
+
+The Dispatch server README links to the generated settings and API references instead of copying their lists.
+The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
+Otherwise, README edits are allowed.
+
+The guard uses the same base commit as the migration check.
+If the README is unchanged, the guard exits without building either server.
+If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
+The base is built in a separate Git worktree, not from the head's Bazel graph.
+If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
+
+The job's primary Bazel unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test`.
+Its data declares its own fixtures and `//packages/envoy/cmd/dispatch:README.md`; the step target also declares the README so an edit selects the workflow gate.
+The guard tests use `testcheckout` for Git access to the real checkout and run outside the sandbox, while their scratch repositories remain separate.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 

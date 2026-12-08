@@ -11,29 +11,33 @@ name: CI job envoy-go-build
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# envoy's Go build, vet, format, generated-code and migration checks, and the three package tests
-# that need no database: the half of the old envoy-go-checks job a pull request runs. Its script
+# envoy's Go build, vet, format, generated-code and migration checks, and the package tests that
+# need no database: the half of the old envoy-go-checks job a pull request runs. Its script
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# The job's checks that are no Bazel target run through .github/scripts/harness-pool.sh, beside
-# its Bazel steps: each of their steps queues its command and returns, the commands run beside
-# each other and beside the Bazel steps, no more of them at once than the runner has cores, and the
-# step "Wait for the script harnesses and judge them" before the uploads and the ci-ok report is
-# their verdict, with each command's log, exit status and wall and CPU seconds in its log and the
-# job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
+# Three of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
+# the pack of the release's listener archives, the Go format check and the pmdoc differential.
+# Each of their steps queues its command and returns, the commands run beside each other and
+# beside the Bazel steps, no more of them at once than the runner has cores, and the step "Wait
+# for the script harnesses and judge them" before the uploads and the ci-ok report is their
+# verdict, with each command's log, exit status and wall and CPU seconds in its log and the job
+# summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
 # tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
 # build run beside each other. What stays synchronous: the checkout, the architecture-check and
 # spec-check composite actions and their count steps (both run before setup-go and fail the job
 # early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
 # setup-go and the two cache restores (every pooled command inherits the PATH, installed tools and
-# caches they leave); "Write the migration base the edited-migrations check and the pmdoc
-# differential compare with" before the differential is queued (it is the job's one command that
-# fetches with a depth, through .github/scripts/edited-migrations-base.sh and
-# .github/scripts/fetch-depth-if-shallow.sh, and it writes GITHUB_OUTPUT, which a pooled command
-# cannot write for later steps); and every step that runs bazel, since one Bazel server runs one
-# command at a time and a second waits for the first.
+# caches they leave); the operating-limits link gate, "Check that envoy-dispatch links every
+# package that declares an operating limit", after the pack and the format check are queued;
+# "Write the migration base the edited-migrations check and the pmdoc differential compare with"
+# (it is the job's one command that fetches with a depth, through
+# .github/scripts/edited-migrations-base.sh and .github/scripts/fetch-depth-if-shallow.sh, and it
+# writes GITHUB_OUTPUT, which a pooled command cannot write for later steps); the README guard,
+# "Check that a pull request that adds a route or a setting leaves the server README alone", after
+# the migration base and before the differential is queued; and every step that runs bazel, since
+# one Bazel server runs one command at a time and a second waits for the first.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -97,6 +101,7 @@ jobs:
         //packages/envoy/cmd/architecture-check:architecture-check_test
         //packages/envoy/cmd/spec-check:spec-check_test
         //packages/envoy/cmd/ci-report:ci-report_test
+        //packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test
         //packages/envoy/listenerwire:listenerwire_test
         //packages/envoy/internal/wirecheck:wirecheck_test
         //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
@@ -199,12 +204,12 @@ jobs:
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
-      # Each is queued as soon as what it needs has run: the pack and the format check right after
-      # the two cache restores, longest first, and the pmdoc differential right after the step that
-      # writes its base. A multi-line script is the body of a shell function, pooled_<entry>, which
-      # the step exports and queues under `bash -e`, as GitHub runs a step's own script: nothing of
-      # it expands before the pool runs it, and actionlint's ShellCheck reads it as code
-      # (.github/ci-notes/ci.md#the-harness-pool says why).
+      # Each is queued after what it needs has run: the pack and the format check right after the
+      # two cache restores, longest first, and the pmdoc differential right after the README guard,
+      # the plain step after the one that writes its base. A multi-line script is the body of a
+      # shell function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub
+      # runs a step's own script: nothing of it expands before the pool runs it, and actionlint's
+      # ShellCheck reads it as code (.github/ci-notes/ci.md#the-harness-pool says why).
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
       - name: Pack envoy binaries
         run: |
@@ -234,12 +239,15 @@ jobs:
           }
           export -f pooled_gofmt
           .github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
+      # why: .github/ci-notes/ci.md#why-envoy-go-build-checks-operating-limit-declarations
+      - name: Check that envoy-dispatch links every package that declares an operating limit
+        run: .github/scripts/check-operating-limits-linked.sh
       # The base the edited-migrations check and the pmdoc differential compare with: what this
       # run's tree lands onto, which .github/scripts/edited-migrations-base.sh picks, fetches into
       # this checkout and prints (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
       # This stays a plain step: it is the job's one command that fetches with a depth
       # (edited-migrations-base.sh through fetch-depth-if-shallow.sh), and it writes GITHUB_OUTPUT
-      # for the two checks below, which a pooled command cannot write.
+      # for later checks, which a pooled command cannot write.
       - id: migration-base
         name: Write the migration base the edited-migrations check and the pmdoc differential compare with
         env:
@@ -247,6 +255,14 @@ jobs:
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           echo "base=$base" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
+      - name: Check that a pull request that adds a route or a setting leaves the server README alone
+        env:
+          BASE: ${{ steps.migration-base.outputs.base }}
+        run: |
+          go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
+          "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
+        working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the
       # editor's read-only engine. A nonzero GATE count fails the step.

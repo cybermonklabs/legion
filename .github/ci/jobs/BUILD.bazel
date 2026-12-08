@@ -739,6 +739,18 @@ job_steps_test(
     ],
 )
 
+# envoy-go-build's README guard builds the current Dispatch server with the host go when the
+# README changed; its link gate reads that server's dependency closure. The full envoy tree in
+# envoy-go-build_steps below also holds declarations outside that closure, so an unlinked
+# operating_limits.go still selects the gate.
+go_srcs(
+    name = "envoy_go_build_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatch-readme-guard",
+    ],
+)
+
 # envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
 # reads the two committed documents from the checkout; its architecture-check and spec-check steps
@@ -755,6 +767,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":action_spec_check",
+        ":envoy_go_build_go_srcs",
         "//:.github/go-release-targets.json",
         "//:dispatch_architecture",
         "//:dispatch_spec",
@@ -763,8 +776,11 @@ job_steps_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
+        "//:go_work",
         "//packages/contracts:schemas/dispatch-openapi.json",
         "//packages/contracts:schemas/dispatch-openapi-v2.json",
+        "//packages/envoy:tree",
+        "//packages/envoy/cmd/dispatch:README.md",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",

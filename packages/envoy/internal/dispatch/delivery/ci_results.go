@@ -410,6 +410,9 @@ func (c *CIResults) readCaller(ctx context.Context, owner, name string, run Fetc
 // It compares the repository's owner and name without regard to case. It resolves aliases
 // in values, not keys. Extra or repeated keys, including merge keys, are not allowed in the job,
 // permissions or with mappings.
+// A push run's caller that fails this check is recorded as CALLER_SHAPE_REFUSED. Rule 19 (p) of
+// .github/scripts/check-workflow-files.sh holds main's own ci-results-push.yaml to this shape
+// without with:.
 func callerShape(content []byte, repository string) (job, why string) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(content, &document); err != nil {

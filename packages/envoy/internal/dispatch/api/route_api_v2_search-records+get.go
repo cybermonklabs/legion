@@ -4,12 +4,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
+	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
 		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
@@ -18,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
-			strconv.Itoa(int(searchRecordsWindowMax.Hours())) + " hours apart: a request without both, or with a wider window, is 400 " +
+			strconv.Itoa(wholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
 			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
 			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
@@ -54,11 +56,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"searched after that item, oldest first, and before those searched before it, newest first where " +
 			"no after is given; with neither, the records come oldest first. An after or a before that is no " +
 			"time and id, and an after above the newest record the caller may see, are 400 POSITION_INVALID naming the parameter " +
-			"and searched_at,id (400 INVALID_QUERY at /api/v1). limit 1 to 500 (default 100) and offset; total " +
+			"and searched_at,id (400 INVALID_QUERY at /api/v1). limit " + strconv.Itoa(least) + " to " + strconv.Itoa(most) +
+			" (default " + strconv.Itoa(fallback) + ") and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +
 			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
-			"should end that window at least the search's own time plus that long before now.",
+			"should end that window at least the search's own time plus that long before now." +
+			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
+			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  s.listSearchRecords,
 		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},

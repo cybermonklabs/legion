@@ -25,11 +25,6 @@ import (
 // body's compressed size and the board's recompute cost at root R14's size.
 const infraSizeTrees = legiontest.DefaultTrees
 
-// firstPayloadBound is the size a first payload may reach, compressed: 300 KB, the bound the
-// root states (dispatch://INFRA-979/spec#b-r14, "the first payload is at most 300 KB
-// compressed"). The board's body is one such payload.
-const firstPayloadBound = 300 * 1024
-
 // boardEntriesFloor is how many issues entries a seeded project's board must carry: the floor
 // check k4 of dispatch://INFRA-2915 counts against.
 const boardEntriesFloor = 20
