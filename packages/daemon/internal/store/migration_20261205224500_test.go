@@ -252,10 +252,11 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 	endedResumes := func(what, prefix string, ofIssue int) {
 		t.Helper()
 		exec(what, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release,
-				first_turn_at, closed_at)
+				first_turn_at, closed_at, claim)
 			select $1::bigint + i, 'legion', 'LEGION-' || (1000 + i), $6::text || j, 'delivery', $4::timestamptz, $4::timestamptz, $1::bigint + i,
 				case when j % $5::int <> 0 then $4::timestamptz + interval '1 minute' end,
-				case when j % $5::int = 0 then $4::timestamptz + interval '1 minute' end
+				case when j % $5::int = 0 then $4::timestamptz + interval '1 minute' end,
+				'legion-legion-legion-' || (1000 + i) || '-' || $6::text || j
 			from generate_series(1, $2::int) i, generate_series(1, $3::int) j order by i, j`,
 			newestFloor, issues, ofIssue, clock, closedEvery, prefix)
 	}
@@ -264,13 +265,14 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 			$4::timestamptz + k * interval '1 minute'
 		from generate_series(1, $3::int) k, generate_series(1, $2::int) i order by k, i`,
 		releaseFloor, issues, releasesOfIssue, clock.Add(-24*time.Hour))
-	exec("record the base's judged resumes", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release, stuck)
+	exec("record the base's judged resumes", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release, stuck, claim)
 		select case when j = $4::int then $1::bigint + i - $2::int else $1::bigint + i end, 'legion', 'LEGION-' || (1000 + i),
-			'role-' || lpad(j::text, 2, '0'), 'delivery', $5::timestamptz, $5::timestamptz, $1::bigint + i, j = $6::int
+			'role-' || lpad(j::text, 2, '0'), 'delivery', $5::timestamptz, $5::timestamptz, $1::bigint + i, j = $6::int,
+			'legion-legion-legion-' || (1000 + i) || '-role-' || lpad(j::text, 2, '0')
 		from generate_series(1, $2::int) i, generate_series(1, $3::int) j order by i, j`,
 		newestFloor, issues, judgedOfIssue, olderJudged, clock, stuckJudged)
-	exec("record the held resume", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release, pause_id)
-		values (0, 'legion', 'LEGION-1001', 'held', 'delivery', $1, $1, $2, $3)`, clock, newestFloor+1, pause)
+	exec("record the held resume", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release, pause_id, claim)
+		values (0, 'legion', 'LEGION-1001', 'held', 'delivery', $1, $1, $2, $3, 'legion-legion-legion-1001-held')`, clock, newestFloor+1, pause)
 	endedResumes("record the base's ended resumes", "ended-", endedOfIssue)
 	if got := countRows(t, st, "pod_releases"); got != baseReleases {
 		t.Fatalf("the base holds %d releases, want %d", got, baseReleases)
@@ -300,14 +302,16 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 	grow = func() {
 		t.Helper()
 		endedResumes("record the base issues' ended resumes", "gone-", goneOfIssue)
-		exec("record another project's open resumes", `insert into pod_resumes (project, issue, role, kind, at, clock_at)
-			select 'widgets', 'WIDGETS-' || i, 'role-' || lpad(j::text, 2, '0'), 'delivery', $3::timestamptz, $3::timestamptz
+		exec("record another project's open resumes", `insert into pod_resumes (project, issue, role, kind, at, clock_at, claim)
+			select 'widgets', 'WIDGETS-' || i, 'role-' || lpad(j::text, 2, '0'), 'delivery', $3::timestamptz, $3::timestamptz,
+				'legion-widgets-widgets-' || i || '-role-' || lpad(j::text, 2, '0')
 			from generate_series(1, $1::int) i, generate_series(1, $2::int) j order by i, j`,
 			otherIssues, otherOpenOfIssue, clock)
-		exec("record another project's ended resumes", `insert into pod_resumes (project, issue, role, kind, at, clock_at, first_turn_at, closed_at)
+		exec("record another project's ended resumes", `insert into pod_resumes (project, issue, role, kind, at, clock_at, first_turn_at, closed_at, claim)
 			select 'widgets', 'WIDGETS-' || (n % $2::int + 1), 'gone-' || n, 'delivery', $3::timestamptz, $3::timestamptz,
 				case when n % $4::int <> 0 then $3::timestamptz + interval '1 minute' end,
-				case when n % $4::int = 0 then $3::timestamptz + interval '1 minute' end
+				case when n % $4::int = 0 then $3::timestamptz + interval '1 minute' end,
+				'legion-widgets-widgets-' || (n % $2::int + 1) || '-gone-' || n
 			from generate_series(1, $1::int) n order by n`,
 			otherGone, otherIssues, clock, closedEvery)
 		exec("record older releases of the base's issues", `insert into pod_releases (id, project, issue, generation, roles, at)
@@ -517,8 +521,9 @@ func TestTheStuckAndStrandedReadsAnswerTheSameAcross20261205224500(t *testing.T)
 			clock = now.Add(time.Minute)
 		}
 		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release,
-				pause_id, closed_at, first_turn_at, queued, stuck)
-			values ($1, $2, $3, $4, 'delivery', $5, $6, $7, $8, $9, $10, $11, $12) returning id`,
+				pause_id, closed_at, first_turn_at, queued, stuck, claim)
+			values ($1, $2, $3, $4, 'delivery', $5, $6, $7, $8, $9, $10, $11, $12,
+				'legion-' || $2::text || '-' || lower($3::text) || '-' || $4::text) returning id`,
 			c.release, c.project, c.issue, c.role, woke, clock, c.seen, pause, closedAt, firstTurnAt, c.queued, c.stuck).Scan(&c.id); err != nil {
 			t.Fatalf("record %s: %v", c.name, err)
 		}
