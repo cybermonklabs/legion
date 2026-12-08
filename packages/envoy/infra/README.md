@@ -4033,9 +4033,10 @@ lines and targets. It needs an `aws`, a `command` and a `random` provider in its
 
 Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
 database bootstrap, the census and the first backup each start an ECS task and wait for it, the
-start command starts the service once, and `<N>-roll-on-new-login` starts a new deployment. Each is
-a `command:local:Command` that runs `/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`,
-`ecs wait`, `ecs describe-tasks`, `ecs list-tasks`, `ecs update-service`, `logs get-log-events`).
+start command sets the service's desired count to 1 when it is 0, at each new task definition, and
+`<N>-roll-on-new-login` starts a new deployment. Each is a `command:local:Command` that runs
+`/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`, `ecs wait`, `ecs describe-tasks`,
+`ecs list-tasks`, `ecs describe-services`, `ecs update-service`, `logs get-log-events`).
 The CLI takes its credentials from that machine's environment, not from the `aws` provider, and the
 region from the component, so that environment must reach the same account as the provider, with
 those actions and `iam:PassRole` on the tasks' roles. A provider that assumes a role into another
@@ -4113,7 +4114,8 @@ and the nightly backup with its schedule, first run and alarm. The next apply wi
 true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
 three outputs are empty strings. It is for a first apply: on a running deployment it deletes the
 service, the backup schedule and the service's, the census's and the backup's log groups with
-their logs, as the preview shows. To stop a running Dispatch, scale its service to zero.
+their logs, as the preview shows. To stop a running Dispatch, scale its service to zero; the next
+apply that changes its task definition, as a new `image` does, starts it again.
 
 ### Outputs
 
