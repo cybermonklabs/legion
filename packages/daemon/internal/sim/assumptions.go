@@ -41,9 +41,10 @@ type Assumption struct {
 	// applies answers whether a run of w rests on the assumption; nil is an assumption every
 	// run of every window rests on. drawn says only a run that draws its outcomes from the
 	// models rests on it (Options.Lengths), load only a run given fitted load rates
-	// (Options.Load), binds only a run under a rule that binds a slot past the review to the
-	// approval of the issue's head (slotRule.bindsPastReview), and forward only a run whose rule
-	// can keep a conflicting head in its phase (AssumptionContext.MovesBack).
+	// (Options.Load), binds only a run whose rule binds a slot past the review to the approval
+	// of the issue's head (slotRule.bindsPastReview) or a run of a window recorded under such a
+	// rule, which rests on it even where applies answers false, and forward only a run whose
+	// rule can keep a conflicting head in its phase (AssumptionContext.MovesBack).
 	applies func(w window.Window) bool
 	drawn   bool
 	load    bool

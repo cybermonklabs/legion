@@ -305,8 +305,9 @@ func (m ConflictModel) Chance(in phase.Phase, merges int, shares, boot bool) flo
 // boot takes a term of its own only where both groups it sets apart hold a conflict and a
 // stretch without one, so that no term runs off to infinity.
 //
-// R5's forecast calls it on the stretches of the other windows (WindowStretches of each), and a
-// run on those of its own window.
+// R5's forecast calls it on the stretches of the other windows, and a run on those of its own
+// window: both read a window's stretches through ConflictMoves.Stretches, on the branch index
+// the window's loops share.
 func FitConflicts(stretches []ConflictStretch) ConflictModel {
 	m := ConflictModel{Stretches: len(stretches), Phases: map[phase.Phase]ConflictPhase{}}
 	var shares, sharesConflicts, boots, bootConflicts int
