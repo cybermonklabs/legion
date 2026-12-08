@@ -115,6 +115,9 @@ type WebhookListener struct {
 	ExecutionRoleArn      pulumi.StringOutput      `pulumi:"executionRoleArn"`
 	TaskRoleArn           pulumi.StringOutput      `pulumi:"taskRoleArn"`
 	ApiTokenSecretArn     pulumi.StringOutput      `pulumi:"apiTokenSecretArn"`
+	// The topic the alarms publish to, the one alarmTopicArn names or the one the component made,
+	// which carries no subscription: a consumer subscribes to it through this output.
+	AlarmTopicArn pulumi.StringOutput `pulumi:"alarmTopicArn"`
 }
 
 // NewWebhookListener registers the listener. Each child is named from name as the reference names
@@ -173,9 +176,10 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		return nil, err
 	}
 	taskGroup := pulumi.StringOutput{}
+	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
-	} else if taskGroup, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId,
+	} else if taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId,
 		network.cidrOf(ctx, invoke), []int{rendering.ListenerPort}, tags, child); err != nil {
 		return nil, err
 	}
@@ -377,8 +381,8 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		serviceArgs.PlatformVersion = pulumi.String(args.PlatformVersion)
 	}
 	serviceOpts := append(slices.Clip(child), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))
-	if egress := network.egress(); len(egress) > 0 {
-		serviceOpts = append(serviceOpts, pulumi.DependsOn(egress))
+	if waits := append(slices.Clip(network.egress()), groupRules...); len(waits) > 0 {
+		serviceOpts = append(serviceOpts, pulumi.DependsOn(waits))
 	}
 	if args.NatsServiceArn != nil {
 		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsServiceArn))
@@ -432,6 +436,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	comp.CloudMapNamespaceId, comp.CloudMapNamespaceName = ns.id, ns.name
 	comp.ExecutionRoleArn, comp.TaskRoleArn = executionRole, taskRole
 	comp.ApiTokenSecretArn = tokenArn
+	comp.AlarmTopicArn = alarmTopic
 	return comp, nil
 }
 
@@ -451,6 +456,9 @@ type listenerSettings struct {
 // each name left out derived from name.
 func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) {
 	if err := args.validate(); err != nil {
+		return listenerSettings{}, err
+	}
+	if err := checkRoleNames(name, madeRoles(args.ExecutionRoleArn == nil, args.TaskRoleArn == nil), args.NamePrefix); err != nil {
 		return listenerSettings{}, err
 	}
 	return listenerSettings{

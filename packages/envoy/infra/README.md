@@ -3439,8 +3439,10 @@ and each listed webhook's inputs.
 
 Each component also outputs what it runs on, named or made: `vpcId`, `subnetIds`,
 `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
-`executionRoleArn` and `taskRoleArn`, and the listener `apiTokenSecretArn`. A second component
-takes the first one's network, cluster and namespace from them.
+`executionRoleArn` and `taskRoleArn`, and the listener `apiTokenSecretArn` and `alarmTopicArn`. A
+second component takes the first one's network, cluster and namespace from them, and a consumer
+subscribes to the alarm topic the listener made, which carries no subscription of its own, through
+`alarmTopicArn`.
 
 ### What `aws:NatsService` deploys
 
@@ -3609,8 +3611,8 @@ A listener fed otherwise pages the same way, with descriptions that overstate wh
 Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`, `internalUrl`,
 `http://<cloudMapServiceName>.<cloudMapNamespaceName>:9020`, what it runs on (`vpcId`, `subnetIds`,
 `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
-`executionRoleArn`, `taskRoleArn`) and `apiTokenSecretArn`, the token's secret, yours or the one
-it made.
+`executionRoleArn`, `taskRoleArn`), `apiTokenSecretArn`, the token's secret, yours or the one
+it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it made.
 
 ### `aws:WebhookListener`'s inputs
 
@@ -3684,7 +3686,9 @@ the input:
 - Either, of the role settings: `permissionsBoundaryArn`, `iamPath` or `namePrefix` given while both
   roles are named, so no role would take it; an `iamPath` that does not start and end with `/` or
   is over 512 characters; a `namePrefix` over 38 characters or holding a character a role name does
-  not take.
+  not take; and, without a `namePrefix`, a component name too long for the roles the component
+  makes, since Pulumi names each of those from the logical name and 8 more characters and a role
+  name takes 64: 41 characters with an execution role, 46 with the task role alone.
 - Either, without an `aws` provider, and the listener, without a `random` provider while it makes
   its API token (see [Providers and transformations](#providers-and-transformations)).
 

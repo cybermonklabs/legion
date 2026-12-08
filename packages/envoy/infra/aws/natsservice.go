@@ -190,9 +190,10 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 	taskGroup := pulumi.StringOutput{}
+	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
-	} else if taskGroup, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId,
+	} else if taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId,
 		network.cidrOf(ctx, invoke), []int{rendering.NatsClientPort}, tags(name), child); err != nil {
 		return nil, err
 	}
@@ -363,6 +364,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}
 	waits := append(append(append([]pulumi.Resource{}, data.mountTargets...), tsnet.mountTargets...), network.egress()...)
+	waits = append(waits, groupRules...)
 	service, err := ecs.NewService(ctx, name+"-service", serviceArgs,
 		append(slices.Clip(child), pulumi.DependsOn(waits))...)
 	if err != nil {
@@ -411,6 +413,9 @@ type natsSettings struct {
 func (args *NatsServiceArgs) resolve(name string) (natsSettings, error) {
 	launch, err := args.validate()
 	if err != nil {
+		return natsSettings{}, err
+	}
+	if err := checkRoleNames(name, madeRoles(args.ExecutionRoleArn == nil, args.TaskRoleArn == nil), args.NamePrefix); err != nil {
 		return natsSettings{}, err
 	}
 	return natsSettings{

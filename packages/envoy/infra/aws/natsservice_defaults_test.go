@@ -3,6 +3,7 @@ package aws_test
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
@@ -185,6 +186,52 @@ func TestNatsServiceWaitsForItsNetworksEgress(t *testing.T) {
 		routeTableAssociationType + "::example-nats-public-0-routes", routeTableAssociationType + "::example-nats-public-1-routes",
 	} {
 		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+egress)
+	}
+}
+
+// The service waits for the rules of a group the component made, on a named network too: the
+// provider takes the group's own allow-all egress away as it creates the group, so a task that
+// starts before <name>-sg-egress exists reaches no registry, no secret and no tailnet.
+func TestNatsServiceWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
+	args := exampleArgs()
+	args.SecurityGroupId = nil
+	_, children := runNats(t, args)
+	deps := children["example-nats-service"].RPC.GetDependencies()
+	for _, rule := range []string{"example-nats-sg-ingress-4222", "example-nats-sg-egress"} {
+		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+ruleType+"::"+rule)
+	}
+}
+
+// A component whose name makes a role name longer than the 64 characters IAM takes is refused
+// before it registers anything, since pulumi-aws refuses that name in the middle of an apply: an
+// autonamed role is its logical name, a hyphen and 7 characters, so 41 letters fit and 42 do not.
+// A namePrefix names every role instead, and the component's own name no longer bounds them.
+func TestNatsServiceRefusesANameTooLongForItsRoles(t *testing.T) {
+	tooLong := strings.Repeat("n", 42)
+	m := newMocks()
+	err := m.Run(func(ctx *pulumi.Context) error {
+		_, err := envoyaws.NewNatsService(ctx, tooLong, minimalNatsArgs())
+		return err
+	})
+	requireInputError(t, err, "namePrefix")
+	require.ErrorContains(t, err, tooLong+"-execution-role")
+	require.Empty(t, m.Registrations(), "a refused component registers nothing")
+
+	prefixed := minimalNatsArgs()
+	prefixed.NamePrefix = "example-"
+	for name, args := range map[string]*envoyaws.NatsServiceArgs{
+		strings.Repeat("n", 41): minimalNatsArgs(),
+		tooLong:                 prefixed,
+	} {
+		m := newMocks()
+		require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
+			prov, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
+			if err != nil {
+				return err
+			}
+			_, err = envoyaws.NewNatsService(ctx, name, args, pulumi.Providers(prov))
+			return err
+		}), "%s registers", name)
 	}
 }
 
