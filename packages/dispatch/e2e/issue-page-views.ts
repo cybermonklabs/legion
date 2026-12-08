@@ -142,7 +142,12 @@ export async function withViews(
     ).toBe(size.touch);
     await body(page, context);
   } finally {
-    await context.close();
+    try {
+      // Closing the context disposes fetched responses; let their route handlers finish first.
+      await context.unrouteAll({ behavior: "wait" });
+    } finally {
+      await context.close();
+    }
   }
 }
 
