@@ -394,9 +394,6 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		server, uri := testnats.StartConfig(t, conf, []string{"-js"}, true)
 		return server, uri, startAdmittingAuthService(t, uri, serviceSeed, issuer, curve, token, machineID)
 	}
-	// start runs the listener in the rendered environment against natsURL (startFirstTime).
-	// The listener presents a token from a test-local file unless presented is empty.
-	// Each attempt reserves a new port and waits for the "envoy-listener listening" line.
 	// A bind failure opens no NATS connection and sends the stub no request.
 	// The listener binds before connecting (cmd/listener/main.go).
 	start := func(t *testing.T, name, natsURL, presented string) *cmdtest.Process {

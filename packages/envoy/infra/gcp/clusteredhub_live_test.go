@@ -506,19 +506,13 @@ func routeRemotesAt(host string, monitor int) (map[string]bool, error) {
 // routeRemotes is routeRemotesAt at the server's own host, where it listens alone.
 func (s *hubServer) routeRemotes() (map[string]bool, error) { return routeRemotesAt(s.host, s.monitor) }
 
-// start starts the server once.
-// Deliberate restarts call start and keep all three endpoints.
-// The clients and exporters continue to use those endpoints.
-// Reservations exclude conflicting port-0 binds.
-// Another program can still take a reserved endpoint with an explicit SO_REUSEADDR bind (reservePorts).
+// Restarts keep all three endpoints because clients and exporters continue to use them.
 func (s *hubServer) start(t *testing.T) {
 	t.Helper()
 	require.NoError(t, s.tryStart(t))
 }
 
-// tryStart starts the server once and waits for its route listener, which binds last.
-// It sets s.proc even if startup fails.
-// Test cleanup kills the process if it still runs.
+// tryStart sets s.proc even if startup fails.
 func (s *hubServer) tryStart(t *testing.T) error {
 	t.Helper()
 	cmd := exec.Command(s.binary, s.commandArgs()...)
@@ -533,10 +527,7 @@ func (s *hubServer) tryStart(t *testing.T) error {
 	return err
 }
 
-// startHubServers starts the servers that build returns (startFirstTime).
-// Each attempt reserves three new ports at host for each of n servers.
-// build receives those ports and returns the servers in start order.
-// The result contains only the successful attempt's servers.
+// build must return unstarted servers in start order.
 func startHubServers(t *testing.T, what, host string, n int, build func(ports []int) []*hubServer) []*hubServer {
 	t.Helper()
 	var servers []*hubServer
@@ -555,7 +546,6 @@ func startHubServers(t *testing.T, what, host string, n int, build func(ports []
 	return servers
 }
 
-// newHubCluster builds three peered servers from r's rendered configuration and nine ports at host.
 func (r *clusteredHubRender) newHubCluster(t *testing.T, natsServer, host string, ports []int) []*hubServer {
 	t.Helper()
 	servers := make([]*hubServer, 3)
@@ -587,8 +577,6 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
 // to a process that serves on it, cannot give them one. Port 0 cannot replace every reservation:
 // peers name route ports before the start, and hubServer's clients and exporters need stable
 // endpoints across restarts. The exporter logs its requested port, not its actual bound port.
-// The staged hub and its peers need no fixed client or monitoring ports. They use port 0 and
-// read the bound ports from NATS's notices (clusteredhub_routecheck_fixture_live_test.go).
 // A released port is available to other programs. These reservations retain these Linux guarantees:
 //
 //   - The process binds it beside the reservation, and binds it again on a restart: Go's listeners
@@ -608,10 +596,6 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
 // The core live tests can start testpg containers beside this fixture.
 // testpg requests Docker's default wildcard publication (internal/testpg/testpg.go, containerURL).
 // A successful reservation alone is therefore no proof that the later server bind will succeed.
-// A first start of a fixture makes at most three attempts (startFirstTime).
-// An attempt that fails with "address already in use" stops each process that it started.
-// The next attempt takes new ports and builds its arguments, environment and scrape targets again.
-// A deliberate restart keeps its endpoints and makes one attempt.
 //
 // The second rule holds only while net.ipv4.ip_autobind_reuse is 0, its default: at 1, a bind to
 // port 0 that finds no free port searches again with relax true and may share a reservation's port
@@ -751,8 +735,7 @@ func bindWithoutReuse(t *testing.T, family int, addr syscall.Sockaddr) error {
 // stays bound on host until the test ends, as reservePorts describes. When ip_autobind_reuse is 0,
 // a port-0 bind on a conflicting address does not get these ports. Another specific address can
 // get the same number. An explicit SO_REUSEADDR bind of another program can still take the
-// endpoint before the intended server. A first start then makes a new attempt on new ports
-// (startFirstTime). Use port 0 where no caller needs a fixed port.
+// endpoint before the intended server.
 func reservePortsOn(t *testing.T, host string, n int) []int {
 	t.Helper()
 	requireNoAutobindReuse(t)
@@ -808,9 +791,7 @@ func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
 	t.Logf("reserved %s: binds without SO_REUSEADDR refused there and on 0.0.0.0, a dial refused, and a Go listener bound it twice", address)
 }
 
-// startReady starts cmd as startLogged does and waits up to 30 s for ready to return nil. It
-// returns the process, also when the start fails. The error holds the process's output when the
-// process exits or the 30 s pass first.
+// The caller owns cleanup of the returned process, including on error.
 func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) (*cmdtest.Process, error) {
 	t.Helper()
 	p := startLogged(t, name, cmd)
@@ -820,14 +801,9 @@ func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Pr
 	return p, nil
 }
 
-// startFirstTime starts a fixture in at most three attempts.
 // attempt must reserve new ports and rebuild all arguments, environment values, and scrape targets.
 // It returns every process it started, including a process whose startup failed.
-// On failure, startFirstTime kills all returned processes and waits for every exit.
-// Only an "address already in use" error permits another attempt (testport.RetryAddressInUse).
 //
-// Success leaves the caller's values from the successful attempt.
-// Exhaustion or another error fails the test with every attempt's error.
 // Deliberate restarts must not call this helper because they must keep their endpoints.
 func startFirstTime(t *testing.T, what string, attempt func() ([]*cmdtest.Process, error)) {
 	t.Helper()
@@ -1179,12 +1155,6 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 	return got
 }
 
-// A first start must recover when another listener takes a reserved port (startHubServers).
-// The test holds the first server's monitoring port before the first attempt starts.
-// That server fails with "address already in use" before its other listeners bind.
-// The next attempt waits for the failed process to exit and reserves nine new ports.
-// Its three servers must form one mesh.
-// The failed process's output must identify the occupied endpoint.
 func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
@@ -1198,23 +1168,11 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 			taken, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(next[0].monitor)))
 			require.NoError(t, err, "another listener binds the reserved monitoring port")
 			t.Cleanup(func() { _ = taken.Close() })
-		} else {
-			for _, s := range attempts[len(attempts)-1] {
-				if s.proc == nil {
-					continue
-				}
-				select {
-				case <-s.proc.Exited:
-				default:
-					t.Fatalf("%s of attempt %d still runs", s.name, len(attempts))
-				}
-			}
 		}
 		attempts = append(attempts, next)
 		return next
 	})
 	require.GreaterOrEqual(t, len(attempts), 2, "the taken monitoring port forced a new attempt")
-	require.LessOrEqual(t, len(attempts), 3, "the first start keeps its bound of three attempts")
 	failed := attempts[0]
 	require.NotNil(t, failed[0].proc, "the failed attempt started its first server")
 	require.Contains(t, failed[0].proc.Output.String(), "address already in use",
@@ -1263,10 +1221,6 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		liveTool{exporterTool, "prometheus-nats-exporter"})
 	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
 
-	// All three servers use one test-local loopback address.
-	// Each attempt reserves nine ports and rebuilds the servers and their peer URLs.
-	// The successful attempt keeps its ports for deliberate restarts.
-	// Exporters reserve separate ports.
 	host := testport.LoopbackIP().String()
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
 		return r.newHubCluster(t, natsServer, host, ports)

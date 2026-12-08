@@ -127,8 +127,6 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 		// refused login it makes is the "authentication error" the rogue rows count.
 		host := testport.LoopbackIP().String()
 		r := renders["authorization"]
-		// Each server's NATS_ROUTE_URLS names the route ports of all three. So a first start that
-		// fails with "address already in use" builds all three servers again on nine new ports.
 		var servers []*routeServer
 		startFirstTime(t, "the three servers", func() ([]*cmdtest.Process, error) {
 			drawn := reservePortsOn(t, host, 9)
@@ -287,8 +285,6 @@ func routeServerArgs(t *testing.T, r *clusteredHubRender, dir, host string, clie
 		"-a", host, "-p", strconv.Itoa(client), "-m", strconv.Itoa(monitor), "-P", filepath.Join(dir, "nats.pid"))
 }
 
-// tryRouteServer starts one server on r's configuration and the three ports drawn at host.
-// Its environment contains vars and SERVER_NAME.
 // The returned server holds its process even if startup fails.
 func tryRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host string, drawn []int, vars []string) (*routeServer, error) {
 	t.Helper()
@@ -302,8 +298,6 @@ func tryRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host 
 	return s, err
 }
 
-// startRouteServer starts a server that no peer names before startup (startFirstTime).
-// Each attempt reserves three new ports at host.
 func startRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host string, vars []string) *routeServer {
 	t.Helper()
 	var s *routeServer
@@ -315,8 +309,6 @@ func startRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, hos
 	return s
 }
 
-// startRogue starts a server in the hub's cluster without a configuration file or JetStream (startFirstTime).
-// Each attempt reserves three new ports at host.
 // NATS solicits routes only after its route listener binds (server/route.go, startRouteAcceptLoop).
 // A bind failure therefore adds no peer-refusal lines to the counts.
 func startRogue(t *testing.T, natsServer, name, host string, routes []string) *cmdtest.Process {

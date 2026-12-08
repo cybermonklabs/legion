@@ -130,8 +130,6 @@ type stagedHub struct {
 	passwordVar, routesVar string
 }
 
-// newStagedHub starts the three servers on the env render, with the route password and the route
-// URLs in their environment, and waits for their mesh.
 func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServer, password string) *stagedHub {
 	t.Helper()
 	return startStagedHub(t, func() *stagedHub {
@@ -139,9 +137,7 @@ func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServ
 	})
 }
 
-// startStagedHub starts the staged hub (startFirstTime).
-// Each attempt calls prepare to reserve new route ports and rebuild every server's environment.
-// It starts the servers in order and waits for the successful attempt's mesh.
+// prepare must return an unstarted fixture.
 func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
 	t.Helper()
 	var h *stagedHub
@@ -161,7 +157,6 @@ func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
 	return h
 }
 
-// prepareStagedHub builds one initial fixture with new route reservations and no running process.
 func prepareStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServer, password string) *stagedHub {
 	t.Helper()
 	r := renders["env"]
@@ -200,18 +195,15 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-// start starts s once and fails the test if startup fails.
-// Deliberate restarts keep the route endpoint.
+// Restarts keep the route endpoint named in the other servers' environments.
 // The recorded start uses UTC with one-second precision, as the API server reports it.
 // Output timestamps follow the container runtime's convention.
-// The client and monitoring ports come from the process's bind notices.
 func (h *stagedHub) start(t *testing.T, s *stagedServer) {
 	t.Helper()
 	require.NoError(t, h.tryStart(t, s))
 }
 
-// tryStart starts s once and sets s.proc even if startup fails.
-// Only initial fixture setup retries a bind failure (startStagedHub).
+// tryStart sets s.proc even when startup fails.
 func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
@@ -229,7 +221,6 @@ func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	return nil
 }
 
-// natsListenPort reads the port from a notice that NATS writes after its listener binds.
 // Call it after the route listener is ready, when both earlier listeners have bound.
 func natsListenPort(t *testing.T, out, notice string) int {
 	t.Helper()
@@ -487,7 +478,6 @@ func startPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) 
 	return p, net.JoinHostPort(host, strconv.Itoa(monitor))
 }
 
-// startRoutePeer starts command's process on a new reserved route port (startFirstTime).
 // command must use port 0 for its client and monitoring listeners.
 func startRoutePeer(t *testing.T, name, routeHost string, command func(route int) *exec.Cmd) *cmdtest.Process {
 	t.Helper()

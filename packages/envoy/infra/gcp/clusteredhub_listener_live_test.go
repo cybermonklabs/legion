@@ -110,8 +110,6 @@ func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticate
 	return env
 }
 
-// startLiveListener starts a listener in the pod's environment (startReservedListener).
-// It returns the successful process and its listening port.
 func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Process, int) {
 	t.Helper()
 	return startReservedListener(t, name, binary, func(port int) []string {
@@ -119,13 +117,10 @@ func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Pro
 	})
 }
 
-// startReservedListener starts a listener with env's environment for its port (startFirstTime).
-// Each attempt reserves a new port and waits for /healthz to answer 200 there.
 // The listener binds ENVOY_LISTEN_HOST=0.0.0.0, as the pod does.
 // It cannot inherit a cmdtest.HoldPort socket because that socket listens on loopback alone.
 //
 // A bind failure opens no NATS connection because the listener binds before connecting (cmd/listener/main.go).
-// The result contains the successful process and its port.
 func startReservedListener(t *testing.T, name, binary string, env func(port int) []string) (*cmdtest.Process, int) {
 	t.Helper()
 	var process *cmdtest.Process

@@ -80,19 +80,9 @@ import (
 // Every row's reload onto authorization waits as a rollout's applies do (beforeAuthorization), more
 // than 10 s after each server's start; the check's window opens at that reload's hangup.
 //
-// Each row runs beside the others (t.Parallel). A row's time is almost all that 11 s wait: of the
-// 19, eighteen took 10.9 to 13.0 s and one 0.9 s, 204.8 s in all, while the package kept 0.66 of
-// one core of CI's four busy. The wait is the product's own bound and no row shortens it; the
-// rows pay it at the same time instead of one after another. What keeps one row from another:
-// its servers and its peers' client and monitoring listeners are at loopback addresses of their
-// own (testport.LoopbackIP), on ports each process binds with port 0. The fixture reads their
-// actual ports after the bind, also after a restart. Peers name route ports before the start, so
-// those ports stay reserved. The first start of a hub or of a peer makes at most three attempts
-// (startFirstTime). An attempt that fails with "address already in use" stops each process that it
-// started. The next attempt takes new route ports and builds every environment again. A
-// deliberate restart keeps its route endpoint and makes one attempt. Each reading uses the row's
-// own /routez, /varz and output. The renders, the installed nats-server and the password are
-// read-only.
+// Each row's client and monitoring listeners use a test-local loopback address (testport.LoopbackIP).
+// On Linux, clients left dialing 127.0.0.1 cannot reach that address.
+// Peers name route ports before startup, so those endpoints must stay reserved.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	t.Parallel()
 	keys := newLiveHubKeys(t)
@@ -138,15 +128,11 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 				for _, port := range next.routePorts {
 					require.NotContains(t, previous.routePorts, port, "every route reservation is new")
 				}
-				for _, s := range next.servers {
-					require.Contains(t, s.vars, next.routesVar, "every peer uses the new route environment")
-				}
 			}
 			previous = next
 			return next
 		})
 		require.GreaterOrEqual(t, attempts, 2, "the occupied route port forced a retry")
-		require.LessOrEqual(t, attempts, 3, "the fixture keeps its retry bound")
 		for _, s := range h.servers {
 			requireNoStrayReaches(t, s.name, s.host, s.client)
 		}

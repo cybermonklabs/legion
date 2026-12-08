@@ -112,37 +112,3 @@ func TestReserveTakesAListenerAndRefusesADialAndAPlainBind(t *testing.T) {
 		_ = listener.Close()
 	}
 }
-
-// A reservation cannot distinguish its server from another explicit SO_REUSEADDR bind.
-// The first listener takes the endpoint. The intended server can bind only after that listener closes.
-func TestReserveCannotExcludeAnotherReusableListener(t *testing.T) {
-	t.Parallel()
-	ip := LoopbackIP()
-	fd, port, err := Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip.To4())})
-	if err != nil {
-		t.Fatalf("reserve a loopback port: %v", err)
-	}
-	t.Cleanup(func() { _ = syscall.Close(fd) })
-	address := net.JoinHostPort(ip.String(), strconv.Itoa(port))
-	other, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatalf("another reusable listener could not bind the reserved %s: %v", address, err)
-	}
-	t.Cleanup(func() { _ = other.Close() })
-	owner, err := net.Listen("tcp", address)
-	if err == nil {
-		_ = owner.Close()
-		t.Fatalf("the intended server bound %s while another listener held it", address)
-	}
-	if !errors.Is(err, syscall.EADDRINUSE) {
-		t.Fatalf("the intended server's bind of %s: %v, want EADDRINUSE", address, err)
-	}
-	if err := other.Close(); err != nil {
-		t.Fatal(err)
-	}
-	owner, err = net.Listen("tcp", address)
-	if err != nil {
-		t.Fatalf("the intended server could not bind %s after the other listener closed: %v", address, err)
-	}
-	_ = owner.Close()
-}

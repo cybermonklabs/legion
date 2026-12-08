@@ -164,7 +164,6 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 	monitor, err := url.Parse(srv.MonitorURL())
 	require.NoError(t, err)
 	var served []promSeries
-	// The first start reserves a new port at each attempt (startFirstTime).
 	startFirstTime(t, "the exporter", func() ([]*cmdtest.Process, error) {
 		port := reservePorts(t, 1)[0]
 		args := podArgs(t, rendered, map[string]string{"-port=7777": fmt.Sprintf("-port=%d", port), "localhost:8222": monitor.Host})

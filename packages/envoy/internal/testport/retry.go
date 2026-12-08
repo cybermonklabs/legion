@@ -5,9 +5,7 @@ import (
 	"fmt"
 )
 
-// RetryAddressInUse calls start at most three times and returns nil on the first success.
-// It retries only an address-already-in-use error. The final error names each failed attempt.
-// start must stop its failed processes before it returns.
+// RetryAddressInUse's start must stop the processes of a failed attempt before it returns.
 func RetryAddressInUse(start func() error) error {
 	var failures []error
 	for attempt := 1; attempt <= 3; attempt++ {

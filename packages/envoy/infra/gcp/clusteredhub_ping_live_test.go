@@ -86,10 +86,6 @@ func (d drained) closedBy(from time.Time, bound time.Duration) bool {
 // cluster requires configured routes").
 func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) drained {
 	t.Helper()
-	// Both servers listen at one loopback address of the test's own (hubServer.host). Each first
-	// start makes a new attempt on new ports when another program takes a reserved port
-	// (startHubServers). The proxy names B's route port, so the proxy starts after B. Nothing
-	// names A's ports before A starts.
 	host := testport.LoopbackIP().String()
 	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
 		b := r.newHubServer(t, r.release+"-1", binary, natsConf, host, ports)
