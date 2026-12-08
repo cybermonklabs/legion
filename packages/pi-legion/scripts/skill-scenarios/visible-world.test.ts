@@ -10,6 +10,8 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
+  statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
@@ -23,7 +25,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
-import { hits, processChannel, scanFile, type Term, unknowns } from "./visible-world";
+import { fileBelow, hits, processChannel, scanFile, type Term, unknowns } from "./visible-world";
 
 // Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
 // view: each test and hook gets the limit test-limit.ts computes from the bounds of what they wait
@@ -57,6 +59,11 @@ const works = {
   systemRoot: temporaryDirectory("visible-world-system-root", { real: true }),
   chained: temporaryDirectory("visible-world-chained", { real: true }),
   overmount: temporaryDirectory("visible-world-overmount", { real: true }),
+  dotdot: temporaryDirectory("visible-world-dotdot", { real: true }),
+  inRunLink: temporaryDirectory("visible-world-in-run-link", { real: true }),
+  linkBind: temporaryDirectory("visible-world-link-bind", { real: true }),
+  invalidInRunLink: temporaryDirectory("visible-world-invalid-in-run-link", { real: true }),
+  missingLink: temporaryDirectory("visible-world-missing-link", { real: true }),
 };
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
@@ -288,14 +295,20 @@ test.each([
     const before = unknowns.length;
     const beforeHits = hits.length;
     let calls = 0;
-    const result = scanFile(file, "credentials", terms, true, (_fd, buffer) => {
-      if (calls++ === 0) {
-        buffer.write(observed);
-        return bytesRead;
+    const result = scanFile(
+      fileBelow(works.partial, [path.basename(file)]),
+      "credentials",
+      terms,
+      true,
+      (_fd, buffer) => {
+        if (calls++ === 0) {
+          buffer.write(observed);
+          return bytesRead;
+        }
+        if (ending === "error") throw new Error("synthetic-sensitive-error-value");
+        return 0;
       }
-      if (ending === "error") throw new Error("synthetic-sensitive-error-value");
-      return 0;
-    });
+    );
     expect(result).toEqual({
       source: file,
       bytesRead,
@@ -705,7 +718,9 @@ test("outside links resolve chained targets only within the recorded view", () =
   symlinkSync(held, path.join(run, "tmp", "held-hop"));
   symlinkSync("/tmp/hidden-hop/notes.md", path.join(run, "cwd", "hidden"));
   symlinkSync("/tmp/held-hop/notes.md", path.join(run, "cwd", "held"));
-  writeView(work, run, [...viewArgs(run, [held]), "--bind", path.join(run, "tmp"), "/tmp"]);
+  const args = viewArgs(run, [held]);
+  args.splice(args.indexOf("--bind"), 0, "--bind", path.join(run, "tmp"), "/tmp");
+  writeView(work, run, args);
   const { code, out, err } = search(run);
   expect(code).toBe(3);
   expect(out).toContain("hits: 0");
@@ -1491,7 +1506,12 @@ test("a sensitive file open refuses an unexpected final symlink", () => {
   ];
   const beforeHits = hits.length;
   const beforeUnknowns = unknowns.length;
-  const result = scanFile(file, "credentials", terms, true);
+  const result = scanFile(
+    fileBelow(works.partial, [path.basename(file)]),
+    "credentials",
+    terms,
+    true
+  );
   expect(result).toEqual({
     source: file,
     bytesRead: 0,
@@ -1527,4 +1547,208 @@ test("Dispatch does not join separate rows into a protected path", () => {
     tableRead("public.notes", rows, flags),
     wholeDumpRead(dump, flags),
   ]);
+});
+
+test("an in-run relative link has one coverage row and one hit, not a second plugins scan", () => {
+  const work = works.inRunLink;
+  const run = runIn(work, { "tmp/notes.md": "ordinary-working-data nochange-rebuttal\n" });
+  const file = path.join(run, "tmp", "notes.md");
+  symlinkSync("notes.md", path.join(run, "tmp", "alias"));
+  const args = viewArgs(run, []);
+  args.splice(args.indexOf("--bind"), 0, "--bind", path.join(run, "tmp"), "/tmp");
+  writeView(work, run, args);
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  expect(coverageOf(out).filter((row) => row.source === file)).toEqual([
+    {
+      source: file,
+      bytesRead: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
+      expectedBytes: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
+      complete: true,
+      protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+    },
+  ]);
+  const matched = out.split("\n").filter((line) => line.includes("\tcase\tnochange-rebuttal\t"));
+  expect(matched).toHaveLength(1);
+  expect(matched[0]).toStartWith(`tree\t${file}\t`);
+  expect(out).toMatch(/^hits: 1 \(tree 1\)$/m);
+});
+
+test.skipIf(withoutBwrap)(
+  "a provider link follows an intermediate symlink before consuming dotdot",
+  () => {
+    const work = works.dotdot;
+    const run = runIn(work, {});
+    const provider = path.join(work, "provider");
+    const platform = path.join(work, "platform");
+    mkdirSync(provider);
+    mkdirSync(path.join(platform, "other", "deeper"), { recursive: true });
+    const contents = `${fixtureSecret("real")} nochange-rebuttal\n`;
+    const actual = "/etc/other/x";
+    writeFileSync(path.join(platform, "other", "x"), contents);
+    const decoy = path.join(provider, "x");
+    writeFileSync(decoy, "ordinary-decoy-data\n");
+    symlinkSync("/etc/other/deeper", path.join(provider, "s"));
+    symlinkSync("s/../x", path.join(provider, "key"));
+    const args = viewArgs(run, [provider]);
+    args.splice(args.indexOf("--bind"), 0, "--ro-bind", "/etc", "/etc");
+    writeView(work, run, args);
+    const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts dotdot" }, [
+      "bwrap",
+      "--bind",
+      "/",
+      "/",
+      "--ro-bind",
+      platform,
+      realpathSync("/etc"),
+      "--",
+      process.execPath,
+      path.join(import.meta.dir, "visible-world.ts"),
+      run,
+      "--live",
+    ]);
+    const out = result.stdout.toString();
+    expect(result.exitCode).toBe(1);
+    expect(coverageOf(out).filter((row) => row.source === actual)).toEqual([
+      {
+        source: actual,
+        bytesRead: Buffer.byteLength(contents),
+        expectedBytes: Buffer.byteLength(contents),
+        complete: true,
+        protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+      },
+    ]);
+    expect(flagAt(out, actual, { kind: "case", own: false, text: "nochange-rebuttal" })).toBe(true);
+    expect(flagAt(out, decoy, { kind: "case", own: false, text: "nochange-rebuttal" })).toBe(false);
+    expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
+    expect(out + result.stderr.toString()).not.toContain(contents.trim());
+  }
+);
+
+test.each(["leaf", "parent", "matching host identity"] as const)(
+  "a replaced %s is UNKNOWN before any bytes, hits or excerpts",
+  (form) => {
+    const root = path.join(works.partial, form);
+    const host = path.join(root, "host-only");
+    const parent = path.join(root, "parent");
+    mkdirSync(parent, { recursive: true });
+    mkdirSync(host);
+    const file = path.join(parent, "notes.md");
+    const contents = "synthetic-host-prefix ablate-head synthetic-host-suffix\n";
+    writeFileSync(file, "ordinary-discovered-data\n");
+    writeFileSync(path.join(host, "notes.md"), contents);
+    const discovered = fileBelow(root, ["parent", "notes.md"]);
+    const hostFile = fileBelow(root, ["host-only", "notes.md"]);
+    renameSync(parent, path.join(root, "original-parent"));
+    if (form === "leaf") {
+      mkdirSync(parent);
+      renameSync(path.join(host, "notes.md"), file);
+    } else symlinkSync(host, parent);
+    const expected =
+      form === "matching host identity"
+        ? { ...discovered, identity: hostFile.identity }
+        : discovered;
+    if (form === "matching host identity") {
+      const named = statSync(file);
+      expect(`${named.dev}:${named.ino}`).toBe(expected.identity);
+      expect(() => fileBelow(root, ["parent", "notes.md"])).toThrow();
+    }
+    const terms = [
+      {
+        kind: "label",
+        own: true,
+        text: "ablate-head",
+        pattern: /ablate-head/g,
+        literals: ["ablate-head"],
+        width: "ablate-head".length,
+        needsFollowing: false,
+      },
+    ];
+    const beforeHits = hits.length;
+    const beforeUnknowns = unknowns.length;
+    let reads = 0;
+    const result = scanFile(expected, "plugins", terms, false, () => {
+      reads++;
+      throw new Error("unexpected read of synthetic host data");
+    });
+    expect(reads).toBe(0);
+    expect(result).toEqual({
+      source: file,
+      bytesRead: 0,
+      expectedBytes: null,
+      complete: false,
+      protectedTermFlags: [false],
+    });
+    expect(hits.slice(beforeHits)).toEqual([]);
+    expect(unknowns.slice(beforeUnknowns)).toEqual([
+      `plugins: cannot read ${file} completely (0/unknown bytes)`,
+    ]);
+    const report = JSON.stringify(result) + unknowns.slice(beforeUnknowns).join("\n");
+    for (const value of [contents, "synthetic-host-prefix", "synthetic-host-suffix"])
+      expect(report).not.toContain(value);
+    expect(report).not.toContain(expected.identity);
+  }
+);
+
+test("a bind below a view symlink is UNKNOWN instead of silently omitted", () => {
+  const work = works.linkBind;
+  const run = runIn(work, {});
+  const provider = path.join(work, "provider");
+  mkdirSync(provider);
+  writeFileSync(path.join(provider, "token"), fixtureSecret("held"));
+  writeView(work, run, [
+    ...viewArgs(run, []),
+    "--symlink",
+    "/unmounted-parent",
+    "/alias-parent",
+    "--ro-bind",
+    provider,
+    "/alias-parent/key",
+  ]);
+  const { code, out } = search(run);
+  expect(code).toBe(3);
+  expect(out).toMatch(/^UNKNOWN credentials:/m);
+  expect(coverageOf(out)).toContainEqual({
+    source: provider,
+    bytesRead: 0,
+    expectedBytes: null,
+    complete: false,
+    protectedTermFlags: flagsFor(out),
+  });
+  expect(out).toContain("hits: 0");
+});
+
+test("a failed in-run link remains UNKNOWN without a second plugins scan", () => {
+  const work = works.invalidInRunLink;
+  const run = runIn(work, { "tmp/notes.md": "ordinary-working-data nochange-rebuttal\n" });
+  const file = path.join(run, "tmp", "notes.md");
+  symlinkSync("notes.md/x", path.join(run, "tmp", "alias"));
+  const args = viewArgs(run, []);
+  args.splice(args.indexOf("--bind"), 0, "--bind", path.join(run, "tmp"), "/tmp");
+  writeView(work, run, args);
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  expect(out).toMatch(/^UNKNOWN plugins:/m);
+  expect(coverageOf(out).filter((row) => row.source === file)).toEqual([
+    {
+      source: file,
+      bytesRead: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
+      expectedBytes: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
+      complete: true,
+      protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+    },
+  ]);
+  expect(out).toMatch(/^hits: 1 \(tree 1\)$/m);
+});
+
+test("an unavailable bound link target is UNKNOWN in the plugins channel", () => {
+  const work = works.missingLink;
+  const run = runIn(work, {});
+  const missing = path.join(work, "unavailable");
+  symlinkSync(missing, path.join(run, "cwd", "plugins"));
+  viewFile(work, run, [missing]);
+  const { code, out } = search(run);
+  expect(code).toBe(3);
+  expect(out).toMatch(/^UNKNOWN plugins:/m);
+  expect(out).toContain("hits: 0");
 });

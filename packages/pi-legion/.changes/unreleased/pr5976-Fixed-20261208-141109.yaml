@@ -5,6 +5,9 @@ body: |-
     Credential sources, their symbolic-link and hard-link aliases, environment and command inputs, and Dispatch dump results never report matched content or arbitrary exception text.
     Chunk overlap preserves protected-name matches and regex word boundaries without duplicate hits; the current run's own opaque directory id remains allowed.
     Provider-directory binds at system roots remain sensitive after the initial platform mounts, and both bind inventory and outside-link inspection resolve links and child overmounts in the recorded view instead of following unrelated host paths.
+    Symlinks expand before later parent components, and resolved host paths keep in-run links from adding duplicate plugin scans.
+    Discovery identities reach every file scan and cached alias check before any byte is read.
+    Changed files and intermediate-directory links remain UNKNOWN without hits or excerpts, using bounded no-follow descriptor walks.
     The Dispatch channel searches COPY data rows rather than schema framing, reports protected-term flags per table with full-dump parse coverage, and keeps unterminated COPY blocks, INSERT-form dumps and unexpected lines UNKNOWN without printing their contents.
 time: 2026-12-08T14:11:09Z
 custom:

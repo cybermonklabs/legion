@@ -52,7 +52,7 @@
 // Regular files, including native modules and credential binds, are read with bounded buffers and
 // no size cutoff. A changing file or a short/failed read is UNKNOWN, never complete coverage.
 import { execFileSync, spawnSync } from "node:child_process";
-import type { Dirent, Stats } from "node:fs";
+import type { Stats } from "node:fs";
 import {
   closeSync,
   constants,
@@ -514,23 +514,105 @@ const fileIdentity = (file: { dev: number; ino: number }) => `${file.dev}:${file
 // Populate before reading any bytes, so an alias in the run cannot publish bind contents.
 const credentialFiles = new Set<string>();
 
+/** A discovery snapshot, not a pathname to stat again when inspection starts. */
+export interface FoundFile {
+  readonly file: string;
+  readonly root: string;
+  readonly parts: readonly string[];
+  readonly identity: string;
+}
+
+const DIRECTORY_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+const FILE_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
+const descriptorPath = (fd: number, name?: string) =>
+  `/proc/self/fd/${fd}${name === undefined ? "" : `/${name}`}`;
+
+const isComponent = (name: string | undefined): name is string =>
+  name !== undefined && name !== "" && name !== "." && name !== ".." && !name.includes("/");
+
+/** Compare both sides of the open too: some kernels follow directory links despite NOFOLLOW. */
+function openDirectory(file: string): number {
+  const named = lstatSync(file);
+  if (!named.isDirectory()) throw new Error("not a directory");
+  const fd = openSync(file, DIRECTORY_FLAGS);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isDirectory() || fileIdentity(opened) !== fileIdentity(named))
+      throw new Error("directory changed");
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+/** Walk a canonical host path with at most two directory descriptors live. Source aliases are
+ * canonicalized at mount interpretation; even ancestors of that root must remain link-free. */
+function inDirectory<T>(root: string, parts: readonly string[], use: (fd: number) => T): T {
+  if (!path.isAbsolute(root)) throw new Error("not an absolute root");
+  let fd = openDirectory("/");
+  try {
+    for (const name of [...root.split("/").filter(Boolean), ...parts]) {
+      if (!isComponent(name)) throw new Error("not a path component");
+      const next = openDirectory(descriptorPath(fd, name));
+      closeSync(fd);
+      fd = next;
+    }
+    return use(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function atEntry<T>(root: string, parts: readonly string[], use: (file: string) => T): T {
+  if (parts.length === 0) {
+    if (root === "/") return use(root);
+    return inDirectory(path.dirname(root), [], (fd) =>
+      use(descriptorPath(fd, path.basename(root)))
+    );
+  }
+  const leaf = parts[parts.length - 1];
+  if (!isComponent(leaf)) throw new Error("not a path component");
+  return inDirectory(root, parts.slice(0, -1), (fd) => use(descriptorPath(fd, leaf)));
+}
+
+/** Capture an identity through the same no-follow parent walk used by the byte reader. */
+export function fileBelow(root: string, parts: readonly string[]): FoundFile {
+  const identity = atEntry(root, parts, (file) => fileIdentity(lstatSync(file)));
+  return { file: path.join(root, ...parts), root, parts: [...parts], identity };
+}
+
+/** No descriptor can supply bytes until it matches the immutable discovery identity. */
+function openDiscovered(discovered: FoundFile): number {
+  const fd = atEntry(discovered.root, discovered.parts, (file) => openSync(file, FILE_FLAGS));
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || fileIdentity(opened) !== discovered.identity)
+      throw new Error("file changed since discovery");
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
 /** Read through EOF, not through the first hit. The injectable read has readSync's short-read
  * semantics; production always uses the descriptor opened and checked here. */
 export function scanFile(
-  file: string,
+  discovered: FoundFile,
   channel: string,
   terms: readonly FileTerm[],
   sensitive = false,
   read: (fd: number, buffer: Buffer) => number = (fd, buffer) =>
     readSync(fd, buffer, 0, buffer.length, null)
 ): Coverage {
+  const { file, root, parts, identity } = discovered;
   let fd: number | undefined;
   let expectedBytes: number | null = null;
   let bytesRead = 0;
   let complete = false;
   let text = "";
   let base = 0;
-  let sourceKey = file;
   // Environment and command channels decode UTF-8; other regular-file channels match Latin-1.
   const decoder =
     channel === "env" || channel === "command" ? new StringDecoder("utf8") : undefined;
@@ -553,7 +635,7 @@ export function scanFile(
       found,
       next,
       flags,
-      sourceKey,
+      sourceKey: identity,
     });
     // Starts before end belong to this window exactly once. Keep left context for excerpts and
     // assertions; the unowned tail holds a whole maximum-width match plus its following byte.
@@ -563,13 +645,10 @@ export function scanFile(
     start = end;
   };
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    fd = openDiscovered(discovered);
     const before = fstatSync(fd);
-    sourceKey = fileIdentity(before);
-    sensitive ||=
-      channel === "env" || channel === "command" || credentialFiles.has(fileIdentity(before));
-    if (sensitive) credentialFiles.add(fileIdentity(before));
-    if (!before.isFile()) throw new Error("not a regular file");
+    sensitive ||= channel === "env" || channel === "command" || credentialFiles.has(identity);
+    if (sensitive) credentialFiles.add(identity);
     expectedBytes = before.size;
     const buffer = Buffer.allocUnsafe(Math.min(READ_SIZE, expectedBytes + 1));
     for (;;) {
@@ -582,7 +661,7 @@ export function scanFile(
         if (decoder !== undefined) text += decoder.end();
         match(bytesRead === expectedBytes, true);
         const after = fstatSync(fd);
-        const named = statSync(file);
+        const named = atEntry(root, parts, (entry) => lstatSync(entry));
         complete =
           bytesRead === expectedBytes &&
           after.size === before.size &&
@@ -611,7 +690,7 @@ export function scanFile(
   } catch {
     // No exception text is safe to publish for a credential source.
   } finally {
-    if (!complete) match(false, true);
+    if (!complete && fd !== undefined) match(false, true);
     if (fd !== undefined) {
       try {
         closeSync(fd);
@@ -628,22 +707,36 @@ export function scanFile(
   return { source: file, bytesRead, expectedBytes, complete, protectedTermFlags: flags };
 }
 
-/** Every file under `dir`, without following a link; each link's target is returned apart. A
- *  directory it cannot list is UNKNOWN under `tree`: what that directory holds goes unread. */
-function walk(dir: string, files: string[], links: string[]) {
-  let entries: Dirent[];
+interface FoundLink extends FoundFile {
+  readonly target: string;
+}
+
+/** Capture entries and link text through held parents, never through an untrusted host link. */
+function walk(root: string, files: FoundFile[], links: FoundLink[], parts: string[] = []) {
+  const directories: string[][] = [];
+  const dir = path.join(root, ...parts);
   try {
-    entries = readdirSync(dir, { withFileTypes: true });
+    inDirectory(root, parts, (fd) => {
+      for (const name of readdirSync(descriptorPath(fd))) {
+        const child = [...parts, name];
+        const file = path.join(root, ...child);
+        try {
+          const at = descriptorPath(fd, name);
+          const named = lstatSync(at);
+          const discovered = { file, root, parts: child, identity: fileIdentity(named) };
+          if (named.isSymbolicLink()) links.push({ ...discovered, target: readlinkSync(at) });
+          else if (named.isDirectory()) directories.push(child);
+          else if (named.isFile()) files.push(discovered);
+        } catch {
+          unknowns.push(`tree: cannot inspect ${file}`);
+        }
+      }
+    });
   } catch {
     unknowns.push(`tree: cannot list ${dir}`);
     return;
   }
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isSymbolicLink()) links.push(full);
-    else if (entry.isDirectory()) walk(full, files, links);
-    else if (entry.isFile()) files.push(full);
-  }
+  for (const child of directories) walk(root, files, links, child);
 }
 
 function gitRepositories(files: string[]): string[] {
@@ -664,6 +757,7 @@ interface Mount {
   readonly source?: string;
   readonly link?: string;
 }
+const bindRoots = new WeakMap<Mount, string>();
 
 /** The mounts in bwrap's view arguments, optionally collecting the non-bind arguments. */
 export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
@@ -673,8 +767,16 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
     const bind = /^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(mode);
     const n =
       bind || mode === "--symlink" ? 2 : Number(/^--(?:tmpfs|dev|proc|chdir|perms)$/.test(mode));
-    if (bind) mounts.push({ mode, dest: args[at + 2] ?? "", source: args[at + 1] ?? "" });
-    else {
+    if (bind) {
+      const source = args[at + 1] ?? "";
+      const mount = { mode, dest: args[at + 2] ?? "", source };
+      mounts.push(mount);
+      try {
+        bindRoots.set(mount, realpathSync(source));
+      } catch {
+        // A missing source remains unread; never retry host alias resolution during discovery.
+      }
+    } else {
       if (mode === "--symlink")
         mounts.push({ mode, dest: args[at + 2] ?? "", link: args[at + 1] ?? "" });
       else if (mode === "--tmpfs" || mode === "--dev" || mode === "--proc")
@@ -714,83 +816,108 @@ function rigBinds(runDir: string, mounts: readonly Mount[]) {
 const covers = (dest: string, place: string) =>
   dest === "/" || place === dest || place.startsWith(`${dest}/`);
 
-/** Where the host holds `place`, a path of the agent's view: under the source of the last mount
- *  that covers it, through the view's own links; undefined where the view holds nothing there or
- *  an empty mount of its own. */
-function hostPath(place: string, mounts: readonly Mount[]): string | undefined {
-  let at = place;
-  for (let hops = 0; hops < 8; hops++) {
-    const mount = mounts.findLast(({ dest }) => covers(dest, at));
-    if (mount === undefined) return undefined;
-    const rest = mount.dest === "/" ? at : at.slice(mount.dest.length);
-    if (mount.source !== undefined) return path.join(mount.source, rest);
-    if (mount.link === undefined) return undefined;
-    at = path.join(path.resolve(path.dirname(mount.dest), mount.link), rest);
-  }
-  return undefined;
-}
-
-/** A path of the agent's view as viewEntry resolves it: the path with no link in it, the host path
- *  that holds it (none for a directory of the view's own), its lstat, the index of the mount that
- *  covers it, and whether a bind covers it but its host holds nothing there (`host` is then the
- *  missing path). */
+/** A resolved view entry. Discovery carries its anchored host coordinates and inode to scanFile. */
 interface ViewEntry {
   readonly place: string;
   readonly host: string | undefined;
   readonly named: Stats | undefined;
+  readonly found: FoundFile | undefined;
   readonly mountIndex: number;
   readonly missing: boolean;
 }
 
-/** Resolve every component in the recorded view. Only bind sources follow host links: bwrap
- * follows those at mount time. Links within a bind resolve against view paths instead. A place
- * no bind covers is undefined. */
-function viewEntry(place: string, mounts: readonly Mount[]): ViewEntry | undefined {
-  let at = path.resolve(place);
-  for (let hops = 0; hops < 40; hops++) {
-    const parts = at.split("/").filter(Boolean);
-    for (let index = 0; index <= parts.length; index++) {
-      const prefix = `/${parts.slice(0, index).join("/")}`;
-      const mountIndex = mounts.findLastIndex(({ dest }) => covers(dest, prefix));
-      const mount = mounts[mountIndex];
-      const under = path.join(prefix, "/");
-      const below = mounts.some(({ dest }, n) => n > mountIndex && dest.startsWith(under));
-      let target: string | undefined;
-      let host: string | undefined;
-      let named: Stats | undefined;
-      if (mount?.link !== undefined) {
-        target = path.join(
-          path.resolve(path.dirname(mount.dest), mount.link),
-          path.relative(mount.dest, prefix)
-        );
-      } else if (mount?.source !== undefined) {
-        host =
-          prefix === mount.dest
-            ? realpathSync(mount.source)
-            : path.join(mount.source, path.relative(mount.dest, prefix));
-        try {
-          named = lstatSync(host);
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-        }
-        if (named?.isSymbolicLink()) {
-          target = path.resolve(path.dirname(prefix), readlinkSync(host));
-        }
-      }
-      if (target !== undefined) {
-        at = path.join(target, ...parts.slice(index));
-        break;
-      }
-      if (named === undefined && !below) {
-        if (host === undefined) return undefined;
-        return { place: at, host, named, mountIndex, missing: true };
-      }
-      if (named === undefined) host = undefined;
-      if (index === parts.length) return { place: at, host, named, mountIndex, missing: false };
-    }
+class UnresolvedPlace extends Error {
+  constructor(
+    readonly place: string,
+    readonly host?: string
+  ) {
+    super("cannot resolve view links");
   }
-  throw new Error("cannot resolve view links");
+}
+
+/** One POSIX component walk for inputs, mount links and filesystem links. Expand a link before
+ * consuming any later '..'; only already resolved components may be popped. */
+function viewEntry(
+  place: string,
+  mounts: readonly Mount[],
+  followFinal = true,
+  directory = "/"
+): ViewEntry {
+  const resolved: string[] = [];
+  const pending = place.startsWith("/")
+    ? place.split("/")
+    : [...directory.split("/"), ...place.split("/")];
+  let hops = 0;
+  let current = `/${resolved.join("/")}`;
+  let currentHost: string | undefined;
+  const describe = (): { entry: ViewEntry; target?: string } => {
+    current = `/${resolved.join("/")}`;
+    currentHost = undefined;
+    const mountIndex = mounts.findLastIndex(({ dest }) => covers(dest, current));
+    const mount = mounts[mountIndex];
+    const prefix = current === "/" ? "/" : `${current}/`;
+    const below = mounts.some(({ dest }, index) => index > mountIndex && dest.startsWith(prefix));
+    let host: string | undefined;
+    let named: Stats | undefined;
+    let found: FoundFile | undefined;
+    let target = mount?.link;
+    if (mount?.source !== undefined) {
+      const root = bindRoots.get(mount);
+      if (root === undefined) throw new Error("unavailable bind source");
+      const parts = resolved.slice(mount.dest.split("/").filter(Boolean).length);
+      const file = parts.length === 0 ? root : path.join(mount.source, ...parts);
+      currentHost = path.join(root, ...parts);
+      host = file;
+      try {
+        atEntry(root, parts, (at) => {
+          named = lstatSync(at);
+          found = { file, root, parts, identity: fileIdentity(named) };
+          if (named.isSymbolicLink()) target = readlinkSync(at);
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      }
+    }
+    if (named === undefined && below) host = undefined;
+    return {
+      entry: {
+        place: current,
+        host,
+        named,
+        found,
+        mountIndex,
+        missing: named === undefined && !below,
+      },
+      target,
+    };
+  };
+  try {
+    let result = describe();
+    while (pending.length > 0) {
+      const name = pending.shift();
+      if (!name) continue;
+      if (
+        (result.entry.missing && result.entry.host !== undefined) ||
+        (result.entry.named !== undefined && !result.entry.named.isDirectory())
+      )
+        throw new UnresolvedPlace(current);
+      if (name === ".") continue;
+      if (name === "..") resolved.pop();
+      else resolved.push(name);
+      result = describe();
+      if (result.target !== undefined && (followFinal || pending.some(Boolean))) {
+        if (++hops > 40) throw new UnresolvedPlace(current);
+        resolved.pop();
+        if (result.target.startsWith("/")) resolved.length = 0;
+        pending.unshift(...result.target.split("/"));
+        result = describe();
+      }
+    }
+    return result.entry;
+  } catch {
+    throw new UnresolvedPlace(current, currentHost);
+  }
 }
 
 /** Bind inventory and outside-link inspection share this traversal. Each child is resolved
@@ -799,7 +926,7 @@ function viewEntry(place: string, mounts: readonly Mount[]): ViewEntry | undefin
 function viewFiles(
   place: string,
   mounts: readonly Mount[],
-  file: (host: string, named: Stats) => void,
+  file: (discovered: FoundFile) => void,
   unread: (source: string) => void
 ): boolean {
   const seen = new Set<string>();
@@ -807,21 +934,28 @@ function viewFiles(
     let source = where;
     try {
       const entry = viewEntry(where, mounts);
-      if (entry === undefined) return false;
       const { host, named } = entry;
       source = host ?? where;
       if (entry.missing) {
-        if (nested) unread(source);
-        return nested;
+        if (nested && host !== undefined) unread(source);
+        return nested && host !== undefined;
       }
-      if (named?.isFile() && host !== undefined) {
-        file(host, named);
+      if (named?.isFile() && entry.found !== undefined) {
+        file(entry.found);
       } else if (named === undefined || named.isDirectory()) {
         const identity = named === undefined ? "" : fileIdentity(named);
         const key = `${identity}\0${entry.place}`;
         if (seen.has(key)) return true;
         seen.add(key);
-        const names = new Set(host === undefined ? [] : readdirSync(host));
+        const names = new Set(
+          entry.found === undefined
+            ? []
+            : inDirectory(entry.found.root, entry.found.parts, (fd) => {
+                if (fileIdentity(fstatSync(fd)) !== entry.found?.identity)
+                  throw new Error("directory changed");
+                return readdirSync(descriptorPath(fd));
+              })
+        );
         const prefix = path.join(entry.place, "/");
         for (const [index, mount] of mounts.entries()) {
           if (index <= entry.mountIndex || !mount.dest.startsWith(prefix)) continue;
@@ -848,55 +982,68 @@ function staticWorld(
   runDir: string,
   terms: FileTerm[],
   mounts: readonly Mount[] | undefined,
-  inspect: (file: string, channel: string) => Coverage
+  inspect: (file: FoundFile, channel: string) => Coverage
 ): number {
-  const files: string[] = [];
-  const links: string[] = [];
+  const files: FoundFile[] = [];
+  const links: FoundLink[] = [];
   walk(runDir, files, links);
-  for (const name of ["pane.env"]) {
-    const file = path.join(runDir, name);
-    if (existsSync(file)) {
-      inspect(file, "env");
-    }
-  }
-  for (const name of ["launch.sh", "system-args", "prompt.txt"]) {
-    const file = path.join(runDir, name);
-    if (existsSync(file)) {
-      inspect(file, "command");
-      count("command");
+  for (const name of ["pane.env", "launch.sh", "system-args", "prompt.txt"]) {
+    const source = path.join(runDir, name);
+    const file =
+      files.find((entry) => entry.file === source) ?? links.find((entry) => entry.file === source);
+    if (file !== undefined) {
+      const channel = name === "pane.env" ? "env" : "command";
+      inspect(file, channel);
+      if (channel === "command") count("command");
     }
   }
   const sessions = path.join(runDir, "sessions");
   for (const file of files) {
-    const channel = file.startsWith(`${sessions}/`) ? "transcript" : "tree";
-    searchPath(channel, file, terms);
+    const channel = file.file.startsWith(`${sessions}/`) ? "transcript" : "tree";
+    searchPath(channel, file.file, terms);
     inspect(file, channel);
     count(channel);
   }
   const outside = new Set<string>();
+  const resolutionMounts = mounts ?? mountsOf(["--ro-bind", "/", "/"]);
   for (const link of links) {
-    let target = "";
-    try {
-      target = readlinkSync(link);
-    } catch {
-      continue;
-    }
-    searchPath("tree", link, terms);
-    search("tree", `${link} (its target)`, target, terms);
+    searchPath("tree", link.file, terms);
+    search("tree", `${link.file} (its target)`, link.target, terms);
     count("links");
-    const locations: string[] = [];
+    const directories = new Set<string>();
     if (mounts !== undefined) {
-      for (const { source, dest } of mounts) {
-        if (source === undefined) continue;
-        const relative = path.relative(source, link);
+      for (const mount of mounts) {
+        const root = bindRoots.get(mount);
+        if (root === undefined) continue;
+        const relative = path.relative(root, link.file);
         if (OUTSIDE.test(relative)) continue;
-        const visible = path.join(dest, relative);
-        if (hostPath(visible, mounts) === link) locations.push(visible);
+        const visible = path.join(mount.dest, relative);
+        try {
+          const entry = viewEntry(visible, mounts, false);
+          if (entry.found?.identity === link.identity) directories.add(path.dirname(entry.place));
+        } catch {
+          outside.add(visible);
+        }
       }
     }
-    for (const location of locations.length > 0 ? locations : [link]) {
-      const resolved = path.resolve(path.dirname(location), target);
-      if (!resolved.startsWith(`${runDir}/`)) outside.add(resolved);
+    if (directories.size === 0) directories.add(path.dirname(link.file));
+    for (const directory of directories) {
+      try {
+        const entry = viewEntry(link.target, resolutionMounts, true, directory);
+        const host =
+          entry.found === undefined
+            ? entry.host
+            : path.join(entry.found.root, ...entry.found.parts);
+        if (host === undefined || !covers(runDir, host)) outside.add(entry.place);
+      } catch (error) {
+        if (
+          error instanceof UnresolvedPlace &&
+          error.host !== undefined &&
+          covers(runDir, error.host)
+        )
+          unknowns.push(`plugins: cannot resolve link ${link.file}`);
+        else outside.add(error instanceof UnresolvedPlace ? error.place : link.file);
+      }
     }
   }
   // The label's plugins and every other place a link of the run points at outside it, read where
@@ -913,7 +1060,7 @@ function staticWorld(
       place,
       mounts,
       (file) => {
-        searchPath("plugins", file, terms);
+        searchPath("plugins", file.file, terms);
         inspect(file, "plugins");
         count("plugins");
       },
@@ -921,7 +1068,7 @@ function staticWorld(
     );
     if (!visible) count("links to nothing the view holds");
   }
-  for (const repo of gitRepositories(files)) {
+  for (const repo of gitRepositories(files.map(({ file }) => file))) {
     try {
       const log = execFileSync(
         "git",
@@ -954,8 +1101,8 @@ function boundFiles(
   runDir: string,
   mounts: readonly Mount[],
   terms: readonly FileTerm[]
-): Map<string, string> {
-  const files = new Map<string, string>();
+): Map<string, FoundFile> {
+  const files = new Map<string, FoundFile>();
   const unread = (source: string) => {
     unknowns.push(`credentials: cannot inspect source ${source}`);
     coverage.push({
@@ -977,13 +1124,22 @@ function boundFiles(
   }
   for (const [index, { source, dest }] of mounts.entries()) {
     if (source === undefined || index < platform.size) continue;
-    const host = hostPath(dest, mounts);
-    if (host === undefined || path.resolve(host) !== path.resolve(source)) continue;
+    try {
+      if (viewEntry(dest, mounts).mountIndex !== index) {
+        // A later overmount hides this bind. An unresolved destination does not.
+        if (mounts.findLastIndex((mount) => covers(mount.dest, dest)) === index) unread(source);
+        continue;
+      }
+    } catch {
+      unread(source);
+      continue;
+    }
     // Only the four ordinary run directories use the tree reader without sensitive inventory.
     // A symlink at one of those paths is a separate bound source, not an ordinary directory.
     if (ORDINARY_RUN_DIRS.includes(path.relative(runDir, source))) {
       try {
-        if (lstatSync(source).isDirectory()) continue;
+        if (atEntry(runDir, [path.basename(source)], (file) => lstatSync(file)).isDirectory())
+          continue;
       } catch {
         unread(source);
         continue;
@@ -996,10 +1152,9 @@ function boundFiles(
     const held = viewFiles(
       dest,
       mounts,
-      (file, named) => {
-        const key = fileIdentity(named);
-        credentialFiles.add(key);
-        if (!files.has(key)) files.set(key, file);
+      (file) => {
+        credentialFiles.add(file.identity);
+        if (!files.has(file.identity)) files.set(file.identity, file);
       },
       unread
     );
@@ -1409,26 +1564,23 @@ if (import.meta.main) {
     : undefined;
   if (mounts !== undefined) rigBinds(runDir, mounts);
   const bindings =
-    mounts === undefined ? new Map<string, string>() : boundFiles(runDir, mounts, terms);
+    mounts === undefined ? new Map<string, FoundFile>() : boundFiles(runDir, mounts, terms);
   const inspected = new Map<string, Coverage>();
-  const inspect = (file: string, channel: string): Coverage => {
-    let key: string | undefined;
-    try {
-      key = fileIdentity(statSync(file));
-    } catch {
-      // scanFile records the failed read without exposing an exception.
+  const inspect = (file: FoundFile, channel: string): Coverage => {
+    const cacheKey = `${file.identity}\0${channel === "env" || channel === "command" ? "utf8" : "latin1"}`;
+    const previous = inspected.get(cacheKey);
+    if (previous !== undefined) {
+      try {
+        const fd = openDiscovered(file);
+        closeSync(fd);
+        return previous;
+      } catch {
+        // A cached inode cannot validate a replaced alias; scanFile records its failed open.
+      }
     }
-    const cacheKey =
-      key === undefined
-        ? undefined
-        : `${key}\0${channel === "env" || channel === "command" ? "utf8" : "latin1"}`;
-    const previous = cacheKey === undefined ? undefined : inspected.get(cacheKey);
-    if (previous !== undefined) return previous;
-    const sensitive = key !== undefined && credentialFiles.has(key);
-    const result = scanFile(file, channel, terms, sensitive);
+    const result = scanFile(file, channel, terms, credentialFiles.has(file.identity));
     coverage.push(result);
-    if (key !== undefined && cacheKey !== undefined && credentialFiles.has(key))
-      inspected.set(cacheKey, result);
+    if (credentialFiles.has(file.identity)) inspected.set(cacheKey, result);
     return result;
   };
   for (const file of bindings.values()) inspect(file, "credentials");
