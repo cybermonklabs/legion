@@ -705,12 +705,12 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // project $2 names, by the window's own column (searchAsOfWindows under meaningOneProject), as
 // meaningOneProject narrows each candidate CTE at the present: the statement of a search at a cut
 // that names one project once the fill has labelled every window (meaningStatementAtACut). Each
-// arm's test keeps its project predicate on the owner it joins, as searchAsOfMeaningQuery's does,
-// or, in the item maps of the ask and message arms, on the post's own issue or document
-// (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). So the walk only leaves out windows that
-// test refuses or that are of another project, and both statements keep the same windows in the
-// same order but those of one shape of ask, which searchAsOfMeaningQuery keeps and this walk does
-// not read (searchAsOfAskWindowProject).
+// arm keeps its project test on its joined owner, on the walk's known project for an issue-owned
+// comment (searchAsOfMeaningBody), or on the post's own issue or document in the ask and message
+// maps (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). So the walk only leaves out windows
+// that test refuses or that are of another project, and both statements keep the same windows in
+// the same order but those of one shape of ask, which searchAsOfMeaningQuery keeps and this walk
+// does not read (searchAsOfAskWindowProject).
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
 	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
 }
@@ -788,6 +788,13 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	// already ran before the check. The version lateral depends on the row issue_row keeps,
 	// so no plan reads a version for a window those filters drop. The text and primary-document
 	// comparisons follow the version read, using the present title carried by issue_row.
+	//
+	// The primary document is a lateral over that row too, read by the row's key inside a
+	// subquery that OFFSET 0 keeps from being flattened into the join. That OFFSET 0 keeps
+	// issue_key available as a keyed Index Cond on artifacts rather than a join filter over the
+	// materialized member. Which index serves that condition is the planner's choice; the complete
+	// index proof measures it
+	// (TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole/a_search_at_a_cut_keys_every_window_test).
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
@@ -803,7 +810,11 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                   select * from issue_row
                 ) i
                 join `+searchAsOfVersionAt("issue", "i.key", "n.body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
-                left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
+                left join lateral (
+                  select present_spec.id from public.artifacts present_spec
+                   where present_spec.issue_key = i.key and present_spec.is_primary
+                  offset 0
+                ) present_spec on true
                where v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
 ),
@@ -848,8 +859,9 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	//     takes the present row's edited_at where no state event of the comment is after the cut
 	//     (s.unchanged) and reads it from the comments shadow where one is
 	//     (searchAsOfMeaningCommentEditedAt).
-	//   - comment_owner reads, for a comment comment_row keeps, its issue's present row, its document
-	//     and that document's project, and applies the project test and the status filter at the cut.
+	//   - comment_owner reads, for a comment comment_row keeps, its issue's present row only where a
+	//     status filter or an unscoped project test needs it. It also reads the comment's document and
+	//     that document's project, and applies the project test and the status filter at the cut.
 	//
 	// They are two members and not one select: PostgreSQL tests a filter at the join that brings in
 	// the last relation the filter reads, and a plan may join q, the search's parameters, which the
@@ -857,15 +869,32 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	// before those filters. The version is a lateral over the row comment_owner answers, so no plan
 	// reads it first, and its body is compared with the present body.
 	//
-	// The issue's present row is read once, for both its project, which no write changes
-	// (searchAsOfIssueProject), and its status at the cut (searchAsOfIssueStatus), and only where the
-	// project test or the status filter needs it: the lateral present_issue is gated on the search
-	// naming a project ($2) or a status. The gate names no column of the arm's rows, so PostgreSQL
-	// plans it as a one-time filter above the scan of issues_pkey; OFFSET 0 keeps the subquery from
-	// being flattened into the join, where the gate would be a join condition and no one-time
-	// filter. The answers stay the same: where the gate is false, present_issue is null, and $2 = ''
-	// passes the project test and status_filter = '' the status filter whatever present_issue holds.
+	// The issue's present row is read once for its status at the cut (searchAsOfIssueStatus) and,
+	// unless the walk is already scoped, its project (searchAsOfIssueProject). In a scoped walk,
+	// e.project_key = $2 has established an issue-owned comment's project: the fill and window
+	// writers use that issue's project (embeddings_owner_project_key, 20261109120000), and neither
+	// the issue's project nor the comment's owner changes (project_scope.go). The comment's row
+	// security also requires its issue to be visible. Its project test can therefore use $2 without
+	// another read of the issue. Document-owned comments still test p.key at the cut, so a document
+	// or project missing then still fails the project filter.
+	//
+	// The lateral present_issue is gated on the project test needing its row or the search naming
+	// a status. The gate names no column of the arm's rows, so PostgreSQL plans it as a one-time
+	// filter above issues_pkey. OFFSET 0 keeps that gate out of the join condition. With no status
+	// filter, a scoped walk reads no issue here; an unscoped walk reads it only when $2 is nonempty.
+	//
+	// When the gate is false, present_issue is null. The status filter passes through its first
+	// arm, status_filter = ''. In an unscoped walk, $2 = '' passes the project test's first arm.
+	// In a scoped walk, the project expression's first arm gives $2 for an issue-owned comment,
+	// so its project test passes without present_issue.
+	//
 	// Owner, author and creation time never change; the page reads the shown anchor.
+	commentProject := "coalesce(present_issue.project_key, p.key)"
+	commentIssueNeeded := "$2 <> '' or (select q.status_filter from q) <> ''"
+	if scope == meaningOneProject {
+		commentProject = "case when c.issue_key is not null then $2 else p.key end"
+		commentIssueNeeded = "(select q.status_filter from q) <> ''"
+	}
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
@@ -887,12 +916,12 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                       left join lateral (
                         select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
                           from public.issues present_issue
-                         where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '')
+                         where present_issue.key = c.issue_key and (`+commentIssueNeeded+`)
                         offset 0
                       ) present_issue on true
                       left join artifacts a on a.id = c.artifact_id
                       left join meaning_projects p on p.key = a.project_key, q
-                     where true`+project("coalesce(present_issue.project_key, p.key)")+
+                     where true`+project(commentProject)+
 				searchStatusFilter(searchAsOfIssueStatus("present_issue", cut))+`
                   )
                   select * from comment_owner

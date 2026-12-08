@@ -107,10 +107,21 @@ body: |-
   Rewrite and Define side questions now enforce the source project's recipient admission and
   current public/private transport even without an issue key. Rewrite keeps its conversation-only
   message's source privately through replies and every retry; Define still stores no message or
-  event. Ordinary direct messages and all-public wire shapes stay unchanged.
+  event. Stored messages, their blocks, graph nodes, references and message events retain both
+  conversation-party restrictions and source-project visibility, including at a past time.
+  Definition replies and exact keyed repeats require the caller to see the source still.
+  Ordinary direct messages and all-public wire shapes stay unchanged.
   The new rewrite, definition, recorded-word and marked-event tables have source-bound row
   security. Writing audit, cursor and merge-group cancellation bookkeeping stay owner-only.
   Rewrite-request actors and marked status-write answers use the existing hidden-session masks.
+  A Definition deleted after a reply's preflight keeps the existing `NOT_FOUND` answer, while a
+  Definition whose source becomes hidden answers as an unknown message and stores no answer.
+  Meaning search at a cut reads each issue's primary document by its issue key under the request
+  role.
+  Once the embeddings project-label fill is complete, a project-scoped meaning search at a cut
+  uses the window's project label for issue-owned comments. It does not read each issue again for
+  the same project filter. Status filters still read the issue at the cut, and document-owned
+  comments keep their owner test at the cut.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168
