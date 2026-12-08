@@ -6,8 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 // A push onto the base of one task's pull request records the commit it left that base at on that

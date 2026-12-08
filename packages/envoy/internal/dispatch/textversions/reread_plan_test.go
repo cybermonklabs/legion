@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // rereadIndexMigration is the migration that builds events_post_text_changes, the index the

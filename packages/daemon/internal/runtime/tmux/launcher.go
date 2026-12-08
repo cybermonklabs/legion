@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompdirs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // Launcher is how a pane runs one harness (runtime.Backends), as boot resolved it: the command the

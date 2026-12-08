@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // A tmux client that exits on its own did not time out, however long pipeDrainDelay then holds

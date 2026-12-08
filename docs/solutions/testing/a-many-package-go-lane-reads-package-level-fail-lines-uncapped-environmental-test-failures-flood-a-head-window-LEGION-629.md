@@ -46,7 +46,7 @@ implementer's lane split the module in two: the touched packages by name (green)
 package through `go test … | grep -E '^(ok|FAIL|---|panic)' | head -40`. The second half's window
 held exactly forty `--- FAIL: TestApplyFact…` and `TestReconcile…` lines from `internal/admit`
 (`LEGION_TEST_PG_DSN is required for real Postgres admission tests`), an environmental failure the
-extended note lists, and the package verdict `FAIL github.com/sjawhar/legion/daemon/internal/api`
+extended note lists, and the package verdict `FAIL github.com/cybermonklabs/legion/packages/daemon/internal/api`
 — `TestStateGolden`, the contracts golden stale after the merge — was past the cap. The merge was
 pushed; CI's `Tests` run 37864230699 at 24f2532c failed on that one test, reproduced in the pod with
 `go test -run 'TestStateGolden$' ./internal/api/` in 0.008 s, and fixed in 7d98d70e (`Tests`

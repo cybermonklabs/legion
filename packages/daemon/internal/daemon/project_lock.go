@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // The daemon's hold on its project (store.ProjectLock): run takes it right after its store opens,

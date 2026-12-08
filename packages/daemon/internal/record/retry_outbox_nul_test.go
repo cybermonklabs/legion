@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // A failed attempt's error is the far side's own text, and PostgreSQL refuses a NUL and a byte

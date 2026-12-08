@@ -92,7 +92,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // kvOperationHeader is the header nats.go marks a KV delete or a KV purge marker with, and

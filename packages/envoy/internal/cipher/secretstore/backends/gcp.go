@@ -2,6 +2,6 @@
 
 package backends
 
-import "github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
 
 var _ = register(gcp.Backend{})

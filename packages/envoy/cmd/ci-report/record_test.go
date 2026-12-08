@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specreport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specreport"
 )
 
 // A call that does not end within its bound is ended there: its line says that the step ended

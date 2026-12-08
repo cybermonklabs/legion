@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 // StepPlace is one place of a task where a step runs: the task, the kind of step (step, retro or

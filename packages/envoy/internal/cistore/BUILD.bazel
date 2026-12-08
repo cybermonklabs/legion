@@ -19,7 +19,7 @@ go_library(
         "verify_watch.go",
         "write.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cistore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cistore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

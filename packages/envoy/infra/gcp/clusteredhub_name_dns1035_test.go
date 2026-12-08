@@ -3,7 +3,7 @@ package gcp_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 )
 
 // name takes a DNS-1035 label (dispatch://INFRA-2739/artifact/open-items-md, decision 16). The
