@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -54,9 +55,7 @@ const knownSessionSweepInterval = time.Hour
 // what a start pays for a bucket it cannot open; 2 seconds is far past a healthy open, whose
 // leader has already answered the JetStream requests of every bucket opened before this one, and
 // far below the 10 seconds every other store of the listener waits, which no start can afford for
-// a store no delivery depends on. An attempt this wait gives up on costs nothing but a retry. The
-// start's WARN for a bucket that did not open names the wait its attempt used, as wait
-// (OpenKnownSessions), which cmd/listener's test of that start compares with this.
+// a store no delivery depends on. An attempt this wait gives up on costs nothing but a retry.
 const KnownBucketOpenWait = 2 * time.Second
 
 // knownBucketServeWait is the wait every bucket call made after the open gets unless a test sets
@@ -142,6 +141,9 @@ type knownSessionsOpts struct {
 	// openWait is the wait of each attempt's one request for the bucket (knownJetStream),
 	// KnownBucketOpenWait unless a test or a test build sets another (WithKnownSessionOpenWait).
 	openWait time.Duration
+	// openClock bounds the first bucket lookup; nil uses clock.Real(). It is independent of now,
+	// which stamps records and judges their age.
+	openClock envoyclock.Clock
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
 	serveWait time.Duration
@@ -231,13 +233,15 @@ type KnownSessions struct {
 	now func() time.Time
 	log *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
-	// bucket that did not open, openWait the wait of each attempt's request for the bucket, and
-	// serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
-	// retryMax are the waits between the attempts, and watchOptions what a test adds to the
-	// watcher's options. chunkBarrierWait bounds how long collectChunks waits for the copy to catch
-	// up with the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
+	// bucket that did not open, openWait and openClock the budget and clock of each attempt's first
+	// bucket lookup (nil uses clock.Real()), and serveWait the wait of every bucket call through
+	// the handle an attempt opens; retryFirst and retryMax are the waits between the attempts, and
+	// watchOptions what a test adds to the watcher's options. chunkBarrierWait bounds how long
+	// collectChunks waits for the copy to catch up with the bucket's stream; zero uses
+	// kvchunk.WriteBound, and only tests set it.
 	replicas         int
 	openWait         time.Duration
+	openClock        envoyclock.Clock
 	serveWait        time.Duration
 	retryFirst       time.Duration
 	retryMax         time.Duration
@@ -327,6 +331,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		log:          opts.log,
 		replicas:     opts.replicas,
 		openWait:     opts.openWait,
+		openClock:    opts.openClock,
 		serveWait:    opts.serveWait,
 		retryFirst:   opts.retryFirst,
 		retryMax:     opts.retryMax,
@@ -368,7 +373,7 @@ func (s *KnownSessions) keepUnknown(key string, unknown map[string]json.RawMessa
 //
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
-// WARN below, naming the bucket, the error and the wait the attempt used (wait), answers no record
+// WARN below, naming the bucket, the error and the configured request budget (wait), answers no record
 // and writes nothing, and goes on attempting the bucket in the background until one succeeds
 // (repairUntilStopped), at once after each connection event (Rewatch). The error is the JetStream
 // context's alone, which leaves no store to open anything with; the caller then runs on a nil
@@ -393,7 +398,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		return nil, err
 	}
 	s := newKnownSessions(conn, opts)
-	kv, err := openKnownBucket(ctx, conn, opts.replicas, opts.openWait, opts.serveWait)
+	kv, err := openKnownBucket(ctx, conn, opts.openClock, opts.replicas, opts.openWait, opts.serveWait)
 	if err != nil {
 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()), slog.Duration("wait", opts.openWait))
@@ -425,12 +430,25 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // handle and must not give up on a cluster that is merely slow: a write is bounded by its caller's
 // own context (RecordWithin, bus.BoundedOn), and the open's short wait is for the attempt a start
 // waits on, not for the work that follows it.
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
+//
+// openClock bounds only the first, read-only lookup, including a wait for nats.go's connection
+// lock; nil uses clock.Real(). A lookup that outlives that context can finish later, but its
+// answer is dropped (bus.Bounded). Its native MaxWait still bounds the request once it can start.
+// Bucket creation keeps ctx and the serving handle keeps serveWait.
+func openKnownBucket(ctx context.Context, conn *nats.Conn, openClock envoyclock.Clock, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	if _, err := opening.KeyValue(bus.KnownSessionBucket); errors.Is(err, nats.ErrBucketNotFound) {
+	if openClock == nil {
+		openClock = envoyclock.Real()
+	}
+	openCtx, cancelOpen := openClock.WithTimeout(ctx, openWait)
+	_, _, lookupErr := bus.Bounded(openCtx, nil, func() (nats.KeyValue, error) {
+		return opening.KeyValue(bus.KnownSessionBucket)
+	})
+	cancelOpen()
+	if errors.Is(lookupErr, nats.ErrBucketNotFound) {
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
 			Bucket:   bus.KnownSessionBucket,
 			TTL:      KnownSessionRetention,
@@ -439,8 +457,8 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 		}); err != nil {
 			return bus.KeyValue{}, err
 		}
-	} else if err != nil {
-		return bus.KeyValue{}, err
+	} else if lookupErr != nil {
+		return bus.KeyValue{}, lookupErr
 	}
 	serving, err := conn.JetStream(nats.MaxWait(serveWait))
 	if err != nil {
@@ -608,7 +626,7 @@ func (s *KnownSessions) attemptRepair(ctx context.Context) (repairResult, error)
 	s.openMu.RUnlock()
 	switch {
 	case watcher == nil:
-		kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
+		kv, err := openKnownBucket(ctx, conn, s.openClock, s.replicas, s.openWait, s.serveWait)
 		if err != nil {
 			return repairNothing, err
 		}

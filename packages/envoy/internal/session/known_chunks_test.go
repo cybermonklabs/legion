@@ -616,14 +616,14 @@ func TestAKnownSessionWriteStoppedAtAnyStepLeavesTheOldRecordAndItsChunksCollect
 // after the grace, even while it still reports Following.
 func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	const id = "ses_known_chunk_stalled"
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &knownClock{at: time.Now()}
 	logs := &lockedLog{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
-	kv, err := openKnownBucket(ctx, conn, 1, KnownBucketOpenWait, knownBucketServeWait)
+	wait := knownTestWait(t)
+	kv, err := openKnownBucket(ctx, conn, nil, 1, wait, wait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,11 +654,11 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	if err != nil || !written.Layout.Chunked() {
 		t.Fatalf("stage a chunked record: %v, %v", written, err)
 	}
-	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the copy to take the unnamed chunks", func() bool {
+	testwait.Until(t, "the copy to take the unnamed chunks", func() (error, bool) {
 		known.mu.RLock()
 		defer known.mu.RUnlock()
 		_, _, err := known.chunks.Join(manifest)
-		return err == nil
+		return err, err == nil
 	})
 	beforeManifest, err := kv.ReadStreamState(ctx)
 	if err != nil {

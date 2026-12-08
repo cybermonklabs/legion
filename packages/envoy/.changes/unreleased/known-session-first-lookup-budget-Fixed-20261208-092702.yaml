@@ -1,0 +1,5 @@
+kind: Fixed
+body: The first known-session bucket lookup ends at its configured request budget even while the NATS connection lock is held, so an unavailable bucket does not keep listener startup waiting on that lock. Bucket creation and later bucket calls retain their separate waits.
+time: 2026-12-08T09:27:02Z
+custom:
+    Issue: known-session-first-lookup-budget

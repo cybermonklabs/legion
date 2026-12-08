@@ -3,6 +3,7 @@ package session
 import (
 	"time"
 
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -17,6 +18,12 @@ func withKnownSessionRetry(first, longest time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		o.retryFirst, o.retryMax = first, longest
 	}
+}
+
+// withKnownSessionOpenClock changes only the first bucket lookup's budget clock. A nil clock
+// keeps the real clock; the record timestamp clock (WithKnownSessionClock) is unchanged.
+func withKnownSessionOpenClock(c envoyclock.Clock) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.openClock = c }
 }
 
 // withKnownSessionWatch adds options to the ones the store's watcher is built with: a clock that

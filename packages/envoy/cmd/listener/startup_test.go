@@ -777,7 +777,7 @@ func grantBeforeKnownSessions() []string {
 }
 
 // knownBucketNotOpenLine is the WARN the known-session store logs once for a bucket its first
-// attempt did not open, naming the bucket, the error and the wait the attempt used
+// attempt did not open, naming the bucket, the error and the configured request budget
 // (session.OpenKnownSessions).
 const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
 
@@ -788,9 +788,7 @@ const knownBucketNotOpenLine = "the known-session bucket is not open; this liste
 // carry the bucket. A denied JetStream request is dropped rather than refused, so an attempt costs
 // its whole wait: the start's one attempt must wait the known-session store's own short wait
 // (session.KnownBucketOpenWait), not the JetStream wait the listener's other stores give a request
-// (bus.RequestTimeout), and /v1 must open after that one attempt. The WARN that attempt logs says
-// the wait it took, and comes before the /v1 open record; the time the start took is logged, not
-// judged.
+// (bus.RequestTimeout).
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -809,17 +807,21 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	if opened == nil {
 		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", output)
 	}
-	t.Logf("/v1 opened %v ms after the listener began listening, over a bucket its user may not open", opened["since_listening_ms"])
+	sinceListening, ok := opened["since_listening_ms"].(float64)
+	if !ok {
+		t.Fatalf("the /v1 open record %v carries no since_listening_ms", opened)
+	}
+	t.Logf("/v1 opened %.0f ms after the listener began listening, over a bucket its user may not open", sinceListening)
 	warned, warnedAt := jsonRecordLine(output, knownBucketNotOpenLine)
 	if warned == nil || warnedAt > openedAt {
-		t.Fatalf("the listener's output holds no %q record before its /v1 open record, so /v1 did not open after one attempt at the bucket it could not open:\n%s", knownBucketNotOpenLine, output)
+		t.Fatalf("the listener's output holds no %q record before its /v1 open record:\n%s", knownBucketNotOpenLine, output)
 	}
 	if warned["bucket"] != bus.KnownSessionBucket {
 		t.Fatalf("the start's WARN %v names the bucket %v, want %q", warned, warned["bucket"], bus.KnownSessionBucket)
 	}
 	wait, ok := warned["wait"].(float64)
 	if !ok || time.Duration(wait) != session.KnownBucketOpenWait || session.KnownBucketOpenWait >= bus.RequestTimeout {
-		t.Fatalf("the start's WARN %v names the wait %v, want session.KnownBucketOpenWait (%d ns, %s), below the %s JetStream wait of the listener's other stores: the start waits this attempt out before /v1 opens, and every caller is refused 503 service starting until it does",
+		t.Fatalf("the start's WARN %v names the configured request budget %v, want session.KnownBucketOpenWait (%d ns, %s), below the %s JetStream wait of the listener's other stores",
 			warned, warned["wait"], session.KnownBucketOpenWait.Nanoseconds(), session.KnownBucketOpenWait, bus.RequestTimeout)
 	}
 

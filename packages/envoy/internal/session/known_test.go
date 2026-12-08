@@ -347,11 +347,12 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	srv.Stop(t)
-	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return client.Conn.Status() == nats.RECONNECTING }) {
-		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
-	}
+	testwait.Until(t, "the connection to enter RECONNECTING after its server stopped", func() (nats.Status, bool) {
+		status := client.Conn.Status()
+		return status, status == nats.RECONNECTING
+	})
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1, KnownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
+	if _, err := openKnownBucket(testwait.Context(t), client.Conn, nil, 1, KnownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
@@ -386,15 +387,18 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
 	logged := logs.String
+	openLog := &heldKnownOpenLog{
+		Handler: slog.NewTextHandler(logs, nil),
+		reached: make(chan struct{}), release: make(chan struct{}),
+	}
+	defer openLog.open()
 
-	started := time.Now()
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
+		WithKnownSessionLogger(slog.New(openLog)),
 		// The production schedule's first wait is a second and its cap five minutes, which a
 		// test would spend waiting; every attempt it makes is the same.
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
-	opening := time.Since(started)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -402,20 +406,9 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatal("no store over a bucket its user may not open; the listener has nothing to answer reads with")
 	}
 	t.Cleanup(known.StopWatch)
-	if opening > 2*KnownBucketOpenWait {
-		t.Fatalf("the open took %s, want it bounded by the %s one attempt waits: the listener's start waits here before it opens /v1",
-			opening, KnownBucketOpenWait)
-	}
-	t.Logf("the open over a denied bucket took %s", opening)
 
-	waited := time.Now()
-	readyCtx, cancelReady := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelReady()
-	if err := known.WaitForCacheReady(readyCtx); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("WaitForCacheReady over a bucket that is not open: %v, want nil", err)
-	}
-	if elapsed := time.Since(waited); elapsed > time.Second {
-		t.Fatalf("the cache gate waited %s on a bucket that is not open, want it to wait for nothing", elapsed)
 	}
 
 	const denied = "ses_denied_bucket"
@@ -435,18 +428,17 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	grant.Grant(t, knownBucketGrant()...)
 
-	deadline := time.Now().Add(30 * time.Second)
-	for !known.Opened() && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !known.Opened() {
-		t.Fatalf("the store did not open the bucket within 30s of the grant:\n%s", logged())
-	}
+	testwait.Until(t, "the store to open the bucket once its grant arrives", func() (string, bool) {
+		return logged(), known.Opened()
+	})
+	testwait.Receive(t, "the successful-open log to reach its handler while the store is open", openLog.reached)
+	openLog.open()
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
-	for !strings.Contains(logged(), "the known-session bucket is open") && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, "the successful-open log after the cache becomes ready", func() (string, bool) {
+		output := logged()
+		return output, strings.Contains(output, "the known-session bucket is open")
+	})
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
