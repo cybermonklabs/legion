@@ -1614,11 +1614,17 @@ listener_answers() {
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
+# Build before the readiness wait: a cold Go build is not a running server, and can take longer
+# than a short scenario's service bound. run-server.sh executes this label's completed build.
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
-  local listener token_file nats driver binary
-  local DISPATCH_E2E_SERVER_BIN RIG_DISPATCH_NATS_URL
+  local listener token_file nats driver binary server
+  local RIG_DISPATCH_NATS_URL
   : >"$log"
+  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch) >>"$log" 2>&1 ||
+    fail "Dispatch's build failed; see $log"
+  binary=$checkout/packages/envoy/dispatch-e2e
+  server=$binary
   if [ "${3:-}" = with-comments ]; then
     listener=$(service_value ENVOY_URL)
     [[ $listener =~ ^http://127\.0\.0\.1:([0-9]+)$ ]] || fail "the batch has no loopback Envoy listener in $services_env"
@@ -1627,13 +1633,10 @@ start_dispatch() {
     [ -s "$token_file" ] || fail "the batch has no Envoy token file in $services_env"
     nats=$(service_value ENVOY_NATS_URL)
     [ -n "$nats" ] || fail "the batch has no NATS URL in $services_env"
-    binary=$checkout/packages/envoy/dispatch-e2e
     driver=$R/dispatch-server
-    # Use the label harness's build and lock. Its binary override preserves the held port and
-    # dev sign-in, but lets the binary use the batch bearer instead of the hardcoded fake one.
-    flock "$checkout/packages/envoy/.dispatch-e2e.lock" go -C "$checkout/packages/envoy" \
-      build -o "$binary" ./cmd/dispatch >>"$log" 2>&1 ||
-      fail "could not build the label's Dispatch; see $log"
+    # The driver runs the label's build above. The harness's binary override preserves the held
+    # port and dev sign-in, but the driver lets the binary use the batch bearer instead of the
+    # hardcoded fake one.
     # The harness's NATS override passes the URL in argv. This URL can have a credential, so
     # pass it to the driver in the environment and export NATS_URLS only at the binary.
     {
@@ -1643,9 +1646,11 @@ start_dispatch() {
       printf 'exec %q\n' "$binary"
     } >"$driver"
     chmod u+x "$driver"
-    export DISPATCH_E2E_SERVER_BIN="$driver" RIG_DISPATCH_NATS_URL="$nats"
+    server=$driver
+    export RIG_DISPATCH_NATS_URL="$nats"
   fi
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
+    DISPATCH_E2E_SERVER_BIN="$server" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'

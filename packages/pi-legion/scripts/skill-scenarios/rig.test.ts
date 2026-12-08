@@ -4804,12 +4804,18 @@ test("start_dispatch gives only comment worlds the batch's listener and NATS", (
 DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE=fake-token-file exec "$DISPATCH_E2E_SERVER_BIN"
 `
   );
+  // start_dispatch hands every world the label's prebuilt server; only a comment world reaches it
+  // through the driver that gives it the batch bearer and NATS.
   writeFileSync(
     binary,
     `#!/usr/bin/env bash
-[ "$ENVOY_TOKEN" = "${token}" ] && [ -z "\${ENVOY_ACCOUNT_TOKEN_FILE+x}" ] &&
-  [ "$NATS_URLS" = nats://127.0.0.1:5678 ] && [ -z "\${DISPATCH_NATS_DISABLED+x}" ] &&
+if [ "$ENVOY_TOKEN" = "${token}" ] && [ -z "\${ENVOY_ACCOUNT_TOKEN_FILE+x}" ] &&
+  [ "$NATS_URLS" = nats://127.0.0.1:5678 ] && [ -z "\${DISPATCH_NATS_DISABLED+x}" ]; then
   echo 'batch bearer and NATS'
+elif [ "\${ENVOY_TOKEN:-}" != "${token}" ] && [ "$ENVOY_ACCOUNT_TOKEN_FILE" = fake-token-file ] &&
+  [ "$DISPATCH_NATS_DISABLED" = 1 ]; then
+  echo 'fake bearer, NATS off'
+fi
 `,
     { mode: 0o755 }
   );
@@ -4829,7 +4835,9 @@ DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE=fake-token-file exec "$DISPATC
   );
   expect(result.code).toBe(0);
   expect(result.stderr).toBe("");
-  expect(result.stdout).toBe("listener port: 1\nlistener port: 1234\nbatch bearer and NATS\n");
+  expect(result.stdout).toBe(
+    "listener port: 1\nfake bearer, NATS off\nlistener port: 1234\nbatch bearer and NATS\n"
+  );
 });
 
 test("own_dispatch gives each run a different event ID sequence before seeding", () => {
