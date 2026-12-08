@@ -1,9 +1,9 @@
 # CI job collection
 
 This package collects the records needed to measure CI jobs and preserves every response as a raw answer envelope.
-The `ci-jobs` command exposes `population`, `census`, `collect`, `upload`, `next-at`, `sweep-readings` and `scrub`.
+The `ci-jobs` command exposes `population`, `census`, `collect`, `upload`, `next-at`, `sweep-readings`, `summarize`, `verify`, `reread` and `scrub`.
 Each subcommand has `-h` help.
-Action counting, inventory verification, one-day comparison and payload sizing are separate consumers of these records.
+`summarize` counts the collected records into the inventory, `verify` holds an inventory to its evidence, and `reread` collects one day of named repositories again and compares it.
 A successful collection exit means that every scheduled read has a result or a recorded cause, not that the inventory is complete.
 
 ## Broker routes
@@ -290,7 +290,9 @@ Credentials stay in memory and Authorization headers, never in saved records.
 Use a new private evidence directory for each reading.
 The command refuses to replace an existing reading.
 
-Cloud Logging's `entries:list` reads every page in timestamp order, including empty pages with a next-page token.
+Cloud Logging's `entries:list` names the `k8s_container` resource type with the container, so Logging can use its container index.
+It reads newest entries first, through every page, including empty pages with a next-page token.
+The model orders the observations itself, so the read order changes no count or cadence.
 It filters `textPayload` and parses slog's logfmt fields.
 Only the exact summary and failed messages count as sweeps.
 The resuming message is not a second sweep.
@@ -336,6 +338,121 @@ For `n` ascending samples it returns the observed value at rank `ceil(p*n/100)`.
 An empty sample returns zero; callers must label an empty measurement rather than treating it as observed zero.
 The helper does not copy or sort its input.
 `PercentileRule` names this rule for inventory and corpus metadata.
+
+## The inventory
+
+```sh
+ci-jobs summarize -dir "$dir" -sweep "$sweep_dir/sweep-readings.json" \
+  -producer-proof "$proof" -out "$out"
+```
+
+`-dir` holds `population.json`, each installation's `ci-collection-state-<installation>.json` and every part.
+`-state` names the states explicitly instead; `-parts` names another parts directory.
+The command writes `ci-inventory.json`, `ci-inventory-private.json` and `ci-inventory.md` in `-out`.
+The JSON must match `testdata/ci-inventory-v1.schema.json`, which the command embeds, and `verify` and `reread` refuse a document that does not.
+Repositories, installations, runs and environments are HMAC-SHA256 opaque ids in the JSON.
+The private map holds the key and every real name.
+A later `summarize` into the same `-out`, or with `-key-from`, keeps the same ids.
+The private map and the document name real repositories and stay on the issue volume and in Dispatch.
+
+Counts come only from answers in parts a state names as uploaded, whose size and SHA-256 match.
+An open part, an unuploaded part, a part with another hash and every later part contribute nothing, and each is a named cause.
+The answers are replayed from an empty cursor through the collector's own state machine, so the saved cursor is never taken on trust.
+The replay's ranges, failures, omissions and completion are the ones counted.
+
+Each action counts at its own time in the half-open window:
+
+- `workflow_job` `queued` at `created_at`, `in_progress` at `started_at` and `completed` at `completed_at`, each read from a job record.
+  A skipped job's `in_progress` and a never-started job's absent `in_progress` are MODEL.
+
+- `waiting` comes only from a non-empty approval entry that names one of the repository's `required_reviewers` environments.
+  A collected job joined through a deployment status URL `https://github.com/<owner>/<repo>/actions/runs/<run>/job/<job>` counts once, MEASURED, at the deployment's `created_at` (a MODEL time).
+  An entry with no joined job counts one MODEL waiting, whether the deployment read was refused or found no match.
+  Its time is a matching deployment's `created_at`, else the run's `run_started_at`, else its `created_at`.
+  The inventory lists each such entry with its opaque run, field, time and reason.
+  Environment use and wait timers give no count.
+
+- `check_run` copies are one `created` and one `completed` for each job record, and other Apps' check runs of the sampled heads weighted by the frame size H over the sampled heads S.
+  An empty frame is a labelled model without division.
+  A frame with no sampled head is unknown and a cause.
+  A check run with neither `started_at` nor `completed_at` is a cause rather than a zero.
+
+- `workflow_run` `requested` is the first attempt's `created_at` alone.
+  Each attempt has its own `in_progress` at `run_started_at` and, when completed, `completed` at `updated_at`, from the run list and the earlier attempts' own records.
+
+A run whose jobs or attempt read failed contributes nothing, including pages read before the failure.
+A run created before the window with deliveries inside it is named when a state's discovery start would leave it out.
+
+Every axis has its total, 7-day mean rate, peak UTC hour, busiest minute, daily and hourly counts, and its rate in the busiest UTC clock hour of all CI deliveries together.
+Each repository has the same statistics by axis and component.
+Each component has separate count and timing marks, its basis and its source.
+`delivery_basis` says what no count is: a recorded delivery.
+Every deployment or status refusal is listed by repository with its HTTP status, cause, message, accepted-permissions header and answer sequence.
+Its call is in the private map.
+
+Body sizes are MODEL.
+Each body is GitHub's example payload pinned at octokit/webhooks `aa80c24a3f55354465b8b1438d33dd5602956d0d`, embedded from `testdata/captured/octokit/`.
+Its event object is replaced by the collected record and its `repository` object by the run list's own object.
+Queued and waiting job records drop their steps.
+`workflow_run` `in_progress` uses the requested example with its action changed, marked derived.
+Stored sizes add the subject and a `Nats-Msg-Id` header block, as a model of INFRA-8063's contract until the CI stream measures them.
+Sizes and the 72-hour retained population use `NearestRank` and state their basis.
+
+The sweep's values are copied from `sweep-readings.json` of the same window with their sources, commands and marks.
+Project and service values in a command are replaced by placeholders.
+`-sweep-hour` adds a reading of the combined busiest hour.
+
+The inventory is COMPLETE only when no cause is named.
+Causes include a population that is not one complete deployed `github_installation_list` answer, a missing or malformed `-producer-proof`, and a missing state.
+They also include an unfinished window, answers beyond the uploaded frontier, unreadable repositories, failed required reads, omitted runs, missing attempt records, lost check-run history and a missing or incomplete sweep reading.
+An INCOMPLETE inventory says it supports no enablement, and the first line of `ci-inventory.md` names every cause code.
+The producer proof records the operator's reads of the producer check's pass at the producer's merge commit and of the deployed image's digest, source and revision labels.
+The collector checks only the record's shape and never repeats those reads.
+
+## Verification
+
+```sh
+ci-jobs verify -inventory "$out/ci-inventory.json" \
+  -private "$out/ci-inventory-private.json" -dir "$dir" \
+  -sweep "$sweep_dir/sweep-readings.json" -producer-proof "$proof" \
+  -reread "$dir/ci-reread-$installation-$day.json"
+```
+
+`verify` rebuilds the inventory from the same evidence with the private map's key and names every difference.
+It checks the population against its own source lines and every installation's repository-list answers.
+It replays each state's uploaded parts and compares the saved cursor with the replay.
+It names a COMPLETE mark beside any cause the evidence holds, a cause the document omits, and a count, mark, source, refusal, waiting entry, size or sweep value that differs.
+Each `-reread` result must agree within 5%.
+It prints one `FAIL <code>: <detail>` line for each failed condition and exits 1, or prints `PASS` and exits 0.
+A local pass does not replace the live reads of the external producer proof.
+
+## One-day re-read
+
+```sh
+agent-secrets GITHUB_READ --target "$owner" \
+  --reason "$issue: $owner ci-jobs reread, compare one day with the inventory" -- \
+  "$TMPDIR/ci-jobs" reread -dir "$dir" -installation "$installation" \
+  -day 2026-12-02 -repo "$owner/$repository" \
+  -inventory "$out/ci-inventory.json" -private "$out/ci-inventory-private.json"
+```
+
+A re-read is a paced collection of one UTC day of the inventory's window for the named repositories of one installation.
+Its discovery starts 65 days before that day.
+It reads environments, runs, jobs, attempts, approvals, deployments and statuses with the collection's own rules, but no heads or check runs.
+It keeps `ci-reread-state-<installation>.json` and `ci-reread-<installation>-<n>.tar.gz` parts in the collection directory.
+It shares that installation's request-charge ledger and recovery wait, so run it between the installation's batches, never beside them.
+An excluded repository is refused before any read.
+Like `collect`, it exits 10 with `next_at` until its reads are settled.
+Then it counts the day by the inventory's rules, writes `ci-reread-<installation>-<day>.json`, and exits 0 when every count is within 5% of the inventory's, or 1 otherwise.
+A zero inventory count agrees only with zero.
+The other-App check-run estimate is a sample of all retained history and is not read again.
+
+## The synthetic collection
+
+`testdata/synthetic-collection/` is the collector's own population, state and parts over the synthetic world of `synthetic_test.go`, with its sweep reading and producer proof.
+`go test ./loadtest/cijobs/ -run '^TestTheSyntheticCollectionFixtureIsTheCollectorsOwnRun$' -update` rewrites it.
+Without `-update`, the test fails when the files no longer summarize to what a fresh run does.
+The command-line tests summarize it, verify the result and refuse a corrupted count.
 
 ## Scrubbing fixtures
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -30,7 +31,7 @@ func (e *Engine) clock() time.Time {
 	return time.Now().UTC()
 }
 func (e *Engine) saveState(o Options, s *State) error {
-	path := filepath.Join(o.Dir, StateName(s.Installation))
+	path := filepath.Join(o.Dir, s.fileName())
 	if e.Save != nil {
 		return e.Save(path, s)
 	}
@@ -59,8 +60,23 @@ func window(end time.Time) (time.Time, time.Time, error) {
 	start := end.UTC().AddDate(0, 0, -7)
 	return start, start.AddDate(0, 0, -65), nil
 }
+
+// rereadWindow is one UTC day, discovered from 65 days before it, as the seven-day window is.
+func rereadWindow(day time.Time) (time.Time, time.Time, time.Time, error) {
+	if day.IsZero() || !day.Equal(day.UTC().Truncate(24*time.Hour)) {
+		return time.Time{}, time.Time{}, time.Time{}, errors.New("-day must be a UTC date")
+	}
+	start := day.UTC()
+	return start, start.AddDate(0, 0, 1), start.AddDate(0, 0, -65), nil
+}
+func (o Options) stateFile() string {
+	if o.Reread != nil {
+		return RereadStateName(o.Installation)
+	}
+	return StateName(o.Installation)
+}
 func (e *Engine) loadCollection(o Options) (State, error) {
-	path := filepath.Join(o.Dir, StateName(o.Installation))
+	path := filepath.Join(o.Dir, o.stateFile())
 	s, err := LoadState(path)
 	if errors.Is(err, os.ErrNotExist) {
 		p, err := readPopulation(o.Dir)
@@ -74,14 +90,35 @@ func (e *Engine) loadCollection(o Options) (State, error) {
 		if !installation.Listed {
 			return s, errors.New("list this installation's repositories with population first")
 		}
-		start, discovery, err := window(o.WindowEnd)
+		start, end, discovery := time.Time{}, o.WindowEnd.UTC(), time.Time{}
+		if o.Reread != nil {
+			start, end, discovery, err = rereadWindow(o.Reread.Day)
+		} else {
+			start, discovery, err = window(o.WindowEnd)
+		}
 		if err != nil {
 			return s, err
 		}
-		s = State{Version: 1, Installation: o.Installation, Owner: installation.Owner, PopulationProof: p.Proof, PopulationComplete: p.Complete, WindowStart: start, WindowEnd: o.WindowEnd.UTC(), DiscoveryStart: discovery, Phase: "A", NextAt: e.clock()}
+		s = State{Version: 1, Installation: o.Installation, Owner: installation.Owner, PopulationProof: p.Proof, PopulationComplete: p.Complete, WindowStart: start, WindowEnd: end, DiscoveryStart: discovery, Phase: "A", NextAt: e.clock()}
 		s.Pace = installation.Pace
-		for _, repo := range installation.Repositories {
-			s.Repositories = append(s.Repositories, RepoState{Repository: repo})
+		if o.Reread != nil {
+			scope := *o.Reread
+			scope.Day = start
+			s.Reread = &scope
+			for _, name := range scope.Repositories {
+				i := slices.IndexFunc(installation.Repositories, func(r Repository) bool { return r.Name == name })
+				if i < 0 {
+					return s, fmt.Errorf("re-read repository %s is not in this installation's population", name)
+				}
+				if installation.Repositories[i].Excluded != "" {
+					return s, fmt.Errorf("re-read repository %s is excluded: %s", name, installation.Repositories[i].Excluded)
+				}
+				s.Repositories = append(s.Repositories, RepoState{Repository: installation.Repositories[i]})
+			}
+		} else {
+			for _, repo := range installation.Repositories {
+				s.Repositories = append(s.Repositories, RepoState{Repository: repo})
+			}
 		}
 		err = e.saveState(o, &s)
 		if err != nil {
@@ -95,6 +132,9 @@ func (e *Engine) loadCollection(o Options) (State, error) {
 	}
 	if !o.WindowEnd.IsZero() && !s.WindowEnd.Equal(o.WindowEnd) {
 		return s, errors.New("-window-end differs from the fixed collection window")
+	}
+	if (o.Reread == nil) != (s.Reread == nil) || o.Reread != nil && (!o.Reread.Day.Equal(s.Reread.Day) || !slices.Equal(o.Reread.Repositories, s.Reread.Repositories)) {
+		return s, errors.New("the re-read day or repositories differ from the saved re-read")
 	}
 	meter, err := e.charges(o.Dir, o.Installation, s.Pace, s.Seq, s.PodID, s.Unclean, false)
 	if err != nil {
@@ -175,7 +215,19 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		batch.Exit = 2
 		return batch, errors.New("set -dir, a numeric -installation, -batch-seconds 1..170 and -part-bytes 0..26214400")
 	}
-	if _, _, err = window(o.WindowEnd); err != nil {
+	if o.Reread != nil {
+		if len(o.Reread.Repositories) == 0 || !o.WindowEnd.IsZero() {
+			batch.Exit = 2
+			return batch, errors.New("a re-read names its repositories and a day, not -window-end")
+		}
+		if _, end, _, e1 := rereadWindow(o.Reread.Day); e1 != nil || end.After(e.clock()) {
+			batch.Exit = 2
+			if e1 == nil {
+				e1 = errors.New("a re-read day must have ended")
+			}
+			return batch, e1
+		}
+	} else if _, _, err = window(o.WindowEnd); err != nil {
 		batch.Exit = 2
 		return batch, err
 	}
@@ -239,13 +291,13 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		} else {
 			// Retain prior saved progress and close only its already saved answer frontier.
 			// A write failure must not publish the current, unsaved cursor.
-			if saved, e1 := LoadState(filepath.Join(o.Dir, StateName(o.Installation))); e1 == nil && saved.Seq == s.Seq {
+			if saved, e1 := LoadState(filepath.Join(o.Dir, o.stateFile())); e1 == nil && saved.Seq == s.Seq {
 				_ = e.closePart(ctx, o, &saved)
 			}
 		}
 		if cause != nil {
 			batch.Exit = 1
-			if saved, e1 := LoadState(filepath.Join(o.Dir, StateName(o.Installation))); e1 == nil {
+			if saved, e1 := LoadState(filepath.Join(o.Dir, o.stateFile())); e1 == nil {
 				s = saved
 			}
 		}
@@ -438,41 +490,13 @@ func (e *Engine) restoreUploadedParts(ctx context.Context, o Options, s *State) 
 		}
 		var first, last uint64
 		err = walkRawPart(tmp, func(a Answer) error {
-			if a.Installation != s.Installation || a.Seq <= s.Seq {
-				return errors.New("orphan part has a wrong installation or non-increasing sequence")
-			}
-			if !s.prepare() {
-				return errors.New("orphan part extends a completed collection")
-			}
-			q := s.Pending[0]
-			call := requestCall(s.Repositories[s.RepoIndex].Name, q, s.WindowStart, s.WindowEnd)
-			if a.Call != call || a.Purpose != q.Purpose {
-				return errors.New("orphan answer does not match the saved request cursor")
-			}
-			clock := func() time.Time { return a.At }
-			p := NewPacer(clock, s.Pace)
-			var readErr error
-			if a.Error != "" {
-				readErr = &ReadError{Kind: a.ErrorKind, Detail: a.Error}
-			}
-			d := p.Observe(a, readErr)
-			success := readErr == nil && a.Status >= 200 && a.Status < 300
-			if success || d.Action == Unreadable || d.Action == OmitRun || d.Action == OmitSHA {
-				s.Pending = s.Pending[1:]
-				if err := s.accept(q, a, d); err != nil {
-					s.refuse(q, a, "invalid response: "+err.Error())
-				}
+			if _, err := s.replayAnswer(a); err != nil {
+				return fmt.Errorf("orphan part: %w", err)
 			}
 			if first == 0 {
 				first = a.Seq
 			}
 			last = a.Seq
-			s.Seq = a.Seq
-			s.Pace = p.State
-			if s.RequestCounts == nil {
-				s.RequestCounts = map[string]int{}
-			}
-			s.RequestCounts[q.Purpose]++
 			return nil
 		})
 		if err != nil {
@@ -510,4 +534,52 @@ func (e *Engine) restoreUploadedParts(ctx context.Context, o Options, s *State) 
 			return err
 		}
 	}
+}
+
+// ReplayStep is how one saved answer moved the collection cursor.
+type ReplayStep struct {
+	Request  Request
+	Repo     int
+	Phase    string
+	Decision Decision
+	Accepted bool
+}
+
+// replayAnswer applies a saved answer exactly as the batch that read it did, without a request.
+// Restore and the inventory readers share it, so an answer means the same in each.
+func (s *State) replayAnswer(a Answer) (ReplayStep, error) {
+	if a.Installation != s.Installation || a.Seq <= s.Seq {
+		return ReplayStep{}, errors.New("a raw answer has a wrong installation or a non-increasing sequence")
+	}
+	if !s.prepare() {
+		return ReplayStep{}, errors.New("a raw answer extends a completed collection")
+	}
+	q := s.Pending[0]
+	step := ReplayStep{Request: q, Repo: s.RepoIndex, Phase: s.Phase}
+	call := requestCall(s.Repositories[s.RepoIndex].Name, q, s.WindowStart, s.WindowEnd)
+	if a.Call != call || a.Purpose != q.Purpose {
+		return step, &cursorError{Seq: a.Seq, Want: q, Call: call, GotCall: a.Call}
+	}
+	p := NewPacer(func() time.Time { return a.At }, s.Pace)
+	var readErr error
+	if a.Error != "" {
+		readErr = &ReadError{Kind: a.ErrorKind, Detail: a.Error}
+	}
+	step.Decision = p.Observe(a, readErr)
+	success := readErr == nil && a.Status >= 200 && a.Status < 300
+	d := step.Decision
+	if success || d.Action == Unreadable || d.Action == OmitRun || d.Action == OmitSHA {
+		step.Accepted = true
+		s.Pending = s.Pending[1:]
+		if err := s.accept(q, a, d); err != nil {
+			s.refuse(q, a, "invalid response: "+err.Error())
+		}
+	}
+	s.Seq = a.Seq
+	s.Pace = p.State
+	if s.RequestCounts == nil {
+		s.RequestCounts = map[string]int{}
+	}
+	s.RequestCounts[q.Purpose]++
+	return step, nil
 }

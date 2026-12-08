@@ -74,7 +74,7 @@ func appendSynced(path string, b []byte, offset int64) error {
 	return f.Sync()
 }
 func (e *Engine) appendAnswer(ctx context.Context, o Options, s *State, a Answer) error {
-	writer := answerParts{dir: o.Dir, prefix: "ci-raw-" + s.Installation, parts: &s.Parts, open: &s.OpenPart, rollover: func() error {
+	writer := answerParts{dir: o.Dir, prefix: s.partPrefix(), parts: &s.Parts, open: &s.OpenPart, rollover: func() error {
 		return e.closePart(ctx, o, s)
 	}}
 	return writer.append(a)
@@ -122,7 +122,7 @@ func (e *Engine) closePart(ctx context.Context, o Options, s *State) error {
 	if err := e.saveState(o, s); err != nil {
 		return err
 	}
-	return atomicJSON(filepath.Join(o.Dir, StateName(s.Installation)+".checkpoint"), s)
+	return atomicJSON(filepath.Join(o.Dir, s.fileName()+".checkpoint"), s)
 }
 func (e *Engine) uploadCheckpoint(ctx context.Context, o Options, s *State) error {
 	if e.Uploader == nil {

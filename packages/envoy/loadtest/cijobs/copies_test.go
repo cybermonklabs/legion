@@ -126,8 +126,18 @@ func TestRetainedBranchHistoryAddsOldHeadsAndCachesSharedRoots(t *testing.T) {
 }
 func TestTheCollectorFetchesApprovalHistoryWithoutDeploymentJoin(t *testing.T) {
 	t.Parallel()
-	for _, refuse := range []bool{false, true} {
-		t.Run(fmt.Sprint(refuse), func(t *testing.T) {
+	for _, row := range []struct {
+		name, deployments string
+		approvals         bool
+		joined, unjoined  float64
+		field, reasonIn   string
+	}{
+		{"deployment 403", "refused", true, 0, 1, "run.run_started_at", "refused with HTTP 403"},
+		{"absent deployment", "absent", true, 0, 1, "run.run_started_at", "no deployment status names a collected job"},
+		{"empty approvals", "absent", false, 0, 0, "", ""},
+		{"a matching deployment after the grant's repair", "joined", true, 1, 0, "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			r := newEngineRig(t)
 			r.oneRun(1)
 			base := r.reply
@@ -139,12 +149,22 @@ func TestTheCollectorFetchesApprovalHistoryWithoutDeploymentJoin(t *testing.T) {
 					}
 					return capturedAnswer(t, "environments-reviewers.json")
 				case strings.Contains(call, "/approvals?"):
+					if !row.approvals {
+						return capturedAnswer(t, "approvals-empty.json")
+					}
 					return capturedAnswer(t, "approvals.json")
 				case strings.Contains(call, "/deployments?"):
-					if refuse {
+					switch row.deployments {
+					case "refused":
 						return capturedAnswer(t, "deployments-refused.json")
+					case "joined":
+						return answerJSON([]any{map[string]any{"id": 5, "created_at": r.now.Add(-3 * time.Hour), "environment": "environment-e8b956ba"}})
 					}
 					return answerJSON([]any{})
+				case strings.Contains(call, "/deployments/5/statuses?"):
+					return answerJSON([]any{map[string]any{"state": "waiting", "log_url": "https://github.com/owner-a/repo-0001/actions/runs/1/job/11"}})
+				case strings.Contains(call, "/runs/1/jobs?"):
+					return answerJSON(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"id": 11, "run_attempt": 1, "created_at": r.now.Add(-3 * time.Hour), "started_at": r.now.Add(-2 * time.Hour)}}})
 				case strings.Contains(call, "/actions/runs?"):
 					run := r.run(1, 1, r.now.Add(-time.Hour))
 					run["created_at"] = r.now.AddDate(0, 0, -10)
@@ -154,12 +174,27 @@ func TestTheCollectorFetchesApprovalHistoryWithoutDeploymentJoin(t *testing.T) {
 				return base(call)
 			}
 			s := r.finish()
-			if len(s.Repositories[0].Runs) != 1 || len(s.Repositories[0].Runs[0].ApprovalSeq) != 1 {
-				t.Fatalf("approval route lost %+v", s.Repositories[0])
+			if len(s.Repositories[0].Runs) != 1 && row.approvals || countCalls(r.calls, "/approvals?") != 1 {
+				t.Fatalf("approval route lost %+v %v", s.Repositories[0], r.calls)
 			}
-			raw, _ := json.Marshal(s.Repositories[0].Runs[0])
-			if !strings.Contains(string(raw), `"run_started_at":"2026-12-07T22:00:00Z"`) {
-				t.Fatalf("fallback run time not kept: %s", raw)
+			if err := r.engine.Upload(t.Context(), UploadOptions{Dir: r.dir, Installation: r.options.Installation, Flush: true}); err != nil {
+				t.Fatal(err)
+			}
+			summary, err := BuildInventory(SummaryOptions{Dir: r.dir, Key: make([]byte, 32), Command: []string{"ci-jobs", "summarize"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := summary.Inventory.Repositories[0]
+			waiting := repo.Axes["workflow_job.waiting"].Components
+			if waiting[waitingJoined].Total != row.joined || waiting[waitingUnjoined].Total != row.unjoined || waiting[waitingUnjoined].CountMark != Model {
+				t.Fatalf("waiting %+v", waiting)
+			}
+			if row.unjoined == 0 {
+				return
+			}
+			m := repo.WaitingModels[0]
+			if len(repo.WaitingModels) != 1 || m.Field != row.field || !m.At.Equal(r.options.WindowEnd.Add(-2*time.Hour)) || !m.InWindow || !strings.Contains(m.Reason, row.reasonIn) || m.CountMark != Model || m.TimingMark != Model || !strings.HasPrefix(m.Run, "run-") {
+				t.Fatalf("the fallback time and cause are not recorded: %+v", repo.WaitingModels)
 			}
 		})
 	}

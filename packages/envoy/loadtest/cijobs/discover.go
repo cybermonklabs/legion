@@ -53,6 +53,9 @@ func (s *State) prepare() bool {
 			return true
 		}
 		if s.RepoIndex >= len(s.Repositories) {
+			if s.Phase == "A" && s.Reread != nil {
+				return false
+			}
 			if s.Phase == "A" {
 				s.Phase = "B"
 				s.RepoIndex = 0

@@ -208,7 +208,9 @@ func (s *sweepReadSession) call(ctx context.Context, method, endpoint, purpose s
 	return errors.New("Google read retry bound reached")
 }
 func (s *sweepReadSession) logging(ctx context.Context) ([]SweepLogEntry, error) {
-	filter := fmt.Sprintf(`resource.labels.container_name="envoy-dispatch" AND textPayload:"webhook redelivery sweep" AND timestamp>=%q AND timestamp<%q`, s.options.Window.From.Format(time.RFC3339Nano), s.options.Window.To.Format(time.RFC3339Nano))
+	// Name the monitored-resource type so Logging can use its container index, and read the
+	// newest entries first; SummarizeSweep orders the observations itself.
+	filter := fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"webhook redelivery sweep" AND timestamp>=%q AND timestamp<%q`, s.options.Window.From.Format(time.RFC3339Nano), s.options.Window.To.Format(time.RFC3339Nano))
 	var entries []SweepLogEntry
 	token := ""
 	seen := map[string]bool{}
@@ -219,7 +221,7 @@ func (s *sweepReadSession) logging(ctx context.Context) ([]SweepLogEntry, error)
 			Order     string   `json:"orderBy"`
 			PageSize  int      `json:"pageSize"`
 			Token     string   `json:"pageToken,omitempty"`
-		}{[]string{"projects/" + s.options.Project}, filter, "timestamp asc", 1000, token}
+		}{[]string{"projects/" + s.options.Project}, filter, "timestamp desc", 1000, token}
 		body, err := json.Marshal(request)
 		if err != nil {
 			return nil, err

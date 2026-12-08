@@ -63,7 +63,8 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	var partBytes int64 = cijobs.DefaultPartBytes
 	var resume bool
 	batchSeconds, maxCalls := cijobs.DefaultBatchSeconds, 0
-	var excluded exclusions
+	var excluded, rereadRepos exclusions
+	var dayText, inventoryPath, privatePath, rereadOut string
 	if name == "population" {
 		f.StringVar(&project, "project", "", "GCP project for Cloud Logging fallback")
 		f.Var(&excluded, "exclude-repo", "repository listed but never read; repeat for each authorized exclusion")
@@ -72,7 +73,14 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	if name == "census" || name == "collect" {
 		f.StringVar(&endText, "window-end", "", "exclusive RFC3339 UTC midnight ending the seven-day window")
 	}
-	if name == "collect" {
+	if name == "reread" {
+		f.StringVar(&dayText, "day", "", "UTC day of the inventory's window to read again, YYYY-MM-DD")
+		f.Var(&rereadRepos, "repo", "owner/repository to read again; repeat for each, every one of this installation")
+		f.StringVar(&inventoryPath, "inventory", "", "the ci-inventory.json to compare with")
+		f.StringVar(&privatePath, "private", "", "the inventory's ci-inventory-private.json")
+		f.StringVar(&rereadOut, "out", "", "result file; default ci-reread-<installation>-<day>.json in -dir")
+	}
+	if name == "collect" || name == "reread" {
 		f.Int64Var(&partBytes, "part-bytes", cijobs.DefaultPartBytes, "close compressed parts at this size; 0 closes at each batch end; maximum 26214400")
 		f.BoolVar(&resume, "resume-after-limit", false, "explicitly authorize a saved secondary-limit stop to resume")
 		f.IntVar(&batchSeconds, "batch-seconds", cijobs.DefaultBatchSeconds, "admission cutoff seconds, from 1 through 170; reserves a complete read inside the 170-second maximum")
@@ -88,9 +96,17 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "unsupported -route %q; use broker\n", *route)
 		return 2
 	}
-	if *dir == "" || *installation == "" || f.NArg() != 0 || *route != "broker" || name == "population" && project == "" || len(excluded) > 0 && reason == "" || name != "population" && endText == "" || batchSeconds < 1 || batchSeconds > 170 || partBytes < 0 || partBytes > cijobs.MaxPartBytes || maxCalls < 0 {
-		fmt.Fprintln(stderr, "set the required -dir, -installation, -project (population), -window-end (census/collect), and -exclude-reason with exclusions; use -h for ranges")
+	if *dir == "" || *installation == "" || f.NArg() != 0 || *route != "broker" || name == "population" && project == "" || len(excluded) > 0 && reason == "" || (name == "census" || name == "collect") && endText == "" || name == "reread" && (dayText == "" || len(rereadRepos) == 0 || inventoryPath == "" || privatePath == "") || batchSeconds < 1 || batchSeconds > 170 || partBytes < 0 || partBytes > cijobs.MaxPartBytes || maxCalls < 0 {
+		fmt.Fprintln(stderr, "set the required -dir, -installation, -project (population), -window-end (census/collect), -day, -repo, -inventory and -private (reread), and -exclude-reason with exclusions; use -h for ranges")
 		return 2
+	}
+	var day time.Time
+	if dayText != "" {
+		var err error
+		if day, err = time.Parse(time.DateOnly, dayText); err != nil {
+			fmt.Fprintln(stderr, "-day must be a UTC date, YYYY-MM-DD")
+			return 2
+		}
 	}
 	var end time.Time
 	if endText != "" {
@@ -194,6 +210,30 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		if e = json.NewEncoder(stdout).Encode(b); e != nil {
 			fmt.Fprintln(stderr, e)
 			return 1
+		}
+		return b.Exit
+	case "reread":
+		engine.Log = func(b cijobs.Batch) { _ = json.NewEncoder(stderr).Encode(b) }
+		b, result, e := engine.Reread(ctx, cijobs.RereadOptions{Collection: cijobs.Options{Dir: *dir, Installation: *installation, PartBytes: partBytes, ResumeAfterLimit: resume, BatchSeconds: batchSeconds, MaxCalls: maxCalls, Reread: &cijobs.RereadScope{Day: day, Repositories: rereadRepos}}, Inventory: inventoryPath, Private: privatePath, Out: rereadOut})
+		if e != nil {
+			fmt.Fprintln(stderr, e)
+			if b.Exit == 0 {
+				b.Exit = 1
+			}
+		}
+		if e = json.NewEncoder(stdout).Encode(b); e != nil {
+			fmt.Fprintln(stderr, e)
+			return 1
+		}
+		if result != nil {
+			if e = json.NewEncoder(stdout).Encode(result); e != nil {
+				fmt.Fprintln(stderr, e)
+				return 1
+			}
+			if !result.Agree {
+				fmt.Fprintln(stderr, "the re-read disagrees with the inventory past 5% or could not finish its reads")
+				return 1
+			}
 		}
 		return b.Exit
 	}

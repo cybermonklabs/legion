@@ -70,6 +70,7 @@ type State struct {
 	CheckpointPending  bool           `json:"checkpoint_pending"`
 	RestorePending     bool           `json:"restore_pending"`
 	RequestCounts      map[string]int `json:"request_counts,omitempty"`
+	Reread             *RereadScope   `json:"reread,omitempty"`
 	charges            *requestCharges
 }
 type Request struct {
@@ -168,6 +169,15 @@ type Options struct {
 	ResumeAfterLimit  bool
 	BatchSeconds      int
 	MaxCalls          int
+	Reread            *RereadScope
+}
+
+// RereadScope is an independent one-day collection of named repositories. It shares the
+// installation's request-charge ledger and reads Phase A's record sources: environments,
+// runs, jobs, attempts, approvals and deployments.
+type RereadScope struct {
+	Day          time.Time `json:"day"`
+	Repositories []string  `json:"repositories"`
 }
 type UploadOptions struct {
 	Dir, Installation string
@@ -202,6 +212,21 @@ type Engine struct {
 }
 
 func StateName(installation string) string { return "ci-collection-state-" + installation + ".json" }
+func RereadStateName(installation string) string {
+	return "ci-reread-state-" + installation + ".json"
+}
+func (s *State) fileName() string {
+	if s.Reread != nil {
+		return RereadStateName(s.Installation)
+	}
+	return StateName(s.Installation)
+}
+func (s *State) partPrefix() string {
+	if s.Reread != nil {
+		return "ci-reread-" + s.Installation
+	}
+	return "ci-raw-" + s.Installation
+}
 
 type Census struct {
 	Installation  string         `json:"installation"`
