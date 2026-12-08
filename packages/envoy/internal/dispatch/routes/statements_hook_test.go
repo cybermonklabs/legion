@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -365,6 +366,19 @@ func TestTheStatementsHookRecordsLiveSocketReplay(t *testing.T) {
 	head := whoamiAnswerOf(t, whoami).EventHead
 
 	const build = "/assets/index-statements-replay.js"
+	const dashboardBuild = "build-statements-replay"
+	// Without exactly one live dashboard build, retiredBuild never reads dashboard_builds.
+	if _, err := rig.database.Pool.Exec(context.Background(),
+		`insert into dashboard_builds (build, entry) values ($1, $2)`, dashboardBuild, build); err != nil {
+		t.Fatalf("publish the replay's dashboard build: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		insert into server_processes (instance, dashboard_build, signing_keys, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol)
+		values (gen_random_uuid(), $1, '{fingerprint}', now(), $2, $3, $4)`,
+		dashboardBuild, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
+		t.Fatalf("register the replay's live dashboard process: %v", err)
+	}
+
 	socket := "/ws/live?web_build=" + build
 	frame := fmt.Sprintf(`{"type":"subscribe","sub":"feed","view":{"kind":"events"},"resume":{"since":%q}}`, head)
 	answer := rig.replay(t, map[string]any{"method": http.MethodGet, "path": socket, "frames": []string{frame}}, nil)

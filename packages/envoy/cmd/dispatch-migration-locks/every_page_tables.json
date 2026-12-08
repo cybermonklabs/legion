@@ -1,6 +1,18 @@
 {
   "relations": [
     {
+      "relation": "artifact_retirements",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "artifact_reviews",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "artifact_versions",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
       "relation": "artifacts",
       "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
