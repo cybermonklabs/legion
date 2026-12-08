@@ -134,11 +134,28 @@ type rawLockEffects struct {
 	unknown  string
 }
 
+// childReach is which inheritance children of its relation an operation reaches as well, where
+// the statement names the relation without ONLY: none, a partitioned table's partitions alone, or
+// every child, partitions and ordinary inheritance children alike (relationWalk.relation).
+type childReach uint8
+
+const (
+	noChildren childReach = iota
+	partitionChildren
+	allChildren
+)
+
+// rawRelationRequest is one relation an operation reaches. moves says it reached a partition
+// through an UPDATE of its partitioned table, which may move the row to another partition: the
+// partition's DELETE and INSERT triggers may fire, while write keeps the update's own effects
+// (relationWalk.relation).
 type rawRelationRequest struct {
 	name                 string
 	mode                 string
 	write                rowWrite
 	read, rowLock, index bool
+	children             childReach
+	moves                bool
 }
 
 type functionCall struct {
@@ -207,7 +224,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 	}
 	targets := map[*pg_query.RangeVar]bool{}
 	ctes := cteRangeVars(root)
-	add := func(v *pg_query.RangeVar, mode string, write rowWrite, read, rowLock, index bool) {
+	add := func(v *pg_query.RangeVar, mode string, write rowWrite, read, rowLock, index bool, children childReach) {
 		if v == nil {
 			return
 		}
@@ -215,7 +232,10 @@ func rawStatementLocks(s statement) rawLockEffects {
 			return
 		}
 		targets[v] = true
-		out.requests = append(out.requests, rawRelationRequest{name: relationName(v), mode: mode, write: write, read: read, rowLock: rowLock, index: index})
+		if !v.GetInh() {
+			children = noChildren
+		}
+		out.requests = append(out.requests, rawRelationRequest{name: relationName(v), mode: mode, write: write, read: read, rowLock: rowLock, index: index, children: children})
 	}
 	walk(root, func(m protoreflect.Message) {
 		switch n := m.Interface().(type) {
@@ -224,24 +244,26 @@ func rawStatementLocks(s statement) rawLockEffects {
 			if n.GetOnConflictClause().GetAction() == pg_query.OnConflictAction_ONCONFLICT_UPDATE {
 				w |= updatesRows
 			}
-			add(n.GetRelation(), "RowExclusiveLock", w, false, false, false)
+			// An INSERT routes its rows into a partitioned table's partitions, and never gives
+			// them to an ordinary parent's children.
+			add(n.GetRelation(), "RowExclusiveLock", w, false, false, false, partitionChildren)
 		case *pg_query.UpdateStmt:
-			add(n.GetRelation(), "RowExclusiveLock", updatesRows, false, false, false)
+			add(n.GetRelation(), "RowExclusiveLock", updatesRows, false, false, false, allChildren)
 		case *pg_query.DeleteStmt:
-			add(n.GetRelation(), "RowExclusiveLock", deletesRows, false, false, false)
+			add(n.GetRelation(), "RowExclusiveLock", deletesRows, false, false, false, allChildren)
 		case *pg_query.MergeStmt:
-			add(n.GetRelation(), "RowExclusiveLock", insertsRows|updatesRows|deletesRows, false, false, false)
+			add(n.GetRelation(), "RowExclusiveLock", insertsRows|updatesRows|deletesRows, false, false, false, allChildren)
 		case *pg_query.CopyStmt:
 			// COPY ... FROM inserts rows: it takes ROW EXCLUSIVE and fires the table's insert
 			// triggers and foreign keys, as INSERT does. COPY ... TO reads, which the walk of every
 			// other relation below reads as ACCESS SHARE.
 			if n.GetIsFrom() {
-				add(n.GetRelation(), "RowExclusiveLock", insertsRows, false, false, false)
+				add(n.GetRelation(), "RowExclusiveLock", insertsRows, false, false, false, partitionChildren)
 			}
 		case *pg_query.SelectStmt:
 			if n.GetIntoClause() != nil {
 				out.created = append(out.created, relationName(n.GetIntoClause().GetRel()))
-				add(n.GetIntoClause().GetRel(), "AccessExclusiveLock", 0, false, false, false)
+				add(n.GetIntoClause().GetRel(), "AccessExclusiveLock", 0, false, false, false, noChildren)
 			}
 			for _, clause := range n.GetLockingClause() {
 				locked := clause.GetLockingClause().GetLockedRels()
@@ -259,7 +281,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 							alias = v.GetRelname()
 						}
 						if len(locked) == 0 || slices.ContainsFunc(locked, func(p *pg_query.Node) bool { return p.GetRangeVar().GetRelname() == alias }) {
-							add(v, "RowShareLock", 0, true, true, false)
+							add(v, "RowShareLock", 0, true, true, false, allChildren)
 						}
 					})
 				}
@@ -289,42 +311,66 @@ func rawStatementLocks(s statement) rawLockEffects {
 					}
 				})
 			}
-			add(n.GetRelation(), lockModeName(mode), 0, false, false, n.GetObjtype() == pg_query.ObjectType_OBJECT_INDEX)
+			// ALTER TABLE takes the children with it unless ONLY; ALTER INDEX does not.
+			children := allChildren
+			if n.GetObjtype() == pg_query.ObjectType_OBJECT_INDEX {
+				children = noChildren
+			}
+			add(n.GetRelation(), lockModeName(mode), 0, false, false, n.GetObjtype() == pg_query.ObjectType_OBJECT_INDEX, children)
 		case *pg_query.IndexStmt:
 			mode := "ShareLock"
 			if n.GetConcurrent() {
 				mode = "ShareUpdateExclusiveLock"
 			}
-			add(n.GetRelation(), mode, 0, true, false, false)
+			// An index on a partitioned table is built on each partition too; one on an ordinary
+			// parent stays on the parent.
+			add(n.GetRelation(), mode, 0, true, false, false, partitionChildren)
 		case *pg_query.CreateTrigStmt:
-			add(n.GetRelation(), "ShareRowExclusiveLock", 0, false, false, false)
+			// A row trigger on a partitioned table is cloned onto each partition; a statement
+			// trigger, or a trigger on an ordinary parent, stays on its table.
+			children := noChildren
+			if n.GetRow() {
+				children = partitionChildren
+			}
+			add(n.GetRelation(), "ShareRowExclusiveLock", 0, false, false, false, children)
 		case *pg_query.CreateStmt:
 			name := relationName(n.GetRelation())
 			out.created = append(out.created, name)
-			add(n.GetRelation(), "AccessExclusiveLock", 0, false, false, false)
+			add(n.GetRelation(), "AccessExclusiveLock", 0, false, false, false, noChildren)
 		case *pg_query.CreateTableAsStmt:
 			out.created = append(out.created, relationName(n.GetInto().GetRel()))
-			add(n.GetInto().GetRel(), "AccessExclusiveLock", 0, false, false, false)
+			add(n.GetInto().GetRel(), "AccessExclusiveLock", 0, false, false, false, noChildren)
 		case *pg_query.ViewStmt:
 			out.created = append(out.created, relationName(n.GetView()))
-			add(n.GetView(), "AccessExclusiveLock", 0, false, false, false)
+			add(n.GetView(), "AccessExclusiveLock", 0, false, false, false, noChildren)
 		case *pg_query.TruncateStmt:
 			for _, v := range n.GetRelations() {
-				add(v.GetRangeVar(), "AccessExclusiveLock", truncatesRows, false, false, false)
+				add(v.GetRangeVar(), "AccessExclusiveLock", truncatesRows, false, false, false, allChildren)
 			}
 		case *pg_query.LockStmt:
 			for _, v := range n.GetRelations() {
-				add(v.GetRangeVar(), lockModeName(n.GetMode()), 0, false, false, false)
+				add(v.GetRangeVar(), lockModeName(n.GetMode()), 0, false, false, false, allChildren)
 			}
 		case *pg_query.RenameStmt:
 			mode := "AccessExclusiveLock"
 			if n.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX {
 				mode = "ShareUpdateExclusiveLock"
 			}
-			add(n.GetRelation(), mode, 0, false, false, n.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX)
+			// A renamed column or constraint is renamed in the children too, and a renamed
+			// trigger in a partitioned table's partitions; a renamed table, view or index alone.
+			children := noChildren
+			switch n.GetRenameType() {
+			case pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT:
+				children = allChildren
+			case pg_query.ObjectType_OBJECT_TRIGGER:
+				children = partitionChildren
+			}
+			add(n.GetRelation(), mode, 0, false, false, n.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX, children)
 		case *pg_query.Constraint:
+			// A key that references a partitioned table locks each partition; one that
+			// references an ordinary parent references the parent alone.
 			if n.GetPktable() != nil {
-				add(n.GetPktable(), "ShareRowExclusiveLock", 0, false, false, false)
+				add(n.GetPktable(), "ShareRowExclusiveLock", 0, false, false, false, partitionChildren)
 			}
 		case *pg_query.DropStmt:
 			for _, obj := range n.GetObjects() {
@@ -335,14 +381,24 @@ func rawStatementLocks(s statement) rawLockEffects {
 					if n.GetConcurrent() {
 						mode = "ShareUpdateExclusiveLock"
 					}
-					w := rowWrite(0)
-					if n.GetRemoveType() == pg_query.ObjectType_OBJECT_TABLE {
-						w = dropsTable
+					w, children := rowWrite(0), noChildren
+					switch n.GetRemoveType() {
+					case pg_query.ObjectType_OBJECT_TABLE:
+						// A partitioned table's partitions are dropped with it; an ordinary
+						// parent's children only with CASCADE, without which the drop fails.
+						w, children = dropsTable, partitionChildren
+						if n.GetBehavior() == pg_query.DropBehavior_DROP_CASCADE {
+							children = allChildren
+						}
+					case pg_query.ObjectType_OBJECT_INDEX:
+						// A partitioned index's partitions' indexes are dropped with it.
+						children = partitionChildren
 					}
-					out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts)), mode: mode, write: w, index: n.GetRemoveType() == pg_query.ObjectType_OBJECT_INDEX})
+					out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts)), mode: mode, write: w, index: n.GetRemoveType() == pg_query.ObjectType_OBJECT_INDEX, children: children})
 				case pg_query.ObjectType_OBJECT_TRIGGER:
+					// A partitioned table's trigger is dropped from each partition too.
 					if len(parts) > 1 {
-						out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts[:len(parts)-1])), mode: "AccessExclusiveLock"})
+						out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts[:len(parts)-1])), mode: "AccessExclusiveLock", children: partitionChildren})
 					}
 				}
 			}
@@ -355,7 +411,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 		if !ok || targets[v] || ctes[v] {
 			return
 		}
-		add(v, "AccessShareLock", 0, true, false, false)
+		add(v, "AccessShareLock", 0, true, false, false, allChildren)
 	})
 	return out
 }

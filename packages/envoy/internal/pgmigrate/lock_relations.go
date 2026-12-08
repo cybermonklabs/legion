@@ -31,7 +31,8 @@ func RelationsRead(ctx context.Context, q Querier, sql string) (RelationReading,
 }
 
 // RelationsRead includes relations read, written or row-locked by the SQL, and the effects of its
-// views, functions, triggers and foreign keys. It executes catalog queries only, never this SQL.
+// views, functions, column defaults, inheritance, triggers and foreign keys. It executes catalog
+// queries only, never this SQL or its defaults.
 func (r *RelationResolver) RelationsRead(ctx context.Context, sql string) (RelationReading, error) {
 	statements, err := r.StatementLocks(ctx, sql, LockTimeout)
 	if err != nil {
@@ -62,6 +63,15 @@ type localLockTrigger struct {
 	events rowWrite
 }
 
+// relationVisit is one relation the walk is reaching by one operation, which the walk does not
+// reach again by that operation while the first reach lasts.
+type relationVisit struct {
+	name, mode string
+	write      rowWrite
+	children   childReach
+	moves      bool
+}
+
 type relationWalk struct {
 	r               *RelationResolver
 	ctx             context.Context
@@ -72,7 +82,7 @@ type relationWalk struct {
 	indexes         map[string]string
 	views           map[string]*pg_query.Node
 	activeFunctions map[string]bool
-	activeRelations map[string]bool
+	activeRelations map[relationVisit]bool
 	keys            []foreignKey
 	keysRead        bool
 }
@@ -81,7 +91,7 @@ func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
 	return &relationWalk{
 		r: r, ctx: ctx, created: map[string]bool{}, functions: map[string][]lockFunction{},
 		triggers: map[string][]localLockTrigger{}, indexes: map[string]string{},
-		views: map[string]*pg_query.Node{}, activeFunctions: map[string]bool{}, activeRelations: map[string]bool{},
+		views: map[string]*pg_query.Node{}, activeFunctions: map[string]bool{}, activeRelations: map[relationVisit]bool{},
 	}
 }
 
@@ -295,7 +305,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	if request.name == "" {
 		return w.fallback(entry, bound, "empty relation name")
 	}
-	name, kind := request.name, ""
+	name, kind, hasChildren, partitionOf := request.name, "", false, ""
 	if request.index {
 		if table := w.indexes[name]; table != "" {
 			name = table
@@ -313,14 +323,16 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 	}
 	if !w.created[name] && w.r.q != nil {
-		err := w.r.q.QueryRow(w.ctx, "select c.oid::regclass::text, c.relkind::text from pg_class c where c.oid = to_regclass($1)", name).Scan(&name, &kind)
+		err := w.r.q.QueryRow(w.ctx, `select c.oid::regclass::text, c.relkind::text, c.relhassubclass,
+			coalesce((select i.inhparent::regclass::text from pg_inherits i where i.inhrelid = c.oid and c.relispartition), '')
+			from pg_class c where c.oid = to_regclass($1)`, name).Scan(&name, &kind, &hasChildren, &partitionOf)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return w.fallback(entry, bound, "unresolved relation "+request.name)
 		}
 		if err != nil {
 			return fmt.Errorf("resolve relation %s: %w", request.name, err)
 		}
-		name = strings.TrimPrefix(name, "public.")
+		name, partitionOf = strings.TrimPrefix(name, "public."), strings.TrimPrefix(partitionOf, "public.")
 	}
 	entry.Requests = append(entry.Requests, RelationLockRequest{Relation: name, Mode: request.mode, Timeout: *bound, Created: w.created[name], Through: through})
 	if request.read {
@@ -332,7 +344,12 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	if request.rowLock {
 		entry.RowLocks = append(entry.RowLocks, name)
 	}
-	key := fmt.Sprintf("%s/%d/%s", name, request.write, request.mode)
+	// An UPDATE of a partitioned table with its partitions may move a row from one partition to
+	// another, deleting and inserting it there, so the triggers of the table and of each
+	// partition it reaches may fire for DELETE and INSERT too. A leaf updated directly, ONLY the
+	// table, and ON CONFLICT DO UPDATE move no row; a MERGE's own write already holds both.
+	moves := request.moves || kind == "p" && request.children != noChildren && request.write&updatesRows != 0 && request.write&insertsRows == 0
+	key := relationVisit{name: name, mode: request.mode, write: request.write, children: request.children, moves: moves}
 	if w.activeRelations[key] {
 		return nil
 	}
@@ -355,17 +372,75 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	}
 	if (request.write != 0 || request.rowLock) && (kind == "v" || kind == "m" || w.views[name] != nil) {
 		// Auto-updatable views reach their base table. For a more complicated view, keeping
-		// every dependency is conservative, including its INSTEAD OF trigger's possible path.
-		end := len(entry.Requests)
-		for i := firstDependency; i < end; i++ {
-			dependency := entry.Requests[i]
-			if dependency.Relation == name {
+		// every dependency is conservative, including its INSTEAD OF trigger's possible path. A
+		// request the view's query reached through another of its relations (Through), a child
+		// through its parent among them, is reached again from that relation, by its own rule
+		// for the operation, never given an INSERT an ordinary parent keeps; the same relation
+		// read directly keeps the view's write. A parent whose children the query did not reach
+		// still routes into partitions.
+		dependencies := entry.Requests[firstDependency:]
+		for _, dependency := range dependencies {
+			if dependency.Relation == name || dependency.Through != "" && slices.ContainsFunc(dependencies, func(other RelationLockRequest) bool { return other.Relation == dependency.Through }) {
 				continue
 			}
-			next := rawRelationRequest{name: dependency.Relation, mode: request.mode, write: request.write, read: request.read, rowLock: request.rowLock}
+			next := rawRelationRequest{name: dependency.Relation, mode: request.mode, write: request.write, read: request.read, rowLock: request.rowLock, children: partitionChildren}
+			if slices.ContainsFunc(dependencies, func(other RelationLockRequest) bool { return other.Through == dependency.Relation }) {
+				next.children = allChildren
+			}
 			if err := w.relation(next, entry, bound, name); err != nil {
 				return err
 			}
+		}
+	}
+	if request.write&(insertsRows|updatesRows) != 0 && w.r.q != nil && !w.created[name] {
+		// Read expressions, never evaluate them. The ordinary call path follows both catalog
+		// functions and replacement definitions from earlier statements in this walk.
+		rows, err := w.r.q.Query(w.ctx, `select pg_get_expr(adbin, adrelid) from pg_attrdef where adrelid = to_regclass($1) order by adnum`, name)
+		if err != nil {
+			return fmt.Errorf("read column defaults of %s: %w", name, err)
+		}
+		defaults, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read column defaults of %s: %w", name, err)
+		}
+		for _, expression := range defaults {
+			if err := w.sqlBody("select "+expression, entry, bound, "column default of "+name); err != nil {
+				return err
+			}
+		}
+	}
+	if hasChildren && (request.children == allChildren || request.children == partitionChildren && kind == "p") {
+		// Each child is a relation of its own, with the operation's mode, bound and row effects,
+		// and a table, whatever index of its parent the statement named.
+		rows, err := w.r.q.Query(w.ctx, `select inhrelid::regclass::text from pg_inherits where inhparent = to_regclass($1) order by inhseqno, inhrelid`, name)
+		if err != nil {
+			return fmt.Errorf("read children of %s: %w", name, err)
+		}
+		childNames, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read children of %s: %w", name, err)
+		}
+		for _, child := range childNames {
+			child = strings.TrimPrefix(child, "public.")
+			next := request
+			next.name, next.index, next.moves = child, false, moves
+			if kind != "p" {
+				// An ordinary parent's children take none of the rows an INSERT, or MERGE's
+				// insert, gives the parent, and an INSERT alone does not reach them.
+				next.write &^= insertsRows
+				if next.write == 0 && request.write != 0 {
+					continue
+				}
+			}
+			if err := w.relation(next, entry, bound, name); err != nil {
+				return err
+			}
+		}
+	}
+	if request.write&dropsTable != 0 && partitionOf != "" {
+		// Dropping a partition locks its partitioned parent, which it neither drops nor writes.
+		if err := w.relation(rawRelationRequest{name: partitionOf, mode: "AccessExclusiveLock"}, entry, bound, name); err != nil {
+			return err
 		}
 	}
 	if request.write == 0 {
@@ -374,8 +449,13 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	if err := w.foreignKeyEffects(name, request.write, entry, bound); err != nil {
 		return err
 	}
+	// Foreign keys keep the operation's own actions; row movement changes only the triggers.
+	events := request.write
+	if moves {
+		events |= insertsRows | deletesRows
+	}
 	for _, trigger := range w.triggers[name] {
-		if trigger.events&request.write != 0 {
+		if trigger.events&events != 0 {
 			if err := w.call(trigger.call, entry, bound); err != nil {
 				return err
 			}
@@ -386,7 +466,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	}
 	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
 		from pg_trigger t join pg_proc p on p.oid = t.tgfoid join pg_language l on l.oid = p.prolang join pg_namespace n on n.oid = p.pronamespace
-		where t.tgrelid = to_regclass($1) and not t.tgisinternal and (t.tgtype::int & $2::int) <> 0 order by t.oid`, name, triggerMask(request.write))
+		where t.tgrelid = to_regclass($1) and not t.tgisinternal and (t.tgtype::int & $2::int) <> 0 order by t.oid`, name, triggerMask(events))
 	if err != nil {
 		return fmt.Errorf("read triggers of %s: %w", name, err)
 	}
@@ -620,34 +700,41 @@ func (w *relationWalk) foreignKeyEffects(name string, write rowWrite, entry *Sta
 	if err := w.readForeignKeys(); err != nil {
 		return err
 	}
+	// Foreign-key checks and actions include partitions, never ordinary inheritance children.
 	for _, key := range w.keys {
 		if key.from == name && write&(insertsRows|updatesRows|dropsTable) != 0 {
 			mode := "RowShareLock"
 			if write&dropsTable != 0 {
 				mode = "AccessExclusiveLock"
 			}
-			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsTable == 0}, entry, bound, name); err != nil {
+			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsTable == 0, children: partitionChildren}, entry, bound, name); err != nil {
 				return err
 			}
 		}
-		if key.to != name || write&(updatesRows|deletesRows|truncatesRows) == 0 {
+		if key.to != name {
 			continue
 		}
-		action := key.onDelete
-		if write&updatesRows != 0 {
-			action = key.onUpdate
-		}
-		next := rawRelationRequest{name: key.from, mode: "RowShareLock", rowLock: true}
-		if write&truncatesRows != 0 {
-			next.mode, next.write, next.rowLock = "AccessExclusiveLock", truncatesRows, false
-		} else if action == "c" || action == "n" || action == "d" {
-			next.mode, next.write, next.rowLock = "RowExclusiveLock", updatesRows, false
-			if write&deletesRows != 0 && action == "c" {
-				next.write = deletesRows
+		// Each operation the write can do takes the key's own action for it: an UPDATE the
+		// key's ON UPDATE, a DELETE its ON DELETE, so a MERGE, which can do both, takes both.
+		for _, operation := range [...]struct {
+			write  rowWrite
+			action string
+		}{{truncatesRows, ""}, {updatesRows, key.onUpdate}, {deletesRows, key.onDelete}} {
+			if write&operation.write == 0 {
+				continue
 			}
-		}
-		if err := w.relation(next, entry, bound, name); err != nil {
-			return err
+			next := rawRelationRequest{name: key.from, mode: "RowShareLock", rowLock: true, children: partitionChildren}
+			switch {
+			case operation.write == truncatesRows:
+				next.mode, next.write, next.rowLock = "AccessExclusiveLock", truncatesRows, false
+			case operation.action == "c":
+				next.mode, next.write, next.rowLock = "RowExclusiveLock", operation.write, false
+			case operation.action == "n" || operation.action == "d":
+				next.mode, next.write, next.rowLock = "RowExclusiveLock", updatesRows, false
+			}
+			if err := w.relation(next, entry, bound, name); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

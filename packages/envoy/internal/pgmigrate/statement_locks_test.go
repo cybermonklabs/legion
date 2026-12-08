@@ -263,6 +263,190 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 	})
 }
 
+// Descendant requests keep the operation's mode, bound and effects, ONLY excludes them, and each
+// operation reaches the children PostgreSQL gives it: an INSERT or COPY routes into partitions but
+// never into an ordinary parent's children; an index, a row trigger or a key's reference recurses
+// into partitions alone; ALTER TABLE, reads, row locks, UPDATE and table locks reach every child;
+// a renamed index stays on its table; a drop takes partitions, and ordinary children only with
+// CASCADE, and a dropped partition locks its parent. An UPDATE through a partitioned table may
+// move a row between partitions, firing their DELETE and INSERT triggers, which a directly
+// updated partition, ONLY the table, an upsert and an ordinary child's UPDATE never do, directly
+// or through a view; a view's own child keeps its INSERT though its parent's read reaches it too.
+func TestStatementLocksPreservesInheritanceBoundaries(t *testing.T) {
+	t.Parallel()
+	conn := lockReaderCatalog(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `create table inh_parent(id int primary key);
+		create table inh_child() inherits(inh_parent);
+		create table inh_leaf() inherits(inh_child);
+		create table part_root(id int) partition by range(id);
+		create table part_leaf partition of part_root for values from (0) to (10);
+		create unique index part_root_id on part_root(id);
+		create table fk_source(id int);
+		create table moved(id int);
+		create function record_move() returns trigger language plpgsql as $$ begin insert into moved values (1); return null; end $$;
+		create trigger record_insert after insert on inh_child for each row execute function record_move();
+		create trigger record_delete after delete on part_leaf for each row execute function record_move()`); err != nil {
+		t.Fatal(err)
+	}
+	parent := []string{"inh_parent"}
+	inherited := []string{"inh_child", "inh_leaf", "inh_parent"}
+	partitioned := []string{"part_leaf", "part_root"}
+	for _, tc := range []struct {
+		name, sql, mode                    string
+		relations, reads, writes, rowLocks []string
+	}{
+		{"inherited_read", "select * from inh_parent", "AccessShareLock", inherited, inherited, nil, nil},
+		{"only_read", "select * from only inh_parent", "AccessShareLock", parent, parent, nil, nil},
+		{"only_partition_read", "select * from only part_root", "AccessShareLock", []string{"part_root"}, []string{"part_root"}, nil, nil},
+		{"inherited_update", "update inh_parent set id=2", "RowExclusiveLock", inherited, nil, inherited, nil},
+		{"only_update", "update only inh_parent set id=2", "RowExclusiveLock", parent, nil, parent, nil},
+		{"partition_update_moves_rows", "update part_root set id=2", "RowExclusiveLock", []string{"moved", "part_leaf", "part_root"}, nil, []string{"moved", "part_leaf", "part_root"}, nil},
+		{"only_partitioned_update_moves_no_row", "update only part_root set id=2", "RowExclusiveLock", []string{"part_root"}, nil, []string{"part_root"}, nil},
+		{"partition_update_moves_no_row", "update part_leaf set id=2", "RowExclusiveLock", []string{"part_leaf"}, nil, []string{"part_leaf"}, nil},
+		{"partitioned_upsert_moves_no_row", "insert into part_root values(1) on conflict(id) do update set id=2", "RowExclusiveLock", partitioned, nil, partitioned, nil},
+		{"insert_stays_on_parent", "insert into inh_parent values(1)", "RowExclusiveLock", parent, nil, parent, nil},
+		{"upsert_stays_on_parent", "insert into inh_parent values(1) on conflict(id) do update set id=2", "RowExclusiveLock", parent, nil, parent, nil},
+		{"copy_stays_on_parent", "copy inh_parent from stdin", "RowExclusiveLock", parent, nil, parent, nil},
+		{"insert_routes_to_partition", "insert into part_root values(1)", "RowExclusiveLock", partitioned, nil, partitioned, nil},
+		{"inherited_row_lock", "select * from inh_parent for update", "RowShareLock", inherited, inherited, nil, inherited},
+		{"only_row_lock", "select * from only inh_parent for update", "RowShareLock", parent, parent, nil, parent},
+		{"inherited_table_lock", "lock table inh_parent in share mode", "ShareLock", inherited, nil, nil, nil},
+		{"only_table_lock", "lock table only inh_parent in share mode", "ShareLock", parent, nil, nil, nil},
+		{"inherited_alter", "alter table inh_parent add column note text", "AccessExclusiveLock", inherited, nil, nil, nil},
+		{"ordinary_index_stays_on_parent", "create index on inh_parent(id)", "ShareLock", parent, parent, nil, nil},
+		{"partitioned_index", "create index on part_root(id)", "ShareLock", partitioned, partitioned, nil, nil},
+		{"only_partitioned_index", "create index on only part_root(id)", "ShareLock", []string{"part_root"}, []string{"part_root"}, nil, nil},
+		{"index_rename_stays_on_table", "alter index part_root_id rename to part_root_renamed", "ShareUpdateExclusiveLock", []string{"part_root"}, nil, nil, nil},
+		{"partitioned_index_drop", "drop index part_root_id", "AccessExclusiveLock", partitioned, nil, nil, nil},
+		{"ordinary_row_trigger", "create trigger later after insert on inh_parent for each row execute function record_move()", "ShareRowExclusiveLock", parent, nil, nil, nil},
+		{"partitioned_row_trigger", "create trigger later after insert on part_root for each row execute function record_move()", "ShareRowExclusiveLock", partitioned, nil, nil, nil},
+		{"partitioned_statement_trigger", "create trigger later after insert on part_root for each statement execute function record_move()", "ShareRowExclusiveLock", []string{"part_root"}, nil, nil, nil},
+		{"references_ordinary_parent", "alter table fk_source add foreign key (id) references inh_parent(id)", "ShareRowExclusiveLock", []string{"fk_source", "inh_parent"}, nil, nil, nil},
+		{"references_partitioned_table", "alter table fk_source add foreign key (id) references part_root(id)", "ShareRowExclusiveLock", []string{"fk_source", "part_leaf", "part_root"}, nil, nil, nil},
+		{"ordinary_drop", "drop table inh_parent", "AccessExclusiveLock", parent, nil, nil, nil},
+		{"ordinary_drop_cascade", "drop table inh_parent cascade", "AccessExclusiveLock", inherited, nil, nil, nil},
+		{"partitioned_drop", "drop table part_root", "AccessExclusiveLock", partitioned, nil, nil, nil},
+		{"partition_drop_locks_parent", "drop table part_leaf", "AccessExclusiveLock", partitioned, nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, "set local lock_timeout='500ms'; "+tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := statements[len(statements)-1]
+			var relations []string
+			for _, request := range s.Requests {
+				relations = append(relations, request.Relation)
+				if request.Mode != tc.mode || !request.Timeout.Known || request.Timeout.Duration != 500*time.Millisecond {
+					t.Errorf("request = %+v, want %s with a known 500ms bound", request, tc.mode)
+				}
+			}
+			if !slices.Equal(relations, tc.relations) || len(s.Reasons) != 0 {
+				t.Errorf("relations = %v, reasons = %v, want exactly %v without fallback", relations, s.Reasons, tc.relations)
+			}
+			if !slices.Equal(s.Reads, tc.reads) || !slices.Equal(s.Writes, tc.writes) || !slices.Equal(s.RowLocks, tc.rowLocks) {
+				t.Errorf("reads, writes, row locks = %v, %v, %v; want %v, %v, %v", s.Reads, s.Writes, s.RowLocks, tc.reads, tc.writes, tc.rowLocks)
+			}
+		})
+	}
+	t.Run("through_a_view", func(t *testing.T) {
+		if _, err := conn.Exec(ctx, `create view inh_view as select * from inh_parent;
+			create view part_view as select * from part_root;
+			create view child_view as select c.* from inh_child c where exists (select 1 from inh_parent)`); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			sql    string
+			writes []string
+		}{
+			{"insert into inh_view values(1)", []string{"inh_parent", "inh_view"}},
+			{"update part_view set id=2", []string{"moved", "part_leaf", "part_root", "part_view"}},
+		} {
+			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := statements[0]; !slices.Equal(s.Writes, tc.writes) || len(s.Reasons) != 0 {
+				t.Errorf("%s writes %v with reasons %v, want %v without fallback", tc.sql, s.Writes, s.Reasons, tc.writes)
+			}
+		}
+		statements, err := StatementLocks(ctx, conn, "insert into child_view values(1)", LockTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := statements[0]; !slices.Contains(s.Writes, "inh_child") || !slices.Contains(s.Writes, "moved") || slices.Contains(s.Writes, "inh_leaf") || len(s.Reasons) != 0 {
+			t.Errorf("insert into child_view writes %v with reasons %v, want inh_child and its trigger's moved, no inh_leaf, without fallback", s.Writes, s.Reasons)
+		}
+	})
+}
+
+// A MERGE can update and delete the rows a key references, so each referencing table takes the
+// key's own action for each: ON DELETE CASCADE deletes its rows, firing its DELETE trigger, and ON
+// UPDATE CASCADE updates them, firing its UPDATE trigger.
+func TestStatementLocksFollowsEachForeignKeyActionOfAMerge(t *testing.T) {
+	t.Parallel()
+	conn := lockReaderCatalog(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `create table merge_parent(id int primary key);
+		create table merge_deleted(id int);
+		create table merge_updated(id int);
+		create table merge_delete_child(id int references merge_parent on delete cascade);
+		create table merge_update_child(id int references merge_parent on update cascade);
+		create function merge_audit_delete() returns trigger language plpgsql as $$ begin insert into merge_deleted values (old.id); return null; end $$;
+		create function merge_audit_update() returns trigger language plpgsql as $$ begin insert into merge_updated values (new.id); return null; end $$;
+		create trigger merge_audit_delete after delete on merge_delete_child for each row execute function merge_audit_delete();
+		create trigger merge_audit_update after update on merge_update_child for each row execute function merge_audit_update()`); err != nil {
+		t.Fatal(err)
+	}
+	statements, err := StatementLocks(ctx, conn, "merge into merge_parent p using (select 1 as id) s on p.id = s.id when matched and s.id > 0 then update set id = 2 when matched then delete", LockTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"merge_delete_child", "merge_deleted", "merge_parent", "merge_update_child", "merge_updated"}
+	if s := statements[0]; !slices.Equal(s.Writes, want) || len(s.Reasons) != 0 {
+		t.Errorf("merge writes %v with reasons %v, want %v without fallback", s.Writes, s.Reasons, want)
+	}
+}
+
+// An ON UPDATE CASCADE can move a referencing row between partitions, firing DELETE on its old
+// partition and INSERT on its new one through the same relation walk as a direct parent UPDATE.
+func TestStatementLocksFollowsPartitionMovementOfACascadingUpdate(t *testing.T) {
+	t.Parallel()
+	conn := lockReaderCatalog(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `create table target(id int primary key);
+		create table source(fk int references target(id) on update cascade) partition by range(fk);
+		create table source_lo partition of source for values from (0) to (10);
+		create table source_hi partition of source for values from (10) to (20);
+		create table cascade_deleted(id int);
+		create table cascade_inserted(id int);
+		create function record_cascade_delete() returns trigger language plpgsql as $$ begin insert into cascade_deleted values (old.fk); return null; end $$;
+		create function record_cascade_insert() returns trigger language plpgsql as $$ begin insert into cascade_inserted values (new.fk); return null; end $$;
+		create trigger record_cascade_delete after delete on source_lo for each row execute function record_cascade_delete();
+		create trigger record_cascade_insert after insert on source_hi for each row execute function record_cascade_insert();
+		insert into target values (1);
+		insert into source values (1)`); err != nil {
+		t.Fatal(err)
+	}
+	const sql = "update target set id=11"
+	statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cascade_deleted", "cascade_inserted", "source", "source_hi", "source_lo", "target"}
+	if s := statements[0]; !slices.Equal(s.Writes, want) || len(s.Reasons) != 0 {
+		t.Errorf("cascading update writes %v with reasons %v, want %v without fallback", s.Writes, s.Reasons, want)
+	}
+	reading, err := RelationsRead(ctx, conn, sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reading.Relations, want) || len(reading.Reasons) != 0 {
+		t.Errorf("cascading update relations = %v, reasons = %v, want exactly %v without fallback", reading.Relations, reading.Reasons, want)
+	}
+}
+
 func TestWrittenByFunctionsFollowsTriggerBodies(t *testing.T) {
 	t.Parallel()
 	conn := lockReaderCatalog(t)

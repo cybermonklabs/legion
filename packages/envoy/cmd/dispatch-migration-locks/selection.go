@@ -14,6 +14,8 @@ import (
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -139,9 +141,10 @@ func (s *releaseSource) add(text string) {
 // readGo reads the strings of each Go file: every string literal and every constant expression of
 // string literals and constants, folded whole, and each place SQL text is built around a relation
 // the code cannot resolve: a constant string that ends where a relation's name goes, which the
-// name must then come from elsewhere (dynamicRelation), and a format string whose verb there reads
-// no constant (readFormat). A file that does not parse adds its whole text, which holds its strings
-// and more.
+// name must then come from elsewhere (dynamicRelation), a sum whose run-time text follows a
+// constant that ends at or inside a relation's name (readAppend), and a format string whose verb
+// there reads no constant or completes a name the format begins (readFormat). A file that does
+// not parse adds its whole text, which holds its strings and more.
 func (s *releaseSource) readGo(paths []string, texts [][]byte) {
 	files := token.NewFileSet()
 	parsed := make([]*ast.File, len(paths))
@@ -188,6 +191,7 @@ func (s *releaseSource) readGo(paths []string, texts [][]byte) {
 					return false
 				}
 				if !constant {
+					s.readAppend(files, f, node)
 					return true
 				}
 				// A constant sum is read whole: its operands alone are not the text it sends.
@@ -211,7 +215,7 @@ func (s *releaseSource) readGo(paths []string, texts [][]byte) {
 // ends where a relation's name goes.
 func (s *releaseSource) addConstant(files *token.FileSet, at token.Pos, text string) {
 	s.add(text)
-	if dynamicRelation(text) {
+	if dynamicRelation(text, false) {
 		s.dynamic(files, at, text)
 	}
 }
@@ -239,11 +243,31 @@ func (s *releaseSource) unresolved(reason string) {
 	}
 }
 
+// readAppend reads a sum of a constant string and text the code makes at run time, which follows
+// the constant directly: a relation's name the constant ends at or inside ("from public.o" +
+// suffix) is built at run time.
+func (s *releaseSource) readAppend(files *token.FileSet, f folder, sum *ast.BinaryExpr) {
+	if sum.Op != token.ADD {
+		return
+	}
+	prefixes, constant, _ := f.values(sum.X, 0)
+	if !constant {
+		return
+	}
+	for _, prefix := range prefixes {
+		if dynamicRelation(prefix, true) {
+			s.dynamic(files, sum.Pos(), prefix)
+		}
+	}
+}
+
 // readFormat reads a call whose argument is a constant format string with verbs (fmt.Sprintf and
-// its kin): a verb right after a relation's keyword in SQL text whose argument is no constant
-// builds the relation's name at run time, as does one whose argument's values the reader cannot
-// list. An argument whose values the reader cannot list may be the format itself, so it leaves the
-// call unresolved.
+// its kin): a verb where a relation's name goes in SQL text whose argument is no constant builds
+// the relation's name at run time, as does one whose argument's values the reader cannot list. A
+// constant argument there is the whole name only right after a relation's keyword or qualifier
+// with no name text after it; inside a name the format begins (from public.o%s) or goes on with
+// (from public.%s_archive, %s%s), it gives only part of the name. An argument whose values the
+// reader cannot list may be the format itself, so it leaves the call unresolved.
 func (s *releaseSource) readFormat(files *token.FileSet, f folder, call *ast.CallExpr) {
 	for i, argument := range call.Args {
 		formats, constant, overflow := f.values(argument, 0)
@@ -257,10 +281,10 @@ func (s *releaseSource) readFormat(files *token.FileSet, f folder, call *ast.Cal
 		for _, format := range formats {
 			for _, hole := range formatHoles(format) {
 				index := i + 1 + hole.argument
-				if !dynamicRelation(hole.prefix) || index >= len(call.Args) {
+				if index >= len(call.Args) || !dynamicRelation(hole.prefix, true) {
 					continue
 				}
-				if _, constant, overflow := f.values(call.Args[index], 0); !constant || overflow {
+				if _, constant, overflow := f.values(call.Args[index], 0); !constant || overflow || hole.continues || !dynamicRelation(hole.prefix, false) {
 					s.dynamic(files, call.Pos(), hole.prefix)
 				}
 			}
@@ -356,23 +380,28 @@ func (f folder) constant(definitions []ast.Expr, names int) ([]string, bool, boo
 }
 
 // formatHole is one verb of a format string: the argument it reads, counted from the first after
-// the format, and the format's text before it.
+// the format; the format's text before it, with each earlier verb read as a name (_), since its
+// value can be part of one (from %s.%s); and whether a name goes on right after it (%s_archive,
+// %s%s), so that its argument is not the whole name.
 type formatHole struct {
-	argument int
-	prefix   string
+	argument  int
+	prefix    string
+	continues bool
 }
 
 // formatHoles lists the verbs of format with their arguments, an explicit [n] index included.
 func formatHoles(format string) []formatHole {
 	var holes []formatHole
+	var text strings.Builder
 	next := 0
 	for i := 0; i < len(format); i++ {
 		if format[i] != '%' {
+			text.WriteByte(format[i])
 			continue
 		}
-		start := i
 		i++
 		if i < len(format) && format[i] == '%' {
+			text.WriteByte('%')
 			continue
 		}
 		for i < len(format) && strings.IndexByte("+-# 0123456789.*[]", format[i]) >= 0 {
@@ -385,7 +414,10 @@ func formatHoles(format string) []formatHole {
 			}
 			i++
 		}
-		holes = append(holes, formatHole{argument: next, prefix: format[:start]})
+		after := format[min(i+1, len(format)):]
+		continues := after != "" && (wordByte(after[0]) || after[0] == '%' && !strings.HasPrefix(after, "%%"))
+		holes = append(holes, formatHole{argument: next, prefix: text.String(), continues: continues})
+		text.WriteByte('_')
 		next++
 	}
 	return holes
@@ -397,23 +429,67 @@ var relationKeywords = map[string]bool{"from": true, "join": true, "into": true,
 // sqlVerbs mark text as SQL, so that "read from " + path in a message is not read as a relation.
 var sqlVerbs = []string{"select", "insert", "update", "delete", "merge", "truncate", "lock", "copy", "alter", "with"}
 
-// dynamicRelation says SQL text ends where a relation's name goes: its last word is a relation's
-// keyword, and the text holds an SQL verb.
-func dynamicRelation(prefix string) bool {
+// dynamicRelation says SQL text ends where a relation's name goes: after its keyword or a schema
+// qualifier (from public.), in text that holds an SQL verb. Where run-time text follows directly
+// (appended), a name the text ends inside (from public.o, from "o) is built at run time too; a
+// constant that ends in a name alone is complete SQL. PostgreSQL's scanner reads the qualifiers
+// and the name, quoted ones included, only after the cheap checks pass.
+func dynamicRelation(prefix string, appended bool) bool {
 	lower := strings.ToLower(prefix)
 	trimmed := strings.TrimRight(lower, " \t\r\n\"")
 	last := trimmed[strings.LastIndexAny(trimmed, " \t\r\n(,")+1:]
-	if !relationKeywords[last] {
+	qualified := strings.HasSuffix(trimmed, ".")
+	partial := appended && lower != "" && wordByte(lower[len(lower)-1])
+	if !relationKeywords[last] && !qualified && !partial {
 		return false
 	}
 	words := map[string]bool{}
 	addWords(words, lower)
-	for _, verb := range sqlVerbs {
-		if words[verb] {
-			return true
-		}
+	if !slices.ContainsFunc(sqlVerbs, func(verb string) bool { return words[verb] }) {
+		return false
 	}
-	return false
+	if relationKeywords[last] {
+		return true
+	}
+	text := trimmed
+	if partial {
+		text = lower
+	}
+	scan, err := pgquery.Scan(text)
+	if err != nil && partial {
+		// The run-time text continues a quoted name, and closes it.
+		text += `"`
+		scan, err = pgquery.Scan(text)
+	}
+	if err != nil {
+		return false
+	}
+	tokens := scan.GetTokens()
+	i := len(tokens) - 1
+	if partial {
+		if i < 0 || int(tokens[i].GetEnd()) != len(text) || !sqlName(tokens[i]) {
+			return false
+		}
+		i--
+	}
+	for i >= 1 && tokens[i].GetToken() == pg_query.Token_ASCII_46 {
+		if !sqlName(tokens[i-1]) {
+			return false
+		}
+		i -= 2
+	}
+	return i >= 0 && relationKeywords[text[tokens[i].GetStart():tokens[i].GetEnd()]]
+}
+
+// sqlName says a scanned token can be part of a relation's name: an identifier, quoted or not, or
+// a keyword, which a qualified name's parts can be.
+func sqlName(t *pg_query.ScanToken) bool {
+	return t.GetToken() == pg_query.Token_IDENT || t.GetKeywordKind() != pg_query.KeywordKind_NO_KEYWORD
+}
+
+// wordByte is a byte of an unquoted SQL name: a letter, a digit, an underscore or a dollar sign.
+func wordByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$'
 }
 
 // addWords adds each run of letters, digits, underscores and dollar signs of text, lower-cased:
@@ -423,8 +499,7 @@ func addWords(words map[string]bool, text string) {
 	start := -1
 	for i := range len(text) + 1 {
 		if i < len(text) {
-			c := text[i]
-			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' {
+			if wordByte(text[i]) {
 				if start < 0 {
 					start = i
 				}
