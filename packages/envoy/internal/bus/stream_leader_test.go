@@ -547,15 +547,14 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 // and runs no hook after the ensure, or, waiting with no guard, does not end before the row's
 // deadline, where the wait for the run gives up (testwait.Returns).
 //
-// The row's own wait is for the remaining member to answer the read at all: nats-server's member
-// answers a read of a group it sees with no leader only once its JetStream has run past a startup
-// threshold of 10 s (isGroupLeaderless, v2.15.1 server/jetstream_cluster.go), and leaves it
-// unanswered before then, so the row takes about that long whatever the run does.
+// The row first waits for the remaining member to answer the read with no leader.
+// nats-server can leave reads unanswered until its startup and lost-quorum conditions mark
+// the group leaderless (isGroupLeaderless, v2.15.1 server/jetstream_cluster.go).
 func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithRequestWait(RequestTimeout), WithReplicas(3))...)
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)
 	}
@@ -567,18 +566,12 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	})
 	cluster.Servers[1].Stop(t)
 	cluster.Servers[2].Stop(t)
-	// Each read of the row's own wait waits the client's RequestTimeout (WithRequestWait, which
-	// wins over answered's wait to the give-up). The row
-	// expects the member to leave its reads unanswered until that threshold: a member that is not
-	// the stream's leader and does not yet count the stream's group leaderless (isGroupLeaderless,
-	// server/jetstream_cluster.go:1500-1542) returns with no answer (jsStreamInfoRequest,
-	// nats-server v2.15.1 server/jetstream_api.go:2101-2133), and a wait to the give-up would hold
-	// the row there on its first read. The short wait ends a try, not the row: a read is sent again
-	// only after a wait that drew no answer, or after an answer, judged at once, that does not yet
-	// show the read with no leader the row waits for. A read changes nothing on the server, and no
-	// verdict reads how many reads the wait made.
+	// Each poll read uses a 1 s wait (nats.MaxWait). An unanswered attempt ends when that
+	// per-call wait expires, and the next read may get the answer. Repeating a read is safe:
+	// it changes no server state. testwait.Until retries an unanswered read or an answer
+	// that does not yet show no leader. No verdict depends on attempt count or elapsed time.
 	testwait.Until(t, "the remaining member to answer the stream's read with no leader, which this row needs", func() (string, bool) {
-		info, err := client.JS().StreamInfo(Stream)
+		info, err := client.JS().StreamInfo(Stream, nats.MaxWait(time.Second))
 		none := err == nil && leaderless(info)
 		return fmt.Sprintf("read error %v, no leader %t", err, none), none
 	})
