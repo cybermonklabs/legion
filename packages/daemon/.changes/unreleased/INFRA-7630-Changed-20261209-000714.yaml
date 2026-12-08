@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon build pins `cybermonklabs/ygo` at `v1.55.1-legion.17` in place of
+  `v1.55.1-legion.8`, to match Envoy in workspace and standalone `GOWORK=off` builds.
+time: 2026-12-09T00:07:14Z
+custom:
+  Issue: INFRA-7630
