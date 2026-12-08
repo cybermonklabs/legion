@@ -30,6 +30,9 @@ The group task ci:lint depends on those eight, and the lint job runs it as `mise
 The group task check:fast depends on every check task of the file, the same eight today, and a checkout runs it as `mise run check:fast` after the preparation in the root README.md's Development part.
 No workflow step holds a copy of a task's command.
 
+check:golangci-boundaries reports the statuses of `go run ./cmd/dispatch-modules check`, `go run ./cmd/dispatch-modules prove` and `golangci-lint` (`not run` if pattern lookup fails or is empty), then a final aggregate status of zero only if every required part succeeds.
+The first two are `go run` statuses, not necessarily the compiled program's exit codes.
+
 mise.toml pins four tools once, each through mise's `aqua:` backend: golangci-lint 2.15.0, ShellCheck 0.11.0, actionlint 1.7.12 and Conftest 0.71.1.
 mise.lock holds the release tarball of each, with its URL and checksum, for linux-x64, linux-arm64, macos-x64 and macos-arm64, so no tool is built from its Go module and the install needs no Go.
 Go stays pinned by packages/daemon/go.mod, for gofmt and the boundary check's package loads, Bun by .bun-version, and Biome by package.json and bun.lock (.github/ci-notes/ci.md#why-biome-is-pinned).
