@@ -1955,7 +1955,9 @@ test.each([false, true])(
       await user.click(await card.findByRole("radio", { name: "Ship" }));
       await user.click(card.getByRole("button", { name: "Answer" }));
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-      await user.click(card.getByRole("button", { name: "Decline to answer" }));
+      // Decline to answer is the card's menu's.
+      await user.click(card.getByRole("button", { name: "More actions" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
       const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
       const note = within(dialog).getByLabelText("Note (optional)");
       await user.type(note, "Not mine to decide.");
@@ -2029,6 +2031,9 @@ test("a later refused Retry of an older question back does not inherit an Answer
     const card = within(await screen.findByTestId("ask-ask-a"));
     await user.click(card.getByLabelText("Your answer"));
     await user.paste("Which shipment?");
+    // Ask back is the card's menu's; the split button's action then reads Ask back.
+    await user.click(card.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
     await user.click(card.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -2037,6 +2042,9 @@ test("a later refused Retry of an older question back does not inherit an Answer
     });
     const alert = await card.findByRole("alert");
     expect(alert).toHaveTextContent("Could not send your clarification.");
+    // Answer instead is the card's menu's; the split button's action then reads Answer again.
+    await user.click(card.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Answer instead" }));
     await user.click(card.getByRole("radio", { name: "Ship" }));
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -5808,7 +5816,8 @@ test("a row's Snooze that lands while the reads are held names its row until a r
     await waitFor(() => expect(rowIds()).toEqual(["ask-b", "ask-c"]));
 
     const card = screen.getByTestId("ask-ask-b");
-    await user.click(within(card).getByRole("button", { name: "Decline to answer" }));
+    await user.click(within(card).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));

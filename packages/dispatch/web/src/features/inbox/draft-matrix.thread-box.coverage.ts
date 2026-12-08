@@ -481,6 +481,9 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
+  // The row hand-off keeps the focused row's place among the list's rows (`rowFocusPlace`); it
+  // draws nothing, so no box moves with it.
+  ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width

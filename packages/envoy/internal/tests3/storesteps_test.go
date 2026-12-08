@@ -33,20 +33,29 @@ var joins = []string{`\`, "&&", "||", "|", "if", "while", "until", "!"}
 func storeStepFindings(workflow, wait, script string) []string {
 	var findings []string
 	var parsed struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Name    string `yaml:"name"`
-				Run     string `yaml:"run"`
-				Timeout int    `yaml:"timeout-minutes"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
+		// Each job is kept as a node and only the shard job's steps are decoded: a step of another
+		// job can bound itself with an expression (the embedder job's browser step has one bound
+		// for each lane), which no int holds.
+		Jobs map[string]yaml.Node `yaml:"jobs"`
+	}
+	var shard struct {
+		Steps []struct {
+			Name    string `yaml:"name"`
+			Run     string `yaml:"run"`
+			Timeout int    `yaml:"timeout-minutes"`
+		} `yaml:"steps"`
 	}
 	if err := yaml.Unmarshal([]byte(workflow), &parsed); err != nil {
 		return []string{fmt.Sprintf("dispatch-browser.yaml: %v", err)}
 	}
+	if node, ok := parsed.Jobs["shard"]; ok {
+		if err := node.Decode(&shard); err != nil {
+			return []string{fmt.Sprintf("dispatch-browser.yaml's shard job: %v", err)}
+		}
+	}
 	for _, want := range []struct{ name, run string }{{waitStep, waitScriptPath}, {checkStep, checkLine}} {
 		found := 0
-		for _, step := range parsed.Jobs["shard"].Steps {
+		for _, step := range shard.Steps {
 			if step.Name != want.name {
 				continue
 			}
