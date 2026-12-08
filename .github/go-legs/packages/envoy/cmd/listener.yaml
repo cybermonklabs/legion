@@ -291,6 +291,7 @@
   - TestAnInProcessResendThatWaitsOutAReconnectNamesIt  # 0.1 s
   - TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry  # 0.0 s
   - TestAnOutboxCopyWhoseHourEndsIsToldToDispatch  # 5.1 s
+  - TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome
   - TestAnUnknownRepositoryAnswerWithholdsOnlyGitHubFrames  # 0.4 s
   - TestAnUnreadableInterestRecordIsAnsweredAsUnreadable  # 0.3 s
   - TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed  # 0.0 s
