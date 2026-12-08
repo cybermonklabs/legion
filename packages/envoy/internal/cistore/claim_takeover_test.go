@@ -1,0 +1,176 @@
+package cistore
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logging"
+)
+
+// lapsedClaim is a head that a listener with ENVOY_CI_VERIFY on has claimed and asked about, and
+// whose claim then runs out: the listener's connection, store and summary loop, Dispatch's writer
+// of the same bucket, and the fake every store of the row stamps on (verifyFake, stampsOn); the
+// record as the claim left it, and the claim's one verify request, which no answer has reached;
+// and lapse, a moment past the claim's window and its margin, read from the moment the store
+// stamped the claim, at which no listener holds the claim live any more.
+type lapsedClaim struct {
+	conn    *natsgo.Conn
+	s       *Store
+	writer  *Writer
+	fake    *clocktest.Fake
+	z       *summarizer
+	pub     *recPub
+	claimed State
+	request uint64
+	lapse   time.Time
+}
+
+// claimThatRunsOut readies the head, has the summary loop claim it and write the claim's one
+// request at the fake's moment, and leaves the fake there: the row moves it to lapse.
+func claimThatRunsOut(t *testing.T) *lapsedClaim {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	fake := verifyFake()
+	h := &lapsedClaim{conn: conn, s: openVerifyingStore(t, conn, fake), writer: dispatchWriter(t, conn), fake: fake, pub: &recPub{}}
+	readyHead(t, h.s)
+	h.z = testSummarizer(h.s, 0)
+	h.z.pass(h.pub, logging.New("test"), fake.Now().UnixMilli())
+	h.request = asked(t, h.z)
+	h.claimed, _ = recordRunsStored(t, h.s)
+	if h.claimed.Claim == nil || h.claimed.Claim.Generation != h.claimed.Generation || h.pub.count() != 0 {
+		t.Fatalf("the first pass left the record %+v and published %d settlements; want a claim of its generation and none", h.claimed, h.pub.count())
+	}
+	h.lapse = time.UnixMilli(h.claimed.Claim.ClaimedAt).Add(verifyClaimWindow + claimMargin + time.Minute)
+	return h
+}
+
+// requireTakenAgain fails t unless z waits on the claim's one request again, the bucket holds that
+// request as it was first written, and the record, read through s, carries the claim of its
+// generation as z took it again at the lapse: no request written, no generation moved.
+func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, who string) {
+	t.Helper()
+	wait, held := waiting(z)
+	stored := storedRequest(t, s)
+	if !held || wait.generation != h.claimed.Generation || wait.requested != h.request || stored != h.request {
+		t.Fatalf("after %s the loop holds wait %+v (held %v) and the bucket the head's request at %d; want the claim of generation %d waiting on its one request at %d, none written",
+			who, wait, held, stored, h.claimed.Generation, h.request)
+	}
+	st, _ := recordRunsStored(t, s)
+	if st.Generation != h.claimed.Generation || st.Claim == nil || st.Claim.Generation != h.claimed.Generation ||
+		st.Claim.ClaimedAt != h.lapse.UnixMilli() || wait.claimedAt != st.Claim.ClaimedAt {
+		t.Fatalf("after %s the record holds generation %d and claim %+v, and the wait names ClaimedAt %d; want the claim of generation %d taken at %d",
+			who, st.Generation, st.Claim, wait.claimedAt, h.claimed.Generation, h.lapse.UnixMilli())
+	}
+}
+
+// A claim that runs out keeps its request. A head waits on its claim's one verify request, which
+// Dispatch has not answered, and the claim then runs out its window and its margin with no
+// listener holding it live. Where no observation has changed the record since, the claim taken
+// again waits on that request and writes none, and Dispatch's answer to it publishes the head with
+// no new observation: taken again by the listener whose summary loop made no pass through the
+// lapse (stall), and by a listener that restarted, which holds no wait of its own and takes the
+// claim over (restart). A run that changes the record during the lapse ends the episode: the
+// head's next claim writes a new request, and the answer to the old one publishes nothing
+// (changed). Where a second listener takes the lapsed claim over, the first listener's
+// authorization read refuses the claim as that listener last wrote it, and only the second
+// publishes on the answer (two-listener). Each row's stores stamp on one fake, which the row moves
+// to the lapse before the passes that find the claim run out.
+func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
+	t.Run("stall", func(t *testing.T) {
+		h := claimThatRunsOut(t)
+		// The loop makes no pass from its claim until the lapse, and no observation arrives.
+		h.fake.Set(h.lapse)
+		h.z.pass(h.pub, logging.New("test"), h.lapse.UnixMilli())
+		h.requireTakenAgain(t, h.z, h.s, "the loop's first pass after the stall")
+		if h.pub.count() != 0 {
+			t.Fatalf("published %d settlements after the stall, before any answer", h.pub.count())
+		}
+
+		answer(t, h.writer, h.request, h.s)
+		h.z.pass(h.pub, logging.New("test"), h.lapse.UnixMilli())
+		if h.pub.count() != 1 {
+			t.Fatalf("Dispatch's answer to the claim's one request %d, after the stall, published %d settlements, want 1", h.request, h.pub.count())
+		}
+	})
+
+	t.Run("restart", func(t *testing.T) {
+		h := claimThatRunsOut(t)
+		// The listener that claimed the head stops for good. A listener started afresh opens a
+		// store of its own on the bucket, whose loop holds no wait.
+		restarted := openVerifyingStore(t, h.conn, h.fake)
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, restarted)
+		z, pub := testSummarizer(restarted, 0), &recPub{}
+		h.fake.Set(h.lapse)
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		h.requireTakenAgain(t, z, restarted, "the restarted listener's first pass")
+		if pub.count() != 0 {
+			t.Fatalf("the restarted listener published %d settlements before any answer", pub.count())
+		}
+
+		answer(t, h.writer, h.request, restarted)
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		if pub.count() != 1 {
+			t.Fatalf("Dispatch's answer to the claim's one request %d published %d settlements from the restarted listener, want 1", h.request, pub.count())
+		}
+	})
+
+	t.Run("changed", func(t *testing.T) {
+		h := claimThatRunsOut(t)
+		h.fake.Set(h.lapse)
+		if err := h.s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			t.Fatalf("record lint: %v", err)
+		}
+		waitCacheChecks(t, h.s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
+		// The first pass finds the claim's generation gone and lets the claim go; the second
+		// claims the changed record.
+		h.z.pass(h.pub, logging.New("test"), h.lapse.UnixMilli())
+		h.z.pass(h.pub, logging.New("test"), h.lapse.UnixMilli())
+		renewed := asked(t, h.z)
+		if stored := storedRequest(t, h.s); renewed <= h.request || stored != renewed {
+			t.Fatalf("after the lint run the loop waits at %d and the bucket holds the head's request at %d; want a new request past the old one at %d", renewed, stored, h.request)
+		}
+
+		answer(t, h.writer, h.request, h.s)
+		h.z.pass(h.pub, logging.New("test"), h.lapse.UnixMilli())
+		if h.pub.count() != 0 {
+			t.Fatalf("the answer to the old request %d, from before the lint run, published %d settlements", h.request, h.pub.count())
+		}
+		answer(t, h.writer, renewed, h.s)
+		h.z.pass(h.pub, logging.New("test"), h.lapse.UnixMilli())
+		if h.pub.count() != 1 {
+			t.Fatalf("the answer to the new request %d published %d settlements, want 1", renewed, h.pub.count())
+		}
+	})
+
+	t.Run("two-listener", func(t *testing.T) {
+		h := claimThatRunsOut(t)
+		b := openVerifyingStore(t, h.conn, h.fake)
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
+		zb, pubB := testSummarizer(b, 0), &recPub{}
+		waitA, _ := waiting(h.z)
+		h.fake.Set(h.lapse)
+		zb.pass(pubB, logging.New("b"), h.lapse.UnixMilli())
+		h.requireTakenAgain(t, zb, b, "the second listener's pass")
+		waitB, _ := waiting(zb)
+
+		answer(t, h.writer, h.request, h.s, b)
+		now := h.lapse.UnixMilli()
+		if _, held, err := h.s.ClaimStillHeld(verifyRecordKey, waitA.generation, waitA.hash, waitA.claimedAt, waitA.requested, now, 0); err != nil || held {
+			t.Fatalf("the first listener's authorization read, of its claim as it wrote it at %d, after the second listener took the claim over at %d = %v, %v; want refused",
+				waitA.claimedAt, waitB.claimedAt, held, err)
+		}
+		if _, held, err := b.ClaimStillHeld(verifyRecordKey, waitB.generation, waitB.hash, waitB.claimedAt, waitB.requested, now, 0); err != nil || !held {
+			t.Fatalf("the second listener's authorization read of the claim it took over = %v, %v; want held", held, err)
+		}
+		h.z.pass(h.pub, logging.New("a"), now)
+		zb.pass(pubB, logging.New("b"), now)
+		if h.pub.count() != 0 || pubB.count() != 1 {
+			t.Fatalf("on the answer to the episode's request %d the first listener published %d settlements and the second %d; want the second alone, once", h.request, h.pub.count(), pubB.count())
+		}
+	})
+}

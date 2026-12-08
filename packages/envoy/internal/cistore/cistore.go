@@ -174,9 +174,12 @@ type Status struct {
 // SettlementClaim is the durable right to publish one settlement snapshot.
 // Claims prevent replicas from publishing the same episode concurrently.
 // Verify says the claim waits for a GitHub read before it publishes (verify.go),
-// which gives it a longer life before another replica may reclaim it
-// (claimWindow). A listener of an earlier release ignores the field and drops
-// it at its next write of the claim.
+// which gives it a longer life before another replica may reclaim it or take it
+// over (claimWindow). ClaimedAt is when the claim's holder last wrote it, at its
+// claim, its takeover (TakeOverClaim) or its last refresh, and names that holder
+// within the claim's generation: a takeover writes a later one, and the earlier
+// holder's reads refuse the claim from then on (ClaimStillHeld). A listener of an
+// earlier release ignores Verify and drops it at its next write of the claim.
 type SettlementClaim struct {
 	Hash       string `json:"hash"`
 	Generation uint64 `json:"generation"`
@@ -1597,33 +1600,49 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // ClaimStillHeld is the authorization point of a settlement: the last check before the summary
 // loop publishes one (publish), and the one it makes on a fresh read of the durable record rather
 // than on the cache. It answers whether this exact snapshot still holds the settlement right: the
-// claim of generation is on the record with the snapshot hash, the record still hashes to it, and
-// no settlement of it has been marked; and it answers the record it read, which is the record the
-// settlement is built from, so what is published is what the check authorized. The read is the
-// stream leader's (bus.KeyValue.GetFromLeader): a copy of a replicated bucket that has not applied
-// a reclaim, or a re-arm that replaced the claimed snapshot, would answer that the claim still
-// holds, and the listener would publish a snapshot it no longer has the right to. generation and
-// hash are the claim's, as the claim's holder knows them, never the read record's own: a record
-// another listener claimed again under a later generation holds a claim of its own, which this
-// holder has no right to publish.
+// claim of generation is on the record with the snapshot hash, as its holder last wrote it, the
+// record still hashes to it, and no settlement of it has been marked; and it answers the record it
+// read, which is the record the settlement is built from, so what is published is what the check
+// authorized. The read is the stream leader's (bus.KeyValue.GetFromLeader): a copy of a replicated
+// bucket that has not applied a reclaim, a takeover, or a re-arm that replaced the claimed
+// snapshot, would answer that the claim still holds, and the listener would publish a snapshot it
+// no longer has the right to. generation and hash are the claim's, as the claim's holder knows
+// them, never the read record's own: a record another listener claimed again under a later
+// generation holds a claim of its own, which this holder has no right to publish.
 //
-// requested is the revision of the one verify request the claim's holder wrote under this claim
-// (verify.go, verifyWait.requested), and zero where it wrote none: a listener with
-// ENVOY_CI_VERIFY off, and a claim that settles a head again whose only change since its last
-// published settlement is a merge window run (resettles). That check is the one every listener
-// before verify made, and now and debounce are not read. An answer at or past requested
-// authorizes however long after the request it came: Dispatch reads a request's revision before
-// it reads GitHub, so such an answer read GitHub after a request written after the claim was
-// taken, and anything that read brought that changed the record, but a run of the merge window's
-// own (applyCheckRun), moved its Generation and took the claim away. The holder writes its
-// request once and holds the claim while it waits, so a slow answer is never left below a newer
-// request of the same claim. Generation, not the snapshot, carries the claim: rearm moves it at
-// the first record change but a merge window run while a claim of that generation is held, not
-// at later changes after that claim was invalidated. It never comes back, so a record whose
-// statuses change and return to what they were is refused, though it hashes as it did.
+// claimedAt is the claim's ClaimedAt as the holder last wrote it: at its claim (ClaimSettlement),
+// at its takeover (TakeOverClaim) or at its last refresh (refreshClaim). It names the holder within
+// the claim's generation, and the takeover rule rests on it. A listener may take over a claim
+// waiting for a GitHub read once the claim has run out its window (claimWindow), on a record still
+// at the claim's generation and snapshot. The takeover keeps the record's Generation, the claim's
+// hash and the episode's verify request, and writes a ClaimedAt of the new holder's, past the one
+// it replaces. From then on this read refuses the earlier holder, whose claimedAt is no longer the
+// claim's, though everything else it checks holds for it. So only the listener that took the
+// claim over publishes the episode. A request authorizes only a claim with more than claimMargin
+// of its life left (claimLive, below), and the takeover comes only once the whole window has run
+// out, so a publication of the earlier holder's that passed this read is made before the takeover.
+//
+// requested is the revision of the one verify request of the claim's episode that the holder waits
+// on (verify.go, verifyWait.requested): the request it wrote under this claim, or the one of the
+// same episode that it found in the bucket when it took the claim (ask). requested is zero where
+// the holder waits on no request: a listener with ENVOY_CI_VERIFY off, and a claim that settles a
+// head again whose only change since its last published settlement is a merge window run
+// (resettles). That check is the one every listener before verify made, and now and debounce are
+// not read. An answer at or past requested authorizes however long after the request it came:
+// Dispatch reads a request's revision before it reads GitHub, so such an answer read GitHub after
+// a request written after the episode's claim was first taken. Anything that read brought that
+// changed the record, but a run of the merge window's own (applyCheckRun), moved its Generation
+// and took the claim away. The episode has that one request: its holder writes it once and holds
+// the claim while it waits, and a claim taken over or taken again waits on it too, so a slow
+// answer is never left below a newer request of the same episode. Generation, not the snapshot,
+// carries the claim: rearm moves it at the first record change but a merge window run while a
+// claim of that generation is held, not at later changes after that claim was invalidated. It
+// never comes back, so a record whose statuses change and return to what they were is refused,
+// though it hashes as it did.
 // A request also needs the claim live at now, with more than claimMargin of its life left
 // (claimLive), so an answer for a claim that has run out authorizes nothing whether or not a
-// replica has reclaimed it yet.
+// replica has reclaimed it or taken it over yet; its holder takes it again before it publishes
+// (checkVerify).
 // It also needs the record's VerifiedRev at or past requested and its VerifiedStream the identity
 // of the stream the bucket is held in now (read fresh, streamIdentity), so Dispatch read the head
 // from GitHub after the claim's request, in the stream the request is of; VerifiedRev below
@@ -1634,7 +1653,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // a settlement always did: their observation re-arms the record when it lands, and the head
 // settles again, superseding this one. A merge window run that lands after this read and before
 // the settlement is marked re-arms the record at the mark (MarkSettled).
-func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
+func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, claimedAt int64, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
 	kv := s.kv()
 	entry, err := kv.GetFromLeader(context.Background(), key)
 	if err != nil {
@@ -1649,6 +1668,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, reque
 		state.Claim != nil &&
 		state.Claim.Generation == generation &&
 		state.Claim.Hash == hash &&
+		state.Claim.ClaimedAt == claimedAt &&
 		state.Hash() == hash
 	if requested == 0 || !held {
 		return state, held, nil
@@ -1665,9 +1685,47 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, reque
 	return state, state.VerifiedStream == stream, nil
 }
 
-// ReclaimSettlement releases a claim from a replica that died before publish.
-// The caller determines the stale threshold from its configured debounce and
-// the claim's kind (claimWindow).
+// TakeOverClaim takes over the claim the record under key carries for generation and the snapshot
+// hash: a claim waiting for a GitHub read (Verify) whose life has run out, its ClaimedAt before
+// staleBefore, which the caller reads from the claim's window (claimWindow). It is a
+// compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
+// the record is still at that generation and hashes to that snapshot, unsettled and due at now
+// (due): no observation has changed the record since the claim was taken, so the episode's verify
+// request, where the bucket holds one, still stands for it (ask). It keeps the record's
+// Generation and the claim's generation, hash and Verify, and writes a ClaimedAt of this store's
+// clock, past the one it replaces whatever the two clocks read, so the two never compare equal.
+// The earlier holder's reads then refuse the claim (ClaimStillHeld, refreshClaim, stopVerify), and
+// only one listener publishes the episode. It answers the record as written, and false where the
+// record no longer carries such a claim: one its holder refreshed meanwhile, one another listener
+// took over first, or one of a record that has moved on.
+func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
+	state, taken, err := s.casState(key, func(state *State) (bool, error) {
+		claim := state.Claim
+		if claim == nil || !claim.Verify || claim.Generation != generation || claim.Hash != hash ||
+			state.Generation != generation || claim.ClaimedAt >= staleBefore {
+			return false, nil
+		}
+		current := cachedOf(*state, 0)
+		if current.Hash() != hash || !due(current, now, debounce) {
+			return false, nil
+		}
+		claim.ClaimedAt = max(s.clock.Now().UnixMilli(), claim.ClaimedAt+1)
+		return true, nil
+	})
+	if err != nil || !taken {
+		return State{}, false, err
+	}
+	return state, true, nil
+}
+
+// ReclaimSettlement releases a claim from a replica that died before publish:
+// a claim of an older generation than the record's, and a claim of the record's
+// own generation whose life has run out, its ClaimedAt before staleBefore, which
+// the caller reads from its configured debounce and the claim's kind
+// (claimWindow). It moves the record's Generation, so the record's next claim is
+// a new episode. A listener with verify on takes a claim waiting for a GitHub
+// read over instead (TakeOverClaim), where the record is still at its generation
+// and snapshot, so the episode keeps its verify request.
 func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int64) (bool, error) {
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||

@@ -192,7 +192,7 @@ func (b *backlogHeld) observe(held int, logger *logging.Logger) {
 
 // claimFresh reports whether r carries a claim of its own generation made within its window of
 // now (claimWindow: 2*debounce, longer for a claim waiting for a GitHub read), which no pass
-// reclaims. A claim of an older generation is never fresh.
+// reclaims or takes over. A claim of an older generation is never fresh.
 func claimFresh(r cachedRecord, now int64, debounce time.Duration) bool {
 	return r.Claim != nil &&
 		r.Claim.Generation == r.Generation &&
@@ -415,11 +415,11 @@ type summarizer struct {
 	// pass logs them once it has let mu go (logOwed), since each reads its record from the bucket.
 	owed []owedLine
 	// verifying holds the settlements this loop has claimed and asked Dispatch to verify, by key
-	// (verify.go): each holds its claim while the record's VerifiedRev has not reached the claim's
-	// one request. A wait is looked at when its record changes and when it falls due
-	// (verifyWait.due), and is dropped once it publishes, its claim is gone or its episode is
-	// given up (giveUp). Every wait goes when the cache is emptied for a recreated bucket, whose
-	// records hold none of the claims.
+	// (verify.go): each holds its claim while the record's VerifiedRev has not reached the
+	// episode's one request. A wait is looked at when its record changes and when it falls due
+	// (verifyWait.due), and is dropped once it publishes, its claim is gone, as when another
+	// listener took it over (TakeOverClaim), or its episode is given up (giveUp). Every wait goes
+	// when the cache is emptied for a recreated bucket, whose records hold none of the claims.
 	verifying map[string]verifyWait
 	// reads holds, for each held record this loop asked Dispatch to read (oweReadLocked), the
 	// snapshot it asked for, how often, and when it asks again (read_requests.go). A key's entry
@@ -698,16 +698,31 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 
 // settle tries to settle the record cached under key at now, whose row is cached: it reclaims a
 // stale claim, claims the record, and publishes and marks its settlement (publish). With verify on
-// it publishes nothing yet: it writes the claim's verify request and leaves the claim waiting for
-// Dispatch's answer (ask, checkVerify), which publishes it. The one claim it publishes at once
-// with verify on is one that settles the head again whose only change since its last published
-// settlement is a merge window run (resettles): that settlement has no answer of its own, since
-// the CI runs the earlier answer verified have not changed, and it names the window's new run, so
-// a merger the window held wakes on it.
+// it publishes nothing yet: it gives the claim its episode's verify request and leaves the claim
+// waiting for Dispatch's answer (ask, checkVerify), which publishes it. A stale claim waiting for a
+// GitHub read on a record still at the claim's generation and snapshot is not reclaimed but taken
+// over (TakeOverClaim): no observation has changed the record since its holder, a listener that
+// restarted or whose loop stalled, took it, so the claim waits on the episode's request where the
+// bucket still holds it, rather than asking Dispatch for another read. The one claim it publishes
+// at once with verify on is one that settles the head again whose only change since its last
+// published settlement is a merge window run (resettles): that settlement has no answer of its
+// own, since the CI runs the earlier answer verified have not changed, and it names the window's
+// new run, so a merger the window held wakes on it.
 func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
+		if store.verify && cached.Claim.Verify && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == cached.Hash() {
+			state, taken, err := store.TakeOverClaim(key, cached.Generation, cached.Hash(), staleBefore, now, debounce)
+			if err != nil {
+				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+				return
+			}
+			if taken {
+				z.ask(logger, key, state.head(), now, verifyWait{generation: state.Generation, hash: state.Hash(), claimedAt: state.Claim.ClaimedAt, since: now})
+			}
+			return
+		}
 		claimGeneration := cached.Claim.Generation
 		reclaimed, err := store.ReclaimSettlement(key, claimGeneration, staleBefore)
 		if err != nil {
@@ -728,10 +743,10 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 		return
 	}
 	if store.verify && !resettles(state) {
-		z.ask(logger, key, state.head(), now, verifyWait{generation: state.Generation, hash: state.Hash(), since: now})
+		z.ask(logger, key, state.head(), now, verifyWait{generation: state.Generation, hash: state.Hash(), claimedAt: state.Claim.ClaimedAt, since: now})
 		return
 	}
-	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), 0, now)
+	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt, 0, now)
 }
 
 // publishOutcome is how a publication ended (publish): it ended for good -- published, or refused
@@ -747,13 +762,14 @@ const (
 )
 
 // publish publishes the settlement of key's record under the claim this loop holds, of generation
-// and the snapshot hash, and marks it, releasing the claim when the publication fails, and answers
-// how it ended. requested is the revision of the claim's one verify request
-// (verifyWait.requested), which an answer must reach however late it comes, and zero where verify
-// is off or the claim settles the head again with no request (resettles). The settlement is built
-// from the record the authorization point (ClaimStillHeld) read fresh from the stream's leader and
-// authorized, which refuses unless that record still holds the claim and, for a request, an answer
-// at or past it; sha names the head in the line a failed read logs. A publication that succeeded
+// and the snapshot hash, as this loop last wrote it at claimedAt (SettlementClaim.ClaimedAt), and
+// marks it, releasing the claim when the publication fails, and answers how it ended. requested is
+// the revision of the episode's one verify request (verifyWait.requested), which an answer must
+// reach however late it comes, and zero where verify is off or the claim settles the head again
+// with no request (resettles). The settlement is built from the record the authorization point
+// (ClaimStillHeld) read fresh from the stream's leader and authorized, which refuses unless that
+// record still holds the claim as this loop wrote it and, for a request, an answer at or past it;
+// sha names the head in the line a failed read logs. A publication that succeeded
 // logs `checks settlement published`, one INFO line naming the
 // head, the generation and snapshot it settled, whether it superseded an earlier settlement of the
 // record, and requested as `verify_request`, the revision of the claim's verify request,
@@ -761,9 +777,9 @@ const (
 // publication refused or failed logs no such line. A mark that did not apply (MarkSettled, whose
 // decline the stream leader's read confirmed) logs `checks settlement not marked` at WARN: the
 // claim it marks is gone, so another pass may publish the head again.
-func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, requested uint64, now int64) publishOutcome {
+func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
 	store := z.store
-	state, held, err := store.ClaimStillHeld(key, generation, snapshot, requested, now, z.debounce)
+	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimedAt, requested, now, z.debounce)
 	if err != nil {
 		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
 		return publishUnread
