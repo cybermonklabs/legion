@@ -3,11 +3,8 @@ body: |-
   The `legion` tool's description says that only the claim working the current step may complete
   it, `HANDOFF_STALE_ENTRY` also refuses another step's turn of the same agent, a refusal which
   says to end the turn is not completed again, each agent of an update round answers for itself,
-  and a question for another agent goes to its claim token. The legion-worker skill
-  reads the report of every earlier step at the version its task names, writes a finding and an
-  action on an agent with the claim token, and sends accepted review threads to the implementer
-  agent whose step runs next, such as `implementer-2`; the legion-retro skill reads the handoff of
-  each tester step. The tool's description is in pi-shared, which has no changelog of its own.
+  and a question for another agent goes to its claim token. The tool's description is in
+  pi-shared, which has no changelog of its own.
 time: 2026-12-06T23:15:58Z
 custom:
     Issue: INFRA-4377
