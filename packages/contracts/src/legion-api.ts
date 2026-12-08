@@ -3721,6 +3721,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
   // `pi-shared/src/phase-reminder.ts` decides whether a due reminder goes out by `owes`, names
   // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
-  // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).
+  // watch's notice does (`pi-legion/src/stall-teller.ts`, contract entry 20261125181104).
   LegionOwedResponse: ["owes", "work", "architect"],
 };

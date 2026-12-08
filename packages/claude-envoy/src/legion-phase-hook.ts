@@ -221,6 +221,7 @@ export function paneReminderLog(write: (line: string) => void): PhaseReminderLog
   return {
     debug: (message, context) => line("debug", message, context),
     warn: (message, context) => line("warn", message, context),
+    error: (message, context) => line("error", message, context),
   }
 }
 

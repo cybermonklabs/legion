@@ -172,12 +172,16 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // A publish the listener took writes one line naming the architect it reached (noticePublished).
 //
 // A delivery its architect's session did not confirm (504 `receipt_timeout`) is queued again as a
-// copy of its own (reholdNotice). A holder that does not advertise the notice's delivery mode, and
-// a forward the listener's own NATS grant denies, refuse every attempt until something outside
-// this daemon changes, so each finishes undelivered with one log line rather than holding every
-// later notice to that architect behind the fence. A holder only unresponsive — its session past
-// the listener's live window and still inside its gone horizon — holds the role yet, so its notice
-// is kept whole: no copy is spent and no slot of the re-hold schedule with it, and the row waits
+// copy of its own (reholdNotice). A holder that does not advertise the notice's delivery mode, a
+// forward the listener's own NATS grant denies, a notice the message bus stream refuses
+// (notify.ErrStreamRefused: a notice past the stream's maxima, or a sealed stream), and every
+// other answer the listener gives the notice however often it is sent (notify.FinalRefusal: a
+// 4xx but a 408, a 429 sender_rate_limited and the 404 of a role with no live holder) refuse every
+// attempt until something outside this daemon changes, so each finishes undelivered with one
+// ERROR line rather than holding every later notice to that architect behind the fence
+// (refusedForGood). A holder only unresponsive — its session past the listener's live window and
+// still inside its gone horizon — holds the role yet, so its notice is kept whole: no copy is spent
+// and no slot of the re-hold schedule with it, and the row waits
 // (wait.ErrWaiting), tried again on the outbox's backoff until the session's heartbeats land,
 // which is what reaches a session stalled under box load once it answers again
 // (dispatch://INFRA-392). That answer is logged as the wait it is, naming the holder and the
@@ -232,12 +236,16 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return nil
 	case errors.As(published, &refused):
-		r.log.Warn("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
+		r.log.Error("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
 		return nil
 	case errors.As(published, &denied):
-		r.log.Warn("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message)
+		r.log.Error("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message, "error", published)
+		return nil
+	case r.refusedForGood(published, "outbox notice finished undelivered: the message bus stream refused the notice to its architect",
+		"outbox notice finished undelivered: the listener refuses the notice to its architect however often it is sent",
+		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect):
 		return nil
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the notice for %s waits for its architect %s, whose session the listener reports %s: %w",

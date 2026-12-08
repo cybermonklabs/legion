@@ -12,11 +12,14 @@
 #   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
 # With no answer id it makes every answer of a listener that confirms a role message before it
-# answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
-# receipt, and is made only when it is named:
+# answers, as the listener at 1917c68 gives them. Four answers are made only when they are named:
+# 504-receipt-timeout, the answer of an older listener, which waits for its holder's receipt; and
+# 409-stream-refused, 503-keep-failed and 503-keep-failed-maybe-stored, whose fixtures require the
+# listener and capture program to come from this checkout's own commit:
 #
 #   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+#   capture.sh HEAD 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl and
@@ -89,26 +92,38 @@ mkdir -p "$bin" "$logs" "$work/setup" "$out"
 
 # The answers this script makes, each listed once, under the listener that makes it: main_ids
 # the main listener's and those of the listeners started beside it, cluster_ids the frozen
-# cluster's and full_ids the full stream's, which together, confirming, are every answer of a
-# listener that confirms a role message before it answers and 400-forward-refused, which the run
-# tries (forward_refused); and receipt_ids the older listener's. Which answers the route gives,
-# and what each must hold, is the test's list (capturedAnswerRules), which judges each fixture and
-# refuses one of an id it does not hold.
+# cluster's, full_ids the full stream's and sealed_ids the sealed stream's, which together are
+# every answer of a listener that confirms a role message before it answers and
+# 400-forward-refused, which the run tries (forward_refused); and receipt_ids the older
+# listener's. own_ids also names the answers whose fixtures require the listener and capture
+# program to come from the same commit (capturedAnswerRules requires fixture.listener == fixture.base).
+# confirming, what a run that names no answer makes, is every answer of the first four lists but
+# own_ids: an own answer is made only when it is named, as receipt_ids are. Which answers the
+# route gives, and what each must hold, is the test's list (capturedAnswerRules), which judges each
+# fixture and refuses one of an id it does not hold.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
 	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
 	503-bus-unanswered 503-stored-copy-unreadable)
-cluster_ids=(503-maybe-stored-in-process)
-full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored)
+cluster_ids=(503-maybe-stored-in-process 503-keep-failed-maybe-stored)
+full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored 503-keep-failed)
+sealed_ids=(409-stream-refused)
 receipt_ids=(504-receipt-timeout)
-confirming=("${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}")
+own_ids=(409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored)
+confirming=()
+for id in "${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}" "${sealed_ids[@]}"; do
+	case " ${own_ids[*]} " in
+	*" $id "*) ;;
+	*) confirming+=("$id") ;;
+	esac
+done
 if [ $# -eq 0 ]; then
 	wanted=("${confirming[@]}")
 else
 	wanted=("$@")
 fi
 for id in "${wanted[@]}"; do
-	case " ${confirming[*]} ${receipt_ids[*]} " in
+	case " ${confirming[*]} ${own_ids[*]} ${receipt_ids[*]} " in
 	*" $id "*) ;;
 	*) die "$id is no answer this script makes" ;;
 	esac
@@ -672,7 +687,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	for i in 1 2 3; do
 		until_true 120 "n$i's JetStream answering" nats_healthy "823$i"
 	done
-	listener cluster 19030 NATS_URLS=nats://127.0.0.1:4231 ENVOY_API_TOKEN="$token"
+	listener cluster 19030 NATS_URLS=nats://127.0.0.1:4231 ENVOY_API_TOKEN="$token" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
 	local cluster_listener=$started
 	await_v1 19030
 	until_true 300 "the stream and the buckets placed on n1" placed
@@ -683,6 +698,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		cluster_nats stream info "$stream" --json | jq -c '{stream: .config.name, replicas: .config.num_replicas, leader: .cluster.leader}'
 	done
 	local try row
+	if wants 503-maybe-stored-in-process; then
 	for try in 1 2 3; do
 		until_true 300 "the stream and the buckets placed on n1" placed
 		row=$((1170 + try))
@@ -697,6 +713,14 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		done
 	done
 	expect 503-maybe-stored-in-process
+	fi
+	if wants 503-keep-failed-maybe-stored; then
+		until_true 300 "the stream and the buckets placed on n1 before the keep" placed
+		kill -STOP "${cluster_pids[1]}" "${cluster_pids[2]}"
+		capture 503-keep-failed-maybe-stored http://127.0.0.1:19030 -keep -issue ACME-9013 -row 123 || true
+		kill -CONT "${cluster_pids[1]}" "${cluster_pids[2]}"
+		expect 503-keep-failed-maybe-stored
+	fi
 	stop "$cluster_listener"
 	for i in 0 1 2; do
 		stop "${cluster_pids[$i]}"
@@ -710,7 +734,7 @@ full_url=http://127.0.0.1:$full_port
 full_nats() { "$bin/nats" --server nats://127.0.0.1:4241 "$@"; }
 
 full_listener() {
-	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_STREAM_MAX_BYTES=1048576 ENVOY_API_TOKEN="$token"
+	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_STREAM_MAX_BYTES=1048576 ENVOY_API_TOKEN="$token" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
 	full_pid=$started
 	await_v1 "$full_port"
 }
@@ -721,9 +745,9 @@ full_listener() {
 # Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB), and the refusal that ends each size is
 # kept in logs/fill.log.
 fill() {
-	local size n
+	local size
 	for size in 262144 16384 1024 64 1; do
-		for n in $(seq 1 200); do
+		for _ in $(seq 1 200); do
 			head -c "$size" /dev/zero | tr '\0' x |
 				full_nats pub --jetstream --force-stdin --quiet notifications.team.capturefill >>"$logs/fill.log" 2>&1 || break
 		done
@@ -766,6 +790,10 @@ jetstream { store_dir: \"$work/full-nats\" }"
 		register "$full_port" ses_capture_full_b
 	fi
 	echo "capture.sh: the full stream: $(fill)"
+	if wants 503-keep-failed; then
+		capture 503-keep-failed "$full_url" -keep -issue ACME-9012 -row 122
+		expect 503-keep-failed
+	fi
 	if wants 504-delivery-failed; then
 		claim "$full_port" ses_capture_full_a ACME-9009
 		capture 504-delivery-failed "$full_url" -issue ACME-9009 -row 120
@@ -783,6 +811,29 @@ jetstream { store_dir: \"$work/full-nats\" }"
 	fi
 	stop "$full_pid"
 	stop "$full_nats_pid"
+}
+
+# A sealed stream refuses the forward itself, not a keep for a missing holder.
+# A keep the sealed stream refuses would instead take the publish route's no-holder 404.
+sealed_answer() {
+	nats_server sealed-nats "server_name: capture-sealed
+listen: 127.0.0.1:4242
+http: 127.0.0.1:8242
+jetstream { store_dir: \"$work/sealed-nats\" }"
+	local sealed_nats_pid=$started
+	until_true 60 "the sealed-stream NATS server answering" nats_healthy 8242
+	listener sealed 19041 NATS_URLS=nats://127.0.0.1:4242 ENVOY_API_TOKEN="$token"
+	local sealed_pid=$started
+	await_v1 19041
+	register 19041 ses_capture_sealed
+	claim 19041 ses_capture_sealed ACME-9014
+	local config
+	config=$("$bin/nats" --server nats://127.0.0.1:4242 stream info ENVOY_NOTIFICATIONS --json | jq -c '.config | .sealed = true')
+	"$bin/nats" --server nats://127.0.0.1:4242 req "\$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS" "$config" >"$logs/sealed-update.log"
+	capture 409-stream-refused http://127.0.0.1:19041 -issue ACME-9014 -row 124
+	expect 409-stream-refused
+	stop "$sealed_pid"
+	stop "$sealed_nats_pid"
 }
 
 # --- A listener that waits for its holder's receipt ----------------------------------------------
@@ -820,6 +871,9 @@ if wants_any "${cluster_ids[@]}"; then
 fi
 if wants_any "${full_ids[@]}"; then
 	full_answers
+fi
+if wants_any "${sealed_ids[@]}"; then
+	sealed_answer
 fi
 if wants_any "${main_ids[@]}"; then
 	main_close

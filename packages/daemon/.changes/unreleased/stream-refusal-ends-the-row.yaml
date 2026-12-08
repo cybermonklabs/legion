@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+    The daemon now stops sending a role message that the Envoy listener refuses however often it is
+    sent. That is the listener's 409 `stream_refused`, its answer when the message bus stream
+    refuses the message itself (a sealed stream, or a message past the stream's size limits), and
+    every other 4xx but a 408, a 429 `sender_rate_limited` and the 404 that says no
+    live session holds the role. Every outbox row that publishes to a role (the architect notice,
+    the role message, the conflict notice, the phase-ended notice, the hook and cap prompts, the
+    update ask, the controller notice, and the merge-queue removal and merge-forward messages) ends
+    undelivered at such an answer, with one ERROR line that names the row, its issue, the topic or
+    role, and the stream's reason or the answer's status and code. A 5xx, a 504, a 408, a 429
+    `sender_rate_limited` and a failed connection are still sent again under the row's own key on
+    its backoff, and the no-holder 404 keeps each row's own answer to it. Before, the daemon sent
+    the stream's refusal, which an older listener answered 503 or 504, again without end, and every
+    one of these rows sent every other 4xx again on its backoff too; the architect notice and the
+    role message ended only a 403 capability or publish denial. The phase-ended notice and the hook
+    and cap prompts, the rows that ask the listener to keep their message for a role with no live
+    holder, are answered `503` by a listener that runs with `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`
+    when that keep failed on the bus, with the maybe-stored code when the keep's publish went
+    unanswered, where an older listener answered `404`; the row is sent again on its backoff either
+    way. Without that setting the listener answers them
+    its no-source-session `404` before it tries a keep, since the daemon names no source session,
+    and the row waits for the role's next holder as before.
+
+    A state event the stream refuses now ends its row with an ERROR line naming the dropped
+    sequence, as a denied publish or a message the listener refuses already did. It no longer
+    retries forever and holds the project's later state events behind it. Dispatch reads the
+    dropped event at its next whole read of the project.
+time: 2026-11-18T05:02:50Z
+custom:
+    Issue: stream-refusal-ends-the-row

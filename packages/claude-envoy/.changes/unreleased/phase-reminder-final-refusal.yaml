@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A Legion pane's phase reminder no longer publishes its notice to a stalled worker's architect
+    again at every later reminder of the run once the Envoy listener refuses it however often it is
+    sent - every 4xx but a 408, a 429 `sender_rate_limited` and the 404 of a role no live session
+    holds, the 409 `stream_refused` among them: the run's notice is settled with one error line in
+    the pane's log, `legion: the listener refused the architect notice; it is not published again`,
+    naming the answer's status and code.
+time: 2026-12-07T22:35:18Z
+custom:
+    Issue: phase-reminder-final-refusal

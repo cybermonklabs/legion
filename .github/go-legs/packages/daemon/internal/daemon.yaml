@@ -1337,7 +1337,7 @@
   - TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue  # 0.2 s
   - TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow  # 0.1 s
   - TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries  # 0.3 s
-  - TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder  # 0.2 s
+  - TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder  # 0.2 s
   - TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt  # 0.7 s
   - TestAKeptDecisionToldInALateTurnIsToldOnce  # 0.3 s
   - TestAKeptPodIsReadAgainAfterARoleOfItRanAgain  # 1.0 s
@@ -1401,7 +1401,7 @@
   - TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead  # 0.2 s
   - TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites  # 0.1 s
   - TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound  # 0.3 s
-  - TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder  # 0.2 s
+  - TestAPhaseEndedMessageRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder  # 0.2 s
   - TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce  # 0.2 s
   - TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue  # 0.0 s
   - TestAPlanInAnyOrderRunsToDone  # 18.0 s
