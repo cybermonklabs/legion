@@ -29,11 +29,13 @@ func streamAnswered(status, code int, description string, names ...error) error 
 // (busRefusesForGood), so the paths agree on every refusal class: the role lane ends a forward on
 // it (roleForwardEnded), ends a keep on it rather than holding the message (keepFailureHolds), and
 // the publish route answers it with a 4xx rather than the 5xx it gives a failure that another
-// attempt can get past (writeBusUnavailable). Each sender of ours ends on that 4xx, except two that
-// meet it again at their own cadence: the phase reminder at its next delivered reminder, and a
-// session's registration, which its own route refuses the same way, at its next heartbeat. Each
-// class is wrapped as the bus returns it. A stream's refusal of a resend after a send nothing
-// answered (bus.ErrUnacknowledged, which bus.sendStored keeps), or of a later send after the stream
+// attempt can get past (writeBusUnavailable). Each sender of ours ends on a final 4xx, the phase
+// reminder settling its run's notice with one ERROR line, including for 409 stream_refused.
+// A no-holder 404 is different: the phase reminder publishes the same notice again under the same
+// key at its next delivered reminder (roleUnheld). A session's registration meets a refusal again
+// at its next heartbeat. Each class is wrapped as the bus returns it. A stream's refusal of a
+// resend after an unanswered send (bus.ErrUnacknowledged, which bus.sendStored keeps), or of a
+// later send after the stream
 // said an earlier publish under the same id was still in process (errEarlierAttemptInProcess,
 // which publishPastInProcess wraps), is no refusal for good: the earlier publish may have stored
 // the message, so the keep holds it and the route answers the maybe-stored 503. A role token no

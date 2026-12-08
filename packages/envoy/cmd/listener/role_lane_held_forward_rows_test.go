@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // laneForwardsOf counts the listener's forwards of the role message whose summary is message -
@@ -152,7 +153,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceBeforeTheTakeOverRec
 	loseFirstAcknowledgementOf(rig, message, func() { rig.clock.advance(roles.ForwardFenceAge - roleWakeInterval) })
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
 	release()
@@ -189,7 +190,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceAfterTheTakeOverReco
 	loseFirstAcknowledgementOf(rig, message, nil)
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
 	endTakeoverRecord(t, rig, role, a)
@@ -240,7 +241,7 @@ func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing
 	}})
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
 	rig.clock.advance(roles.ForwardFenceAge + listenerLaneForwardTimeout)
@@ -287,7 +288,7 @@ func TestAPinnedForwardPastTheFenceIsWithdrawnAndResolvedAgain(t *testing.T) {
 	loseFirstAcknowledgementOf(rig, message, nil)
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
 	rig.clock.advance(roles.ForwardFenceAge + listenerLaneForwardTimeout)
@@ -326,7 +327,7 @@ func TestAForwardStoredPastItsFenceIsHeldAndReachesTheCurrentHolderWithNoExcepti
 	held, release := rig.holdForward(message)
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
 	rig.clock.advance(roles.ForwardFenceAge + listenerLaneForwardTimeout)
@@ -402,7 +403,7 @@ func TestAMessageWhoseLastForwardIsUnknownIsForwardedOnceMoreBeforeItGoesToAnoth
 	})
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	deleteSessionRecord(t, rig, a)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
@@ -502,7 +503,7 @@ func TestAMessageWithdrawnFromAHolderTheRoleReturnsToReachesItOncePastTheMark(t 
 	})
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
 	rig.clock.advance(roles.ForwardFenceAge + listenerLaneForwardTimeout)

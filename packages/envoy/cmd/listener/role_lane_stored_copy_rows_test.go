@@ -44,7 +44,7 @@ import (
 func TestAWithdrawalMarkPastTheScanBoundStillReachesTheReturningHolderOnce(t *testing.T) {
 	t.Parallel()
 	const bound = 2
-	rig := newCrashRigWith(t, func(cfg *listenerDeliveryHandlerConfig) { cfg.keptScanMax = bound })
+	rig := newCrashRig(t, crashKeptScanMax(bound))
 	const a, role, message = "ses_scanbound_a", "scanbound", "a message whose mark lies past one scan bound"
 	rig.gone(a)
 	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
@@ -324,7 +324,7 @@ func TestADuplicateWhoseWithdrawalReadFailsStaysWithItsHolderWhenTheRoleMoves(t 
 	})
 
 	item := rig.onLane(role, message)
-	crashAwait(t, held, crashWatch, "the forward to "+a+" to reach the hold")
+	testwait.Receive(t, "the forward to "+a+" to reach the hold", held)
 	subject := contracts.LegacyAgentSubject(a)
 	other := roleForward{item: item, sessionID: a}
 	frame := other.forwarded()
