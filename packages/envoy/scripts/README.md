@@ -116,9 +116,18 @@ Its writer holds it after it reports every migration applied, which it does only
 PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
 the runner class before the connection closes.
 Every mutant gets its own compiled target from its retained source, never the head driver's Store.
-The previous serving broker is the one production runs during the roll: `build` extracts it from
-the image `testdata/audit-previous-broker-image` pins, records the image and digest in
-`previous/manifest.json`, and the scenario takes it as `--previous-broker`.
+The previous serving broker is the one production runs during the roll: `build` pulls the
+immutable image `testdata/audit-previous-broker-image` pins for the selected platform.
+It reads that image's OCI source repository and revision, verifies the local Git commit, and
+retains `git archive <revision> packages/envoy` as `previous/source.tar` and an extracted source root.
+It extracts the broker from the inspected image config, not from candidate head.
+`previous/manifest.json` keeps the existing image, platform and binary fields; `binary.head`
+is the actual OCI revision and `binary.source_root` is that release's archived source.
+It also records the image config digest, source repository/revision, archive SHA-256 and serving-main SHA-256.
+The checkout must already hold that source commit; the script never fetches it or tries another registry.
+A missing runtime, failed extraction, missing OCI provenance or unavailable source produces
+`available:false` with a reason and an empty `AUDIT_PREVIOUS_BROKER`.
+The scenario takes the verified extraction as `--previous-broker`.
 Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
 
 `locks` drives each release's actual flow for all eight legacy advisory classes and proves
@@ -176,9 +185,21 @@ applied text, and a pending id beside incompatible rows; it serves on additional
 nameless row without writing them, and an accepted-replacement build serves where the same
 build without its declaration refuses.
 `previous-release-compat` runs the `BASELINE_SHA` broker on the head-expanded schema.
-`rollback-image-compat` runs the unmodified broker that `--previous-broker` names, extracted
-from the rollback image under test, on head's migrated schema; that broker's own boot DDL is
-outside head's assertion, and without the flag the property is UNKNOWN.
+`rollback-image-compat` runs the unmodified broker that `--previous-broker` names on head's migrated schema.
+Before executing it, the driver requires the adjacent manifest, verifies the binary and archive
+hashes, checks the archive's commit against the OCI revision, and verifies the retained serving
+main against that archive.
+It reuses the baseline's archived-source parser to classify serving boot.
+A source-proven no-DDL image uses S, the restricted serving LOGIN.
+Only a source-proven immutable image that migrates at boot uses explicit historical A, the fixture administrator.
+The evidence records source/image/binary identity, boot classification, selected authority,
+health, authenticated operation, process stop and version-row observations.
+There is one start, with no retry as administrator after an S failure.
+Historical boot DDL stays outside head's no-DDL assertion.
+This retained route/schema case, especially its historical A branch, is not the compatible
+released no-DDL old-login proof.
+Without the flag the property is UNKNOWN; missing or inconsistent provenance fails setup before
+the previous broker starts and leaves the observation unjudged.
 Its controls restore boot migration (`startup-restore-boot-migrate`), restore the migration
 locks without DDL (`startup-restore-migration-lock`), and judge only the newest embedded version
 (`startup-drop-subset-guard`); each must fail its one property.

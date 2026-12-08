@@ -6,10 +6,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,8 +46,9 @@ const startupListenBound = 90 * time.Second
 //     where the same build without its declaration refuses;
 //   - previous-release-compat: the BASELINE_SHA broker serves the head-expanded schema
 //     (previousReleaseOnExpandedSchema);
-//   - rollback-image-compat: the rollback image's broker serves head's migrated schema, its own
-//     boot DDL permitted outside head's assertion; with no such broker it is UNKNOWN.
+//   - rollback-image-compat: the rollback image's broker serves head's migrated schema as S,
+//     or as explicit historical A only when its verified archived source migrates at boot;
+//     this retained route/schema case is not the released no-DDL old-login proof.
 func TestAuditRuntimeStartup(t *testing.T) {
 	t.Parallel()
 	if !auditChild() {
@@ -86,7 +89,7 @@ func TestAuditRuntimeStartup(t *testing.T) {
 			})
 	}
 	if selected["rollback-image-compat"] {
-		const expected = "the unmodified broker extracted from the rollback image starts on head's explicitly migrated schema, its own boot DDL permitted, and answers health and an authenticated request and release"
+		const expected = "the unmodified rollback image broker, classified from its verified source before execution, starts on head's explicitly migrated schema as S or, only for historical boot DDL, A, and answers health and an authenticated request and release"
 		if in.previous == "" {
 			e.unknown("rollback-image-compat", "rollback-image-on-head-schema", expected, "the startup audit was given no --previous-broker, so no broker extracted from the rollback image ran")
 		} else {
@@ -596,26 +599,99 @@ func startupVersionGate(t *testing.T, e *auditEvidence, binary, module string) {
 	})
 }
 
-// startupRollback runs the unmodified rollback broker on a database head's explicit migrate
-// prepared. The old binary may run its own boot migration there; only its serving is judged, and
-// its effect on the version rows is recorded as an observation.
-func startupRollback(t *testing.T, head, previous string) (auditStatus, any) {
+// startupRollbackSource verifies the extracted binary and the source archive before the old
+// process can receive any database authority. Missing provenance is a setup failure, not a
+// classification as either no-DDL or historical administrator.
+func startupRollbackSource(t *testing.T, previous string) (string, map[string]any) {
 	t.Helper()
-	identity := map[string]any{"path": previous, "binary_sha256": runtimeBinaryDigest(t, previous)}
-	if raw, err := os.ReadFile(filepath.Join(filepath.Dir(previous), "manifest.json")); err == nil {
-		var manifest struct {
-			Image, Platform string
-			Binary          struct{ Path string }
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(previous), "manifest.json"))
+	if err != nil {
+		t.Fatalf("read rollback image provenance: %v", err)
+	}
+	var manifest struct {
+		Available       bool
+		Image, Platform string
+		ImageConfig     string `json:"image_config"`
+		Binary          struct {
+			Path, Sha256, Head string
+			SourceRoot         string `json:"source_root"`
 		}
-		if json.Unmarshal(raw, &manifest) == nil && manifest.Binary.Path == previous {
-			identity["image"], identity["platform"] = manifest.Image, manifest.Platform
+		Source struct {
+			Repository, Revision string
+			Archive              struct{ Path, Sha256 string }
+			MainSHA256           string `json:"main_sha256"`
 		}
 	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("decode rollback image provenance: %v", err)
+	}
+	isHex := func(value string, length int) bool {
+		return len(value) == length && strings.Trim(value, "0123456789abcdef") == ""
+	}
+	repository, imageHash, immutable := strings.Cut(manifest.Image, "@sha256:")
+	revision := manifest.Source.Revision
+	if !manifest.Available || !immutable || repository == "" || strings.ContainsAny(repository, " \t\r\n@") ||
+		!isHex(imageHash, 64) || manifest.Platform == "" ||
+		!strings.HasPrefix(manifest.ImageConfig, "sha256:") || !isHex(strings.TrimPrefix(manifest.ImageConfig, "sha256:"), 64) ||
+		manifest.Source.Repository != "https://github.com/cybermonklabs/legion" ||
+		(!isHex(revision, 40) && !isHex(revision, 64)) || manifest.Binary.Head != revision ||
+		manifest.Binary.Path != previous || !filepath.IsAbs(manifest.Binary.SourceRoot) ||
+		!filepath.IsAbs(manifest.Source.Archive.Path) || !isHex(manifest.Source.Archive.Sha256, 64) ||
+		!isHex(manifest.Source.MainSHA256, 64) || manifest.Binary.Sha256 != runtimeBinaryDigest(t, previous) {
+		t.Fatal("rollback image has missing or inconsistent immutable binary/source provenance")
+	}
+	if runtimeBinaryDigest(t, manifest.Source.Archive.Path) != manifest.Source.Archive.Sha256 {
+		t.Fatal("rollback source archive SHA-256 differs from its manifest")
+	}
+	archive, err := os.Open(manifest.Source.Archive.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	commit := exec.Command("git", "get-tar-commit-id")
+	commit.Dir = t.TempDir()
+	commit.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + commit.Dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file"}
+	commit.Stdin = archive
+	archivedRevision, err := commit.Output()
+	if err != nil || strings.TrimSpace(string(archivedRevision)) != revision {
+		t.Fatalf("rollback source archive does not name OCI revision %s: %v", revision, err)
+	}
+	mainPath := "packages/envoy/cmd/cipherd/main.go"
+	archivedMain, err := exec.Command("tar", "-xOf", manifest.Source.Archive.Path, mainPath).Output()
+	if err != nil {
+		t.Fatalf("read rollback serving main from its source archive: %v", err)
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(archivedMain)) != manifest.Source.MainSHA256 ||
+		runtimeBinaryDigest(t, filepath.Join(manifest.Binary.SourceRoot, filepath.FromSlash(mainPath))) != manifest.Source.MainSHA256 {
+		t.Fatal("rollback serving main differs from its OCI revision's archived source")
+	}
+	identity := map[string]any{
+		"path": previous, "binary_sha256": manifest.Binary.Sha256,
+		"image": manifest.Image, "platform": manifest.Platform, "image_config": manifest.ImageConfig,
+		"source_repository": manifest.Source.Repository, "source_revision": revision,
+		"source_root": manifest.Binary.SourceRoot, "source_archive_sha256": manifest.Source.Archive.Sha256,
+		"serving_main_sha256": manifest.Source.MainSHA256,
+	}
+	return filepath.Join(manifest.Binary.SourceRoot, "packages/envoy"), identity
+}
+
+// startupRollback runs the unmodified rollback broker on a database head's explicit migrate
+// prepared. Source-proven historical boot migration alone selects A before the one start;
+// a source-proven no-DDL image uses S, without an administrator retry. This compatibility-only
+// case records version changes and retained routes, not the released no-DDL old-login proof.
+func startupRollback(t *testing.T, head, previous string) (auditStatus, any) {
+	t.Helper()
+	module, identity := startupRollbackSource(t, previous)
+	bootMigrates := baselineBootMigrates(t, module)
 	dsn := migratedStartupDatabase(t, head)
+	servingURL, authority := dsn, "S: restricted serving LOGIN"
+	if bootMigrates {
+		servingURL, authority = storetest.AdminURL(t, dsn), "A: historical administrator: immutable image boot DDL"
+	}
 	st := openServingDatabase(t, dsn)
 	before := servingVersionSnapshot(t, st)
 	f := startupFixture(t)
-	p := startTarget(t, f, previous, dsn)
+	p := startTarget(t, f, previous, servingURL)
 	start := awaitStart(t, p, oldBootBound)
 	var routes startupRoutes
 	if start.Listened {
@@ -624,6 +700,7 @@ func startupRollback(t *testing.T, head, previous string) (auditStatus, any) {
 	stopped := stopProbeServing(t, p)
 	observed := map[string]any{"rollback_broker": identity, "start": start, "routes": routes, "stopped_cleanly": stopped,
 		"version_rows_changed_by_its_boot": servingVersionSnapshot(t, st) != before}
+	observed["serving_authority"], observed["source_boot_migrates"] = authority, bootMigrates
 	if start.Listened && routes.ok() {
 		return auditPass, observed
 	}

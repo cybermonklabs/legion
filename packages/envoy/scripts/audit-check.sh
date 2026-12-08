@@ -17,6 +17,8 @@ DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker is
 build extracted from the pinned production image (AUDIT_PREVIOUS_BROKER); without it, a
 property that needs the previous serving broker is UNKNOWN. In startup mode it is the
 unmodified broker extracted from the rollback image under test, run on head's migrated schema.
+Its adjacent manifest and verified source archive are required before startup classification.
+Historical administrator authority proves retained routes/schema only, not released no-DDL old-login compatibility.
 Exit 0: head properties and causal controls passed; 1: failure; 2: usage; 3: unjudged.
 Full builds, two-runner scenarios, controls and >300-second proof run in CI, not an issue pod.
 EOF
@@ -77,6 +79,47 @@ patch_headers() {
 		 must_pass: [.[] | select(startswith("# must pass: ")) | ltrimstr("# must pass: ")]}' <"$1"
 }
 
+# Keep the image's OCI revision and its git archive together; candidate head is not provenance.
+extract_previous_image() { # <checkout> <immutable image> <platform> <out>
+	local root="$1" image="$2" platform="$3" out="$4" config revision source tree archive_hash main_hash record container copied=false
+	need docker && need git || return 1
+	[[ "$image" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || { echo 'previous image is not immutable'; return 1; }
+	docker pull --platform "$platform" "$image" || return 1
+	docker image inspect "$image" >"$out/image.json" || return 1
+	if ! jq -e --arg image "$image" --arg platform "$platform" '
+		length == 1 and (.[0] |
+			(.RepoDigests | index($image)) != null and
+			(.Os + "/" + .Architecture) == $platform and
+			(.Id | test("^sha256:[0-9a-f]{64}$")) and
+			.Config.Labels["org.opencontainers.image.source"] == "https://github.com/cybermonklabs/legion" and
+			(.Config.Labels["org.opencontainers.image.revision"] | test("^([0-9a-f]{40}|[0-9a-f]{64})$")))
+		' "$out/image.json" >/dev/null; then
+		echo 'previous image has no matching platform, immutable identity or source provenance'; return 1
+	fi
+	config="$(jq -er '.[0].Id' "$out/image.json")" &&
+		revision="$(jq -er '.[0].Config.Labels["org.opencontainers.image.revision"]' "$out/image.json")" &&
+		source="$(jq -er '.[0].Config.Labels["org.opencontainers.image.source"]' "$out/image.json")" || return 1
+	[[ "$(git -C "$root" rev-parse --verify "$revision^{commit}")" == "$revision" ]] || { echo 'previous source revision is not a local commit'; return 1; }
+	# Match archiveRelease: retain this release's module, without a checkout or a fetch.
+	git -C "$root" archive --format=tar --output="$out/source.tar" "$revision" packages/envoy || return 1
+	[[ "$(git get-tar-commit-id <"$out/source.tar")" == "$revision" ]] || { echo 'previous source archive names another revision'; return 1; }
+	tree="$(mktemp -d "$out/source.XXXXXX")" || return 1
+	tar -xf "$out/source.tar" -C "$tree" || return 1
+	archive_hash="$(sha256sum "$out/source.tar")" &&
+		main_hash="$(sha256sum "$tree/packages/envoy/cmd/cipherd/main.go")" || return 1
+	# Extract from the exact inspected config, not a tag or another platform.
+	container="$(docker create --platform "$platform" "$config")" || return 1
+	if docker cp "$container:/usr/local/bin/envoy-broker" "$out/broker"; then copied=true; fi
+	docker rm -v "$container" || return 1
+	[[ "$copied" == true ]] || return 1
+	record="$(binary_record "$out/broker" "$tree" "$revision" '[]')" || return 1
+	jq -n --argjson binary "$record" --arg image "$image" --arg platform "$platform" --arg config "$config" \
+		--arg source "$source" --arg revision "$revision" --arg archive "$out/source.tar" \
+		--arg archive_hash "${archive_hash%% *}" --arg main_hash "${main_hash%% *}" \
+		'{available:true,image:$image,platform:$platform,image_config:$config,binary:$binary,
+		  source:{repository:$source,revision:$revision,archive:{path:$archive,sha256:$archive_hash},main_sha256:$main_hash}}' >"$out/manifest.json"
+}
+
 build_mode() (
 	local source_root="" head="" out="" broker_only=false
 	while [[ $# -gt 0 ]]; do
@@ -111,7 +154,7 @@ build_mode() (
 	binary_record "$out/head/agent-secrets" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","-trimpath"]' >"$work/client.json" || return 1
 	jq -n --arg head "$head" --slurpfile broker "$work/broker.json" --slurpfile client "$work/client.json" \
 		'{head:$head,broker:$broker[0],agent_secrets:$client[0]}' >"$out/head/manifest.json" || return 1
-	local driver="" previous="" controls="" patch_file label tree declaration record platform image container
+	local driver="" previous="" controls="" patch_file label tree declaration record platform image
 	if [[ "$broker_only" == false ]]; then
 		driver="$out/driver/cipherd.test"
 		if ! (cd "$module" && go test -c -tags multiprocess -o "$driver" ./cmd/cipherd); then return 1; fi
@@ -139,20 +182,12 @@ build_mode() (
 		done
 		image="$(<"$module/scripts/testdata/audit-previous-broker-image")"
 		platform="$(go env GOOS)/$(go env GOARCH)"
-		local unavailable='no container runtime'
-		if command -v docker >/dev/null 2>&1; then
-			unavailable='container runtime or image extraction failed'
-			if docker pull --platform "$platform" "$image" >"$out/previous/extract.log" 2>&1 && container="$(docker create --platform "$platform" "$image")"; then
-				if docker cp "$container:/usr/local/bin/envoy-broker" "$out/previous/broker" >>"$out/previous/extract.log" 2>&1; then previous="$out/previous/broker"; fi
-				docker rm -v "$container" >>"$out/previous/extract.log" 2>&1 || return 1
-			fi
-		fi
-		if [[ -n "$previous" ]]; then
-			record="$(binary_record "$previous" "$image" "$head" '[]')" || return 1
-			jq -n --argjson binary "$record" --arg image "$image" --arg platform "$platform" '{available:true,image:$image,platform:$platform,binary:$binary}' >"$out/previous/manifest.json"
+		if extract_previous_image "$source_root" "$image" "$platform" "$out/previous" >"$out/previous/extract.log" 2>&1; then
+			previous="$out/previous/broker"
 		else
-			jq -n --arg reason "$unavailable" --arg image "$image" --arg platform "$platform" '{available:false,reason:$reason,image:$image,platform:$platform}' >"$out/previous/manifest.json"
-		fi || return 1
+			jq -n --arg image "$image" --arg platform "$platform" \
+				'{available:false,reason:"image extraction or verified source provenance unavailable; see extract.log",image:$image,platform:$platform}' >"$out/previous/manifest.json" || return 1
+		fi
 	fi
 	jq -n --arg head "$head" --arg root "$source_root" --argjson seconds "$((SECONDS-start))" '{head:$head,source_root:$root,seconds:$seconds}' >"$out/build.json" || return 1
 	printf 'AUDIT_BINARIES=%s\nAUDIT_DRIVER=%s\nAUDIT_PREVIOUS_BROKER=%s\nAUDIT_CONTROLS=%s\n' "$out/head" "$driver" "$previous" "$controls"
