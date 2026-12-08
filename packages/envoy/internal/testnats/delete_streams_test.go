@@ -110,8 +110,7 @@ func pipeCore(t testing.TB) func() *natsgo.Conn {
 }
 
 type delayedReplies struct {
-	t       testing.TB
-	standIn *natsgo.Conn
+	t testing.TB
 
 	mu       sync.Mutex
 	stopping bool
@@ -162,7 +161,9 @@ func (r *delayedReplies) answer(m *natsgo.Msg, after time.Duration, body string,
 	r.timers = append(r.timers, timer)
 }
 
-// close stops pending timers and joins running replies before closing the stand-in.
+// close stops pending timers and joins running replies. lateJetStream registers it just after
+// pipeCore registers the stand-in's Close, so the cleanups, run last first, join the replies and
+// then close the stand-in at once.
 func (r *delayedReplies) close() {
 	r.mu.Lock()
 	r.stopping = true
@@ -173,7 +174,6 @@ func (r *delayedReplies) close() {
 	}
 	r.mu.Unlock()
 	r.pending.Wait()
-	r.standIn.Close()
 }
 
 // lateJetStream serves JetStream API replies on a core NATS server inside the
@@ -187,7 +187,7 @@ func lateJetStream(t testing.TB, listAfter, deleteAfter time.Duration, answered 
 	t.Helper()
 	open := pipeCore(t)
 	standIn := open()
-	replies := &delayedReplies{t: t, standIn: standIn}
+	replies := &delayedReplies{t: t}
 	t.Cleanup(replies.close)
 	listed := make(chan struct{}, 1)
 	deleted := make(chan struct{}, 1)
@@ -391,6 +391,17 @@ func (r *failedConnectRecorder) Deadline() (time.Time, bool) {
 	return testwait.GiveUpAt(r.TB)
 }
 
+// failedConnectChildGuard is the -timeout of the failed Connect's child (testwait.RunChild), and
+// it sets the child's two ends on the wall clock. The child's own waits, its observer of the
+// server's open-client count among them, give up 30 s before it (testwait.GiveUpAt), about 90 s
+// into the child. The recorder hands Connect that moment as its deadline, so Connect's dial and
+// JetStream readiness wait end startMargin before it (testDeadline), about 60 s in, and the
+// observer still has about 30 s to see the server drop the connection the failed Connect opened.
+// The child takes no testwait.SetUpDone: that would stand every wait of the binary at its give-up,
+// so the readiness wait and the observer would share one end, and the observer would read the
+// server's count once rather than wait while the server handles the closed socket.
+const failedConnectChildGuard = 2 * time.Minute
+
 // A core connection whose JetStream readiness fails closes before ownership can
 // reach the caller. The child keeps the real socket and readiness clocks, with a
 // separate, later deadline for observing the server's open-client count.
@@ -398,7 +409,7 @@ func TestAConnectWhoseJetStreamNeverAnswersClosesItsConnection(t *testing.T) {
 	t.Parallel()
 	const marker = "ENVOY_TEST_CONNECT_WITHOUT_JETSTREAM_CHILD"
 	if os.Getenv(marker) != "1" {
-		stdout, stderr, err := testwait.RunChild(t, os.Args[0], 2*time.Minute,
+		stdout, stderr, err := testwait.RunChild(t, os.Args[0], failedConnectChildGuard,
 			"^TestAConnectWhoseJetStreamNeverAnswersClosesItsConnection$", marker+"=1")
 		if err != nil || !strings.Contains(stdout, "--- PASS: TestAConnectWhoseJetStreamNeverAnswersClosesItsConnection (") {
 			t.Fatalf("the failed Connect's connection-close child did not pass: %v\n%s\nstderr:\n%s", err, stdout, stderr)
@@ -432,12 +443,9 @@ func TestAConnectWhoseJetStreamNeverAnswersClosesItsConnection(t *testing.T) {
 	})
 
 	recorder := &failedConnectRecorder{errorRecorder: &errorRecorder{TB: t}}
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
+	testwait.Returns(t, "Connect to end after its JetStream readiness fails", func() {
 		Connect(recorder, server.ClientURL()).Close()
-	}()
-	testwait.Receive(t, "Connect to end after its JetStream readiness fails", ended)
+	})
 	if errs := recorder.recorded(); len(errs) != 1 || !strings.Contains(errs[0], "JetStream to answer an operation") {
 		t.Fatalf("Connect without JetStream recorded %q, want one JetStream-readiness failure", errs)
 	}
