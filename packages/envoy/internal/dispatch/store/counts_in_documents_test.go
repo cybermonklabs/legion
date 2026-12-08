@@ -11,26 +11,24 @@ import (
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
-// Every count the three documents of the connection-count check state of this package's pools,
-// held to the constant that decides it, from the shared pool to the listeners, with the sum's own
-// terms, the per-process total and the two-process ceiling beside them. Three rounds of
-// dispatch://INFRA-558 went to one class: a constant is raised, every test of both sides stays
-// green because no test reads a sentence, and the number a person reads is left behind. These
-// entries read those sentences, so the next raise fails here instead of in a person's reading.
+// Every count the documents of the connection-count check state of this package's pools, held to
+// the constant that decides it, from the shared pool to the listeners, with the sum's own terms,
+// the per-process total and the two-process ceiling beside them. A constant can be raised while
+// every test of both sides stays green, because no test reads a sentence, and the number a person
+// reads is left behind. These entries read those sentences, so the next raise fails here instead
+// of in a person's reading.
 //
-// This header states no count of its own and names no line number. An earlier one did, said
-// "three documents and two constants" of a registration that held far more, and was prose this
-// very change had made false, which is the class inside the guard against the class. What the
-// registration holds is the entries below and the terms sumTerms generates, and they say it
-// better than a number here can.
+// This header states no count of its own and names no line number: the entries below and the terms
+// sumTerms generates say what the registration holds, and a count here is prose the next entry
+// makes false, the very class these entries guard against.
 //
 // The reader is internal/docnumbers, which internal/dispatch/delivery and
 // internal/dispatch/processes register their own constants and documents with in the same shape;
 // what is here is the registration, and nothing else. Each entry names one sentence: the file, a
 // pattern over docnumbers.Number, the constant that number must equal, and what the number is of.
-// A word reads as readily as digits, since the site page spells several of its counts and
-// .dispatch/architecture/dispatch-store.md spells the lease pool's, a pattern that matches
-// nothing fails too, and a match that reads the tail of a longer token is no match at all.
+// A word reads as readily as digits, since the site page spells several of its counts, a pattern
+// that matches nothing fails too, and a match that reads the tail of a longer token is no match at
+// all.
 //
 // One sentence of the site page is declined rather than registered, and this is where that is
 // said. The listeners' breakdown is two sentences, "Four of them wait on Postgres notifications"
@@ -39,16 +37,15 @@ import (
 // listenerConnections is caught by the first term and by the sentences that state the total, so
 // the ordinal left alone costs that raise nothing.
 //
-// Keep it to the counts these three documents state of this package. A number another package
-// owns belongs to that package's own registration (the heartbeat and the live window are
+// Keep it to the counts these documents state of this package. A number another package owns
+// belongs to that package's own registration (the heartbeat and the live window are
 // internal/dispatch/processes'), and a number of something else - a migration version, a review
 // round - belongs to no entry anywhere here.
 func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 	t.Parallel()
 	const (
-		site      = "docs/site/src/content/docs/dispatch/running-dispatch.md"
-		readme    = "packages/envoy/cmd/dispatch/README.md"
-		storeArch = ".dispatch/architecture/dispatch-store.md"
+		site   = "docs/site/src/content/docs/dispatch/running-dispatch.md"
+		readme = "packages/envoy/cmd/dispatch/README.md"
 	)
 	number := docnumbers.Number
 	root := filepath.Join("..", "..", "..", "..", "..")
@@ -71,9 +68,6 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: LeasePoolSize, Says: "the lease pool's row of the pool table"},
 		{File: readme, Pattern: `Two processes at their ceiling hold ` + number,
 			Number: 2 * ConnectionsPerProcess, Says: "two processes at their ceiling"},
-		{File: storeArch, Pattern: `per caller of the keyword fill's hold, ` + number,
-			Number: LeasePoolSize,
-			Says:   "the lease pool's connections, one per leased name and per hold caller"},
 
 		// The rest of the pool table, each row stating the constant beside its name, and the
 		// site page's enumeration of the same pools in prose, where four of the counts are
@@ -95,6 +89,10 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: compactionPoolSize, Says: "the compaction pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for compacting documents`,
 			Number: compactionPoolSize, Says: "the connections for compacting documents"},
+		{File: readme, Pattern: `\| Display tree fill \(` + "`textTreePoolSize`" + `\) \| ` + number + ` \|`,
+			Number: textTreePoolSize, Says: "the display tree fill pool's row of the pool table"},
+		{File: site, Pattern: `up to ` + number + ` for the background fill of documents'\s+display trees`,
+			Number: textTreePoolSize, Says: "the connections for the background fill of display trees"},
 		{File: readme, Pattern: `\| Health \(` + "`healthPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: healthPoolSize, Says: "the health pool's row of the pool table"},
 		{File: site, Pattern: number + ` for the health check`,
