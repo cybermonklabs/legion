@@ -698,6 +698,8 @@ func TestCensusChecksEveryParsedWriteToAnAlreadyJudgedTable(t *testing.T) {
 		{"quoted qualification fires", `insert into public."guarded" values (3, 'copied_from', 'ask')`, 0},
 		{"qualified alias fires", `insert into public."guarded" as g values (3, 'copied_from', 'ask')`, 0},
 		{"spaced qualification is safe", "insert into public . guarded values (3, 'waits_on_person', 'value')", 2},
+		{"commented qualification fires", "insert into public /* the schema */ . -- the dot\n\"guarded\" values (3, 'copied_from', 'ask')", 0},
+		{"commented qualification is safe", "insert into public /* the schema */ . -- the dot\n\"guarded\" values (3, 'waits_on_person', 'value')", 2},
 		{"quoted qualification is safe", `insert into public."guarded" values (3, 'waits_on_person', 'value')`, 2},
 		{"fully quoted alias is safe", `insert into "public" . "guarded" as g values (3, 'other', 'value')`, 2},
 		{"spaced update", "update public . guarded as g set target = 'value' where g.id = 1", 0},
@@ -835,6 +837,7 @@ func TestCensusSelectsEveryWriteSpellingFromItsParseTree(t *testing.T) {
 		{name: "quoted table", target: `public."guarded"`},
 		{name: "quoted schema and table", target: `"public"."guarded"`},
 		{name: "upper schema", target: `PUBLIC.guarded`},
+		{name: "commented dot", target: "public /* the schema */ . -- the dot\n\"guarded\""},
 		{name: "distinct case", target: `"Guarded"`, distinct: true},
 		{name: "three-part", target: threePart, threePart: true},
 	}
