@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -1642,11 +1643,7 @@ func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRo
 // would create a second card for the same approver and secret.
 func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string) error {
 	for _, name := range sorted {
-		key, err := json.Marshal([]string{enrollmentID, name})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, string(key)); err != nil {
+		if err := advisory.Xact(ctx, tx, advisory.PendingNames(enrollmentID, name)); err != nil {
 			return fmt.Errorf("lock pending requests: %w", err)
 		}
 	}

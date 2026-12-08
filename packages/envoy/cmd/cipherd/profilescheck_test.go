@@ -1335,6 +1335,7 @@ func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	}
 	exitsTwo(t, []string{"usage: broker " + endSessionsCommand + " <login>"}, endSessionsCommand)
 	exitsTwo(t, []string{"usage: broker " + revokeDispatchSignInsCommand + ", with no argument"}, revokeDispatchSignInsCommand, "extra")
+	exitsTwo(t, []string{"usage: broker " + migrateCommand + ", with no argument"}, migrateCommand, "extra")
 }
 
 // userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that
