@@ -1,0 +1,2 @@
+20261125023041_idle_release_declines_told_pod adds `idle_release_declines.told_pod`, null on every row it finds, and touches none of the six, so the block holds over it.
+Its header's way back drops the column and deletes its version row where [the saved-workspace rollback](20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) requires it, using the [rollback order](README.md#rollback-order).

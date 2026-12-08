@@ -1,0 +1,4 @@
+20261114232555_awaiting_children, of dispatch://INFRA-3320 too, adds the phase `awaiting_children` to `issues_phase_check`, six columns of `issues`, `phases.entry_from`, `phases.entry_given_task`, `phases.entry_given_entry` and `phases.entry_given_generation` ([Rolling back the release that holds a parent's start while a child of it is open](20261114064234_design_gate_basis.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)).
+The given-entry column names `phases.entry`, one of the six.
+The block needs the clear of the three given columns from [this release's section](20261114064234_design_gate_basis.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open) for a rollback below `20261111225552`.
+A rollback past this release takes that section's steps, including the clear, using the [rollback order](README.md#rollback-order).

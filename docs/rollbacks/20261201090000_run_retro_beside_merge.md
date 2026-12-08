@@ -1,0 +1,16 @@
+20261201090000_run_retro_beside_merge adds `run_retros.retro_beside_merge`, false on existing rows and true by default on new rows, widens `run_retros_ended_by_check` to admit `return` for a retro beside the merge stopped by the merger's return and `next_change` for one stopped by a next change, and touches none of the six, so the block holds over it.
+A rollback to a release that does not hold it runs the header's way back using the [rollback order](README.md#rollback-order), with every daemon stopped.
+A release that holds `20261201223437_done_by_checks` need not hold this one.
+The way back first writes each parent held from merging for its children as the earlier release holds it, held from retro with its task at its retro's place.
+It removes the retro of no phase from each run whose issue is not done at that run's generation, including `verifying`, then drops the column and deletes its version row.
+The release before holds a parent for its children before its retro alone, and refuses to start the retro of a parent whose task stands at its merge, which would fail each settle that would release such a parent and each admission pass of its project.
+The way back moves the parent's task to its retro's place and keeps the task's state.
+On a store that keeps `20261204000100_task_held`, the task stays held for its children, as that release holds it, and `plan_tasks_hold_reason_held_check` holds.
+The held-task way back writes held tasks running where the rollback also crosses it.
+Use the [rollback order](README.md#rollback-order).
+The release before opens a run's retro of no phase only at the done that closes its issue, and refuses to open a second, which would fail the close of such an issue while it stands in its retro, and it finishes a queued start of such a retro without acting, since the issue is in the workflow, so the way back clears that retro on each run whose issue stands at the run's generation in any phase but done.
+A run whose retro ended keeps the start of its retro, so its close owes it none, unless its issue is a parent held for its children: that run, and each run whose retro is still open, loses the start too, and the release before gives it its retro at its retro phase, when its hold ends, or after its close.
+The way back also deletes the `retro_bound` rows and the supervise starts queued for those retros and the task a released claim holds for one of them, and sets to 0 each claim's `serving_retro_run` that names one of them.
+A retro running at the rollback loses its report.
+A retro after the close of a done issue, and a retro of an earlier run, stay as they are, with what they queued, rows ended by `return` or `next_change` among them (a `next_change` row is always an earlier run's, since the next change raised its issue's generation); the way back leaves `run_retros_ended_by_check` admitting `return` and `next_change` so those kept rows stay valid while the release before writes only the four causes it knows, reads `ended_by` as text without rejecting either (its `scanRunRetro`), and names either end "by its report" in a refusal of a late report.
+A hold from merging for another reason stays as it is: escalated, task-stopped, or a failed worker's hold, which names no reason, since the release before writes and releases each such hold itself.

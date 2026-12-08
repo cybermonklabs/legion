@@ -3,6 +3,7 @@ package textcheck
 //ci:reads docs/rollbacks/README.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads the canonical rollback order for TestRollbackOrderList
 //ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads the targets of rollback-order links for TestRollbackOrderList
 //ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads the targets of rollback-order links for TestRollbackOrderList
+//ci:reads docs/rollbacks/sections/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads the section-only targets of rollback-order links for TestRollbackOrderList
 
 import (
 	"bytes"
@@ -862,6 +863,57 @@ func TestRollbackOrderListLinksAGuideHeading(t *testing.T) {
 		if err := rollbackOrderGroupBlock(pages, unit); (err != nil) != tt.refused {
 			t.Errorf("group link %q: %v, want refused %t", tt.link, err, tt.refused)
 		}
+	}
+}
+
+// A continuation line still belongs to its migration's entry. Its own rollback can stand on a
+// section-only page, while a link that only gives a prerequisite leaves the entry at its own page.
+// Retained guide pointers are not the procedures they link.
+func TestRollbackOrderListLinksMovedSections(t *testing.T) {
+	const (
+		name    = "20990101000002_one"
+		heading = "Rolling back one"
+		anchor  = "rolling-back-one"
+		moved   = rollbackSectionsDir + "/" + name + ".md"
+		link    = "sections/" + name + ".md#" + anchor
+	)
+	migration := migrations.Migration{Version: 20990101000002, Name: name + ".up.sql"}
+	own := "Run [" + heading + "](" + link + ")."
+	prerequisite := "Keep [the prerequisite](" + link + "). Run this migration's header."
+	for _, tt := range []struct {
+		label, entry, link  string
+		hasSection, refused bool
+	}{
+		{label: "section on a continuation line", entry: own, link: link, hasSection: true, refused: false},
+		{label: "page instead of its own section", entry: own, link: name + ".md", hasSection: true, refused: true},
+		{label: "historical guide pointer", entry: own, link: "../kubernetes.md#" + anchor, hasSection: true, refused: true},
+		{label: "own header with a prerequisite", entry: prerequisite, link: name + ".md", hasSection: false, refused: false},
+		{label: "prerequisite instead of its own rollback", entry: prerequisite, link: link, hasSection: false, refused: true},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			pages := map[string]string{
+				wayBackGuide: phaseEntryListText("", "") + "\n# " + heading + "\n\n" +
+					"This section is a file of its own: [`" + moved + "`](rollbacks/" + link + ").\n",
+				rollbackFile(name): name + " adds a column.\n" + tt.entry + "\n",
+				moved:              "# " + heading + "\n\nThis procedure mentions " + name + ".\n",
+			}
+			list, err := readMigrationList(pages)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sections := make(map[string]string)
+			for _, section := range list.rollbackSections() {
+				sections[section.entry] = section.heading
+			}
+			if got := sections[name]; (got == heading) != tt.hasSection {
+				t.Fatalf("entry's rollback section = %q, want present %t", got, tt.hasSection)
+			}
+			entry := rollbackOrderEntry{Name: name, Link: tt.link}
+			err = rollbackOrderEntryLink(newRollbackOrderPages(pages), sections, entry, migration, false)
+			if (err != nil) != tt.refused {
+				t.Fatalf("link %q: %v, want refused %t", tt.link, err, tt.refused)
+			}
+		})
 	}
 }
 
