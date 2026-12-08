@@ -3995,7 +3995,9 @@ describe("label_tree", () => {
       work: string,
       drops: readonly (readonly [string, string])[]
     ) {
-      const expected = new Map(ARM_FILES.map((file) => [file, readFileSync(path.join(repo, file))]));
+      const expected = new Map(
+        ARM_FILES.map((file): [string, Buffer] => [file, readFileSync(path.join(repo, file))])
+      );
       for (const [file, drop] of drops) {
         const source = expected.get(file);
         if (source === undefined) throw new Error(`no source file ${file}`);
