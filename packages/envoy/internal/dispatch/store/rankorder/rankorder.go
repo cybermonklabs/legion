@@ -47,8 +47,8 @@ type keySource struct {
 	scoped, refuseUnkeyed            bool
 }
 
-// Compile the statements once for each source. The project argument, if present, follows the
-// other arguments to each statement. No caller supplies SQL fragments.
+// newKeySource's statements take the project argument, if present, after their other
+// arguments. No caller supplies SQL fragments.
 func newKeySource(s keySource) keySource {
 	s.scoped = strings.Contains(s.rows, "$n")
 	key, id := s.key, s.id
@@ -60,8 +60,7 @@ func newKeySource(s keySource) keySource {
 		` and ` + key + ` < $2::text` + order + ` desc limit 1`
 	s.last = gap + strings.ReplaceAll(s.rows, "$n", "$2") +
 		` and ` + key + ` is not null` + order + ` desc limit 1`
-	// Look for an eligible neighbour first. Only on a miss, check for a row of the same id
-	// outside the collection. The priority lookup uses its (kind, id) primary key on a hit.
+	// The priority lookup uses its (kind, id) primary key on a hit.
 	s.neighbour = `select coalesce(` + key + `, ''), ` + id + ` is not null,
 		case when ` + id + ` is null then exists (select 1 from ` + s.table + ` where ` + id + ` = $1) else false end
 		from (values (1)) as input(dummy)

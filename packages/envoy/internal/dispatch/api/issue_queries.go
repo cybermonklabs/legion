@@ -648,7 +648,7 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 //
 // Both lists come back in the byte order of the id, whatever the database's collation, which is
 // the order advancesScan merges them in with Go's own comparison of the strings. The `collate
-// "C"` names that order, as prioritystore's rankKey does for the rank: to_id is plain `text`, and
+// "C"` names that order, as rankorder.PriorityRankKey does for the rank: to_id is plain `text`, and
 // left to the default collation an order that weighs punctuation last (glibc's en_US, which a
 // deployment's database was created with) answers `cicd` before `ci-fixes` where Go puts
 // `ci-fixes` first, and the merge then lists an id the issue holds both ways twice.
