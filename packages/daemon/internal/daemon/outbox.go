@@ -1030,7 +1030,6 @@ type rateLimit struct {
 // shared rate-limit deadline holds it.
 // CloseRead also calls GitHub: it completes missing merge snapshots and compares a selected
 // later basis with the recorded merge. Its existing failed-read retry handles a refusal.
-// Every other unlisted kind calls no GitHub API.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskBranch:  {githubrest.BudgetCore, githubrest.BudgetSecondary},

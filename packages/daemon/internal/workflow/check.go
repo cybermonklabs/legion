@@ -287,11 +287,12 @@ func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, c
 	return nil
 }
 
-// lookChecks is each check a look of issue runs, from the issue's newest read of its checks, and
-// why that read is not usable, "" where its answer decodes (lookChecksOf). A read that is not
-// usable asks for a fresh one in tx (askCloseRead, which keeps one waiting row for the issue), so
-// the checks are read again for the look after this one, and for the close of an issue that
-// waits in verifying.
+// lookChecks answers the checks a normal look runs, why the read is unusable (lookChecksOf),
+// and the production target. The target stays at check.MergeSHA unless the same recorded merge,
+// generation and repository have a counted read begun after the newest verifying entry
+// (storedWaitOf). It reuses the decoded answer, including checks owned by CI, to select that target.
+// An unusable read asks for a fresh one in tx (askCloseRead, which keeps one waiting row for the
+// issue), so the checks are read again for the next look and the close of an issue in verifying.
 func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) ([]dispatch.CheckBlock, string, string, error) {
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
 	if err != nil {
@@ -304,9 +305,16 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	target := check.MergeSHA
-	if unread == "" && issue.Merge.SHA != "" && strings.EqualFold(check.MergeSHA, issue.Merge.SHA) &&
-		strings.EqualFold(check.Repo, issue.Merge.Repo) && (issue.CloseWaitSince == nil || read.ReadAt.After(*issue.CloseWaitSince)) {
-		target = (record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}).LookTarget(answer)
+	// CountsFor binds the generation and merge SHA, but ancestry also needs the same repository.
+	if unread == "" && issue.Merge.SHA != "" && check.CountsFor(issue.Generation, issue.Merge) &&
+		strings.EqualFold(check.Repo, issue.Merge.Repo) {
+		stored, err := storedWaitOf(issue)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if read.ReadAt.After(stored.Entered) {
+			target = (record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}).LookTarget(answer)
+		}
 	}
 	return checks, unread, target, nil
 }
@@ -349,10 +357,10 @@ func giveLookID(check *record.ProductionCheck) {
 // CheckOpenedAt and LookID) rather than on the generation, stamped with the generation the issue
 // holds as the delivery's run (record.Issue.GenerationOf), and carrying the check task of that look
 // from the record's last wake (LastWakeKind, LastWakeDetail), its last mark (Last), each check the
-// look runs and why the read of them is not usable (checks and unread, lookChecks). It names the
-// claim that works the check's role's step, which may be a second agent's rather than the role's
-// own (workerNamed; a row of the role's own claim names none), so the look runs on the agent that
-// did the step, and its retirement (retireLook) and the check's close (closeCheck) reach that same
+// look runs, why the read is not usable and its production target (checks, unread and target,
+// lookChecks). The named claim works the check's role's step (workerNamed); a row of the role's
+// own claim names none. The claim may be a second agent's, so the look runs on the agent that
+// did the step. Its retirement (retireLook) and the check's close (closeCheck) reach that same
 // claim. startLook queues it for each look it starts, and the boot queues it, marked LookReissue,
 // as the new task of an open look it gives an id (RepairOpenChecks).
 func (e *Engine) lookStart(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, checks []dispatch.CheckBlock, unread, target string) (record.SuperviseRequest, error) {
@@ -389,6 +397,11 @@ const checkTaskLead = "Production check of "
 // issue. Each sentence the task writes itself holds at most 25 words and no semicolon: the bound
 // does not hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's
 // diagnostic.
+//
+// target is the merge production must carry and the after_merge result basis; "" keeps the
+// recorded merge. default_branch results still use the recorded merge. The production check's
+// identity and the recorded pull request and merge named in the task stay unchanged.
+//
 // For an issue whose spec is a view on an ancestor's requirements, the line after the first says
 // so (viewSentence), as every phase task of the issue does. This text is the one place the look
 // id reaches the role (R3 of dispatch://INFRA-3518): the id is a secret, so no log line carries
@@ -406,12 +419,15 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	if view := viewSentence(issue); view != "" {
 		text.WriteString(view + "\n")
 	}
-	fmt.Fprintf(&text, "Repository %s, pull request #%d, merge commit %s. Look %d, woken by %s.", check.Repo, check.Number, target, check.Looks, wokenBy(cause, detail))
+	fmt.Fprintf(&text, "Repository %s, pull request #%d, merge commit %s. Look %d, woken by %s.", check.Repo, check.Number, merge, check.Looks, wokenBy(cause, detail))
 	openedAt := check.OpenedAt.UTC().Format(time.RFC3339Nano)
 	fmt.Fprintf(&text, " The check opened at `%s`: your report names it with check_opened_at `%s`.",
 		openedAt, openedAt)
 	if last {
 		text.WriteString(" This is the last look: no look follows.")
+	}
+	if !strings.EqualFold(target, merge) {
+		fmt.Fprintf(&text, "\nProduction target: merge commit %s, which contains the recorded merge.", target)
 	}
 	text.WriteByte('\n')
 	text.WriteString(intake.LookIDLine(lookID))

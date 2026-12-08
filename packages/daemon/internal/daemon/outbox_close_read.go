@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -28,18 +29,21 @@ import (
 // The read's time is the moment the row begins its first Dispatch call, so a read in flight across
 // an entry into verifying is not taken as one after it. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
-//   - the results at the newest merge's final head (IssueResultsAt, the record's Merge.Head), only
-//     where a before_merge check has subjects and none of them is at that head: another pull
-//     request of the issue is open, and the close takes only that check's answer at the head;
+//   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
+//     only where a before_merge check has subjects and none is at that head: another attributed
+//     pull request supplies the default subject, but the close still reads the recorded head;
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
-//     PlanDocument), so the close can tell a check removed or reworded since the approval.
+//     PlanDocument), so the close can tell a check removed or reworded since the approval;
+//   - GitHub's directed comparison of the recorded merge with each selected different
+//     after_merge basis, binding positive ancestry to this read.
 //
-// A read that fails carries the fact with the failure and no answer, so the record says the read
-// failed, and fails the row, so the outbox reads again on its backoff. The failure is kept as the
-// daemon stores a far side's error text (storetext.FarSideError): an upstream error page is cut to
-// its start, since the record, the close's wait and its notices all carry it.
+// A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
+// so the record says the read failed, and fails the row, so the outbox reads again on its backoff.
+// The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
+// upstream error page is cut to its start, since the record, the close's wait and its notices all
+// carry it.
 func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload record.CloseRead) error {
 	if r.dispatch == nil {
 		return errors.New("close read executor has no Dispatch client")
@@ -138,38 +142,42 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {
 	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
 	var ancestry []record.MergeAncestry
-	compared := make(map[string]bool)
-	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
+	var compared map[string]struct{}
+	var github githubrest.Client
+	var repository ghrepo.Repository
+	reading := ctx
 	for _, check := range results.Checks {
-		if check.When != dispatch.CheckAfterMerge {
-			continue
-		}
-		basis, named := facts.MergeBranchBasis(check, true)
-		if !named || basis.MergeCommit == "" || strings.EqualFold(basis.MergeCommit, issue.Merge.SHA) {
+		basis, exact := facts.AfterMergeBasis(check, nil)
+		if exact || basis.MergeCommit == "" {
 			continue
 		}
 		key := strings.ToLower(basis.MergeCommit)
 		if _, seen := compared[key]; seen {
 			continue
 		}
-		if r.tokens == nil {
-			return nil, errors.New("the outbox has no GitHub App token manager")
-		}
-		recorded, err := ghrepo.Parse("the recorded merge's repository", issue.Merge.Repo)
-		if err != nil {
-			return nil, err
-		}
-		repository := r.repositories.serving(recorded)
-		github, err := implementClient(reading, r.tokens, r.githubAPI, repository)
-		if err != nil {
-			return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+		if compared == nil {
+			if r.tokens == nil {
+				return nil, errors.New("the outbox has no GitHub App token manager")
+			}
+			recorded, err := ghrepo.Parse("the recorded merge's repository", issue.Merge.Repo)
+			if err != nil {
+				return nil, err
+			}
+			repository = r.repositories.serving(recorded)
+			var cancel context.CancelFunc
+			reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
+			defer cancel()
+			github, err = implementClient(reading, r.tokens, r.githubAPI, repository)
+			if err != nil {
+				return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+			}
+			compared = make(map[string]struct{})
 		}
 		holds, err := ghbranch.Holds(reading, github, repository, basis.MergeCommit, issue.Merge.SHA)
 		if err != nil {
 			return nil, err
 		}
-		compared[key] = holds
+		compared[key] = struct{}{}
 		if holds {
 			ancestry = append(ancestry, record.MergeAncestry{Repo: issue.Merge.Repo, Base: issue.Merge.Base,
 				RecordedMerge: issue.Merge.SHA, BasisMerge: basis.MergeCommit})
@@ -179,8 +187,8 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 }
 
 // needsReadAtHead says whether a before_merge check of results has subjects and none of them at
-// mergeHead: another pull request of the issue is open, so the state at the newest merge's final
-// head is read with ?at=. Before the first merge there is no head to read.
+// mergeHead: another attributed pull request supplies the default subject, so the state at the
+// recorded merge's final head is read with ?at=. Before the first merge there is no head to read.
 func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 	if mergeHead == "" {
 		return false

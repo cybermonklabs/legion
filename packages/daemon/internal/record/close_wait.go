@@ -121,19 +121,19 @@ type CheckWait struct {
 
 // CheckReadAnswer is what one read of Dispatch's states for an issue's close answered, the layout
 // CheckRead.Answer keeps it in. Results is GET /api/v1/issues/{key}/results with no query.
-// AtMergeHead is the same route asked at the newest merge's final head (?at=<merge_head>), made
-// only where another pull request of the issue is open and no subject of Results names that
-// head: the close takes only its before_merge checks' answers. Children is each child of the
+// AtMergeHead is the same route asked at the recorded merge's final head (?at=<merge_head>), made
+// only where another attributed pull request supplies the before_merge subjects and none names
+// that head: the close takes only its before_merge checks' answers. Children is each child of the
 // issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
 // the Verification document's newest approval and what it approved, nil where the issue has no
 // Verification document. MergeAncestry is positive directed evidence collected by the daemon,
 // bound to the recorded merge and the selected after_merge basis.
 type CheckReadAnswer struct {
-	Results     dispatch.IssueResults  `json:"results"`
-	AtMergeHead *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children    []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval    *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry []MergeAncestry `json:"merge_ancestry,omitempty"`
+	Results       dispatch.IssueResults  `json:"results"`
+	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children      []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval      *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
@@ -309,7 +309,7 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
 		return CloseCheckOf(check), counts
 	case dispatch.CheckDefaultBranch:
-		basis, named := f.MergeBranchBasis(check, false)
+		basis, named := f.mergeBranchBasis(check, false)
 		if !named {
 			return CheckWait{}, false
 		}
@@ -323,13 +323,13 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 	return CheckWait{}, false
 }
 
-// MergeBranchBasis is the branch basis of check in the repository of the issue's newest merge: on
+// mergeBranchBasis is the branch basis of check in the repository of the issue's newest merge: on
 // the merge's base branch where onBase is set, and otherwise the first, which for a default_branch
 // check is the repository's default branch, the one branch Dispatch compares such a check with. A
 // basis that names no repository is of the issue's own. It answers false where no such basis is
 // named, and where the merge's repository, base branch or commit is not known: no reader invents
 // one.
-func (f CloseFacts) MergeBranchBasis(check dispatch.CheckBlock, onBase bool) (dispatch.CheckBasis, bool) {
+func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (dispatch.CheckBasis, bool) {
 	if f.Merge.Repo == "" || f.Merge.Base == "" || f.Merge.SHA == "" {
 		return dispatch.CheckBasis{}, false
 	}
@@ -352,7 +352,7 @@ func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeA
 	if check.When != dispatch.CheckAfterMerge {
 		return dispatch.CheckBasis{}, false
 	}
-	basis, named := f.MergeBranchBasis(check, true)
+	basis, named := f.mergeBranchBasis(check, true)
 	if !named || basis.MergeCommit == "" {
 		return basis, false
 	}
@@ -372,18 +372,22 @@ func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeA
 // It changes only the normal look's target, never the merge or production check's identity.
 // The caller checks the read's time before passing its already-decoded answer.
 func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
-	target := f.Merge.SHA
-	selected := false
+	var target string
 	for _, check := range answer.Results.Checks {
-		if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
+		if check.When == dispatch.CheckAfterMerge {
+			basis, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
+			if !counts {
+				return f.Merge.SHA
+			}
+			if target == "" {
+				target = basis.MergeCommit
+			}
+		} else if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
 			return f.Merge.SHA
 		}
-		if !selected && check.When == dispatch.CheckAfterMerge {
-			basis, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
-			if counts {
-				target, selected = basis.MergeCommit, true
-			}
-		}
+	}
+	if target == "" {
+		return f.Merge.SHA
 	}
 	return target
 }

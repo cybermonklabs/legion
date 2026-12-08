@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +19,10 @@ import (
 
 // The tests of the production check in verifying (D6): it opens at the first fresh read after the
 // entry, its looks run while the issue waits, the pod stays, its verdicts feed the close, the look
-// after not_run, and the daily notice. Each drives the waitRig of close_wait_test.go with the
-// tester as the project's production check.
+// after not_run, and the daily notice. A counted descendant can target a normal look, including
+// one reissued at boot, without replacing the recorded merge or check. A read at or before the
+// newest verifying entry cannot retarget it. Each drives the waitRig of close_wait_test.go with
+// the tester as the project's production check.
 
 // newBoundWaitRig is newWaitRig with a production check bound of bound.
 func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
@@ -93,11 +96,12 @@ func (r *waitRig) lastLook(issue string) {
 	}
 }
 
-// The first read after the entry opens the check of the issue's generation and newest merge, and
-// starts its look 1. The look's task names each check of the read that runs after the merge and
-// names no ci_check, with the commit its result is recorded at. The start's fence is the one the
-// outbox's checkLookHolds reads, which lets it run for an issue in verifying (TestAProductionCheckFollowsAPlan
-// in internal/daemon runs that row).
+// The first read after the entry opens the check of the issue's generation and recorded merge,
+// and starts its look 1. The look's task names each check of the read that runs after the merge and
+// names no ci_check, with the commit its result is recorded at. A proved descendant supplies only
+// the production target and after_merge result basis, even when only a CI check names it.
+// The start's fence is the one the outbox's checkLookHolds reads, which lets it run for an issue
+// in verifying (TestAProductionCheckFollowsAPlan in internal/daemon runs that row).
 func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -160,7 +164,8 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 			}
 			assertTarget := func(start record.SuperviseRequest) {
 				t.Helper()
-				if !strings.Contains(start.Task, "merge commit "+waitLaterMerge+". Look 1") ||
+				if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, waitRootMerge)) ||
+					!strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge+", which contains the recorded merge.") ||
 					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+waitRootMerge+".") ||
 					start.CheckLook != 1 || !start.CheckOpenedAt.Equal(check.OpenedAt) || start.LookID == "" {
 					t.Fatalf("normal look task/fence = %+v, want later production target, unchanged default_branch basis and recorded check identity", start)
@@ -196,6 +201,91 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an earlier generation keeps its recorded look target", func(t *testing.T) {
+		rig := newWaitRig(t, claim.RoleTester)
+		mergedRoot(t, rig)
+		answer := answerOf(waitRoot, nil, noResult("c-later", waitLaterMerge))
+		answer.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}
+		rig.read(waitRoot, answer)
+		check := rig.check(waitRoot)
+		check.Generation--
+		check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
+		putProductionCheck(t, rig.pool, check)
+		looks, _ := repairOpenChecks(t, rig.pool, rig.engine)
+		starts := rig.lookStarts(waitRoot)
+		if looks != 1 || len(starts) != 2 || !starts[1].LookReissue ||
+			!strings.Contains(starts[1].Task, "merge commit "+waitRootMerge+". Look 1") ||
+			strings.Contains(starts[1].Task, "merge commit "+waitLaterMerge) {
+			t.Fatalf("an earlier generation's look used a newer run's descendant target: looks %d, starts %+v", looks, starts)
+		}
+	})
+	t.Run("stale_read_keeps_recorded_look_target", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			entryDelay time.Duration
+		}{
+			{name: "before_newest_verifying_entry", entryDelay: time.Second},
+			{name: "at_newest_verifying_entry"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newWaitRig(t, claim.RoleTester)
+				mergedRoot(t, rig)
+				answer := answerOf(waitRoot, nil, noResult("c-later", waitLaterMerge))
+				answer.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}
+				readAt := rig.now.Add(time.Minute)
+				rig.read(waitRoot, answer)
+				check := rig.check(waitRoot)
+				issue := rig.issue(waitRoot)
+				recorded := issue.Merge
+				if issue.CloseWaitSince == nil || !readAt.After(*issue.CloseWaitSince) {
+					t.Fatal("the stale-read fixture must begin after GitHub's merge time")
+				}
+				since := *issue.CloseWaitSince
+				stored := rig.stored(waitRoot)
+				// A newer verifying entry makes the same merge's proof stale, not invalid.
+				stored.Entered = readAt.Add(tc.entryDelay)
+				if err := putStoredWait(&issue, stored); err != nil {
+					t.Fatal(err)
+				}
+				rig.now = stored.Entered.Add(time.Second)
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					if err := record.NewStore().PutIssue(t.Context(), tx, issue); err != nil {
+						return err
+					}
+					view, err := rig.engine.closeWait(t.Context(), tx, issue)
+					if err != nil {
+						return err
+					}
+					if !view.wait.Unread {
+						return fmt.Errorf("the close counted a read at or before the newest verifying entry")
+					}
+					return nil
+				})
+				check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
+				putProductionCheck(t, rig.pool, check)
+				looks, generations := repairOpenChecks(t, rig.pool, rig.engine)
+				starts := rig.lookStarts(waitRoot)
+				if looks != 1 || generations != 0 || len(starts) != 2 || !starts[1].LookReissue {
+					t.Fatalf("stale-read boot reissue = %d looks, %d generations, starts %+v; want the same normal look reissued once", looks, generations, starts)
+				}
+				got := rig.check(waitRoot)
+				after := rig.issue(waitRoot)
+				start := starts[1]
+				if after.Generation != waitGeneration || after.Merge != recorded ||
+					after.CloseWaitSince == nil || !after.CloseWaitSince.Equal(since) ||
+					got.Generation != waitGeneration || got.MergeSHA != recorded.SHA || got.Number != recorded.Number || got.Repo != recorded.Repo ||
+					!got.OpenedAt.Equal(check.OpenedAt) || !got.Open() || !got.LookOpen || got.Looks != 1 ||
+					start.CheckLook != got.Looks || !start.CheckOpenedAt.Equal(got.OpenedAt) ||
+					start.LookID == "" || start.LookID != got.CurrentLookID() || start.LookID == starts[0].LookID {
+					t.Fatalf("stale-read reissue changed the recorded merge/check identity or normal look fence: issue %+v, check %+v, start %+v", after, got, start)
+				}
+				if strings.Contains(start.Task, waitLaterMerge) ||
+					!strings.Contains(start.Task, "Check c-later, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+waitRootMerge+".") {
+					t.Fatalf("stale ancestry retargeted the normal look: read %s, entered %s, task %s", readAt, stored.Entered, start.Task)
+				}
+			})
+		}
+	})
 }
 
 // The check's look starts the tester's claim, the role the project names, and no implementer's.
@@ -566,7 +656,8 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 			}
 			if tc.opens {
 				wait := rig.stored(waitRoot)
-				if wait.Unread != nil || len(wait.Checks) != 1 || wait.Checks[0].State != record.CheckStateUnknown {
+				if wait.Unread != nil || len(wait.Checks) != 1 ||
+					wait.Checks[0].Answer != dispatch.PassStandsUnknown || wait.Checks[0].Reason != dispatch.PassStandsReasonNotPlaced {
 					t.Fatalf("proved later Dispatch unknown became unknown ancestry: %+v", wait)
 				}
 			}
