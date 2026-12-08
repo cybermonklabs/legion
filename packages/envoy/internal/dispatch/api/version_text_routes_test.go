@@ -95,6 +95,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/credential-requests", class: noVersion, handler: "(*server).listCredentialPending"},
 	{route: "GET /api/v1/credentials/capabilities", class: noVersion, handler: "(*server).getCredentialCapabilities"},
 	{route: "GET /api/v1/dashboard/builds", class: noVersion, handler: "(*server).getDashboardBuilds"},
+	{route: "GET /api/v1/definitions/{id}", class: noVersion, handler: "(*server).getDefinition"},
 	{route: "GET /api/v1/delivery/measures", class: noVersion, handler: "(*server).getDeliveryMeasures"},
 	{route: "GET /api/v1/delivery/pipeline", class: noVersion, handler: "(*server).getDeliveryPipeline"},
 	{route: "GET /api/v1/delivery/runs/{id}", class: noVersion, handler: "(*server).getDeliveryRun"},
@@ -149,6 +150,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokens"},
 	{route: "GET /api/v1/me/agents/state", class: noVersion, handler: "(*server).getUserAgentState"},
 	{route: "GET /api/v1/me/answers", class: noVersion, handler: "(*server).listMyAnswers"},
+	{route: "GET /api/v1/me/definitions", class: noVersion, handler: "(*server).listMyDefinitions"},
 	// Calls loadArtifact (discards artifact.Versions) and reads user_document_reads.
 	{route: "GET /api/v1/me/documents/{id}/read", class: versionMetadata, handler: "(*server).getDocumentRead"},
 	{route: "GET /api/v1/me/replies", class: noVersion, handler: "(*server).listMyReplies"},
@@ -200,6 +202,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/signins", class: noVersion, handler: "(*server).listSignIns"},
 	{route: "GET /api/v1/users", class: noVersion, handler: "(*server).listUsers"},
 	{route: "GET /api/v1/whoami", class: noVersion, handler: "(*server).whoami"},
+	{route: "GET /api/v1/words", class: noVersion, handler: "(*server).getReaderWords"},
 
 	// /api/v2 routes.
 	{route: "GET /api/v2", class: noVersion, handler: "(*server).getRouteIndexV2"},
