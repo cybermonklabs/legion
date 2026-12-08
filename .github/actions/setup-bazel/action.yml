@@ -1,0 +1,106 @@
+name: Set up Bazel
+description: >-
+  Installs bazelisk as `bazel` on PATH, with the Bazel that .bazelversion names already in
+  bazelisk's cache, so bazelisk downloads nothing. Each binary is the row of .github/ci-tools.yaml
+  for the runner's machine (`bazelisk` and `bazel`, or their `-aarch64` rows on an arm64 runner),
+  fetched with .github/scripts/ci-tools.sh and held to the row's one digest, from the release
+  asset or, where that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
+
+  It then writes ~/.bazelrc, which every Bazel command of the job reads, with a repository cache
+  at /tmp/legion-bazel/repository-cache and a disk cache at /tmp/legion-bazel/disk-cache, and
+  restores both from the Actions cache: the repository cache of the runner's OS and architecture,
+  and the disk cache of the job the `job` input names. It restores and never saves: the caches are
+  saved only by .github/workflows/ci-caches.yaml, on a push to main, so no pull request or merge
+  group writes what another run reads (.github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores).
+inputs:
+  job:
+    description: >-
+      The id of the job of .github/workflows/ci.yaml this step runs in: the disk cache is kept per
+      job and per architecture, so the restore asks for this job's.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install bazelisk and the Bazel .bazelversion names
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        # The rows by name, one assignment each, so a reader of the manifest finds each row read
+        # here (.github/scripts/tool-fallback-row-call-sites.sh, which fails a row nothing reads).
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64)
+            bazelisk_row=bazelisk
+            bazel_row=bazel
+            bazel_machine=x86_64
+            ;;
+          aarch64 | arm64)
+            bazelisk_row=bazelisk-aarch64
+            bazel_row=bazel-aarch64
+            bazel_machine=arm64
+            ;;
+          *)
+            echo "::error::setup-bazel: .github/ci-tools.yaml holds no bazelisk or bazel row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        # The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
+        # the checkout's root. Refuse a mismatch before installing either binary
+        # (.github/scripts/check-ci-tools.sh refuses that tree too).
+        version=$(ci_tools_field "$bazel_row" version)
+        pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
+        if [ "$pinned" != "$version" ]; then
+          echo "::error::setup-bazel: .bazelversion pins $pinned and the $bazel_row row of .github/ci-tools.yaml is $version; move the two together" >&2
+          exit 1
+        fi
+        bin="$RUNNER_TEMP/bazel-bin"
+        mkdir -p "$bin"
+        ci_tools_fetch "$bazelisk_row" "$bin/bazel"
+        chmod +x "$bin/bazel"
+        # bazelisk's own cache, laid out as bazelisk v1.31.0 reads it (core/core.go,
+        # downloadBazelIfNecessary): downloads/metadata/bazelbuild/bazel-<version>-linux-<machine>
+        # holds the sha256 of that release, and downloads/sha256/<sha256>/bin/bazel is the binary.
+        # bazelisk finds both and runs the binary, so no Bazel byte comes from anywhere but the row.
+        digest=$(ci_tools_digest "$bazel_row")
+        home="$RUNNER_TEMP/bazelisk"
+        mkdir -p "$home/downloads/sha256/$digest/bin" "$home/downloads/metadata/bazelbuild"
+        ci_tools_fetch "$bazel_row" "$home/downloads/sha256/$digest/bin/bazel"
+        chmod +x "$home/downloads/sha256/$digest/bin/bazel"
+        printf '%s' "$digest" > "$home/downloads/metadata/bazelbuild/bazel-$version-linux-$bazel_machine"
+        # BAZELISK_VERIFY_SHA256 holds a download bazelisk would make after all, for a version
+        # this cache does not hold, to the row's digest, so that download fails rather than runs.
+        {
+          echo "BAZELISK_HOME=$home"
+          echo "BAZELISK_VERIFY_SHA256=$digest"
+        } >> "$GITHUB_ENV"
+        echo "$bin" >> "$GITHUB_PATH"
+        # The caches every Bazel command of this job reads: `common` applies an option to each
+        # command that takes it, so a query uses the repository cache and a build the disk cache
+        # as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps
+        # $RUNNER_TEMP as /__w/_temp, and the restores below hash their path into the entry's
+        # version, so one fixed path is the one a container job and a bare one share.
+        {
+          echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
+          echo "common --disk_cache=/tmp/legion-bazel/disk-cache"
+        } > "$HOME/.bazelrc"
+        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
+
+    # The repository cache of this OS and architecture: ci-caches.yaml's bazel job saves
+    # under this key followed by the commit, so the prefix takes main's latest save for this
+    # platform. Any external repository the entry lacks is still downloaded.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repository-cache
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    # This job's disk cache for this architecture: ci-caches.yaml's bazel job saves under this
+    # key followed by the commit. The job id stands in brackets, so that a prefix ending in
+    # one job's id never takes the newest entry of a job whose id starts with it.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-

@@ -1,0 +1,89 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "store",
+    srcs = [
+        "browser_sessions.go",
+        "chainverifier.go",
+        "grantlog.go",
+        "pending_requests.go",
+        "person_signin.go",
+        "person_signin_approve.go",
+        "person_standing.go",
+        "person_subject.go",
+        "project_standing.go",
+        "session_lock.go",
+        "signin_status.go",
+        "store.go",
+    ],
+    # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
+    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob(["migrations/**"]),  # keep
+    importpath = "github.com/sjawhar/envoy/internal/cipher/store",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "store_test",
+    timeout = "long",  # keep
+    srcs = [
+        "account_writes_test.go",
+        "audit_append_only_test.go",
+        "browser_sessions_test.go",
+        "dispatch_scopes_writes_test.go",
+        "dsn_refusal_test.go",
+        "grantlog_test.go",
+        "guards_search_path_test.go",
+        "iam_test.go",
+        "identity_test.go",
+        "migrate_guard_test.go",
+        "person_signin_fold_test.go",
+        "person_signin_test.go",
+        "person_standing_test.go",
+        "person_subject_test.go",
+        "project_standing_test.go",
+        "signin_status_test.go",
+        "store_test.go",
+    ],
+    embed = [":store"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/pgmigrate/pgmigratetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_migrations_any",
+    srcs = glob(["migrations/*"]),
+    visibility = [
+        "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/internal/cipher/enroll:__pkg__",
+        "//packages/envoy/internal/cipher/store/storetest:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
+    ],
+)
