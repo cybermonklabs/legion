@@ -9,16 +9,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func codeBudgetLimits(t *testing.T, reads, writings int) *bytes.Buffer {
 	t.Helper()
-	r, w, logger := codeLineReadBudget, codeLineWritingBudget, slog.Default()
+	r, w := codeLineReadBudget, codeLineWritingBudget
 	codeLineReadBudget, codeLineWritingBudget = reads, writings
 	var logs bytes.Buffer
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { codeLineReadBudget, codeLineWritingBudget = r, w; slog.SetDefault(logger) })
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+	t.Cleanup(func() { codeLineReadBudget, codeLineWritingBudget = r, w })
 	return &logs
 }
 

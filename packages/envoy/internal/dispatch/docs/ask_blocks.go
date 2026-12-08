@@ -1171,17 +1171,25 @@ type invalidAskBlock struct {
 }
 
 func validateEditedAskBlocks(before, after *pmdoc.Node) error {
-	return refuseChangedAsks(before, after, readAskBlockStrictly, nodeToken)
+	return refuseChangedAsks(before, after, readAskBlockStrictly, func() func(*pmdoc.Node) (string, error) { return nodeToken })
 }
 
 // refuseChangedAsks is the first reason check gives against an ask in after that before does not
-// hold as it is - an ask after wrote or changed - or nil. Two asks are the same when fingerprint
-// gives both the same value. An ask a browser edit already left unreadable,
-// which the write carries through unchanged, is not the write's to refuse: refusing it would refuse
-// every write to the document until someone repairs that ask in the browser, and settlement flags
-// it `invalid` meanwhile.
-func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
+// hold as it is - an ask after wrote or changed - or nil. Two asks are the same when their
+// fingerprints are. fingerprints makes the function that gives one side's fingerprints: one gives
+// every ask of before its fingerprint and another the asks of after theirs, each side in document
+// order, so a fingerprint that depends on the asks before it, as newAskMarkdown's budgets make it,
+// depends on its own side's. After's asks are fingerprinted only once check refuses one: the asks
+// check took before it are then fingerprinted first, in order, so a write whose every ask check
+// takes costs no fingerprint. An ask a browser edit already left unreadable, which the write carries
+// through unchanged, is not the write's to refuse: refusing it would refuse every write to the
+// document until someone repairs that ask in the browser, and settlement flags it `invalid`
+// meanwhile.
+func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprints func() func(*pmdoc.Node) (string, error)) error {
 	var held map[string]string
+	var fingerprint func(*pmdoc.Node) (string, error)
+	// passed is each ask of after that check took since after's last fingerprint.
+	var passed []*pmdoc.Node
 	var refusal, walkErr error
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
 		if refusal != nil || walkErr != nil {
@@ -1192,13 +1200,21 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 		}
 		reason := check(node)
 		if reason == nil {
+			passed = append(passed, node)
 			return true
 		}
 		if held == nil {
-			if held, walkErr = askFingerprints(before, fingerprint); walkErr != nil {
+			if held, walkErr = askFingerprints(before, fingerprints()); walkErr != nil {
+				return false
+			}
+			fingerprint = fingerprints()
+		}
+		for _, ask := range passed {
+			if _, walkErr = fingerprint(ask); walkErr != nil {
 				return false
 			}
 		}
+		passed = passed[:0]
 		value, err := fingerprint(node)
 		if err != nil {
 			walkErr = err
@@ -1302,30 +1318,43 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 	return added
 }
 
-// newAskMarkdown is what an uploaded version can say of an ask, for one refuseChangedAsks call: its
-// rendering alone, taken as an upload is (asUploaded) - without anchor marks, and with its
-// server-owned attributes (`state`, the answer, `invalid`) at their defaults, since an upload's are
-// discarded for the ask row's. The attributes a reader's browser derives are never rendered. A new
-// version is markdown, so this is how a version says it carries an ask unchanged.
+// newAskMarkdown is what an uploaded version can say of an ask, for one side of a refuseChangedAsks
+// call: its rendering alone, taken as an upload is (asUploaded) - without anchor marks, and with
+// its server-owned attributes (`state`, the answer, `invalid`) at their defaults, since an upload's
+// are discarded for the ask row's. The attributes a reader's browser derives are never rendered. A
+// new version is markdown, so this is how a version says it carries an ask unchanged.
 //
 // An ask can hold a table. A document's render writes its tables' spans out under one budget for
 // the whole document (pmdoc.Render), and a version uploaded from that markdown holds them as the
-// cells they were written as. So the asks one call renders share one budget (pmdoc.SpanBudget),
-// spent in document order, and each ask is written as the stored markdown holds it wherever the
-// document's render still had the budget for its table. A budget for each ask would write every
-// ask past the first budget's end with cells the document never wrote, and spend a budget for
-// every ask the document holds. Past the point a budget runs out, a table is written with fewer
-// span cells than its spans cover. Where only the asks' tables have spent the budget before an
-// ask, the fingerprint and the stored markdown write its table alike, and the ask reads as changed,
-// refusing an upload of the document's own markdown, when its table as written holds a body row
-// shorter than its widest, which the parser pads when it reads the upload: a body cell spanning
-// columns under a wider header, a rowspan, or rows the budget ran out partway through. The header
-// is written as wide as the widest row, so it never counts, and a table whose rows each hold as
-// many cells as written is kept. Where a table outside the asks spent some of it first, the
-// document can have written an ask's table with fewer span cells than the fingerprint writes, and
-// the ask reads as changed unless padding its stored rows gives the fingerprint's cells; one the
-// document still had the budget for is written alike and judged as above. An ask over a
-// span-free table with a short body row reads as changed the same way.
+// cells they were written as. So the asks of one side of a call share one budget
+// (pmdoc.SpanBudget), spent in document order as that side's document spends its render's - the
+// stored document's asks one, and the upload's another - and each ask is written as the stored
+// markdown holds it wherever the document's render still had the budget for its table. A budget
+// for each ask would write every ask past the first budget's end with cells the document never
+// wrote, and spend a budget for every ask the document holds. Past the point a budget runs out, a
+// table is written with fewer span cells than its spans cover. Where only the asks' tables have
+// spent the budget before an ask, the fingerprint and the stored markdown write its table alike,
+// and the ask reads as changed, refusing an upload of the document's own markdown, when its table
+// as written holds a body row shorter than its widest, which the parser pads when it reads the
+// upload: a body cell spanning columns under a wider header, a rowspan, or rows the budget ran out
+// partway through. The header is written as wide as the widest row, so it never counts, and a table
+// whose rows each hold as many cells as written is kept. Where a table outside the asks spent some
+// of it first, the document can have written an ask's table with fewer span cells than the
+// fingerprint writes, and the ask reads as changed unless padding its stored rows gives the
+// fingerprint's cells; one the document still had the budget for is written alike and judged as
+// above. An ask over a span-free table with a short body row reads as changed the same way.
+//
+// A document's render decides its code span line endings under one code line budget for the
+// whole document too, and past the point that budget runs out decides them by the safe rule,
+// which can join a line ending a read keeps. The asks of one side share that budget as well
+// (pmdoc.SpanBudget), so where only the asks' code has spent it before an ask, the stored ask's
+// fingerprint writes its code as the stored markdown holds it - by the safe rule where the
+// document's render reached the bound before it - and an upload of the document's own markdown
+// carries the ask unchanged, whether it comes before the asks whose code spends the budget or
+// after them. A budget for each ask would write a stored ask after them by reading where the
+// document wrote it by the safe rule. Where a block outside the asks spent some of it first, the
+// document can have written an ask's code by the safe rule where the fingerprint reads its line
+// endings, and the ask reads as changed where the safe rule joined one.
 func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	budget := pmdoc.NewSpanBudget()
 	return func(ask *pmdoc.Node) (string, error) {

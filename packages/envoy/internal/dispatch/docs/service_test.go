@@ -4065,12 +4065,12 @@ func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 
 // An upload is checked against the asks the document holds by each ask's markdown
 // (newAskMarkdown), and an ask a browser edit left holding a table the upload carries unchanged is
-// taken. The document's render wrote its tables' spans out under one budget, so the asks of one
-// check share one: the upload of the document's own markdown, holding twenty asks each over a table
-// whose body rows each span its twenty-column header, is taken. The document stays under the
-// elements one write may make (pmdoc.MaxDocumentElements), as an upload must: twenty asks over tables
-// whose spans took the render's whole budget would make some 400,000, and their upload is refused
-// when it is parsed, before any ask is checked.
+// taken. The document's render wrote its tables' spans out under one budget, so the asks of each
+// side of one check share one: the upload of the document's own markdown, holding twenty asks each
+// over a table whose body rows each span its twenty-column header, is taken. The document stays
+// under the elements one write may make (pmdoc.MaxDocumentElements), as an upload must: twenty
+// asks over tables whose spans took the render's whole budget would make some 400,000, and their
+// upload is refused when it is parsed, before any ask is checked.
 func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.T) {
 	// Not parallel: it holds what the whole process allocates across the asks' check
 	// (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would
@@ -4100,7 +4100,7 @@ func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err = refuseChangedAsks(current, target, pmdoc.AskContentError, newAskMarkdown())
+	err = refuseChangedAsks(current, target, pmdoc.AskContentError, newAskMarkdown)
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Errorf("the upload of the document's own markdown was refused: %v", err)
