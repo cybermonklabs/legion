@@ -214,6 +214,10 @@
       "bun": "./src/stream-topics.ts",
       "default": "./dist/stream-topics.js"
     },
+    "./test/approval-readers": {
+      "types": "./test/approval-readers.ts",
+      "bun": "./test/approval-readers.ts"
+    },
     "./test/envoy-stack": {
       "types": "./test/envoy-stack.ts",
       "bun": "./test/envoy-stack.ts"

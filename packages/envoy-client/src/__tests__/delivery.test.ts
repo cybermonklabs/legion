@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
+import { captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
@@ -3497,5 +3498,79 @@ describe("a body an event carried only in part", () => {
       payloadShownAsText: undefined,
     });
     expect(Buffer.byteLength(rendered.content)).toBeGreaterThan(6 * (1_048_300 - end.length));
+  });
+});
+
+// The shared renderer reads a Dispatch frame through readDispatchPayload (T8 of the approval
+// reader inventory, `packages/contracts/src/approval-readers.test.ts`), whose event payload takes
+// every member. Three review events Dispatch's own event log answered
+// (`packages/contracts/fixtures/approval-readers/events.json`), `own_approved`, `carried_approved`
+// and `changes_requested`, each carried here in an envelope, render as a card on their issue, and
+// so does each with carried_from_version on its payload: a null one states nothing and leaves the
+// card as it was, and the carried approval's source version shows beside the reason that tells it
+// from the person's own approval.
+describe("the review events Dispatch's event log answered", () => {
+  const events = captured("events.json") as Record<string, Record<string, unknown>>;
+  const carriedReason =
+    "Carried forward from the approval of version 1: this version's text is that version's, unchanged.";
+
+  /** `event` as an Envoy envelope on its issue's subject carries it. */
+  function frame(event: Record<string, unknown>): string {
+    return JSON.stringify(
+      envelope({
+        event_id: `dispatch-${String(event.id)}`,
+        source: "dispatch",
+        source_event_id: String(event.id),
+        topic: legacyDispatchIssueSubject("READER-1", String(event.type)),
+        payload_summary: "Dispatch update",
+        payload: JSON.stringify(event),
+      })
+    );
+  }
+
+  /** Whether the renderer skips `raw`, and the Dispatch part of its card. */
+  function card(raw: string) {
+    const rendered = renderInbound(raw, reader);
+    const decoded = decode(rendered.content) as {
+      envoy: { dispatch: Record<string, unknown> & { payload: Record<string, unknown> } };
+    };
+    return { skip: rendered.skip, dispatch: decoded.envoy.dispatch };
+  }
+
+  test("baseline own and carried review frames stay readable", () => {
+    for (const [scenario, provenance] of [
+      ["own_approved", null],
+      ["carried_approved", 1],
+      ["changes_requested", null],
+    ] as const) {
+      const event = events[scenario];
+      if (event === undefined) throw new Error(`no ${scenario} event was captured`);
+      const payload = event.payload as Record<string, unknown>;
+      const baseline = card(frame(event));
+      expect(baseline.skip, scenario).toBe(false);
+      expect(baseline.dispatch, scenario).toMatchObject({
+        owner: "READER-1",
+        type: event.type,
+        payload: { name: payload.name, version: payload.version },
+      });
+      if (scenario === "carried_approved") {
+        expect(baseline.dispatch.payload.reason).toBe(carriedReason);
+      }
+
+      const withProvenance = {
+        ...event,
+        payload: { ...payload, carried_from_version: provenance },
+      };
+      const carried = card(frame(withProvenance));
+      expect(carried.skip, scenario).toBe(false);
+      expect(carried.dispatch, scenario).toEqual(
+        provenance === null
+          ? baseline.dispatch
+          : {
+              ...baseline.dispatch,
+              payload: { ...baseline.dispatch.payload, carried_from_version: provenance },
+            }
+      );
+    }
   });
 });

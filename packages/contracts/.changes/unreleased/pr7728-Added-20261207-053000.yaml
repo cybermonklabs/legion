@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `fixtures/approval-readers/` holds what Dispatch's own routes answered about a document's
+  reviews, its approval and its `artifact.approved` payload, captured by
+  `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
+  (each read of `GET /api/v1/artifacts/{id}` with and without `Dispatch-Trees: 1` and of
+  `GET /api/v2/artifacts/{id}`, each review list of both versions, each review route's answer, both
+  answers of the approval request route, and four review events, a version event and a created
+  event of the issue's event log), and `daemon-approval-reads.json`, the request the daemon's
+  `HTTPClient.Approval` sent for each read and what it decoded. The directory's `README.md` says
+  what each file holds and which tests replay which files.
+  `testdata/approval-readers.json` is the approval reader inventory: every reader and writer of the
+  three shapes, deployed or exported, with how it parses an added member and the tests that hold
+  each one. `src/approval-readers.test.ts` checks it for completeness against the exported parsers
+  and the routes and wrappers of both OpenAPI documents and replays each contract parser over
+  captured answers, and the tests of each package whose trees the inventory's `deployed_sources`
+  lists, and of the daemon, fail on a file there that parses the shapes or decodes an approval and
+  that no entry names. No shape, schema or route changes.
+time: 2026-12-07T05:30:00Z
+custom:
+    Issue: pr7728

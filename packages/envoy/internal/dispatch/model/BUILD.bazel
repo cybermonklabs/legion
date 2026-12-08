@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "actor_proven_test.go",
         "anchor_test.go",
+        "approval_wire_test.go",
         "canonical_login_test.go",
         "event_body_test.go",
         "reference_changes_test.go",

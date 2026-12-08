@@ -50,6 +50,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "ackprogress_test.go",
+        "approval_readers_test.go",
         "ask_events_decode_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
@@ -113,6 +114,7 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
     ],
@@ -208,6 +210,10 @@ filegroup(
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = ["testdata/dispatch/server-started.json"],
+    srcs = [
+        "testdata/dispatch/artifact-approved.json",
+        "testdata/dispatch/artifact-changes-requested.json",
+        "testdata/dispatch/server-started.json",
+    ],
     visibility = ["//packages/contracts:__pkg__"],
 )
