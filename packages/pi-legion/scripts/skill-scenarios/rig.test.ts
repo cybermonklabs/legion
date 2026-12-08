@@ -3993,7 +3993,7 @@ describe("label_tree", () => {
      * sentences, including their wrapped lines in plan.md, not "fresh" or "choice" alone: a fresh
      * reader's review is another subject. */
     const AGENT_CHOICE =
-      /which agent works|for every step\b[^.]*`acceptance:owner`[^.]*\bincluded|for the owner's own `acceptance:owner` step|`acceptance:owner` step is yours|fresh agent\b[^.]*\bagent of an? (?:named )?earlier step|earlier step's agent|knows,? or must not know|cannot start (?:that|the) agent|Legion does in its place|choice of a fresh or an earlier agent/i;
+      /which agent works|for every step\b[^.]*`acceptance:owner`[^.]*\bincluded|for the owner's own `acceptance:owner` step|`acceptance:owner` step is yours|fresh agent\b[^.]*\bagent of an? (?:named )?earlier step|earlier step's agent|knows,? or must not know|cannot start (?:that|the) agent|Legion does in its place|choice of a fresh or (?:an )?earlier agent/i;
     /** An arm's rule: NAMES, the expression called NAME, matches each non-blank line the arm
      * takes out and no line left in its tree, and each of KEEPS, a file and a line of it, stays in
      * the tree. */
@@ -4021,7 +4021,15 @@ describe("label_tree", () => {
       keeps: [
         [
           "skills/legion-architect/references/plan.md",
-          "- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.",
+          "- Numbered agents of the same role use their own claims and sessions.",
+        ],
+        [
+          "skills/legion-architect/references/plan.md",
+          "  Each agent keeps its session after the issue leaves the workflow.",
+        ],
+        [
+          "skills/legion-architect/references/plan.md",
+          "  Cross-role reuse is not executed: a step whose stored agent belongs to another role uses its own role's claim.",
         ],
       ],
     };
@@ -4164,8 +4172,8 @@ describe("label_tree", () => {
     // lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop too
     // many, or one that reaches into the next paragraph), one that leaves a line on that choice in
     // its tree (a drop too few), one that adds a line other than the one its sentence drop
-    // shortens, and one that takes out the bullet's first sentence, which says what Legion does and
-    // stays.
+    // shortens, and one that takes out the bullet's first three lines, which say what Legion does
+    // and stay.
     test("(E) takes out only the owner's sentences on the choice of an agent", () => {
       const { repo, head } = checkoutRepo();
       const work = freshDir("arm-e");
@@ -4198,8 +4206,8 @@ describe("label_tree", () => {
       expect(armProblems(work, "arm-e-more", armDiff(work, "arm-e-more", head), E_RULE)).toEqual([
         "skills/legion-architect/references/plan.md: a line is taken out that AGENT_CHOICE does not name: ## Reading how plans went",
       ]);
-      // E without its bullet line leaves the bullet's second line, which asks for the choice, in
-      // its tree.
+      // E without its bullet line leaves the bullet's last line, which asks for the choice, in its
+      // tree.
       const bullet =
         "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-E-choice-bullet.txt\n";
       expect(text).toContain(bullet);
@@ -4213,7 +4221,7 @@ describe("label_tree", () => {
       expect(
         armProblems(work, "arm-e-no-bullet", armDiff(work, "arm-e-no-bullet", head), E_RULE)
       ).toEqual([
-        "skills/legion-architect/references/plan.md: a line is left in the tree that AGENT_CHOICE names:   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.",
+        "skills/legion-architect/references/plan.md: a line is left in the tree that AGENT_CHOICE names:   Write your choice of a fresh or earlier agent all the same: retro rates the plan's steps and agents against it.",
       ]);
     });
   });
