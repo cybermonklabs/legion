@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
 )
 
 // Path returns one ASCII-only Go string literal for one repository path.

@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
 )
 
 // The window opens at the first "Reloaded: cluster" line of the log, the reload that loaded

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 // The pair that puts an issue's primary document in the issue's own keyword vector:

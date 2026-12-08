@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
 )
 
 // Delivery is one attempt GitHub recorded for the App's webhook

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubrate",
     srcs = ["githubrate.go"],
-    importpath = "github.com/sjawhar/envoy/githubrate",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/githubrate",
     visibility = ["//visibility:public"],
 )
 

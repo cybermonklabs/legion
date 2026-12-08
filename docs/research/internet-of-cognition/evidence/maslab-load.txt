@@ -182,7 +182,7 @@ $ go test -overlay=/legion/scratch/tmp/infra3134/in/out/tm-overlay.json -run Tes
     tm-count_test.go:17: rows=38 literal=17 backward=21
 --- PASS: TestTmCountRows (0.00s)
 PASS
-ok  	github.com/sjawhar/legion/daemon/internal/workflow	(cached)
+ok  	github.com/cybermonklabs/legion/packages/daemon/internal/workflow	(cached)
 exit=0
 
 ### 8. what their validator does from a plain wheel install

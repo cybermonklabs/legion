@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // OpenUncountedRuns is the boot's one pass over the runs no start of this release counted. Each

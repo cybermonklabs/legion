@@ -3,7 +3,7 @@ package ciphertoken_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 // Two Dispatch sign-ins of one person, by the launcher credential each one's approval minted.

@@ -6,7 +6,7 @@ go_library(
         "rooms.go",
         "rooms_subscription.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/bus/rooms",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/bus/rooms",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

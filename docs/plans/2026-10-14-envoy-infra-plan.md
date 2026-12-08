@@ -7,7 +7,7 @@
 new deployment needs configuration rather than infrastructure code of its own.
 
 **Architecture:** a new Go module at `packages/envoy/infra` (module path
-`github.com/sjawhar/envoy/infra`) builds `pulumi-resource-envoy-infra`, an executable plugin made
+`github.com/cybermonklabs/legion/packages/envoy/infra`) builds `pulumi-resource-envoy-infra`, an executable plugin made
 with `pulumi-go-provider`'s `infer` package, and in slice 2 an `envoy-infra` CLI. A `core` package
 holds cloud-free logic (listener environment, NATS authorization, permission sets). Component
 packages (`host`, `aws`, `gcp`) hold Pulumi components whose tokens are `envoy-infra:<package>:<Type>`.
@@ -85,7 +85,7 @@ Rejected, with the reason:
   highest version of each shared dependency across the workspace, so listing the module there
   would move the Envoy binaries' and the daemon's transitive dependencies to whatever Pulumi
   needs. The module carries its own `packages/envoy/infra/go.work` with `use (. ..)`, found first
-  by any go command run inside it, and `replace github.com/sjawhar/envoy => ../` in its `go.mod`
+  by any go command run inside it, and `replace github.com/cybermonklabs/legion/packages/envoy => ../` in its `go.mod`
   (the same pattern as `packages/daemon/go.mod:136`). Both modules being workspace modules there
   keeps `scripts/go-third-party-notices.sh` (which ignores the modules `go list -m` names, `:51`)
   from treating Envoy's own packages as third-party code. Task 1.1 corrects the spec's "added to
@@ -193,17 +193,17 @@ to link the PRs, not to rebase or push them.
 - [ ] **Step 1: module files.** `go.mod`:
 
 ```
-module github.com/sjawhar/envoy/infra
+module github.com/cybermonklabs/legion/packages/envoy/infra
 
 go 1.26.8
 
 require (
 	github.com/pulumi/pulumi-go-provider v1.7.0
 	github.com/pulumi/pulumi/sdk/v3 v3.265.0
-	github.com/sjawhar/envoy v0.0.0
+	github.com/cybermonklabs/legion/packages/envoy v0.0.0
 )
 
-replace github.com/sjawhar/envoy => ../
+replace github.com/cybermonklabs/legion/packages/envoy => ../
 ```
 
 `go.work`: `go 1.26.8` and `use (. ..)`. Run `cd packages/envoy/infra && go mod tidy`. Confirm R1:
@@ -248,11 +248,11 @@ type is `pulumi:providers:<pkg>`) against `pkg`. Run
 - [ ] **Step 3: failing schema test.** `provider/provider_test.go` serves `provider.New()` in
 process with `integration.NewServer` (pulumi-go-provider `integration`), calls `GetSchema`, and
 asserts `pluginDownloadURL == "https://github.com/sjawhar/legion/releases/download/envoy-infra-v${VERSION}"`
-and `language.go.importBasePath == "github.com/sjawhar/envoy/infra/sdk/go/envoyinfra"`. (Task 1.3
+and `language.go.importBasePath == "github.com/cybermonklabs/legion/packages/envoy/infra/sdk/go/envoyinfra"`. (Task 1.3
 adds an assertion that `resources` lists `envoy-infra:host:Listener` with `isComponent: true`.)
 
 - [ ] **Step 4: implement.** `provider.New` is
-`infer.NewProviderBuilder().WithNamespace("sjawhar").WithDisplayName("Envoy infrastructure").WithRepository("https://github.com/sjawhar/legion").WithLicense("Apache-2.0").WithPluginDownloadURL(downloadURL).WithGoImportPath("github.com/sjawhar/envoy/infra/sdk/go/envoyinfra").WithComponents(...).Build()`
+`infer.NewProviderBuilder().WithNamespace("sjawhar").WithDisplayName("Envoy infrastructure").WithRepository("https://github.com/sjawhar/legion").WithLicense("Apache-2.0").WithPluginDownloadURL(downloadURL).WithGoImportPath("github.com/cybermonklabs/legion/packages/envoy/infra/sdk/go/envoyinfra").WithComponents(...).Build()`
 (without `WithGoImportPath` the default is `<repository URL>/sdk/go/<pkg>`, which Go rejects as a
 module path, pulumi-go-provider v1.7.0 `infer/provider_builder.go:74-80`). `main.go`:
 
@@ -274,7 +274,7 @@ func main() {
 
 - [ ] **Step 5: notices.** From `packages/envoy/infra`, run
 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 ../../../scripts/go-third-party-notices.sh /tmp/<scratch>/notices ./cmd/pulumi-resource-envoy-infra`
-and require exit 0 and no `github.com/sjawhar/envoy` entry in the output. If it lists Envoy's
+and require exit 0 and no `github.com/cybermonklabs/legion/packages/envoy` entry in the output. If it lists Envoy's
 packages as third-party, extend the script to also ignore modules replaced by a local directory
 (`go list -m -f '{{if and .Replace (not .Replace.Version)}}--ignore={{.Path}}{{end}}' all`) with
 its header comment updated, and report that this cuts patch releases of `legion` and
@@ -1844,7 +1844,7 @@ New contracts (component schemas, the CLI) tighten nothing existing. Changes to 
   all passing at `8a4c7882` in that head's `envoy-go` (with its Postgres,
   `envoy-and-contracts.yaml:759-772`) and `envoy-smoke` jobs (Envoy and Contracts run
   38674653570). `packages/daemon` has a `testnats` of its own
-  (`github.com/sjawhar/legion/daemon/internal/testnats`), which this change does not touch.
+  (`github.com/cybermonklabs/legion/packages/daemon/internal/testnats`), which this change does not touch.
   `packages/envoy/internal/testnats/` is inside `release-envoy-listener.yaml`'s push paths and bump
   pathspec (`release-envoy-listener.yaml:14-16, 381-387`), so #1951's squash commit starts a
   listener release run, and a `feat` or `fix` title cuts a `legion-envoy` version.
