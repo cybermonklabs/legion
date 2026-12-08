@@ -4842,8 +4842,9 @@ No grant can refuse that caller there, so the route refuses a topic under `notif
 or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
 nothing. No grant reads an envelope's `source` either, and a session shows a message under source
 `dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
-every topic: `/v1/messages/publish` answers `400` naming `source`, but for Dispatch's delivery of
-a post (`dispatch_post`) from Dispatch's own principal; `/v1/messages/send` answers `400` naming
+every topic: `/v1/messages/publish` answers `400` naming `source`, but for two publishes under
+source `dispatch` from Dispatch's own principal, its delivery of a post (`dispatch_post`) and a
+role publish that asks for a keep time (`keep_for`); `/v1/messages/send` answers `400` naming
 `source` for `github` and takes `dispatch` from the principal `ENVOY_DISPATCH_PRINCIPAL` names
 alone, answering every other caller `403` naming `source`. A Dispatch whose own listener names no
 `ENVOY_DISPATCH_PRINCIPAL`, or that presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or

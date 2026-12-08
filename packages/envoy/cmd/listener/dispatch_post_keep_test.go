@@ -84,11 +84,11 @@ func refusedForDispatchPost(t *testing.T, what string, response *httptest.Respon
 // first handed the copy once. The same body from any other caller cannot name the post: the shared
 // token, a session's broker token, another service's identity token, and Dispatch's own token at a
 // listener that names no Dispatch principal are each answered 403 naming dispatch_post, and
-// nothing is kept for any of them. The same publish from Dispatch's principal with no post, under
-// source dispatch, is the 400 naming source that every publish under that source gets
-// (publisherSourceRefusal), and keeps nothing. The control is the rule for every publish that
-// names no post: a publish that names no post and no source session is answered 404, and nothing
-// is kept, here Dispatch's principal's under source agent.
+// nothing is kept for any of them. The same publish from Dispatch's principal with no post and no
+// keep time, under source dispatch, is the 400 naming source that every such publish under that
+// source gets (publisherSourceRefusal), and keeps nothing. The control is the rule for every
+// publish that names no post: a publish that names no post and no source session is answered 404,
+// and nothing is kept, here Dispatch's principal's under source agent.
 func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

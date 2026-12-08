@@ -282,10 +282,11 @@ The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
 session shows a message under either as Dispatch's delivery or as GitHub's event. The publish
 route refuses a body whose `source` is `dispatch` or `github` with `400` naming `source`, on every
-topic, before any refusal of the topic. Its two exceptions are Dispatch's delivery of a post
-(`dispatch_post`) and a role publish that asks for a keep time (`keep_for`), each of which it
-takes from Dispatch's own verified principal alone (below). It still
-refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
+topic. Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`,
+`connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a
+post (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
+(`keep_for`), each of which it takes from Dispatch's own verified principal alone (below). It
+still refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
 `topic`, under any other source. The send route refuses source `github` with `400` naming
 `source`, and takes source `dispatch` only from a request whose identity token proves Dispatch's
 principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and every caller of a listener that

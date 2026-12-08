@@ -1305,8 +1305,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		)
 		// A copy of a publish under source dispatch that names a source session, as a listener
 		// before the publish route refused that source stored one: the route answers such a
-		// publish 400 naming source now (publisherSourceRefusal). It is the listener's copy, under
-		// a key the route minted, and no copy of Dispatch's delivery of a post.
+		// publish 400 naming source now (publisherSourceRefusal), unless it is Dispatch's role
+		// publish with a keep time (keep_for); Dispatch's delivery of a post names no source
+		// session (refuseDispatchPost). It is the listener's copy, under a key the route minted,
+		// and no copy of Dispatch's delivery of a post.
 		item := listenerCopy(role, sender, "a publish that names source dispatch")
 		item.Source = "dispatch"
 		held := rig.keep(role, item)

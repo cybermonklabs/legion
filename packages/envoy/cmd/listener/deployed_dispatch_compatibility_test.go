@@ -22,7 +22,7 @@ import (
 // TestDeployedDispatchRequestsKeepTodaysAnswers checks that unfiltered reads still get whole
 // rows, the filtered list gives the same subscribers, and a marked send's refusal and one-hour
 // expiry notices do not change. A role publish under source dispatch with neither a post nor a
-// keep time gets #6571's 400 naming source, which main answers whatever this change does.
+// keep time is refused 400 naming source (publisherSourceRefusal).
 func TestDeployedDispatchRequestsKeepTodaysAnswers(t *testing.T) {
 	t.Parallel()
 	t.Run("session and interest reads", checkDeployedDispatchReads)
@@ -224,8 +224,8 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 	}
 
 	// A deployed Dispatch's role publish under source dispatch with neither a post nor a keep time
-	// is refused 400 naming source since #6571 (publisherSourceRefusal); its marked send keeps the
-	// 404 role_not_kept it got before.
+	// is refused 400 naming source (publisherSourceRefusal); its marked send keeps the 404
+	// role_not_kept it got before.
 	publish := map[string]any{"topic": contracts.RoleTopicPrefix + "compat-publish", "source": "dispatch", "message": "For the role", "idempotency_key": "compat-publish"}
 	if answer := postMessage(mux, "publish", token, mustJSON(t, publish)); answer.Code != http.StatusBadRequest ||
 		!strings.Contains(answer.Body.String(), `"expected":["source"]`) {

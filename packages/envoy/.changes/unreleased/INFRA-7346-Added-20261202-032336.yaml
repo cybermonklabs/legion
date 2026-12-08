@@ -11,8 +11,11 @@ body: |-
 
   A role publish and a send marked with a role take `keep_for`, a whole number of minutes from 1
   minute to 3 hours, from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) alone; every
-  other caller is refused `403` naming the field. With no live holder the listener keeps the message
-  for that time on a kept lane of its keep time (`notifications.envoy.kept.for.<minutes>.role.<role>`),
+  other caller is refused `403` naming the field. The publish route takes source `dispatch` on a
+  role publish that carries `keep_for` from that principal, as it does on Dispatch's delivery of a
+  post; source `github` is still refused `400` naming `source`. With no live holder the listener
+  keeps the message for that time on a kept lane of its keep time
+  (`notifications.envoy.kept.for.<minutes>.role.<role>`),
   answers `202` with `kept_until`, and at the end of the keep stores an expiry notice for Dispatch
   with the message's dedupe key and `keep_for`. The kept copy, each frame stored for a holder and
   each takeover's copy carry the keep time and the send's key in the headers `Envoy-Keep-For` and

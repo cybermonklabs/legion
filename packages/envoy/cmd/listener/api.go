@@ -1548,7 +1548,8 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // caller of this route on the two listeners whose own user holds a lane: the listener beside
 // envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher writes
 // its lane straight to NATS, so no caller of this route needs either lane, nor either source but
-// Dispatch for its delivery of a post (refuseDispatchPost, publisherSourceRefusal).
+// Dispatch, for its delivery of a post and for a role publish that asks for a keep time
+// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal).
 var publisherLanes = []struct{ prefix, source, publisher string }{
 	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
 	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
@@ -1672,12 +1673,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// Source dispatch and source github are their publishers' own (publisherLanes): a session
 		// reads a message under either as that publisher's, so the route takes neither from any
-		// caller, on any topic, before any refusal of the topic. The publishes under source
-		// dispatch it takes are Dispatch's own: its delivery of a post, which refuseDispatchPost
-		// took from Dispatch's own principal alone above, and a role publish with a keep time,
-		// whose keep_for parseKeepFor took from that principal alone above too.
-		takenFromDispatch := request.DispatchPost != nil ||
-			(keepFor > 0 && strings.TrimSpace(request.Source) == "dispatch")
+		// caller, on any topic. Of the refusals of the topic, only those of a field that needs a
+		// role topic (keep_for, connected_only, dispatch_post) answer before this one. The
+		// publishes under source dispatch it takes are Dispatch's own: its delivery of a post,
+		// which refuseDispatchPost took from Dispatch's own principal alone above, and a role
+		// publish with a keep time, whose keep_for parseKeepFor took from that principal alone
+		// above too. Source github is refused whatever the body carries.
+		takenFromDispatch := request.Source == "dispatch" && (request.DispatchPost != nil || keepFor > 0)
 		if !takenFromDispatch {
 			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
