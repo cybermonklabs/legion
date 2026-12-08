@@ -16,6 +16,8 @@
 #                 v1-patch-reopen                       PATCH /api/v1/issues/{key} reopen
 #                 v2-patch-close                        PATCH /api/v2/issues/{key} close with reason
 #                 v2-patch-reopen                       PATCH /api/v2/issues/{key} reopen
+#                 v2-status-writes-close-reopen          POST /api/v2/issues/{key}/status-writes closes and reopens
+#                                                       with fresh sequences and write IDs; reads status and writer
 #                 v1-status-change-include-children     POST /api/v1/issues/{key}/status-change include_children
 #                 v1-status-change-include-children-dry-run  same as a dry run
 #                 v1-status-change-include-parent       POST /api/v1/issues/{key}/status-change include_parent
@@ -898,6 +900,33 @@ run_close() {
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
   elif check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
+    row_pass "$row"
+  fi
+
+  # A marked status write closes and reopens the same child as the session outside its tree.
+  row="v2-status-writes-close-reopen"
+  make_tree 1
+  local next_status sequence write_id status_writes_ok=1
+  for next_status in done in_progress; do
+    write_id="$(bun -e 'console.log(crypto.randomUUID())')"
+    get "/api/v1/issues/${tree_child}"
+    fixture_want_status 200 "read ${tree_child} sequence before ${next_status}"
+    sequence="$(jq -er '.last_seq | numbers' "$work/body")" ||
+      fixture_fail "read ${tree_child} sequence" "$(body)"
+    send POST "/api/v2/issues/${tree_child}/status-writes" "$(jq -cn \
+      --arg s "$next_status" --argjson seq "$sequence" --arg id "$write_id" \
+      --argjson a "$(actor_json)" \
+      '{status: $s, expected_sequence: $seq, write_id: $id, actor: $a}')"
+    if [[ "$status" != "200" ]]; then
+      row_fail_http "$row"
+      status_writes_ok=0
+      break
+    elif ! check_issue_status_and_actor "$row" "$tree_child" "$next_status"; then
+      status_writes_ok=0
+      break
+    fi
+  done
+  if ((status_writes_ok)); then
     row_pass "$row"
   fi
 
