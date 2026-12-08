@@ -2352,7 +2352,7 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 			t.Fatalf("a generation runs %s: the hub's = %t, the relay's = %t, want neither", when, hubRunning, relayRunning)
 		}
 		waitReturned(t, "every goroutine of the hub to have returned "+when, &rig.hub.running)
-		waitReturned(t, "every goroutine of the relay to have returned "+when, &rig.relay.running)
+		testwait.Returns(t, "every goroutine of the relay to have returned "+when, rig.relay.running.wait)
 	}
 	idle := func(when string) {
 		t.Helper()
@@ -2388,7 +2388,7 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	// The hub's goroutines first: seedEvents, one of them, is what subscribes to the relay, so once
 	// they have returned nothing starts a relay generation while the relay's are waited for.
 	waitReturned(t, "every goroutine of the hub to return after the last view's drop", &rig.hub.running)
-	waitReturned(t, "every goroutine of the relay to return after the last view's drop", &rig.relay.running)
+	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.relay.running.wait)
 	for _, conn := range allDials() {
 		// Read after the waits above, which order each listener's close before this read.
 		if !conn.IsClosed() {
