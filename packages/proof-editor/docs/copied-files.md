@@ -222,6 +222,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
     Dispatch owns the language table, Shiki worker, request queue and read-only styles.
 
+69. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
+
+70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
