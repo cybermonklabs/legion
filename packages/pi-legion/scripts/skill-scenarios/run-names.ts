@@ -13,7 +13,12 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "./owner-cases-contracts";
-import { FAMILIES, OWNER_WALK_FORMS, OWNER_WALK_KINDS } from "./scored-runs-contracts";
+import {
+  FAMILIES,
+  OWNER_WALK_FORMS,
+  OWNER_WALK_KINDS,
+  SEPARATE_POD_KINDS,
+} from "./scored-runs-contracts";
 import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "./scored-scenarios";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
@@ -74,6 +79,7 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
   "owner-cases": OWNER_CASES_CASES,
+  "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
 };
 

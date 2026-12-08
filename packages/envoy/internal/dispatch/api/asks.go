@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -335,6 +336,9 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
+	// The ask is the node this create makes, first of the nodes AskFacts answers
+	// (graphstore.Created).
+	nodes[0] = graphstore.Created(nodes[0])
 	askNode := graphstore.PlanUncaused(nodes, facts)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
@@ -713,12 +717,55 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a
+	// request naming its run) names the ask as changed by that run where it changed them
+	// (spec requirement r-interaction): its question, or the words of an option
+	// (askWordsChanged); an edit of its urgency or of multiple alone changes no fact the store
+	// holds of the ask and no words of it, and names no change. Nothing else this route writes
+	// reaches the ask's node, so it writes that node as the create and the backfill write it
+	// (graphstore.AskNode): in the project, or between the parties, of what it is asked on
+	// (graphstore.ScopeOf, read here in the read phase), made by its asker at its created_at, and
+	// names it changed at its edited_at by its writer (graphstore.PlanChangedForRun, which reads
+	// and plans nothing for no run). The node write is queued after the row's update and the
+	// parts the edit queued above, and what it states right after ask.edited
+	// (graphstore.QueueCaused over graphstore.LatestEvent), as an issue's own field write does
+	// (writeIssue).
+	var askNode graphstore.Uncaused
+	if askWordsChanged(previous, ask) {
+		askNode, err = graphstore.PlanChangedForRun(documentCtx, editedAt, actor, func() (graphstore.Node, error) {
+			project, parties, err := graphstore.ScopeOf(documentCtx, tx, ask.IssueKey, ask.ArtifactID)
+			if err != nil {
+				return graphstore.Node{}, err
+			}
+			return graphstore.AskNode(ask.ID, project, parties, ask.Author, ask.CreatedAt), nil
+		})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, askNode)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+	}
 	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		"ask.edited",
 		actor,
 		model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope),
 	), "ask", ask.ID)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	// The stamp queueStampedEvent queues with the event appends no event, so the id sequence
+	// still names ask.edited here.
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -742,6 +789,17 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 		return "", fmt.Errorf("ask %q has block id without block artifact", ask.ID)
 	}
 	return *ask.BlockArtifactID, nil
+}
+
+// askWordsChanged is whether an edit changed the words of the ask, as the row now stores them
+// against what it held before: its question, or the label or the description of an option, an
+// option added or an option dropped. An option's block id is no word of it, and multiple and
+// urgency are none either. It is what an edit made for a run names the ask's node changed by
+// (editAsk).
+func askWordsChanged(previous model.AskEditPrevious, ask model.Ask) bool {
+	return previous.Question != ask.Question || !slices.EqualFunc(previous.Options, ask.Options, func(was, now model.AskOption) bool {
+		return was.Label == now.Label && was.Description == now.Description
+	})
 }
 
 func timestampPtr(value *time.Time) *string {
@@ -1056,11 +1114,8 @@ type askRead struct {
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-		return
-	}
 	who, ok := s.actingReader(w, r)
-	if !ok {
+	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
@@ -1170,23 +1225,27 @@ func askEventsSource(ctx context.Context) (from, filter string) {
 	return `events e`, `e.payload->>'id' = any($1::text[])`
 }
 
-// answerEventsQuery selects the ask.answered events (aliased e) that record a person's own answer,
-// one row per answer. A document settlement can restore an answered block and write the same
-// answer event under its editor, so only an event whose actor is the user the answer names counts,
-// and the repeats of one answer (its ask and its `at`) collapse to the earliest event. columns is
-// the select list; from is the events it reads, aliased e, and filter narrows them further:
-// `events e` and a test of the answer's person for listMyAnswers, and askEventsSource's for
-// loadAskAnswersByAsk.
+// A document settlement can restore an answered block and write the same answer under its
+// editor. Only an event whose actor matches the user in the answer counts. For the same ask
+// and answer time, keep the earliest matching event.
+const (
+	answerEventKey        = `e.payload->>'id', e.payload->'answer'->>'at'`
+	answerEventActorMatch = `e.actor->>'kind' = 'user'
+		  and e.actor->>'id' = e.payload->'answer'->>'user'`
+	answerEventOrder = `order by ` + answerEventKey + `, e.id asc`
+)
+
+// answerEventsQuery selects one event per answer from events aliased e.
+// readMyAnswers filters by person; at a cut, askEventsSource restricts the source by ask ID.
 func answerEventsQuery(columns, from, filter string) string {
-	return `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') ` + columns + `
+	return `select distinct on (` + answerEventKey + `) ` + columns + `
 		from ` + from + `
-		where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
-		  and e.actor->>'id' = e.payload->'answer'->>'user' and ` + filter + `
-		order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`
+		where e.type = 'ask.answered' and ` + answerEventActorMatch + ` and ` + filter + `
+		` + answerEventOrder
 }
 
 // loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
-// events (answerEventsQuery), oldest first, keyed by ask id; an ask nobody answered gets an
+// events, oldest first, keyed by ask id; an ask nobody answered gets an
 // empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
 // asked for a thread a page of them.
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
@@ -1197,8 +1256,24 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	if len(askIDs) == 0 {
 		return answers, nil
 	}
-	from, filter := askEventsSource(ctx)
-	rows, err := q.Query(ctx, answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, from, filter), askIDs)
+	const columns = `e.payload->>'id', e.payload->'answer', e.id`
+	// At the present, keep the actor predicate out of the keyed read so PostgreSQL can
+	// seek by ask ID instead of scanning the index over answers by users.
+	statement := `
+		with answer_events as materialized (
+			select e.id, e.payload, e.actor
+			from events e
+			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
+		)
+		select distinct on (` + answerEventKey + `) ` + columns + `
+		from answer_events e
+		where ` + answerEventActorMatch + `
+		` + answerEventOrder
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		from, filter := askEventsSource(ctx)
+		statement = answerEventsQuery(columns, from, filter)
+	}
+	rows, err := q.Query(ctx, statement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask answers: %w", err)
 	}
@@ -1248,22 +1323,24 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
 // ask.* event payloads, it carries WaitingOn for an open ask.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
+	var openedEventID *int64
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
-		select `+askReadColumns+`
+		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`
 		`+askReadFrom+`
 		where a.id = $1
-	`, id))
+	`, id), &openedEventID)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := s.attachOpenedEventIDs(ctx, q, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, err
+	if openedEventID == nil {
+		return model.Ask{}, missingAskOpenedEvent(ask.ID)
 	}
+	ask.OpenedEventID = openedEventID
 	return ask, nil
 }
 
 // pgx caches prepared plans by query text. State and ownership each have a fixed query, with the
-// state written in as a literal. A state is the ask's node's (askNodeStateOf), which every row
+// state written in as a literal. A state is the ask's node's (asks.NodeStateOf), which every row
 // these read shows (scanAskRead), so a list by state is picked by the state it shows (R3); no
 // index of asks holds it, so the issue's lists read asks_issue_key (20261101182426) and a
 // document's read asks_artifact_id (0032), and each filters the owner's asks by their node's
@@ -1272,21 +1349,21 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 // (issueSummaryJoins). asks_open_artifact, the partial index 0009 built for a document's open
 // asks, went unused for the nine days the index audit measured and migration 20261101182440 drops
 // it. An issue's asks with no state filter read asks_issue_key too. They are vars, not consts,
-// because askReadFrom builds its anchor join from store.CastableUUID and askNodeStateOf its read
+// because askReadFrom builds its anchor join from store.CastableUUID and asks.NodeStateOf its read
 // of the node from graphstore.CurrentTupleRead.
 var (
 	listIssueAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.issue_key = $1 order by a.created_at, a.id`
 	listIssueAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
+		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listIssueAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 	listArtifactAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.artifact_id = $1 order by a.created_at, a.id`
 	listArtifactAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
+		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listArtifactAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 )
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
@@ -1447,12 +1524,15 @@ func applyOpenedEventIDs(asks []*model.Ask, openedEventIDs map[string]int64) err
 	for _, ask := range asks {
 		openedEventID, ok := openedEventIDs[ask.ID]
 		if !ok {
-			return fmt.Errorf("ask %q has no event", ask.ID)
+			return missingAskOpenedEvent(ask.ID)
 		}
-		ask.OpenedEventID = new(int64)
-		*ask.OpenedEventID = openedEventID
+		ask.OpenedEventID = &openedEventID
 	}
 	return nil
+}
+
+func missingAskOpenedEvent(id string) error {
+	return fmt.Errorf("ask %q has no event", id)
 }
 
 func validUrgency(value string) bool {

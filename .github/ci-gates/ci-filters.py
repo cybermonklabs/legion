@@ -11,7 +11,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     run(INFRA, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the envoy-infra module", mode="vet", step=CHECK_STEP,
         text=".github/scripts/check-ci-filters.sh"),
 ], reads=reads(
-    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.go", "the pi_legion gate's go run -overlay compiles it"),
+    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.go", "the pi_legion gate's go run -overlay and go test -c -overlay compile it"),
+    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go", "the pi_legion gate's go test -c -overlay compiles it"),
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.go", "the pi_legion gate's go build -overlay compiles it"),
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs.go", "the pi_legion gate's go build -overlay compiles it into the docs package"),
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs-anchor.go", "the pi_legion gate's go build -overlay compiles it into the docs package"),
@@ -29,8 +30,6 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/ci_filter_sources.py", "ci_job_reads.py reads the gate files and the //ci: lines through it"),
     (".github/scripts/check-workflow-files.sh",
      at("ci-filters", "Check every workflow file GitHub can read and its size")),
-    (".github/scripts/check-workflow-secrets.py",
-     at("ci-filters", "Check no job a pull request can change names a stored secret")),
     (".github/scripts/postgres-service-settings.sh", "postgres_service_steps.py runs its --command for rule 7, "
                                                      "the command line every Postgres service must carry"),
     (".github/scripts/postgres_service_steps.py", "check-workflow-files.sh imports its rule 7 from it"),
@@ -62,6 +61,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                  "stream decoder"),
     ("package.json", "ci_job_reads.py reads the workspace list from the root manifest"),
     ("tests/models/reads.txt", "ci_job_reads.py's model_validation_reads reads the generated input list"),
+    ("tests/models/manifest.json", "the formal-models gate lists the Go tests the manifest references"),
     (GO_TARGETS, "ci_job_reads.py expands the notices and pack runs over it"),
     (CLIENT_TARGETS, "ci_job_reads.py expands the notices runs over it"),
     (INFRA_TARGETS, "ci_job_reads.py expands the notices runs over it"),

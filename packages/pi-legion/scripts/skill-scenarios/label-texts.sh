@@ -26,10 +26,10 @@
 #
 # RIG_TEXTS_BIN, which every other verb needs, is the directory the binaries are built in: an
 # absolute path outside the label's checkout, so that the build leaves the checkout as it was (git
-# lists nothing new, and jj snapshots nothing). The rig gives each label a directory of its own
-# under its work directory, or one that every label shares, SKILL_SCENARIOS_TEXTS_BIN, since each
-# state of a tree has a directory of its own under it (rig.sh load_label), as it builds every other
-# output there.
+# lists nothing new, and jj snapshots nothing). The rig gives each checkout a directory of its own
+# under its work directory, or one that every label shares, SKILL_SCENARIOS_TEXTS_BIN (rig.sh
+# load_label), as it builds every other output there: each state of a tree has a directory of its
+# own under it, so the labels that share one compile each tree once.
 #
 # Exit codes:
 #   0  the verb did what it says.

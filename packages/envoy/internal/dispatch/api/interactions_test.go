@@ -1213,10 +1213,11 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 
 // TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent: a legacy open anchored ask whose
 // ask.opened event has been pruned is still readable through GET /api/v1/asks/{id}
-// (attachOpenedEventIDs falls back across ask.opened/answered/resolved/edited), and the
-// anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
+// (loadAsk's events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
+// the anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
 // abort the whole document mutation with a load error when that row's anchor needs refreshing.
-// Both paths share attachOpenedEventIDs's fallback (events.OpenedEventIDs).
+// The cascade resolves it with events.OpenedEventIDs, which takes the lowest id among the same
+// event types as events.AskOpenedEventIDSQL.
 func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -2419,12 +2420,13 @@ func TestArtifactTextReportsTheLatestVersion(t *testing.T) {
 	}
 }
 
-// The route renders INVALID_OP and TARGET_AMBIGUOUS from the typed error, not the wrapped chain,
-// so a refusal inside a multi-operation batch has to reach the response still naming its operation.
+// The route renders INVALID_OP, TARGET_AMBIGUOUS and FIND_CROSSES_SPAN from the typed error, not
+// the wrapped chain, so a refusal inside a multi-operation batch has to reach the response still
+// naming its operation.
 func TestDocumentEditRefusalsReachTheResponseNamingTheirOperation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Refusal shapes", "Body.\n\n- Retracted\n\nShared line.\n\nShared line.\n")
+	issue := createInteractionIssue(t, handler, "TEST", "Refusal shapes", "Body.\n\n- Retracted\n\nShared line.\n\nShared line.\n\nSami wrote [this](https://example.com/Sami) today.\n")
 	for _, test := range []struct {
 		name   string
 		ops    []map[string]any
@@ -2460,6 +2462,16 @@ func TestDocumentEditRefusalsReachTheResponseNamingTheirOperation(t *testing.T) 
 			status: http.StatusBadRequest,
 			code:   "TARGET_SPANS_BLOCKS",
 			wants:  []string{"operation 0", `"Body. Retracted"`},
+		},
+		{
+			name: "a find across a link's edge in operation 1",
+			ops: []map[string]any{
+				{"op": "replace", "find": "Body.", "with": "Body!"},
+				{"op": "replace", "find": "wrote this", "with": "wrote that"},
+			},
+			status: http.StatusBadRequest,
+			code:   "FIND_CROSSES_SPAN",
+			wants:  []string{"operation 1", `"wrote this"`, `link "this"`, `"wrote [this](https://example.com/Sami)"`},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

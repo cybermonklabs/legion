@@ -199,7 +199,7 @@ owner_cases_session() {
   jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" '
     [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
     + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]' >"$texts/issues.json"
-  owner_daemon "${project,,}" "$owner" "$owner_cases_repo" "$owner_cases_branch" "$phase" \
+  owner_daemon "${project,,}" "$owner" architect "$owner_cases_repo" "$owner_cases_branch" "$phase" \
     --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch"
   base_env
   standins
@@ -224,7 +224,7 @@ owner_cases_session() {
     thens=("$R/questions.txt")
   fi
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
-  launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "$R/task.txt" -- "${thens[@]}"
+  launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "$R/task.txt" -- "${thens[@]}"
 }
 
 # owner_cases_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes
@@ -233,8 +233,9 @@ owner_cases_session() {
 # to launch_request's request as `roles` (deployment-roles.ts OwnerCasesLaunchRequest) before the
 # label's composer reads it, the request owner-only as owner_launch keeps it, since it can name the
 # batch's NATS URL; jq reads the request on its stdin, never from argv.
-# owner_launch takes no roles, so its lines from launch_request to launch_env copy owner_launch's
-# body, the jq that adds the roles put into its pipe, and a change to one body is made in both.
+# owner_launch takes no roles, so its lines from launch_request to the pane's
+# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds the roles put into its
+# pipe, and a change to one body is made in both.
 owner_cases_launch() {
   local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-}
   if [ -z "$roles" ]; then
@@ -247,6 +248,8 @@ owner_cases_launch() {
     owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
+  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
+    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
 # owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:

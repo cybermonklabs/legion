@@ -26,11 +26,11 @@ const cli = (...args: string[]) =>
 // another order than it names them, or under another word than `yes`, `no` or `-`.
 test("the table refuses a scenario that is none, and its command line prints the facts the shell names, in its order", () => {
   expect(() => scoredScenario("owner-planning")).toThrow(
-    "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, controller-p0"
+    "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, separate-pod, controller-p0"
   );
   expect(cli()).toEqual({
     code: 0,
-    stdout: "owner-walk\nowner-cases\ncontroller-p0\n",
+    stdout: "owner-walk\nowner-cases\nseparate-pod\ncontroller-p0\n",
     stderr: "",
   });
   expect(cli("owner-cases", "caseVariable", "casesTool", "group", "job", "labelFeatures")).toEqual({
@@ -129,8 +129,9 @@ test("scored-job.sh runs each scored scenario's own steps, from its row, and ref
   const job = (...args: string[]) =>
     run(["bash", path.join(here, "scored-job.sh"), ...args], "scored-job.sh");
   for (const [scenario, groups] of [
-    ["owner-walk", "the label group 'nogroup' is none of head, controls and strict"],
+    ["owner-walk", "the label group 'nogroup' is none of head and controls"],
     ["owner-cases", "the label group 'nogroup' is none of head, controls and all"],
+    ["separate-pod", "the label group 'nogroup' is none of head and controls"],
     ["controller-p0", "controller-p0 runs the label group pair, not 'nogroup'"],
   ] as const)
     expect({ scenario, ...job(scenario, "nogroup") }).toEqual({

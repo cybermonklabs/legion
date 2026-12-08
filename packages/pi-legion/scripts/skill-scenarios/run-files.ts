@@ -1,8 +1,9 @@
 /**
  * A scored run's files as both scorers read them (scored-runs.ts and owner-cases-score.ts), and
- * what else they share: a run's JSON and JSONL files, its transcripts and the reach they show, its
- * bound and the clause it fails, the owner's answer to a question, a judgment's items, the order a
- * cell takes its runs in and a cell's verdict, and the fenced and listed texts of their evidence.
+ * what else they share: a run's JSON and JSONL files, its transcripts, each parsed, and the reach
+ * they show, its bound and the clause it fails, the owner's answer to a question, a judgment's
+ * items, the order a cell takes its runs in and a cell's verdict, and the fenced and listed texts
+ * of their evidence.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -96,14 +97,22 @@ const HOST_NAMES: Record<(typeof REACH_HOSTS)[number], RegExp> = {
  * out: it is a record for the reader of the scores. `run` names the run in an error.
  */
 export function reachOf(dir: string, run: string): Reach[] {
-  const reach: Reach[] = [];
-  for (const file of transcriptFiles(dir)) {
-    let entries: SessionEntry[];
-    try {
-      entries = parsedSession(file);
-    } catch (error) {
-      throw new Error(`${run}: ${error instanceof Error ? error.message : String(error)}`);
+  function* parsed(): Generator<Transcript> {
+    for (const file of transcriptFiles(dir)) {
+      try {
+        yield { file, entries: parsedSession(file) };
+      } catch (error) {
+        throw new Error(`${run}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
+  }
+  return reachIn(dir, parsed());
+}
+
+/** reachOf's reach over transcripts already parsed, in their order. */
+export function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[] {
+  const reach: Reach[] = [];
+  for (const { file, entries } of transcripts) {
     const id = sessionId(entries) ?? path.relative(path.join(dir, "sessions"), file);
     let message = -1;
     for (const entry of entries) {
@@ -120,6 +129,17 @@ export function reachOf(dir: string, run: string): Reach[] {
     }
   }
   return reach;
+}
+
+/** A transcript under the run's sessions/, by its file, parsed. */
+export interface Transcript {
+  readonly file: string;
+  readonly entries: SessionEntry[];
+}
+
+/** Every transcript under the run's sessions/ (transcriptFiles), each parsed. */
+export function transcriptsOf(dir: string): Transcript[] {
+  return transcriptFiles(dir).map((file) => ({ file, entries: parsedSession(file) }));
 }
 
 /** The text of a message's text parts. */
