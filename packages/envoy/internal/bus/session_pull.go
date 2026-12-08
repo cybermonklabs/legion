@@ -56,13 +56,11 @@ const (
 	// to deliver. A pull that hears nothing from the server for twice as long ends with
 	// ErrSessionPullStalled.
 	sessionPullHeartbeat = 15 * time.Second
-	// sessionPullDrainWait and sessionPullDrainPoll bound how long Detach waits for the pull's
-	// inbox subscription to go invalid, which is nats.go having handed over every message it held
-	// unread. A subscription on a local server drains in well under a millisecond, so the wait is
-	// reached only by a connection that is gone, and a run that ends costs it once. The poll is
-	// the 10 ms the connection's own drain waits at (Client.drainDeliveries): nats.go runs a
-	// subscription's drain on a goroutine that flushes once and then re-checks on a 100 ms sleep,
-	// so a finer poll observes nothing sooner and only takes the subscription's mutex oftener.
+	// sessionPullDrainWait bounds Detach's wait for nats.go to hand over every unread message
+	// and invalidate the inbox subscription, on the bus client's clock (WithClock).
+	// sessionPullDrainPoll only observes that library-owned progress on the wall clock, as
+	// Client.drainDeliveries does: a successful drain must finish even when the failure clock
+	// is held. nats.go's drain flushes once and then checks on a 100 ms sleep.
 	sessionPullDrainWait = time.Second
 	sessionPullDrainPoll = 10 * time.Millisecond
 	// sessionPullDroppedLogEvery is how often a pull writes its line for a message on its inbox
@@ -437,8 +435,20 @@ func (p *SessionPull) Detach() error {
 			p.detachErr = fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err)
 			return
 		}
-		for deadline := time.Now().Add(sessionPullDrainWait); p.sub.IsValid() && time.Now().Before(deadline); {
-			time.Sleep(sessionPullDrainPoll)
+		if !p.sub.IsValid() {
+			return
+		}
+		deadline := p.watch.client.ownClock().NewTimer(sessionPullDrainWait)
+		defer deadline.Stop()
+		pace := time.NewTicker(sessionPullDrainPoll)
+		defer pace.Stop()
+	draining:
+		for p.sub.IsValid() {
+			select {
+			case <-deadline.C():
+				break draining
+			case <-pace.C:
+			}
 		}
 		if p.sub.IsValid() {
 			// The caller is about to nak messages of this consumer in the belief that no

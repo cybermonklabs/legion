@@ -360,10 +360,11 @@ func (t *takeoverTries) beforeTry(ctx context.Context, read store.RoleClaim) err
 // bucket stream's leader, names claimant now (storedRowFilter). The route runs it before it
 // answers, so a notice published once the claim is answered reaches the new holder alone.
 //
-// Both run within ctx's deadline, the claim route's budget (sendRequestBudget): the record
-// within ctx itself, and the filter on a context detached from the request, so a client that
-// hangs up does not cut the write short, bounded by that same deadline and by
-// sessionConsumerCallTimeout, the wait for former's session lock included (storedFilterWrite). So
+// Both run within the claim route's original budgetEnds (sendRequestBudget): the record within
+// ctx itself, and the filter on a context detached from the request, so a client that hangs up
+// does not cut the write short. withoutCancel keeps the earlier parent deadline and arms the
+// original budget on the listener's clock; sessionConsumerCallTimeout also bounds the write,
+// the wait for former's session lock included (storedFilterWrite). So
 // the window in which a notice on the lane can still reach former runs from the claim's write to,
 // at the latest, the end of the claim route's budget, 3.5 s after the request arrived. Every end
 // that may leave the lane on former's consumer - the lock not free in time, the row or the claim
@@ -373,18 +374,14 @@ func (t *takeoverTries) beforeTry(ctx context.Context, read store.RoleClaim) err
 // contracts.SessionHeartbeat) or its relay's restart. The filter write does not read former's
 // session entry, so a session this listener's cache does not hold is narrowed all the same, and a
 // session with no consumer is answered as having none to narrow.
-func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Logger, role, claimant, former string) {
+func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Logger, role, claimant, former string, budgetEnds time.Time) {
 	lane, controller := bus.ControllerNoticeLane(role)
 	if !controller {
 		return
 	}
 	recordFollowedTopics(ctx, d, former, logger)
-	narrowCtx := context.WithoutCancel(ctx)
-	if deadline, bounded := ctx.Deadline(); bounded {
-		var cancel context.CancelFunc
-		narrowCtx, cancel = context.WithDeadline(narrowCtx, deadline)
-		defer cancel()
-	}
+	narrowCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
+	defer cancel()
 	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, former, filterAfterTakeover); err != nil {
 		logger.Warn("listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart",
 			slog.String("role", role),

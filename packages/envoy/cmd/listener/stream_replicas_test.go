@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -9,7 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -86,18 +88,44 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	js := cluster.JetStream(t)
 	first := listenerSettings(t, cluster.URLs(), nil)
-	client := startListenerStream(t, first)
+	// Bind before the stream exists, so the first real attempt must fail and arm a retry.
+	// The stream is created and its metadata is readable before the test moves that retry.
+	client, err := bus.Connect(first.NATSURLs, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the listener before its stream exists: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
 	durable := bus.ListenerDurable(first.MachineID)
-	// The bind is the listener's own (bindListenerDurable, main.go), at its deadline and at an
-	// interval of 10 ms this test passes, rather than the single attempt startListenerSubscription
-	// makes: a lookup of the durable is answered by whichever member of the cluster the client is
-	// connected to, and for a moment after the stream is created that member can be one whose
-	// applied metadata does not hold the new stream's assignment yet, which is answered "stream not
-	// found". The start waits that out, so the test does, trying again within milliseconds rather
-	// than main's 2 s; with nothing lagging it binds on the first attempt.
-	if _, err := bindListenerDurable(testwait.Context(t), clock.Real(), client, durable, func(*natsgo.Msg) {},
-		listenerRigLogger(t, "durable bind"), 10*time.Millisecond, durableBindDeadline); err != nil {
-		t.Fatalf("create and bind the listener's durable: %v", err)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	clk := clocktest.New(time.Unix(0, 0))
+	retryAt := clk.Now().Add(durableBindInterval)
+	done := make(chan bindOutcome, 1)
+	finished := make(chan struct{})
+	logger := listenerRigLogger(t, "durable bind")
+	go func() {
+		defer close(finished)
+		bind, err := bindListenerDurable(ctx, clk, client, durable, func(*natsgo.Msg) {},
+			logger, durableBindInterval, durableBindDeadline)
+		done <- bindOutcome{bind, err}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the durable bind to return after cancellation", finished)
+	})
+	awaitBindRetry(t, clk, done, retryAt, "the bind's retry after the absent stream refused its first attempt")
+	startListenerStream(t, first)
+	testwait.Until(t, "the bind connection to read the new stream's consumer metadata", func() (string, bool) {
+		_, err := client.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
+		return fmt.Sprint(err), errors.Is(err, natsgo.ErrConsumerNotFound)
+	})
+	clk.Set(retryAt)
+	outcome := testwait.Receive(t, "the listener's durable to bind after the held retry", done)
+	if outcome.err != nil {
+		t.Fatalf("create and bind the listener's durable after the held retry: %v", outcome.err)
+	}
+	if outcome.bind.attempts != 2 || outcome.bind.waited != durableBindInterval || !client.SubOK() {
+		t.Fatalf("the durable bind is %+v, SubOK %t; want the absent-stream refusal and one successful retry after %s", outcome.bind, client.SubOK(), durableBindInterval)
 	}
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 1 || testnats.Copies(info.Cluster) != 1 {
 		t.Fatalf("the default start's stream has replicas %d with %d copies, want 1", info.Config.Replicas, testnats.Copies(info.Cluster))

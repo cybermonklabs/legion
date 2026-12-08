@@ -20,6 +20,10 @@ body: |-
   confirmation flushes use held clocks too.
   Identity-token fixtures hold the listener's identity-check budget while the real verifier reads
   their issuer and keys. Failed key reads still produce the unavailable response.
+  Role-lane isolation and claim-budget tests use held forwards and exact clock boundaries.
+  Role-claim narrowing preserves the original deadline on the listener's clock, and subscription
+  detach uses the client's clock for its failure bound without delaying successful drains.
+  Simultaneous-sweep tests drive handover pauses separately from read deadlines.
 time: 2026-11-28T23:34:20Z
 custom:
     Issue: INFRA-6345

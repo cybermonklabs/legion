@@ -105,7 +105,8 @@ type hourListener struct {
 	// lane is the role lane's handler over cfg: a raw role publish handed to it is one the lane
 	// took on its own subscription.
 	lane natsgo.MsgHandler
-	// clock is the fake clock cfg runs on (driveClock), nil while cfg runs on the real one.
+	// clock is the driven fake: all bounds and pauses under driveClock, only pauses under
+	// driveClocks, and nil before either driver is installed.
 	clock *clocktest.Fake
 	// sweep is the state of the listener's one sweep loop (newKeptRoleSweep), which the rig's own
 	// passes (sweep, startPass, sweepTogether) carry on, as main.go's loop carries its own across
@@ -153,12 +154,27 @@ func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 	return l.clock
 }
 
-// driveClocks sets a fake clock on both listeners' configurations (driveClock), for a row whose
-// passes walk a lane together (sweepTogether).
+// hourSweepClock keeps the configuration's existing held bounds, while the simultaneous-sweep
+// driver advances only Sleep pauses. A lane-head read and a busy-lane pause are both one minute;
+// putting their timers on one fake lets endedOrPaused mistake the read for the pause.
+type hourSweepClock struct {
+	clock.Clock
+	pauses *clocktest.Fake
+}
+
+func (c hourSweepClock) Sleep(ctx context.Context, d time.Duration) error {
+	return c.pauses.Sleep(ctx, d)
+}
+
+// driveClocks gives both listeners a pause-only fake for sweepTogether. Read, holder, forward
+// and handover deadlines keep the held clocks the harness supplied; driveClock remains the
+// separate driver for rows that intentionally expire those bounds.
 func (r *hourRig) driveClocks() {
 	r.t.Helper()
 	for _, l := range r.listeners {
-		l.driveClock(r.t)
+		l.clock = clocktest.New(time.Now())
+		l.cfg.clock = hourSweepClock{Clock: l.cfg.clk(), pauses: l.clock}
+		l.rewire(r.t)
 	}
 }
 
@@ -234,13 +250,11 @@ func (r *hourRig) startPass(i int) <-chan error {
 // sweepTogether makes one pass of each listener's kept-lane sweep at once, for a row about both
 // listeners walking one lane, and returns once both passes have ended with every handover each
 // started. Two walks of a lane at once race for its cursor, and the walk whose write loses ends as
-// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow on the clock its
-// listener's bounds and pauses run on (cfg.clock) before it walks the lane again
-// (handOverKeptRole). Both listeners run on fake clocks for that (driveClocks): once a listener's
-// handover has armed that wait (endedOrPaused), this moves its fake past it, and the handover walks
-// the lane again, as it would a minute later, from where the other walk left it. A row that sweeps
-// together walks one lane, so nothing else is armed on a listener's fake while its one handover
-// waits there.
+// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow before walking again
+// (handOverKeptRole). driveClocks puts only Sleep pauses on each listener's driven fake, leaving
+// every read and delivery bound held separately. Once the handover arms that pause
+// (endedOrPaused), this moves the fake past it and the handover walks from where the other walk
+// left the lane. A deadline armed while real NATS work is pending is never read as a pause.
 func (r *hourRig) sweepTogether() {
 	r.t.Helper()
 	for i, l := range r.listeners {

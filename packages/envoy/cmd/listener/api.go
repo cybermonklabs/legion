@@ -2669,7 +2669,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
-		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+		budgetEnds := d.clk().Now().Add(listenerSendRequestBudget)
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetEnds)
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
 		// The claimant's registration is the record this listener's cache holds (Get), in any
 		// state, until the bucket's maximum age would drop it: a claimant whose last registration
@@ -3032,7 +3035,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			// before it is answered, within this route's budget (narrowFormerHolder), so a notice
 			// published once this claim is answered reaches the new holder alone.
 			if tries.replaced != "" {
-				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
+				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced, budgetEnds)
 			}
 			if handoverErr != nil {
 				logger.Warn("listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again",
@@ -3644,7 +3647,7 @@ func (d *listenerDeps) registerSession(
 		body.SessionID, store.ErrInterestPlanConflict, registrationPlanAttempts)
 }
 
-// withoutCancel keeps the earlier of the registration budget and the caller's deadline, but
+// withoutCancel keeps the earlier of the request budget and the caller's deadline, but
 // not the caller's cancel. The budget is explicit because a fake clock's context does not
 // report its own deadline.
 func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (context.Context, context.CancelFunc) {
