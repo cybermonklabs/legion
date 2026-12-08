@@ -655,22 +655,6 @@ const (
 	ownHold               // the stall is a hold in the test's own database, not a foreign one
 )
 
-// String names a verdict, so a failed row reads as the decision the wait made rather than as the
-// integer the constants are.
-func (v verdict) String() string {
-	switch v {
-	case waitOn:
-		return "waitOn"
-	case noSignal:
-		return "noSignal"
-	case signalStopped:
-		return "signalStopped"
-	case ownHold:
-		return "ownHold"
-	}
-	return fmt.Sprintf("verdict(%d)", int(v))
-}
-
 // verdictOf judges one poll of the wait. It is a function of the state alone, so it can be driven
 // with no server and no Postgres.
 //
