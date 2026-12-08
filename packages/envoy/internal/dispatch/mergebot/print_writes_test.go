@@ -179,7 +179,7 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		githubtest.Unexpected(g.t, w, r)
-	case ours && tail == "/actions/runs":
+	case ours && tail == "/actions/workflows/ci.yaml/runs":
 		runs := g.runs[r.URL.Query().Get("head_sha")]
 		page := runs
 		if r.URL.Query().Get("page") != "1" || r.URL.Query().Get("event") != "merge_group" {
@@ -303,7 +303,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			g.run("g1", 11, "success")
 			return mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA}, mergewindow.Evaluation{}
 		},
-		reads: []string{"GET /repos/" + botRepo + "/pulls/1", "GET /repos/" + botRepo + "/actions/runs"},
+		reads: []string{"GET /repos/" + botRepo + "/pulls/1", "GET /repos/" + botRepo + "/actions/workflows/ci.yaml/runs"},
 		reached: func(t *testing.T, s *mergebotstore.Store) {
 			want := []string{outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1", Run: 11})}
 			if got := recordedOutcomes(t, s); !slices.Equal(got, want) {

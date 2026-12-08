@@ -20,8 +20,8 @@ import (
 type GitHubReads interface {
 	// PullRequest is pull request number of repo as GitHub holds it now.
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
-	// MergeGroupRuns is every workflow run GitHub made for the merge group of repo whose head
-	// commit is sha, none where it made none.
+	// MergeGroupRuns is every attempt of the required ci.yaml workflow's
+	// merge_group runs at sha, none where GitHub made none.
 	MergeGroupRuns(ctx context.Context, repo, sha string) ([]GroupRun, error)
 	// FailedTargets is what run's jobs say of its failure (RunFailures).
 	FailedTargets(ctx context.Context, repo string, run GroupRun) (RunFailures, error)
@@ -69,15 +69,9 @@ type BotStore interface {
 
 // The bot's bounds.
 const (
-	// ResultsFresh is how long the bot keeps an issue's results at a head it read (Bot.Results)
-	// before it reads them again: each pass that judges asks them of every pull request that every
-	// other fact admits, and the read of a check CI proves reads GitHub, so a pass every few
-	// seconds would read them as often. A pass recorded within it may miss a result recorded
-	// since, which delays that pull request's entry into the recorded group by this long at most.
-	ResultsFresh = time.Minute
-	// ActiveFor is how long after its last evaluation of a repository a process's bot keeps
-	// deciding its ended heads on its own tick: the evaluations come only to the process that
-	// holds the window's lease, so one that has had none this long has handed the lease on.
+	// ActiveFor is how long after its last lease-held window pass a process's bot
+	// keeps rechecking results and ended heads. OnPass refreshes it even when the
+	// window has no new judgement.
 	ActiveFor = time.Hour
 	// StepInterval is the bot's tick: a step between evaluations decides the ended heads whose
 	// merge-group runs had not completed at the last step.
@@ -105,15 +99,14 @@ type Bot struct {
 	once sync.Once
 	wake chan struct{}
 	mu   sync.Mutex
-	// pending is each repository's newest evaluation no step has taken, and replaced how many
-	// evaluations of it a newer one replaced before a step took them.
-	pending  map[string]evaluated
-	replaced map[string]int
+	// pending keeps every judged evaluation in order until its group record succeeds.
+	pending map[string][]evaluated
+	passes  map[string]time.Time
 
 	// The rest is the step's (Step), which runs one at a time.
 	step     sync.Mutex
 	lastSeen map[string]time.Time
-	results  map[resultsKey]resultsRead
+	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
 }
 
@@ -124,19 +117,12 @@ type evaluated struct {
 	evaluation mergewindow.Evaluation
 }
 
-// resultsKey is an issue's results at one head, and resultsRead the answer the bot read for them
-// and when.
-type resultsKey struct{ issue, head string }
-type resultsRead struct {
-	at      time.Time
-	results IssueResults
-}
-
 func (b *Bot) init() {
 	b.once.Do(func() {
 		b.wake = make(chan struct{}, 1)
-		b.pending, b.replaced = map[string]evaluated{}, map[string]int{}
-		b.lastSeen, b.results, b.outcomes = map[string]time.Time{}, map[resultsKey]resultsRead{}, map[string]*outcomeState{}
+		b.pending = map[string][]evaluated{}
+		b.passes = map[string]time.Time{}
+		b.lastSeen, b.latest, b.outcomes = map[string]time.Time{}, map[string]evaluated{}, map[string]*outcomeState{}
 	})
 }
 
@@ -157,8 +143,7 @@ func (b *Bot) log() *slog.Logger {
 // OnEvaluation keeps the evaluation e of repo's snapshot s, which a pass of the window judged, for
 // the bot's next step, and wakes its loop. It reads nothing and waits for nothing, so no pass of
 // the window waits on the bot, whatever its reads of GitHub or its records wait on: it runs inside
-// the window's lease, before the pass posts. A repository in ModeOff is left out here. A newer
-// evaluation of a repository replaces one no step has taken yet, which the step logs.
+// the window's lease, before the pass posts. A repository in ModeOff is left out here.
 func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 	if b.Modes.Of(repo) == ModeOff {
 		return
@@ -166,15 +151,25 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 	b.init()
 	at := b.now()
 	b.mu.Lock()
-	if _, waiting := b.pending[repo]; waiting {
-		b.replaced[repo]++
-	}
-	b.pending[repo] = evaluated{at: at, snapshot: s, evaluation: e}
+	b.pending[repo] = append(b.pending[repo], evaluated{at: at, snapshot: s, evaluation: e})
 	b.mu.Unlock()
 	select {
 	case b.wake <- struct{}{}:
 	default:
 	}
+}
+
+// OnPass keeps the latest lease-held pass time without replacing a judged
+// evaluation. It does no I/O and never waits for the step's GitHub reads.
+func (b *Bot) OnPass(_ context.Context, repo string) {
+	if b.Modes.Of(repo) == ModeOff {
+		return
+	}
+	b.init()
+	at := b.now()
+	b.mu.Lock()
+	b.passes[repo] = at
+	b.mu.Unlock()
 }
 
 // Run runs a step at each wake OnEvaluation sends and at each StepInterval, until ctx ends.
@@ -193,35 +188,56 @@ func (b *Bot) Run(ctx context.Context) {
 	}
 }
 
-// Step takes the evaluations kept since the last step and, for each repository in name order,
-// records the group its newest one builds where it differs from the last group recorded
-// (recordGroup); then, for each repository this process's bot evaluated within ActiveFor, it
-// records the outcome of each head that left the merge queue since (recordOutcomes). A failed read
-// or write is logged, and the next step tries again.
+// Step records pending judged passes in order, retaining a pass on any failed record.
+// It also rechecks the latest evaluation's issue results while this process is active,
+// because a retracted result need not trigger a new window judgement.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
 	b.mu.Lock()
-	taken, replaced := b.pending, b.replaced
-	b.pending, b.replaced = map[string]evaluated{}, map[string]int{}
+	repos := slices.Sorted(maps.Keys(b.pending))
+	passes := b.passes
+	b.passes = map[string]time.Time{}
 	b.mu.Unlock()
 	now := b.now()
-	for key, read := range b.results {
-		if now.Sub(read.at) >= ResultsFresh {
-			delete(b.results, key)
-		}
+	for repo, at := range passes {
+		b.lastSeen[repo] = at
 	}
-	for _, repo := range slices.Sorted(maps.Keys(taken)) {
-		if n := replaced[repo]; n > 0 {
-			b.log().Info("dispatch: merge bot: newer evaluations replaced older ones before a step took them, and those build no group", "repo", repo, "replaced", n)
+	processed, blocked := map[string]bool{}, map[string]bool{}
+	for _, repo := range repos {
+		for {
+			b.mu.Lock()
+			queue := b.pending[repo]
+			if len(queue) == 0 {
+				delete(b.pending, repo)
+				b.mu.Unlock()
+				break
+			}
+			seen := queue[0]
+			b.mu.Unlock()
+			if seen.at.After(b.lastSeen[repo]) {
+				b.lastSeen[repo] = seen.at
+			}
+			if !b.recordGroup(ctx, repo, seen) {
+				blocked[repo] = true
+				break
+			}
+			b.latest[repo], processed[repo] = seen, true
+			b.mu.Lock()
+			b.pending[repo] = b.pending[repo][1:]
+			b.mu.Unlock()
 		}
-		b.recordGroup(ctx, repo, taken[repo])
-		b.lastSeen[repo] = taken[repo].at
 	}
 	for _, repo := range slices.Sorted(maps.Keys(b.lastSeen)) {
-		if now.Sub(b.lastSeen[repo]) > ActiveFor {
+		if b.Modes.Of(repo) == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
+		}
+		if !processed[repo] && !blocked[repo] {
+			if seen, held := b.latest[repo]; held {
+				seen.at = now
+				b.recordGroup(ctx, repo, seen)
+			}
 		}
 		b.recordOutcomes(ctx, repo, now)
 	}
@@ -231,31 +247,31 @@ func (b *Bot) Step(ctx context.Context) {
 // each issue it needs and the outcomes the group size is read from, where it differs from the last
 // group recorded of repo (sameGroup): a pass that changed nothing the group is made of records
 // none.
-func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) {
+func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
 	log := b.log().With("repo", repo)
 	outcomes, err := b.Store.LastOutcomes(ctx, repo, RateSample)
 	if err != nil {
 		log.Error("dispatch: merge bot: read the last outcomes", "error", err)
-		return
+		return false
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
-		return
+		return false
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.at, Mode: b.Modes.Of(repo), Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, seen), Outcomes: outcomes})
 	last, held, err := b.Store.LastGroup(ctx, repo)
 	if err != nil {
 		log.Error("dispatch: merge bot: read the last group", "error", err)
-		return
+		return false
 	}
 	if held && sameGroup(last, group) {
-		return
+		return true
 	}
 	if _, err := b.Store.RecordGroup(ctx, group); err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
-		return
+		return false
 	}
 	members := make([]int, len(group.Members))
 	for k, m := range group.Members {
@@ -263,6 +279,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) {
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "failure_rate", group.FailureRate, "sample", group.Sample, "left_out", len(group.LeftOut))
+	return true
 }
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
@@ -284,17 +301,11 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 			results[pr.Number] = IssueResults{Read: true}
 			continue
 		}
-		key := resultsKey{issue: pr.Rank.IssueKey, head: pr.Head}
-		if read, fresh := b.results[key]; fresh {
-			results[pr.Number] = read.results
-			continue
-		}
-		read, err := b.Results(ctx, key.issue, key.head)
+		read, err := b.Results(ctx, pr.Rank.IssueKey, pr.Head)
 		if err != nil {
-			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", key.issue, "head", key.head, "error", err)
+			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
 		}
-		b.results[key] = resultsRead{at: b.now(), results: read}
 		results[pr.Number] = read
 	}
 	return results

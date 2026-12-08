@@ -217,11 +217,14 @@ func TestMergeBotRedGroupAnAddedBuildFileReachesTheTargetsOfThePackageAbove(t *t
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
 }
 
-// A change whose file list GitHub cut short may touch any file: it reaches every failed target.
-func TestMergeBotRedGroupATruncatedFileListReachesEveryFailedTest(t *testing.T) {
+// A truncated change names no cause, even if its partial list touches a failed target.
+func TestMergeBotRedGroupATruncatedFileListLeavesTheCauseUnknown(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), {Number: 2, Files: []string{"b/c.go"}, Truncated: true}})
-	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+	if c.Unknown == "" {
+		t.Fatal("truncated changes were treated as a known cause")
+	}
+	wantVerdict(t, c, mergebot.CauseSplits, nil)
 }
 
 // Each failed target of every failed job counts: the members each names alone leave, and the

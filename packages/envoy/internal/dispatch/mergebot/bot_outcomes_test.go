@@ -248,8 +248,8 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
 		t.Fatalf("a second step recorded\n  %s\nwant what the first did\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
-	if again := gh.reads()[asked:]; !slices.Equal(again, []string{"pull 5", "runs g5"}) {
-		t.Fatalf("the second step read %v of GitHub; want #5 and g5's runs alone, the one head whose run still ran", again)
+	if again := gh.reads()[asked:]; !slices.Equal(again, []string{"pull 5", "runs g5", "runs g6", "runs g6-again"}) {
+		t.Fatalf("the second step read %v; want the waiting head's run and the still-queued group's runs", again)
 	}
 
 	gh.mu.Lock()
@@ -262,10 +262,8 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	}
 }
 
-// A head that left the queue and came back at the same head before its outcome was decided has
-// not ended, and a head whose merge group's run still runs past mergebot.EndedBound is recorded
-// left_other with that run. A bot that keeps the returned head ended records it once its run
-// fails; one that waits forever records nothing for the other.
+// A head back in the queue has not ended, and elapsed time does not turn a running
+// group's head into a known outcome.
 func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -296,8 +294,7 @@ func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
 	now.set(botPassAt.Add(4 * time.Hour))
 	evaluate(bot)
 	bot.Step(t.Context())
-	want := []string{outcomeText(mergebot.Outcome{Number: 8, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-170 * time.Minute), GroupSHA: "g8", Run: 81})}
-	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
-		t.Fatalf("with #7 back in the queue and g8's run past the bound the bot recorded\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	if got := recordedOutcomes(t, s); len(got) != 0 {
+		t.Fatalf("with #7 back in the queue and g8 still running the bot recorded %v; want none", got)
 	}
 }

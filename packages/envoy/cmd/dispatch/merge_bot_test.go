@@ -24,8 +24,8 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, database.Pool, nil, api.Deps{Store: database})
 	evaluator := mergeWindowEvaluator(bootConfig{MergeWindowWorkerURL: "http://merge-window.example:8780"}, database.Pool, nil, repos, bot)
-	if evaluator.OnEvaluation == nil {
-		t.Fatal("the boot's evaluator has no hook, so no pass reaches the merge bot")
+	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil {
+		t.Fatal("the boot's evaluator does not forward evaluations and lease-held passes")
 	}
 	head := strings.Repeat("1", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",

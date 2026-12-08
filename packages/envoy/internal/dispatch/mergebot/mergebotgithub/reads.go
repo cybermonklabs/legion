@@ -192,9 +192,9 @@ func explains(job delivery.FetchedJob) bool {
 // (delivery.ListPullRequestFiles) where the pull request is still at head, by GitHub's status of
 // it: a removed file's path in Removed; an added or copied file's path in Files and Added; a
 // renamed file's new path in Files and Added, and its previous path in Removed; and every other
-// file's path in Files. Truncated is set where the listing holds fewer files than GitHub counts for
-// the change. A pull request at another head now is Truncated with no file: its files now are not
-// the change its merge group held.
+// file's path in Files. Truncated is set when the listing is shorter than GitHub's count,
+// or the head or count differs before and after the file read. A moved head names no
+// historical change, and its files must not identify a cause.
 func (r Reads) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
@@ -215,6 +215,13 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 		return mergebot.MemberChange{}, err
 	}
 	change.Truncated = len(files) < end.ChangedFiles
+	after, err := delivery.FetchPullRequestEnd(ctx, r.clock, r.client, owner, name, number)
+	if err != nil {
+		return mergebot.MemberChange{}, err
+	}
+	if after.Head != head || after.ChangedFiles != end.ChangedFiles {
+		return mergebot.MemberChange{Number: number, Truncated: true}, nil
+	}
 	for _, f := range files {
 		switch f.Status {
 		case "removed":
