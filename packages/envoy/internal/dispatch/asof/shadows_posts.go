@@ -394,6 +394,8 @@ func commentDeliveriesShadow(cut string) string {
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
 //     (acceptDelivery, api/message_delivery.go).
+//   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
+//     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
@@ -420,7 +422,9 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		d.urgency as urgency,
 		d.connected_only as connected_only,
-		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at
+		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

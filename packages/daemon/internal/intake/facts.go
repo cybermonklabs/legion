@@ -3310,9 +3310,11 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		writes = local.InFlight()
 	}
 	joins := store.CommitScoped(ctx)
+	timing := applyTiming(ctx, joins)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	timing.mark(preparedStage)
 	turn := func() {}
 	if turns, ok := pool.(factTurns); ok && !joins {
 		release, err := turns.FactTurn(ctx)
@@ -3321,15 +3323,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		turn = release
 	}
+	timing.mark(turnedStage)
 	defer turn()
 	var result Result
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it.
-		store.OnCommit(ctx, turn)
+		store.OnCommit(ctx, timing.release(turn))
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
+		timing.mark(lockedStage)
+		defer timing.mark(handledStage)
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
