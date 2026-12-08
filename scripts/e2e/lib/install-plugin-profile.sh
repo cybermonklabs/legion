@@ -5,7 +5,7 @@
 # untouched. A Legion pane needs both: the daemon's boot gate refuses pi-legion without pi-envoy, so
 # every stage installs each in turn, into a --dest of its own.
 #
-#   scripts/e2e/lib/install-plugin-profile.sh --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--omp <mise tool spec> | --omp-path <binary>]
+#   scripts/e2e/lib/install-plugin-profile.sh --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--omp <mise tool spec> | --omp-path <binary>] [--pack <tarball>]
 #
 # --home is the HOME Oh My Pi runs under for the profile, made by make_omp_home (lib/omp-home.sh): the
 # profile is <home>/.omp/profiles/<name>, and the caller's own HOME is refused.
@@ -14,7 +14,7 @@
 # (so a caller can write `manifest=$(…)`); every step's own output goes to stderr.
 #
 # The plugin is packed by lib/pack-plugin.sh, the one pack step every branch-built install shares
-# (its header maps each step to the release's), then:
+# (its header maps each step to the release's), unless --pack supplies an already built pack, then:
 #   1. unpack the tarball into <dir>           worker.Dockerfile's `tar xzf ./*.tgz -C /out/<package>`
 #   2. OMP_PROFILE=<name> omp plugin install   worker.Dockerfile's `omp plugin install /opt/legion/<package>`
 #   3. verify with OMP_PROFILE=<name> omp plugin list
@@ -32,7 +32,7 @@ set -euo pipefail
 me=install-plugin-profile
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir>" >&2
+  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--omp <spec> | --omp-path <binary>] [--pack <tarball>]" >&2
   exit 2
 }
 
@@ -46,6 +46,7 @@ have_home=
 have_dest=
 omp_spec=
 omp_path=
+pack=
 while [ $# -gt 0 ]; do
   case "$1" in
   --package)
@@ -76,6 +77,12 @@ while [ $# -gt 0 ]; do
   --omp-path)
     [ $# -ge 2 ] && [ -n "$2" ] || refuse "--omp-path needs a value: the absolute path of the Oh My Pi binary to run"
     omp_path=$2
+    shift 2
+    ;;
+  --pack)
+    [ $# -ge 2 ] && [ -n "$2" ] || refuse "--pack needs a value: the prebuilt plugin tarball"
+    pack=$(realpath -e -- "$2") || refuse "--pack $2 is not a readable plugin tarball"
+    [ -f "$pack" ] && [ -r "$pack" ] || refuse "--pack $pack is not a readable plugin tarball"
     shift 2
     ;;
   *) refuse "unknown argument: $1" ;;
@@ -157,10 +164,16 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+tarball=$pack
+if [ -z "$tarball" ]; then
+  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+fi
 packed=$(tar xzOf "$tarball" package/package.json)
 name=$(jq -r .name <<<"$packed")
 version=$(jq -r .version <<<"$packed")
+if [ -n "$pack" ] && [ "$name" != "$(jq -r .name "$root/packages/$package/package.json")" ]; then
+  refuse "--pack names $name, not the requested $package"
+fi
 
 mkdir -p "$dest"
 tar xzf "$tarball" -C "$dest" --strip-components=1

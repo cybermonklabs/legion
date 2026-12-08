@@ -1160,6 +1160,189 @@ Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECR
 With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the `go run` of nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
 
+### Prebuilt public inputs
+
+`LEGION_E2E_PREBUILT_INPUTS` names a JSON identity record for an externally prepared arm.
+`LEGION_E2E_PREBUILT_FIXTURE_REF` names the expected full HEAD harness commit, independently of that record.
+With both set, `prerequisites` validates the record before any service, broker request or model request.
+The live phase runs no Go build/run/install, module resolution, Bun install/build/pack, npm install or mise install.
+It still unpacks the supplied plugin packs and uses the existing `omp plugin install <local directory>` and `plugin list --json` mechanics.
+With `LEGION_E2E_PREBUILT_INPUTS` absent, all original inline build and installation paths remain.
+
+Keep a separate record for each arm.
+The checkout's Git HEAD is that arm's production revision: HEAD production for HEAD, BASE production for BASE.
+At BASE, copy only the HEAD harness files declared on this case's `scripts/e2e/check-states-move.red.txt` row.
+Do not copy HEAD programs, plugin source, dependency manifests, lockfiles or tool pins over BASE.
+The record's `fixtures` must list exactly those copies, each as `{"path":"scripts/e2e/..."}` before recording.
+The current row copies the driver, `lib/built-from.sh`, `lib/dispatch-identity.sh` and `lib/install-plugin-profile.sh`.
+All other source must equal the production commit.
+
+The record has `schema: 1`, full `production_revision` and `fixture_revision` commit IDs, `fixtures`, and the following exact `outputs` keys.
+Each output carries its absolute `path` and the `source_tree` its builder recorded when it built the output: the tree `--prepare-inputs` wrote before the builds, or, for a reused output, the tree of the earlier valid record it comes from.
+Output paths and the record live outside the checkout, except `dependencies`, which names the installed checkout itself.
+
+| Output key | Prepared output |
+| --- | --- |
+| `legion` | Executable built from this arm's `packages/daemon/cmd/legion` |
+| `envoy-listener` | Executable built from this arm's `packages/envoy/cmd/listener` |
+| `envoy-dispatch` | Executable built from this arm's `packages/envoy/cmd/dispatch` |
+| `dev-oidc-issuer` | Executable built from this arm's `packages/envoy/cmd/dev-oidc-issuer` |
+| `nats-server` | Executable of the module/version this arm's `packages/envoy/go.mod` requires |
+| `dependencies` | This arm's checkout after `bun install --frozen-lockfile`, including root and every workspace's `node_modules` |
+| `claude-envoy` | Plugin directory built with this arm's pinned Bun, including `dist/envoy-channel.js` and `legion/` |
+| `pi-envoy`, `pi-legion` | Tarballs made by this arm's existing `lib/pack-plugin.sh` |
+| `claude` | Native Claude Code executable matching this arm's `packages/daemon/docker/claude-code` lockfile installation |
+| `omp-archive` | The linux-x64 release archive `.omp-pin` names, whose SHA-256 is this arm's `packages/daemon/docker/worker.Dockerfile` `ARG OMP_SHA256`, fetched and checked as `.github/actions/install-omp` does |
+| `omp` | That archive's `<dir>/bin/omp`, unpacked as `install-omp` unpacks it; also used for both local plugin installations |
+
+Identity takes three steps of `lib/built-from.sh <root> <step> <record> <fixture-ref>`, none of which builds or installs anything.
+`--prepare-inputs` runs after the checkout and its fixture copies, before any build: it writes `production_tree`, the effective `source_tree`, and each fixture's Git `blob` and `mode`.
+`--record-inputs` runs after the builds: it refuses a checkout whose tree is no longer the prepared one and an output whose `source_tree` is not that tree, then writes each output's `sha256`, `pins` (`bun`, `omp`, `omp_sha256`, `nats`, `claude`) and `observed` (the first line of the `omp` and `claude` outputs' `--version`).
+`--check-inputs` runs in `prerequisites` and refuses any difference from the record.
+The effective tree starts at the production commit and includes every declared fixture copy from the independently supplied fixture revision.
+Each step reconstructs that tree in a temporary Git index and refuses any other source change.
+Recording and checking retain the existing Go VCS revision/modified check for all four Go programs; a VCS stamp alone cannot identify a second edit to an already dirty tree.
+They also hold the NATS executable's module/version build information to this arm's `packages/envoy/go.mod`, the installed Bun to `.bun-version`, and Claude Code's `--version` to this arm's `packages/daemon/docker/claude-code/package.json`.
+Oh My Pi is held to its release archive: the archive's digest must equal `ARG OMP_SHA256`, and the `omp` output's bytes must equal the archive's one `<dir>/bin/omp`.
+Its CLI version is recorded as observed and never compared with the fork's tag, which holds more than the version the CLI prints.
+Files use SHA-256 of their bytes.
+Directories use SHA-256 of a sorted GNU tar stream with fixed timestamps and ownership, preserved modes and symlink targets, no symlink dereferencing, hard links stored as the files they name, and only top-level `.git` and `.jj` metadata excluded.
+The `dependencies` digest therefore covers the installed checkout, not merely its root `node_modules` links.
+Provision a self-contained frozen install whose Bun store is inside that checkout, not links to an unrecorded external dependency store.
+Keep output paths and dependency links unchanged between recording and use; stage any relocation before recording.
+The run prints every output's identity and keeps the public identity fields in `prebuilt-inputs.json` beside its native evidence.
+No provisioning input contains a credential or private auth state.
+
+#### Credential-free provisioning Job payload
+
+Run these commands only through the existing manager-submitted builds Job route, not in the issue pod.
+The manager supplies a public source repository or bundle as `PUBLIC_SOURCE`, the arm's production ref as `PRODUCTION_REF`, the registered HEAD harness commit as `FIXTURE_REF`, both reachable in the clone, and absolute `root` and `out` paths on scratch storage, `out` outside the checkout.
+Use the arm's pinned Go and Bun toolchains on a linux-x64 host, the one platform whose archive `ARG OMP_SHA256` pins.
+Reuse an output only from an existing record whose `source_tree` is this arm's prepared tree and whose recorded digest still matches; provision only the missing outputs.
+The commands below show how to prepare a fresh arm, not evidence that provisioning ran.
+Claude Code's installation is for the runtime, not a redistributable public artifact.
+
+```bash
+set -euo pipefail
+export TMPDIR="$out/tmp" HOME="$out/home" GOCACHE="$out/go-cache" GOMODCACHE="$out/go-mod"
+export XDG_CACHE_HOME="$out/cache" XDG_CONFIG_HOME="$out/config" XDG_DATA_HOME="$out/data"
+export BUN_INSTALL_CACHE_DIR="$out/bun-cache"
+mkdir -p "$TMPDIR" "$HOME" "$GOCACHE" "$GOMODCACHE" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+git clone --no-checkout "$PUBLIC_SOURCE" "$root"
+git -C "$root" checkout --detach "$PRODUCTION_REF"
+fixtures=(
+  scripts/e2e/claude-backend-tmux.sh
+  scripts/e2e/lib/built-from.sh
+  scripts/e2e/lib/dispatch-identity.sh
+  scripts/e2e/lib/install-plugin-profile.sh
+)
+git -C "$root" archive "$FIXTURE_REF" "${fixtures[@]}" | tar -xf - -C "$root"
+record="$out/prebuilt-inputs.json"
+jq -n --arg production "$(git -C "$root" rev-parse HEAD)" \
+  --arg fixture "$(git -C "$root" rev-parse "$FIXTURE_REF^{commit}")" '
+  {schema: 1, production_revision: $production, fixture_revision: $fixture,
+   fixtures: ($ARGS.positional | map({path: .})), outputs: {}}' --args "${fixtures[@]}" >"$record"
+bash "$root/scripts/e2e/lib/built-from.sh" "$root" --prepare-inputs "$record" "$FIXTURE_REF"
+tree=$(jq -er .source_tree "$record")
+# built NAME PATH binds an output, as it is built, to the tree prepared before the builds.
+built() {
+  jq --arg name "$1" --arg path "$2" --arg tree "$tree" \
+    '.outputs[$name] = {path: $path, source_tree: $tree}' "$record" >"$record.new"
+  mv -- "$record.new" "$record"
+}
+mkdir -p "$out/nats-bin" "$out/claude-code" "$out/omp"
+go -C "$root/packages/daemon" build -buildvcs=true -o "$out/legion" ./cmd/legion
+built legion "$out/legion"
+go -C "$root/packages/envoy" build -buildvcs=true -o "$out/envoy-listener" ./cmd/listener
+built envoy-listener "$out/envoy-listener"
+go -C "$root/packages/envoy" build -buildvcs=true -o "$out/envoy-dispatch" ./cmd/dispatch
+built envoy-dispatch "$out/envoy-dispatch"
+go -C "$root/packages/envoy" build -buildvcs=true -o "$out/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+built dev-oidc-issuer "$out/dev-oidc-issuer"
+nats_version=$(go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
+GOBIN="$out/nats-bin" go -C "$root/packages/envoy" install "github.com/nats-io/nats-server/v2@$nats_version"
+built nats-server "$out/nats-bin/nats-server"
+(cd "$root" && bun install --frozen-lockfile)
+built dependencies "$root"
+bun "$root/packages/claude-envoy/scripts/build.ts" --out "$out/claude-envoy"
+built claude-envoy "$out/claude-envoy"
+envoy_pack=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$out/pi-envoy-pack")
+built pi-envoy "$envoy_pack"
+legion_pack=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-legion "$out/pi-legion-pack")
+built pi-legion "$legion_pack"
+# The archive and digest .github/actions/install-omp fetches and checks, unpacked as it unpacks it.
+omp_pin=$(<"$root/.omp-pin")
+[[ $omp_pin != *..* ]]
+[[ $omp_pin =~ ^github:([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+)$ ]]
+omp_tag=v${BASH_REMATCH[3]}
+omp_url="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/releases/download/$omp_tag/omp-$omp_tag-linux-x64.tar.gz"
+omp_archive="$out/omp-$omp_tag-linux-x64.tar.gz"
+curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 -o "$omp_archive" "$omp_url"
+omp_digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$root/packages/daemon/docker/worker.Dockerfile")
+[ "$(sha256sum "$omp_archive" | cut -d' ' -f1)" = "$omp_digest" ]
+tar -xzf "$omp_archive" -C "$out/omp" --strip-components=1 --no-same-owner
+built omp-archive "$omp_archive"
+built omp "$out/omp/bin/omp"
+cp "$root/packages/daemon/docker/claude-code/package.json" \
+  "$root/packages/daemon/docker/claude-code/package-lock.json" "$out/claude-code/"
+(cd "$out/claude-code" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$out/npm-cache")
+built claude "$out/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+GOTOOLCHAIN=local bash "$root/scripts/e2e/lib/built-from.sh" "$root" --record-inputs "$record" "$FIXTURE_REF"
+GOTOOLCHAIN=local bash "$root/scripts/e2e/lib/built-from.sh" "$root" --check-inputs "$record" "$FIXTURE_REF"
+```
+
+Before releasing the Job outputs, exercise the native mismatch controls.
+An output digest changed in a copy of the record must be refused.
+A record with the other arm's `legion` path and its correct byte hash must still be refused by the original VCS stamp check.
+An output whose `source_tree` names another tree, a changed fixture blob, fixture revision, prepared tree or production revision, and a changed recorded tool pin or observed version must be refused before live work.
+So must an `omp-archive` whose digest is not `ARG OMP_SHA256`, and an `omp` output that is not that archive's `bin/omp`.
+Use actual provisioned binaries and records, not mocked commands or source-text assertions.
+These setup refusals are controls, never the BASE row's RED proof.
+
+#### Isolated named runtime
+
+The parent supplies the prepared checkout and outputs at their recorded paths, with the same Git production HEAD and the fixture commit available locally.
+Run this case alone on its documented issue-pod proxy/key-file route, with no concurrent pod build, compile or test.
+The parent supplies an owned `runtime_dir` under scratch storage.
+Keep the run's HOME, XDG directories, caches, mise data, evidence and private Postgres under its TMPDIR; set these paths only in the runtime subshell, without changing the parent session's HOME or copying auth state.
+The parent obtains an owned 0600 gateway-key copy through the existing runtime credential route before this command; the subshell removes that exact copy on every exit.
+`PROOF_HUMAN_SECRET` names the broker proxy profile of the proof human's App, as `LEGION_E2E_PROOF_HUMAN_SECRET` above takes it, and `MODEL_BASE_URL` the deployment's model gateway; the parent supplies both at runtime, and this repository names neither.
+No provisioning Job receives any of them.
+
+```bash
+(
+  trap 'rm -f -- "$owned_key"' EXIT
+  export TMPDIR="$runtime_dir/tmp"
+  export HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/cache" XDG_CONFIG_HOME="$TMPDIR/config"
+  export XDG_DATA_HOME="$TMPDIR/data" XDG_STATE_HOME="$TMPDIR/state"
+  export GOCACHE="$TMPDIR/go-cache" GOMODCACHE="$TMPDIR/go-mod"
+  export BUN_INSTALL_CACHE_DIR="$TMPDIR/bun-cache" MISE_DATA_DIR="$TMPDIR/mise"
+  mkdir -p "$TMPDIR" "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" \
+    "$GOCACHE" "$GOMODCACHE" "$BUN_INSTALL_CACHE_DIR" "$MISE_DATA_DIR" || exit
+  evidence_dir=$(mktemp -d "$TMPDIR/claude-evidence.XXXXXXXX") || exit
+  LEGION_E2E_PREBUILT_INPUTS="$out/prebuilt-inputs.json" \
+  LEGION_E2E_PREBUILT_FIXTURE_REF="$FIXTURE_REF" \
+  LEGION_E2E_PROOF_HUMAN_SECRET="${PROOF_HUMAN_SECRET:?}" \
+  LEGION_E2E_MODEL_ROUTE=key-file \
+  LEGION_E2E_ANTHROPIC_KEY_FILE="$owned_key" \
+  LEGION_E2E_MODEL_BASE_URL="${MODEL_BASE_URL:?}" \
+  CLAUDE_E2E_EVIDENCE_DIR="$evidence_dir" \
+    bash "$root/scripts/e2e/claude-backend-tmux.sh"
+)
+```
+
+Leave `LEGION_E2E_REVIEW_APP_KEY_COMMAND` unset on this route.
+The complete driver, its smoke check identifier, failed tester result, second implementer step, c-real PASS and lower-one FAIL requirements, GitHub/model routes and teardown are unchanged.
+At BASE, a setup refusal, skip, missing case or bare nonzero exit proves no RED assertion.
+Keep complete native output and report unreachable later steps as not run.
+This remains an `elsewhere` case, not a hosted CI lane or an inventory pass.
+
+The narrow existing checks for these seams are `claude-backend-choices.test.ts` (host choices, default NATS lifecycle, Claude Code and Oh My Pi reuse/fallback, routes and step-models reading), `install-plugin-profile.test.ts` (default pinned/explicit Oh My Pi selection, isolated local plugin installation and listing, and input refusals), and `claude-backend-bun-pin.test.ts` (refusal of an unpinned Bun before the rig).
+They cover the ordinary helper paths; the actual provisioned mismatch controls and real named runtime are still required for the prebuilt path.
+Run `bash -n` and the repository-pinned ShellCheck on the edited shell files, those named behavior tests, and `.github/scripts/select-e2e-proofs.test.sh` for the existing manifest contract.
+Do not replace those checks with a source-text or mock-echo test.
+
+
 ## dispatch-live-stop.sh
 
 This proof stops a running turn from Dispatch's live view.
@@ -3754,10 +3937,22 @@ the run's work directory, the driver binary among it, is under `TMPDIR` too.
 ## role-holders-real-sessions.sh
 
 ```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp \
+LEGION_OMP_PATH="$LEGION_TEST_OMP" \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  RH_MODE=<"" | owed | r4 | landed | stale> bash scripts/e2e/role-holders-real-sessions.sh [DRIVER]     # → "role holders real sessions e2e: PASS in <n>s", exit 0
+  RH_MODE='' bash scripts/e2e/role-holders-real-sessions.sh [DRIVER]
 ```
+
+`LEGION_TEST_OMP` in this command names the absolute executable path of the build `.omp-pin` pins, as exported by `.github/actions/install-omp`.
+Use the complete default mode, `RH_MODE=''`, to check the tester's completion; the other modes do not run `1d-a-role-the-daemon-starts-is-listed`.
+That step writes the tester's `test` handoff under its real session, naming the same full-SHA head as the seeded pull request and GitHub stand-in.
+Before releasing the held model turn, it applies the passing state at that head through `testedAs` and `checkstatetest.ApplyTested`.
+The real plugin then calls `handoff_complete` without a verdict, the daemon moves the issue from testing to reviewing, and the reviewer the daemon starts must ready its real pane.
+
+The host needs `go`, `awk`, `bash`, `tar`, `bun`, `jj`, `git` and `python3`, the checkout's `node_modules` from `bun install --frozen-lockfile`, and libpq for the loopback-DSN guard.
+The PostgreSQL role must be able to create and drop the run's databases, and the server must offer pgvector.
+`LEGION_E2E_NATS_BIN` can name a supplied `nats-server`; otherwise the script installs its pinned server.
+All model and GitHub endpoints are loopback stand-ins, and Dispatch's token is minted inside the run.
+No model, GitHub or deployed Dispatch credential is needed.
 
 The live proof of dispatch://INFRA-3994's `v-holders-published` with real role sessions: after each start of a role and each end of a claim, Dispatch's set of an issue's role sessions (`GET /api/v1/issues/<key>/role-holders`) names each session that holds a role, and no other.
 Each step compares that set with what the daemon's own operator listing says is live for the issue at that moment, and every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
@@ -3776,7 +3971,7 @@ Mode `landed`'s same-session relaunch holds its claim's start again, for the res
 
 | mode | what it drives |
 | :--- | :--- |
-| `""` | the start of a role (a tester and an implementer; a reviewer the daemon starts itself once the real tester's own `legion` tool completes testing with a pass; a planner whose first ready the store refuses with 503 and whose own plugin's retry is taken; a planner that readies while Dispatch is down; fifty planners whose starts open at once), the end of a claim (an operator suspend, an operator stop, and a suspend and resume), and a restart after an end whose queue the store refused, an end whose claim then reads as last changed eight days ago, and an end whose row was queued while Dispatch was down |
+| `""` | the start of a role (a tester and an implementer; a reviewer the daemon starts itself once the real tester's own `legion` tool completes testing without a verdict and the check state passes at its recorded head; a planner whose first ready the store refuses with 503 and whose own plugin's retry is taken; a planner that readies while Dispatch is down; fifty planners whose starts open at once), the end of a claim (an operator suspend, an operator stop, and a suspend and resume), and a restart after an end whose queue the store refused, an end whose claim then reads as last changed eight days ago, and an end whose row was queued while Dispatch was down |
 | `owed` | an end whose write the daemon owes, for a suspend and for a stop: another transaction holds the claim's row until the request has answered, which must be the 500 of a write that ran out its deadline, with the daemon's memory holding the end and the row not; then, with no new request, the claim's next decision must make the write and Dispatch must list the session no more |
 | `r4` | a restart with the end's PUT held in flight at the proxy, a stop whose outbox insert the store refuses, and a restart after the publish rows were deleted, which only the boot's own pass publishes |
 | `landed` | a walk of one issue's roles: an end whose first write the store refused, for a suspend and for a stop; a relaunch in a fresh session; a same-session relaunch; and a claim that fails because its model refuses every turn with an `invalid_request_error` |
@@ -3789,7 +3984,11 @@ The driver builds `legion` and Dispatch from the checkout when it starts, and a 
 
 `ROLE_HOLDERS_REAL_SESSIONS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), each pane's (`panes/`) and the driver's output.
 The run around the driver is [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s.
-Mode `""` runs 59 Oh My Pi processes, so it runs on a devbox or a pod with the memory for them, and not on a GitHub-hosted runner.
+Mode `""` runs 59 Oh My Pi processes, so it does not run in a shared issue pod or on a GitHub-hosted runner.
+In the build cluster, run it as a credential-free `builds` Job submitted through the MultiKueue manager.
+Profile this workload before choosing its resources, set the Job's deadline within its class's limit, and keep the script's 40-minute driver bound.
+Keep the complete default run, including the fleet and restart checks, and require the script's final PASS and the driver's `--- PASS: TestRoleHoldersRealSessionsLive (` line.
+These are verification instructions, not a recorded run of the repaired completion.
 
 ## busy-relaunch-delivery.sh
 
@@ -4379,6 +4578,16 @@ The script reports the control as biting only for that failure in that check's o
 A failure there in other words, such as the line the driver prints when its harness fails because the base daemon died, is `no control`.
 Either flag runs part one alone: the control is part one's, and part two carries a control of its own, its base arm.
 
+For the testing-move inventory, `check-states-move.red.txt` retains the full default `--part both` command.
+If part one fails at the change's merge base, the script exits before part two; that RED is evidence for part one alone.
+It does not establish that `TestRealSessionsTellAndAnswerANewVersionLive` ran at that base.
+Part two therefore needs a separate measured disposition for its fixture inputs.
+First check whether the merge-base form of an altered fixture remains valid at the head, using the real setup and driver, and restore that form if it does.
+If changed inputs remain necessary, extend this script's existing `--part` option with a part-two-only mode using the same setup and driver, then run part two at the head and the change's merge base.
+That mode is not available in the `one|both` interface documented here.
+Keep `one`, `both`, every arm and every repetition; neither a diff-only classification nor a part-one failure supplies part two's execution evidence.
+The script's prompt-control base described above is a different choice from the testing change's merge base.
+
 ### Part two
 
 Every part a session touches is the real one.
@@ -4837,6 +5046,38 @@ Each fault above has its row, `--lower-one` fails both comparisons, and two issu
 One row renders the made records through the real `dispatch steps` code and holds the text to the fixture.
 Three rows read what the whole-chain test captured in CI: a Claude Code session, and both issues' records, read lines and transcripts.
 The other rows read made read lines, or none.
+
+### Running the complete step-models chain
+
+`TestStepModelsLive` in `packages/daemon/internal/daemon/step_models_live_test.go` runs both real harnesses, its comparator and both controls.
+No entry script runs it.
+`check-states-move.red.txt` therefore retains its named `go test -tags e2e` command as a `cmd` row.
+The required binary variables are `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE`, not `LEGION_OMP_PATH`.
+Set them to the executable builds pinned by `.omp-pin` and `.claude-code-pin`, respectively.
+The install procedures are `.github/actions/install-omp/action.yml` and `.github/actions/install-claude-code/action.yml`; neither binary's install path is fixed here.
+
+Use Linux with the checkout's Go toolchain, `bun` after `bun install --frozen-lockfile` at the root, `jj` 0.38 or later and `git` on `PATH`.
+Set `LEGION_TEST_PG_DSN` to a dedicated test PostgreSQL 18 server with pgvector and a role allowed to create and drop databases.
+The broker is `internal/testnats`'s: provide Docker for its pinned test image, or set both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` to a dedicated test server with JetStream and monitoring enabled.
+`LEGION_E2E_NATS_BIN` alone does not supply that broker.
+The model endpoints are the test's own stand-ins; no model credential is required.
+
+From the checkout root, with those prerequisites supplied and `TMPDIR` outside the checkout:
+
+```sh
+run=$(mktemp -d "${TMPDIR:?}/step-models-chain.XXXXXXXX")
+export LEGION_E2E_STEP_MODELS_EVIDENCE="$run"
+export LEGION_E2E_DAEMON_LOG="$run/daemon.log"
+(cd packages/daemon &&
+  go test -tags e2e -count=1 -timeout 40m -v -run '^TestStepModelsLive$' ./internal/daemon/) &&
+  test -s "$run/passed.txt"
+```
+
+Require the named test's `--- PASS: TestStepModelsLive (` line and the fresh `passed.txt`, which the test writes only after all checks pass.
+Outside GitHub Actions, either binary variable being unset skips the test and exits 0; an unset database DSN can also skip it.
+A `cmd` row reads exit status alone, so that zero exit is not proof.
+Read its BASE log separately: a failure must be caused by the copied change, not by absent prerequisites, and a skipped run establishes neither RED nor a meaningful GREEN.
+The command above is a verification procedure, not a claim that this chain has run.
 
 ## review-range.sh
 
@@ -5880,7 +6121,9 @@ The helper fails, naming both sides, when a binary:
 - has a modified flag that disagrees with the tree now.
 
 The stamp does not hash a changed tree, so an edit made after the build to a tree that was already changed goes unseen.
-Every caller runs the helper right after its build.
+Inline-build callers run the helper right after their build.
+The prebuilt-input modes above supplement that stamp with the arm's effective tree and recorded output digests; ordinary callers keep the original interface.
+
 
 ## lib/pack-plugin.sh
 
@@ -5971,6 +6214,13 @@ Each item below names a flag, then what it means.
   optional: the Oh My Pi binary steps 2 and 3 run in place of a build, an absolute path to an executable file, run by its real path with no `mise` call at all, as the daemon runs `LEGION_OMP_PATH` (`ResolveInvocation`, `packages/daemon/internal/omplaunch`).
   [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) passes `LEGION_OMP_PATH` here where it is set, as a Legion issue pod sets it to its own Oh My Pi: mise has no build of the pin there, and an install would download one for these two steps alone.
   Refused when empty, beside `--omp`, when it is not an absolute path, and when it is not an executable file.
+
+- `--pack <tarball>`
+
+  optional: a supplied pack from `lib/pack-plugin.sh`, used instead of invoking the pack/build step.
+  The same unpack, local-directory installation and listing verification still run.
+  The tarball must be readable and name the requested package.
+  Its source and output identity are the caller's responsibility; `claude-backend-tmux.sh` checks them before live work.
 
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;

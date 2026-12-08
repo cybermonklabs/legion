@@ -101,6 +101,13 @@
 # LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
 # installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
 # of .omp-pin (resolve_omp).
+# LEGION_E2E_PREBUILT_INPUTS instead names a public output identity record made by
+# lib/built-from.sh --prepare-inputs and --record-inputs. With LEGION_E2E_PREBUILT_FIXTURE_REF
+# naming the expected harness revision, prerequisites checks the arm's production tree, every
+# declared fixture, each output's build-time tree and every output digest before any service,
+# broker or model work. This route builds/installs nothing: it reuses four Go programs, pinned
+# NATS, the installed checkout's frozen dependencies, claude-envoy, both plugin packs, Claude Code,
+# and Oh My Pi as its pinned release archive's bin/omp. See README.md for provisioning.
 # Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
 # that role's own environment, which every process the run starts would inherit: its Oh My Pi
 # session and profile, among them the deployment's live session store and the role's own agent
@@ -188,6 +195,12 @@ rig_nats=
 # PATH installs (resolve_claude_code): the worker image's, which an issue pod's own Claude launch
 # installs from too.
 claude_code_pin=/opt/legion/claude-code
+prebuilt_inputs=${LEGION_E2E_PREBUILT_INPUTS:-}
+prebuilt_issuer=
+prebuilt_nats_bin=
+prebuilt_claude_bin=
+plugin_envoy_pack=()
+plugin_legion_pack=()
 daemon_pid=
 dispatch_pid=
 listener_pid=
@@ -351,6 +364,15 @@ start_postgres() {
 
 start_nats() {
   local nats_version
+  if [ -n "${prebuilt_nats_bin:-}" ]; then
+    mkdir -p "$work/nats-store"
+    start_process nats "$prebuilt_nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
+    await_start nats "$nats_pid" 60 "the prebuilt NATS server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
+    port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
+      fail "the nats-server logged no client port; see $evidence/logs/nats.log"
+    rig_nats="prebuilt $prebuilt_nats_bin"
+    return 0
+  fi
   if command -v docker >/dev/null; then
     # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
@@ -380,6 +402,7 @@ start_nats() {
 
 stop_rig_services() {
   if command -v docker >/dev/null; then
+    [ -z "${prebuilt_nats_bin:-}" ] || stop_tree "$nats_pid" || true
     docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
     return 0
   fi
@@ -416,6 +439,10 @@ db_value() {
 # must name the release package.json pins.
 resolve_claude_code() {
   local dir=$work/claude-code platform want printed got
+  if [ -n "${prebuilt_claude_bin:-}" ]; then
+    claude_bin=$prebuilt_claude_bin
+    return 0
+  fi
   if command -v claude >/dev/null; then
     claude_bin=$(command -v claude)
     return 0
@@ -1153,8 +1180,29 @@ if ! command -v docker >/dev/null; then
     fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and a go run of nats-server"
   command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
 fi
-command -v claude >/dev/null || command -v npm >/dev/null ||
-  fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
+if [ -n "$prebuilt_inputs" ]; then
+  for tool in git tar sha256sum realpath; do command -v "$tool" >/dev/null || fail "$tool is required for prebuilt inputs"; done
+  [ -n "${LEGION_E2E_PREBUILT_FIXTURE_REF:-}" ] ||
+    fail "LEGION_E2E_PREBUILT_FIXTURE_REF must name the registered HEAD harness revision"
+  prebuilt_inputs=$(realpath -e -- "$prebuilt_inputs")
+  built=$(GOTOOLCHAIN=local bash "$root/scripts/e2e/lib/built-from.sh" "$root" --check-inputs "$prebuilt_inputs" "$LEGION_E2E_PREBUILT_FIXTURE_REF") ||
+    fail "the prebuilt inputs do not match this arm; no live work was started"
+  while IFS= read -r line; do note "$line"; done <<<"$built"
+  # Keep only the public identity fields, not arbitrary extra fields of the supplied JSON.
+  jq '{schema, production_revision, production_tree, fixture_revision, source_tree, pins, observed,
+    fixtures: (.fixtures | map({path, blob, mode})),
+    outputs: (.outputs | map_values({path, sha256, source_tree}))}' "$prebuilt_inputs" >"$evidence/prebuilt-inputs.json"
+  prebuilt_issuer=$(jq -r '.outputs["dev-oidc-issuer"].path' "$prebuilt_inputs")
+  prebuilt_nats_bin=$(jq -r '.outputs["nats-server"].path' "$prebuilt_inputs")
+  prebuilt_claude_bin=$(jq -r '.outputs.claude.path' "$prebuilt_inputs")
+  LEGION_OMP_PATH=$(jq -r '.outputs.omp.path' "$prebuilt_inputs")
+  export LEGION_OMP_PATH
+  plugin_envoy_pack=(--pack "$(jq -r '.outputs["pi-envoy"].path' "$prebuilt_inputs")")
+  plugin_legion_pack=(--pack "$(jq -r '.outputs["pi-legion"].path' "$prebuilt_inputs")")
+else
+  command -v claude >/dev/null || command -v npm >/dev/null ||
+    fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
+fi
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
 [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
 (umask 077 && tr -d '[:space:]' <"$key_file" >"$work/claude-model-key")
@@ -1237,29 +1285,38 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
 chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
-(cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion)
-(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch)
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
-while IFS= read -r line; do note "$line"; done <<<"$built"
+if [ -n "$prebuilt_inputs" ]; then
+  for program in legion envoy-listener envoy-dispatch; do
+    cp -- "$(jq -r --arg name "$program" '.outputs[$name].path' "$prebuilt_inputs")" "$work/$program"
+  done
+else
+  (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion)
+  (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch)
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
+  while IFS= read -r line; do note "$line"; done <<<"$built"
+fi
 start_postgres
 start_nats
 note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on 127.0.0.1:$port_nats"
-dispatch_identity_start
+dispatch_identity_start "$prebuilt_issuer"
 start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
-(cd "$root" && bun install --frozen-lockfile >/dev/null)
-# The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
-# carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
-bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+if [ -n "$prebuilt_inputs" ]; then
+  cp -a -- "$(jq -r '.outputs["claude-envoy"].path' "$prebuilt_inputs")" "$work/claude-envoy"
+else
+  (cd "$root" && bun install --frozen-lockfile >/dev/null)
+  # A pull request's tree carries no fresh dist/ or legion/, so build the pane's plugin outside it.
+  bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+fi
 # A Legion issue pod has no build of .omp-pin and runs its own Oh My Pi, LEGION_OMP_PATH, in every
 # pane (resolve_omp), so the plugins are installed with that binary too, run as the daemon runs it:
 # with the pin, install-plugin-profile.sh would download its build here to run twice.
 plugin_omp=()
 [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
-envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
-manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
+envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}" "${plugin_envoy_pack[@]}")
+manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}" "${plugin_legion_pack[@]}")
 pin=$(<"$root/.omp-pin")
 resolve_omp
 # The program every Oh My Pi pane runs: the daemon starts from this environment, so LEGION_OMP_PATH
