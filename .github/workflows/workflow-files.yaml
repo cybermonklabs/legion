@@ -16,7 +16,7 @@ permissions: {}
 jobs:
   workflow-files:
     runs-on: ubuntu-24.04
-    # A sparse checkout and one pass over .github/workflows; this bounds a hung runner, not the
+    # One sparse checkout and one pass over .github/workflows; this bounds a hung runner, not the
     # check.
     timeout-minutes: 10
     # why: .github/ci-notes/workflow-files.md#why-the-job-holds-no-scope
