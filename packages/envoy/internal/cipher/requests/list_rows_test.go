@@ -229,7 +229,6 @@ var grantList = listUnderTest{
 	key: "grant",
 }
 
-// listsUnderTest are pendingList and grantList, for a test that holds both lists to one rule.
 var listsUnderTest = []listUnderTest{pendingList, grantList}
 
 // stalledRowsFirst makes, on list, one row whose reason names TEAM-1 and then stalled rows whose
