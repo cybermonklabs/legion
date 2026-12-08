@@ -91,7 +91,7 @@ export function RewriteBadge({
     return (
       <span
         aria-label={tooltips ? undefined : withoutEllipsis(REWRITING)}
-        className={`${PILL} animate-pulse ${tooltips ? `${borderTransparent} ${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.rewriting}`}
+        className={`${PILL} ${tooltips ? `${borderTransparent} ${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.rewriting}`}
         data-ask-rewrite="rewriting"
         role="status"
       >

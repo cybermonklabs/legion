@@ -221,6 +221,7 @@ An ask-card menu item's accessible name includes its visible shortcut hint, and 
 The chevron row in `web/src/components/SplitButton.test.tsx` checks both.
 The definition popover is non-modal: Tab reaches its links, then leaves and closes it.
 The Tab rows in `web/src/features/inbox/DefinePopover.test.tsx` check this.
+The noninteractive `Rewriting…` status keeps full text opacity so its badge colours retain AA contrast while the rewrite runs.
 
 The scan and focus rows run in the full browser lane, not the pull-request selection.
 For a changed file, run the scan with `bun run e2e -- e2e/accessibility.e2e.ts --project=chromium`, the focus walk with `bun run e2e -- e2e/focus-not-obscured.e2e.ts --project=chromium`, and the instrument with `bun run e2e -- e2e/focus-obscured.stub.e2e.ts --project=stub`.
