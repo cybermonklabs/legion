@@ -38,13 +38,14 @@ type deliveryRankProof struct {
 	baseStandin, baseContract, seedRepo, seedSHA             string
 	daemonLog, dispatchLog                                   io.Writer
 	// builds are the releases before this change and the branch's stamped Dispatch that the
-	// c-no-setting steps run, each built on the first step that needs it (delivery_rank_fleet_live_test.go).
+	// c-no-setting steps and c-scope-expiry run, each built on the first step that needs it
+	// (delivery_rank_fleet_live_test.go).
 	builds *rankBuilds
 }
 
 // rankStep is one step of the proof. Its name starts with the id of the check it serves: the
 // checks of this change's Verification document (c-one-order, c-returned, c-own-place,
-// c-dependencies, c-across, c-unread, c-no-setting), and the reader release's own checks it still
+// c-dependencies, c-across, c-rank-readers, c-rank-source, c-unread, c-no-setting), and the reader release's own checks it still
 // proves (c-event, c-unread, c-compat, c-scope, c-release). base asks for the archived pre-reader
 // build (buildBase), and cli for the branch's `legion` executable.
 type rankStep struct {
@@ -93,6 +94,18 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-across-tie", false, false, (*deliveryRankProof).acrossTie},
 		{"c-across-inheritance", false, false, (*deliveryRankProof).acrossInheritance},
 		{"c-across-scope", false, false, (*deliveryRankProof).acrossScope},
+		// c-rank-readers: numeric levels order none of the public-project rank readers.
+		{"c-rank-readers-levels", false, true, (*deliveryRankProof).readersLevels},
+		{"c-rank-readers-cap", false, false, (*deliveryRankProof).readersCap},
+		{"c-rank-readers-tie", false, false, (*deliveryRankProof).readersTie},
+		{"c-rank-readers-edit", false, true, (*deliveryRankProof).readersEdit},
+		{"c-rank-readers-chain", false, false, (*deliveryRankProof).readersChain},
+		// c-rank-source: exact dependency explanations, private done boundaries and stored stack lending.
+		{"c-rank-source-chain", false, false, (*deliveryRankProof).sourceChain},
+		{"c-rank-source-private-boundary", false, false, (*deliveryRankProof).sourcePrivateBoundary},
+		{"c-rank-source-stack", false, false, (*deliveryRankProof).sourceStack},
+		{"c-rank-source-two-repositories", false, false, (*deliveryRankProof).sourceTwoRepositories},
+		{"c-rank-source-hidden-stack-lending", false, false, (*deliveryRankProof).sourceHiddenStackLending},
 		// c-unread: a rank the merge window cannot read frees nothing.
 		{"c-unread-window", false, false, (*deliveryRankProof).unreadWindow},
 		// c-no-setting: no project has a rank setting, and the one rule starts at the cutover, beside

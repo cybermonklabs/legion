@@ -7,8 +7,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // MaxCandidates is the number of keys a caller may ask for: the combined returned, starting and
@@ -43,9 +41,10 @@ type Unread struct {
 type Loaded struct {
 	Unread *Unread
 
-	ranked      map[string]Ranked
-	readSet     ReadSet
-	explanation *rankExplanation // Only LoadAcross retains its graph for the answer.
+	ranked       map[string]Ranked
+	readSet      ReadSet
+	explanation  *rankExplanation // Only LoadAcross retains its graph for the answer.
+	stackLending []StackLending   // Only LoadAcross reads the stack lending to its keys.
 }
 
 // Load reads the ranking inputs for the exact returned, starting and holding keys of one
@@ -97,10 +96,11 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 
 // LoadAcross reads the ranking inputs for exact keys of any projects, with the bounds and the
 // snapshot rules of Load, from the issues of the projects readable covers alone. It also retains
-// the dependency graph and reads its nearest readable done dependents for rank explanations.
+// the dependency graph and reads its nearest readable done dependents for rank explanations, and
+// the merge window's stored stack lending to its keys (readStackLending) in the same snapshot.
 // An issue of any other project is no input, as if it did not exist: a key of it answers exactly
-// as a key no issue holds, and it lends no rank through any link of a chain. The caller validates
-// the key syntax, uniqueness and MaxCandidates.
+// as a key no issue holds, it lends no rank through any link of a chain, and a stack lending of
+// its upper layer is not read. The caller validates the key syntax, uniqueness and MaxCandidates.
 func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (Loaded, error) {
 	return loadAcross(ctx, tx, keys, readable, MaxClosure)
 }
@@ -128,6 +128,13 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	}
 	if err := data.explanation.readDone(ctx, tx, readable); err != nil {
 		return Loaded{}, err
+	}
+	var refusal *Unread
+	if data.stackLending, refusal, err = readStackLending(ctx, tx, keys, readable, closureLimit); err != nil {
+		return Loaded{}, err
+	}
+	if refusal != nil {
+		return Loaded{Unread: refusal}, nil
 	}
 	return data, nil
 }
@@ -388,15 +395,14 @@ type Readable struct {
 // everyProject is the Readable of a read whose inputs are every issue.
 var everyProject = Readable{every: true}
 
-// ReadableBy is the Readable of viewer: exactly the projects that viewer sees (model.Viewer.Sees,
-// which access.Resolve reads by Dispatch's one rule of who may see a project). It is every project
-// for the server's own viewer (model.Viewer.All). A public project that viewer does not see, for
-// example a project that a restricted member is not on, is not readable.
-func ReadableBy(viewer model.Viewer) Readable {
-	if viewer.All {
+// ReadableBy is the Readable of a caller's scope: every project when all is true, and exactly
+// projects otherwise. Callers pass the scope resolved by Dispatch's project access rule. A public
+// project outside that scope, for example one a restricted member is not on, is not readable.
+func ReadableBy(all bool, projects []string) Readable {
+	if all {
 		return everyProject
 	}
-	return Readable{projects: viewer.Sees}
+	return Readable{projects: projects}
 }
 
 // Covers reports whether r reads project. It decides as readableProjects does.

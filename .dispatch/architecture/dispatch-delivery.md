@@ -171,6 +171,14 @@ A conflict with either, or a question with no answer, about such a pull request 
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
 It loads a snapshot through `Attributor.LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
+`Evaluator.judge` computes every eligible ready upper layer that lends to each open lower pull request and keeps those candidate facts on its `publication` until the pass ends.
+Only a completed pass replaces the repository's stored lending (`storeStackLending`, `merge_window_stack_lending`), in `finishPass`'s transaction that also records the completed input.
+Each row names the lower issue, its pull request, the lender issue, its pull request, the lender's GitHub stack and trunk as read, and the pass's completion time.
+An incomplete pass preserves the last completed pass's rows; a failed completion transaction preserves them too and leaves the input incomplete to be judged again.
+The across-project read filters both issues by the caller's readable projects, then resolves each distinct readable lender's rank through the same scoped rank solver in its repeatable-read transaction.
+It selects one lender per lower pull request by that caller-relative effective rank, then own rank, with ties going to the lower lender pull-request number.
+The separate candidate rank load leaves the requested issues' explanation graph intact, and an unread candidate rank refuses the whole answer.
+The read makes no GitHub request, and stack lending changes no entry of its order.
 A pass reads no project's delivery-rank setting, since no project has one, so it judges every repository whatever `project_rank_orders` holds.
 Every write that can move a delivery rank, a board rank, a status to or from `done` or a `blocked_by` link, appends its event in its own transaction, whose commit wakes the evaluator, and each pass reads every rank anew.
 The conflict worker (`conflicts`) lands each `(base, below, head)` once per base and keeps that landing in memory alongside each step-2 `(parent, protected)` base-merge result and the raw tree-diff summaries kept per `(parent, change)` and per `(parent, protected)`, never reusing an answer across bases.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -258,6 +259,36 @@ func (w *window) lend() {
 			w.sources[layer] = append(w.sources[layer], u)
 		}
 	}
+}
+
+// stackLending records every eligible ready upper layer that lends to each open lower pull
+// request. Both ranks must be known and name different issues, and the lender's GitHub stack
+// must have been read now. The answer selects among these facts using the caller's readable
+// rank inputs, never the window's own effective ranks. Completion supplies the stored pass time.
+func (w *window) stackLending() []deliveryrank.StackLending {
+	var lending []deliveryrank.StackLending
+	for lower := range w.prs {
+		low := &w.prs[lower]
+		if !low.Rank.Known || !low.Rank.HasIssue {
+			continue
+		}
+		for _, u := range w.sources[lower][1:] {
+			up := &w.prs[u]
+			if u == lower || !up.Rank.Known || !up.Rank.HasIssue || up.Rank.IssueKey == low.Rank.IssueKey {
+				continue
+			}
+			stack, ok := w.nativeStack(u)
+			if !ok || stack.Number <= 0 || stack.Trunk == "" {
+				continue
+			}
+			lending = append(lending, deliveryrank.StackLending{
+				Issue: low.Rank.IssueKey, PullRequest: deliveryrank.PullRequestRef{Repository: w.s.Repo, Number: low.Number},
+				Lender: up.Rank.IssueKey, LenderPullRequest: deliveryrank.PullRequestRef{Repository: w.s.Repo, Number: up.Number},
+				Stack: deliveryrank.StackRef{Repository: w.s.Repo, Number: stack.Number, Trunk: stack.Trunk},
+			})
+		}
+	}
+	return lending
 }
 
 // stackRun is u's landing run where u's stack shows it now, else nil: u's intact chain of

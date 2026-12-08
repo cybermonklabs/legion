@@ -7,6 +7,16 @@ body: |-
   new starts by board rank, creation time and key, each at least as high as each unfinished issue
   it blocks, in any project. The daemon reads priority bands only from a Dispatch release before
   this one, and the root architect's prompt says `waitingLine.priority` names such a band alone.
+
+  The live delivery-rank proof checks non-P0 numeric-level edits through Dispatch, actual daemons,
+  the merge window and the real `dispatch next-issue` command. It checks the queue cap, equal
+  inherited ranks and a cross-project chain whose removed or finished link stops passing rank.
+  It also checks exact source chains, unfinished inputs and done boundaries, compares complete
+  unauthorized answers before and after a private done issue exists, and reads a real window pass's
+  stored stack lending before and after an upper layer loses readiness, without changing the
+  across-project order. Two-repository and private-stack steps compare every nested field and the
+  recorded completion timestamp, require an empty visible list to be `[]`, and prove that hidden
+  rank inputs cannot choose the readable lender or remove a readable lender's entry.
 time: 2026-12-07T06:47:33Z
 custom:
     Issue: pr7693

@@ -16,6 +16,8 @@ Under the fact lock, admission checks the answer against the current line, slot 
 The holders and the inputs of their effective ranks are also rank inputs.
 Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
 Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
+Under Dispatch's one board order, admission has one band.
+At the P0 bound, an issue waits in delivery-rank order, not first by priority.
 The reader logs failed and refused rank reads and backs off before retrying.
 A decision with hidden inputs expires 60 seconds after the daemon starts its request.
 The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.

@@ -219,17 +219,25 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	p.checkHolderSlots(a, n1.Key, 1, g.Key)
 }
 
+// scopeExpiry is c-scope's expiry step. The branch's Dispatch takes no input that the caller
+// cannot read and always answers hidden_inputs false, but during a roll a daemon of this change can
+// still read from the earlier release, which ranks with such inputs and says so. So the step runs
+// that release itself (earlierServer), which ranks a new project priority first: its decision for
+// A, read with a credential that names A alone, lets the private P1 lender lift D above E and sets
+// hidden_inputs. A's daemon must read again 55 to 75 s later and get the same read set, while B's
+// decision, which has no hidden input, is never read again.
 func (p *deliveryRankProof) scopeExpiry() {
-	board, credential := p.scopedRankBoard()
+	board, credentials := p.scopedRankBoard(p.earlierServer())
+	board.note("the earlier release %s serves the step's database at %s", p.builds.commit, board.server.base)
 	a, b := board.project("A", 1), board.project("B", 1)
 	private := board.project("P", 1)
 	d, e := a.file("Borrowing start", 2, nil), a.file("Independent start", 2, nil)
-	lender := private.file("Private lender above both", 2, map[string]any{"blocked_by": []string{d.Key}})
+	lender := private.file("Private P1 lender", 1, map[string]any{"blocked_by": []string{d.Key}})
 	board.order(lender, e, d)
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, private.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
-	token, sign := credential(a.cfg.Project)
+	token, sign := credentials.scoped(a.cfg.Project)
 	aProxy := newRankProxy(p.t, a.baseURL, func(req *http.Request) {
 		if req.Header.Get("Authorization") == "Bearer "+token {
 			sign(req)
@@ -248,7 +256,7 @@ func (p *deliveryRankProof) scopeExpiry() {
 	b.putHolder("Visible line occupant")
 	visible := b.file("Visible waiting start", 2, nil)
 	b.todo(visible)
-	visibleAt := *b.line(visible).Admission.Rank.ReadAt
+	visibleAt := *b.priorityLine(visible).Admission.Rank.ReadAt
 	if p.rankAt(bProxy, visibleAt).HiddenInputs {
 		p.t.Fatal("B's comparison decision has hidden inputs")
 	}
@@ -257,7 +265,7 @@ func (p *deliveryRankProof) scopeExpiry() {
 	a.boot()
 	a.putHolder("Hidden line occupant")
 	a.todo(d, e)
-	initial := p.rankAt(aProxy, *a.line(d, e).Admission.Rank.ReadAt)
+	initial := p.rankAt(aProxy, *a.priorityLine(d, e).Admission.Rank.ReadAt)
 	if !initial.HiddenInputs {
 		p.t.Fatal("A's initial decision does not set hidden_inputs")
 	}
@@ -291,7 +299,8 @@ func (p *deliveryRankProof) scopeExpiry() {
 		p.t.Fatalf("A's rank inputs changed between the two reads: before %+v, after %+v", initial.ReadSet, next.ReadSet)
 	}
 	a.wait("A to apply the expiry reread", func(s api.State) bool {
-		return rankCurrent(s, d.Key, e.Key) && s.Admission.Rank.ReadAt.Equal(refreshed)
+		rank := s.Admission.Rank
+		return rank != nil && rank.Setting == record.PriorityFirst && rank.Unread == nil && slices.Equal(rank.Order, []string{d.Key, e.Key}) && rank.ReadAt != nil && rank.ReadAt.Equal(refreshed)
 	})
 	rank := p.rankFromCLI(a)
 	if rank.ReadAt == nil || !rank.ReadAt.Equal(refreshed) || rank.Unread != nil {

@@ -161,6 +161,7 @@ function answerFor(
             done_boundary: [],
           },
         ],
+        stack_lending: [],
         read_at: AT,
       });
     case "GET /api/v1/projects":

@@ -33,7 +33,7 @@ func TestReadableByUsesTheExactVisibleProjects(t *testing.T) {
 		{"server", *model.ServerViewer, []bool{true, true, true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			readable := ReadableBy(test.viewer)
+			readable := ReadableBy(test.viewer.All, test.viewer.Sees)
 			for i, project := range []string{"CORE", "PRIV", "PUB"} {
 				if got := readable.Covers(project); got != test.want[i] {
 					t.Errorf("Covers(%s) = %t, want %t", project, got, test.want[i])

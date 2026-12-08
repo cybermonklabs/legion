@@ -118,14 +118,17 @@ type OrderEntry struct {
 	DoneBoundary []string `json:"done_boundary" nullable:"false"`
 }
 
-// Across holds the order of exact keys of any projects or an unread result, never both.
+// Across holds the order of exact keys of any projects or an unread result, never both. Beside an
+// order, StackLending is the merge window's stored stack lending to those keys, never nil.
 type Across struct {
-	Order  []OrderEntry
-	Unread *Unread
+	Order        []OrderEntry
+	StackLending []StackLending
+	Unread       *Unread
 }
 
 // BuildAcross orders the exact keys of a LoadAcross by CompareRanked, highest first, and explains
-// each rank using its source path, all unfinished inputs and the nearest done boundary.
+// each rank using its source path, all unfinished inputs and the nearest done boundary. It answers
+// the stack lending the load read beside the order, an empty one where it read none.
 func BuildAcross(keys []string, loaded Loaded) Across {
 	if loaded.Unread != nil {
 		return Across{Unread: loaded.Unread}
@@ -145,5 +148,9 @@ func BuildAcross(keys []string, loaded Loaded) Across {
 		}
 		order = append(order, entry)
 	}
-	return Across{Order: order}
+	lending := loaded.stackLending
+	if lending == nil {
+		lending = []StackLending{}
+	}
+	return Across{Order: order, StackLending: lending}
 }

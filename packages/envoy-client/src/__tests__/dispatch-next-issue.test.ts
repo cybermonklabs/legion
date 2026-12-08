@@ -82,6 +82,7 @@ function ranked(keys: string[]): unknown {
       rank_inputs: [],
       done_boundary: [],
     })),
+    stack_lending: [],
     read_at: AT,
   });
 }

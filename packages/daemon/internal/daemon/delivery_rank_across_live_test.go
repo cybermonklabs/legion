@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The c-across steps read Dispatch's answer for issues of any projects, POST /api/v1/delivery-rank,
@@ -16,15 +18,44 @@ import (
 
 const rankAcrossPath = "/api/v1/delivery-rank"
 
+type rankAcrossLink struct {
+	Issue     string `json:"issue"`
+	BlockedBy string `json:"blocked_by"`
+}
+
+type rankPullRequestRef struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+}
+
+type rankStackRef struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Trunk      string `json:"trunk"`
+}
+
+type rankStackLending struct {
+	Issue             string             `json:"issue"`
+	PullRequest       rankPullRequestRef `json:"pull_request"`
+	Lender            string             `json:"lender"`
+	LenderPullRequest rankPullRequestRef `json:"lender_pull_request"`
+	Stack             rankStackRef       `json:"stack"`
+	PassAt            time.Time          `json:"pass_at"`
+}
+
 // rankAcross is Dispatch's answer for issues of any projects: their order, highest first, or why
 // it could not be read.
 type rankAcross struct {
 	Order []struct {
-		Issue      string `json:"issue"`
-		Inherits   bool   `json:"inherits"`
-		RankSource string `json:"rank_source"`
+		Issue        string           `json:"issue"`
+		Inherits     bool             `json:"inherits"`
+		RankSource   string           `json:"rank_source"`
+		RankChain    []rankAcrossLink `json:"rank_chain"`
+		RankInputs   []string         `json:"rank_inputs"`
+		DoneBoundary []string         `json:"done_boundary"`
 	} `json:"order"`
-	Unread *struct {
+	StackLending []rankStackLending `json:"stack_lending"`
+	Unread       *struct {
 		Code   string `json:"code"`
 		Reason string `json:"reason"`
 	} `json:"unread"`
@@ -124,13 +155,15 @@ func (p *deliveryRankProof) acrossInheritance() {
 
 // acrossScope is c-across's scope paragraph, from a fresh order fixture: a1 of A between b1 and b2
 // of B, with no link from b0 to a1. Project H is private, and its issue h, above b1, is blocked by
-// b2. A caller that cannot read H asks for h, and Dispatch answers as it answers a key no issue
-// holds, naming neither. For that caller the answer for a1, b1 and b2 lists b1, a1, b2, as if h did
-// not exist: b2 takes no rank from h, the answer has no hidden_inputs member, and it holds no key,
-// title or sequence of h, and no key of H. For a caller that can read H it lists b2 above b1, by the
-// rank b2 takes from h.
+// b2. The step runs for two callers that cannot read H: a credential that names B alone, and a
+// person's credential with no project scope whose person is not on H. Each asks for h on the route
+// across projects and on H's own route, and Dispatch answers as it answers a key that nothing
+// holds. For each, the answer across projects for a1, b1 and b2 lists b1, a1, b2, and B's own
+// route for b1 and b2 lists b1, b2, as if h did not exist: b2 takes no rank from h, neither answer
+// sets hidden_inputs, and neither holds a key, title or sequence of h or the key of H. For H's
+// owner, at a browser, both answers list b2 above b1, by the rank b2 takes from h.
 func (p *deliveryRankProof) acrossScope() {
-	board, credential := p.scopedRankBoard()
+	board, credentials := p.scopedRankBoard("", nil)
 	a, b, h := board.project("A", 1), board.project("B", 1), board.project("H", 1)
 	const hiddenTitle = "Confidential ledger reconciliation"
 	b1 := b.file("b1: highest of the three", 2, nil)
@@ -139,8 +172,9 @@ func (p *deliveryRankProof) acrossScope() {
 	hidden := h.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{b2.Key}})
 	board.order(hidden, b1, a1, b2)
 	// Production ownership routes require a signed-in team owner. Set the fixture project's
-	// visibility in the isolated database, as the rank API fixture does.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, h.cfg.Project); err != nil {
+	// visibility and owner in the isolated database, as the rank API fixture does: the person smoke
+	// (signedInAsThePerson) owns H, and no other caller of the step is on it.
+	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.
@@ -149,38 +183,90 @@ func (p *deliveryRankProof) acrossScope() {
 		p.t.Fatal(err)
 	}
 	board.boot(a, b, h)
-	_, cannotRead := credential(b.cfg.Project)
-	_, canRead := credential(h.cfg.Project)
+	_, scoped := credentials.scoped(b.cfg.Project)
+	// No people row or access list names this person, so Dispatch reads them as a full member, who
+	// sees the public projects A and B and not H.
+	_, person := credentials.person("stranger@example.test")
 	noPrivate := func(body []byte) {
 		p.t.Helper()
 		for _, value := range []string{hidden.Key, hiddenTitle, strconv.Itoa(hiddenSeq), h.cfg.Project} {
 			if bytes.Contains(body, []byte(value)) {
-				p.t.Fatalf("the answer across projects names private input %q: %s", value, body)
+				p.t.Fatalf("a rank answer names private input %q: %s", value, body)
 			}
 		}
 	}
-
-	refused, refusedBody := board.across(cannotRead, hidden.Key)
-	noPrivate(refusedBody)
-	missing, _ := board.across(cannotRead, b.cfg.Project+"-999999")
-	if refused.Unread == nil || missing.Unread == nil || *refused.Unread != *missing.Unread || refused.Order != nil {
-		p.t.Fatalf("Dispatch answers %s, of a project the caller cannot read, with %+v, and a key no issue holds with %+v; want one unread answer", hidden.Key, refused.Unread, missing.Unread)
+	missingProject := "N" + randomSuffix(p.t)[:8]
+	missingIssue := missingProject + "-1"
+	projectRoute := func(project string) string { return "/api/v1/projects/" + project + "/delivery-rank" }
+	// answered is Dispatch's answer to a rank request with credential, but for read_at, the moment
+	// of the read, which differs between any two requests.
+	answered := func(credential func(*http.Request), path string, body any) (int, []byte) {
+		p.t.Helper()
+		status, raw := dispatchAnswerWith(p.t, board.server.base, http.MethodPost, path, body, credential)
+		noPrivate(raw)
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &members); err != nil {
+			p.t.Fatalf("POST %s: HTTP %d %s (%v)", path, status, raw, err)
+		}
+		delete(members, "read_at")
+		kept, err := json.Marshal(members)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		return status, kept
 	}
-	p.note("a credential that names only %s asked for %s and for a key no issue holds: both unread %q", b.cfg.Project, hidden.Key, refused.Unread.Code)
-
-	unlent, unlentBody := board.across(cannotRead, a1.Key, b1.Key, b2.Key)
-	board.ordered(unlent, []scratchIssue{b1, a1, b2}, nil)
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(unlentBody, &members); err != nil {
-		p.t.Fatal(err)
+	// bRank is B's own decision for b1 and b2, read with credential, which must be the one band all
+	// starting want, and its bytes.
+	bRank := func(who string, credential func(*http.Request), want ...scratchIssue) (record.RankDecision, []byte) {
+		p.t.Helper()
+		path := projectRoute(b.cfg.Project)
+		status, body := dispatchAnswerWith(p.t, board.server.base, http.MethodPost, path, rankRequestBody(b1.Key, b2.Key), credential)
+		decision := p.rankDecision(rankExchange{status: status, body: body})
+		if len(decision.Bands) != 1 || decision.Bands[0].Band != record.BandAll || !slices.Equal(decision.Bands[0].Starting, issueKeys(want)) {
+			p.t.Fatalf("for %s, POST %s for %s and %s lists %+v, want the one band %s starting %v: %s", who, path, b1.Key, b2.Key, decision.Bands, record.BandAll, issueKeys(want), body)
+		}
+		p.note("for %s, POST %s for %s and %s: %s", who, path, b1.Key, b2.Key, body)
+		return decision, body
 	}
-	if _, set := members["hidden_inputs"]; set {
-		p.t.Fatalf("the answer across projects for a caller that cannot read %s sets hidden_inputs: %s", h.cfg.Project, unlentBody)
-	}
-	noPrivate(unlentBody)
-	p.note("for a credential that names only %s, %s takes no rank from %s's issue: no hidden_inputs, and no key, title or sequence of it", b.cfg.Project, b2.Key, h.cfg.Project)
+	cannotRead := func(who string, credential func(*http.Request)) {
+		p.t.Helper()
+		for _, ask := range []struct {
+			path, missingPath string
+			body, missingBody any
+		}{
+			{rankAcrossPath, rankAcrossPath, map[string][]string{"issues": {hidden.Key}}, map[string][]string{"issues": {missingIssue}}},
+			{projectRoute(h.cfg.Project), projectRoute(missingProject), rankRequestBody(hidden.Key), rankRequestBody(missingIssue)},
+		} {
+			status, answer := answered(credential, ask.path, ask.body)
+			missingStatus, missing := answered(credential, ask.missingPath, ask.missingBody)
+			if status != missingStatus || !bytes.Equal(answer, missing) {
+				p.t.Fatalf("for %s, POST %s for %s answers HTTP %d %s, and POST %s for %s, which nothing holds, HTTP %d %s; want one answer", who, ask.path, hidden.Key, status, answer, ask.missingPath, missingIssue, missingStatus, missing)
+			}
+			p.note("for %s, POST %s for %s answers as POST %s for a key nothing holds: HTTP %d %s", who, ask.path, hidden.Key, ask.missingPath, status, answer)
+		}
 
-	lent, _ := board.across(canRead, a1.Key, b1.Key, b2.Key)
+		unlent, unlentBody := board.across(credential, a1.Key, b1.Key, b2.Key)
+		board.ordered(unlent, []scratchIssue{b1, a1, b2}, nil)
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(unlentBody, &members); err != nil {
+			p.t.Fatal(err)
+		}
+		if _, set := members["hidden_inputs"]; set {
+			p.t.Fatalf("for %s, the answer across projects sets hidden_inputs: %s", who, unlentBody)
+		}
+		noPrivate(unlentBody)
+		decision, decisionBody := bRank(who, credential, b1, b2)
+		if decision.HiddenInputs {
+			p.t.Fatalf("for %s, %s's decision sets hidden_inputs: %s", who, b.cfg.Project, decisionBody)
+		}
+		noPrivate(decisionBody)
+		p.note("for %s, %s takes no rank from %s's issue on either route: no hidden_inputs, and no key, title or sequence of it", who, b2.Key, h.cfg.Project)
+	}
+	cannotRead("the credential that names "+b.cfg.Project+" alone", scoped)
+	cannotRead("the credential of a person not on "+h.cfg.Project+", with no project scope", person)
+
+	lent, _ := board.across(signedInAsThePerson, a1.Key, b1.Key, b2.Key)
 	board.ordered(lent, []scratchIssue{b2, b1, a1}, map[string]string{b2.Key: hidden.Key})
-	p.note("for a credential that names %s, %s ranks above %s by the rank it takes from %s", h.cfg.Project, b2.Key, b1.Key, hidden.Key)
+	bRank(h.cfg.Project+"'s owner", signedInAsThePerson, b2, b1)
+	p.note("for %s's owner, %s ranks above %s on both routes by the rank it takes from %s", h.cfg.Project, b2.Key, b1.Key, hidden.Key)
 }

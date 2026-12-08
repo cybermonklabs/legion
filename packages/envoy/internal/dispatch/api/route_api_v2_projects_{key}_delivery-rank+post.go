@@ -54,7 +54,7 @@ func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor) (de
 	if err != nil {
 		return deliveryrank.Readable{}, err
 	}
-	return deliveryrank.ReadableBy(viewer), nil
+	return deliveryrank.ReadableBy(viewer.All, viewer.Sees), nil
 }
 
 type deliveryRankDecision struct {

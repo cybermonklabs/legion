@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -51,10 +52,12 @@ const (
 	// verdictRules names the rules a pass judges and posts by: Evaluate and its holds by effective
 	// rank alone, Ready and its approval source by repository (review or check mode), CompareRank
 	// and the delivery rank BuildSnapshot gives each pull request, the queue cap and the check run's
-	// copy. Raise it on any change to them. A stamped build is a new identity at each release on its
-	// own (Evaluator.Build); an unstamped one, a test's or a build from a changed checkout, has only
-	// this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 11
+	// copy, and what a pass stores beside its posts, the stack lending (window.stackLending). Raise
+	// it on any change to them: a completed input of other rules is judged again once, so each
+	// repository stores what this build computes. A stamped build is a new identity at each release
+	// on its own (Evaluator.Build); an unstamped one, a test's or a build from a changed checkout,
+	// has only this and conflicts.MethodVersion to tell it apart.
+	verdictRules = 12
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -483,6 +486,7 @@ type publication struct {
 	left             int
 	stopped, all     bool
 	due              time.Time
+	lending          []deliveryrank.StackLending
 	// groupPositions is each group's smallest positive position in the snapshot's queue, read
 	// once by the first groupPosition: the snapshot is fixed for the publication.
 	groupPositions map[string]int
@@ -610,7 +614,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	// after the pass backoff.
 	settle := func(due time.Time) time.Time {
 		m.logPass()
-		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures)
+		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures, nil)
 	}
 	if m.mintErr != nil {
 		e.logMintFailure(log, m.repo, m.mintErr)
@@ -635,7 +639,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	evaluation := w.evaluate(answers)
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: carried && asked}
+	p := &publication{member: m, lease: lease, all: carried && asked, lending: w.stackLending()}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -661,7 +665,7 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, p.due, p.state.failures)
+	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, p.due, p.state.failures, p.lending)
 }
 
 // logMintFailure logs on log why repo's check token could not be minted: a missing Checks write

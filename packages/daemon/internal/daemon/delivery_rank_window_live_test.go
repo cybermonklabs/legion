@@ -57,6 +57,7 @@ const (
 type rankWindow struct {
 	t      *testing.T
 	board  *rankBoardRig
+	repo   string
 	git    fixturegit.Runner
 	server string // the origin's server root: acme/widgets is server/acme/widgets.git
 	work   string // a clone the step commits in
@@ -76,15 +77,35 @@ func (p *deliveryRankProof) windowBoard() (*rankBoardRig, *rankWindow) {
 // windowBoardOf is windowBoard with the step's first Dispatch process the executable binary (""
 // for the branch's own build) and env its settings of the caller's own.
 func (p *deliveryRankProof) windowBoardOf(binary string, env []string) (*rankBoardRig, *rankWindow) {
-	t := p.t
-	w := &rankWindow{t: t}
-	w.origin()
-	w.worker = w.startWorker()
-	w.github = newRankWindowGitHub(t, w.base)
-	w.ci = rankCIRecords(t, p.broker)
-	w.board = p.withBoard(startScratchDispatchOn(t, scratchDispatchOptions{root: p.root, binary: binary, natsURL: p.broker, log: p.dispatchLog, github: w.github.url, env: env}))
+	w := p.windowFixture()
+	w.board = p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{root: p.root, binary: binary, natsURL: p.broker, log: p.dispatchLog, github: w.github.url, env: env}))
 	p.note("Dispatch's App reads GitHub at %s; conflict worker %s over origin %s", w.github.url, w.worker, w.server)
 	return w.board, w
+}
+
+// windowFixture starts the git origin, worker and GitHub before a caller chooses the Dispatch
+// authentication fixture. The window stays off until on starts it over the populated GitHub.
+func (p *deliveryRankProof) windowFixture() *rankWindow {
+	w := &rankWindow{t: p.t, repo: rankWindowRepo}
+	w.origin()
+	w.worker = w.startWorker()
+	w.github = newRankWindowGitHub(p.t, w.repo, w.base)
+	w.github.url = githubtest.Server(p.t, githubtest.Spec{Handle: w.github.serve})
+	w.ci = rankCIRecords(p.t, p.broker)
+	return w
+}
+
+// otherRepository adds another real git origin to the same worker and App before Dispatch
+// starts its window. Each repository keeps its own GitHub pulls, runs and CI record keys.
+func (w *rankWindow) otherRepository(repo string) *rankWindow {
+	other := &rankWindow{t: w.t, board: w.board, repo: repo, server: w.server, worker: w.worker, ci: w.ci}
+	other.origin()
+	other.github = newRankWindowGitHub(w.t, repo, other.base)
+	w.github.mu.Lock()
+	other.github.repoID = len(w.github.others) + 2
+	w.github.others = append(w.github.others, other.github)
+	w.github.mu.Unlock()
+	return other
 }
 
 // on stops the step's Dispatch and starts it again on its database and port with its merge window
@@ -96,14 +117,20 @@ func (w *rankWindow) on(env ...string) {
 	w.turnOn(w.board.server, env...)
 }
 
-// turnOn stops the Dispatch process server, one of the step's database, and starts it again on
-// its database and port with its merge window on over acme/widgets, and env besides.
+// turnOn stops the step's Dispatch process and starts it again on the same database with the
+// window on over its repositories, and env besides.
 func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) {
 	w.t.Helper()
 	server.stop()
-	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+rankWindowRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
+	repos := []string{w.repo}
+	w.github.mu.Lock()
+	for _, other := range w.github.others {
+		repos = append(repos, other.repo)
+	}
+	w.github.mu.Unlock()
+	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+strings.Join(repos, ","), "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
 	server.start()
-	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %s", server.base, rankWindowRepo)
+	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %v", server.base, repos)
 }
 
 // origin makes the step's git origin, a bare repository with partial-clone support that answers
@@ -112,8 +139,10 @@ func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) {
 func (w *rankWindow) origin() {
 	t := w.t
 	root := t.TempDir()
-	w.server = filepath.Join(root, "server")
-	bare := filepath.Join(w.server, rankWindowOwner, rankWindowName+".git")
+	if w.server == "" {
+		w.server = filepath.Join(root, "server")
+	}
+	bare := filepath.Join(w.server, filepath.FromSlash(w.repo)+".git")
 	if err := os.MkdirAll(filepath.Dir(bare), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +254,7 @@ type rankWindowPull struct {
 	Head, HeadRef, BaseRef, Title string
 	Stack                         *rankWindowStack
 	ApprovedAt                    time.Time
+	ChangesRequestedAt            time.Time
 }
 
 // open puts pull request number of issue at head on the fake GitHub, its head branch
@@ -246,10 +276,11 @@ func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string, 
 func (w *rankWindow) passed(number int, head string) {
 	w.t.Helper()
 	now := time.Now().UTC()
+	owner, name, _ := strings.Cut(w.repo, "/")
 	record := map[string]any{
-		"owner": rankWindowOwner, "repo": rankWindowName, "number": strconv.Itoa(number), "sha": head,
+		"owner": owner, "repo": name, "number": strconv.Itoa(number), "sha": head,
 		"checks": map[string]any{rankWindowRequired: map[string]any{"name": rankWindowRequired, "check_run_id": 9000 + number,
-			"url": "https://github.com/" + rankWindowRepo + "/runs/" + strconv.Itoa(9000+number), "status": "completed", "conclusion": "success",
+			"url": "https://github.com/" + w.repo + "/runs/" + strconv.Itoa(9000+number), "status": "completed", "conclusion": "success",
 			"observed_at": now.Format(time.RFC3339)}},
 		"suites": map[string]any{}, "last_event_at": now.UnixMilli(), "generation": 1, "schema": 1, "webhook": true, "webhook_at": now.UnixMilli(),
 	}
@@ -257,17 +288,17 @@ func (w *rankWindow) passed(number int, head string) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	key := strings.Join([]string{rankWindowOwner, rankWindowName, "pr" + strconv.Itoa(number), head}, ".")
+	key := strings.Join([]string{owner, name, "pr" + strconv.Itoa(number), head}, ".")
 	if _, err := w.ci.Put(w.t.Context(), key, value); err != nil {
 		w.t.Fatalf("write the CI record of #%d at %s: %v", number, head, err)
 	}
 }
 
-// rankVerdict is the merge-window check run the window last posted at a head: its conclusion, and
-// its title, a later patch's over its create's.
+// rankVerdict is the merge-window check run the window last posted at a head: its conclusion,
+// title and summary, with each later patch applied.
 type rankVerdict struct {
-	Posted            bool
-	Conclusion, Title string
+	Posted                     bool
+	Conclusion, Title, Summary string
 }
 
 func (v rankVerdict) String() string {
@@ -289,6 +320,19 @@ func (v rankVerdict) held(holders ...int) bool {
 // free says whether v lets its head land: a success.
 func (v rankVerdict) free() bool { return v.Posted && v.Conclusion == "success" }
 
+// waitsForCap checks the queue-cap verdict and its position among the pull requests that wait.
+func (v rankVerdict) waitsForCap(number, cap, above int) bool {
+	waits := fmt.Sprintf("%d pull requests wait", above)
+	if above == 0 {
+		waits = "no pull request waits"
+	} else if above == 1 {
+		waits = "1 pull request waits"
+	}
+	return v.Posted && v.Conclusion == "failure" &&
+		v.Title == fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", number, cap) &&
+		strings.Contains(v.Summary, fmt.Sprintf("the queue holds 0 entries and its cap is %d, and %s above it", cap, waits))
+}
+
 // verdicts waits until want holds of the verdicts the window posted at each pull request's head,
 // by number, and fails the step with what it posted when it does not within rankWindowWait.
 func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, pulls ...rankWindowPull) map[int]rankVerdict {
@@ -306,6 +350,35 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 	}
 	w.board.note("%s: the window posted %s", what, rankVerdictsText(got))
 	return got
+}
+
+// judgeAgain drains earlier passes under the real evaluator's lease, then clears only its
+// completed-input cache. The next completed judgement must read after this call, even when a
+// numeric-level edit leaves the input fingerprint unchanged. No rank or verdict is written here.
+func (w *rankWindow) judgeAgain() {
+	w.t.Helper()
+	release := w.board.holdWindowLease()
+	tag, err := w.board.pool.Exec(w.t.Context(), `update merge_window_passes
+		set completed = '', pending = '', retry_at = null where repo = $1`, w.repo)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if tag.RowsAffected() != 1 {
+		w.t.Fatalf("no completed window pass for %s to judge again", w.repo)
+	}
+	release()
+	if _, err := w.board.pool.Exec(w.t.Context(), `select pg_notify('dispatch_merge_window', '')`); err != nil {
+		w.t.Fatal(err)
+	}
+	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "a new completed window judgement after the edit", func() bool {
+		var complete bool
+		if err := w.board.pool.QueryRow(w.t.Context(), `select completed <> '' and pending = ''
+			from merge_window_passes where repo = $1`, w.repo).Scan(&complete); err != nil {
+			w.t.Fatal(err)
+		}
+		return complete
+	})
+	w.board.note("the window completed a new judgement after the edit")
 }
 
 func rankVerdictsText(verdicts map[int]rankVerdict) string {
@@ -334,6 +407,9 @@ type rankWindowGitHub struct {
 	t        *testing.T
 	url      string
 	mu       sync.Mutex
+	repo     string
+	repoID   int
+	others   []*rankWindowGitHub
 	base     string
 	pulls    map[int]rankWindowPull
 	runs     []rankCheckRun
@@ -341,10 +417,9 @@ type rankWindowGitHub struct {
 	unserved []string
 }
 
-func newRankWindowGitHub(t *testing.T, base string) *rankWindowGitHub {
+func newRankWindowGitHub(t *testing.T, repo, base string) *rankWindowGitHub {
 	t.Helper()
-	g := &rankWindowGitHub{t: t, base: base, pulls: map[int]rankWindowPull{}, nextRun: 1000}
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
+	g := &rankWindowGitHub{t: t, repo: repo, repoID: 1, base: base, pulls: map[int]rankWindowPull{}, nextRun: 1000}
 	t.Cleanup(func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -367,7 +442,7 @@ func (g *rankWindowGitHub) verdict(head string) rankVerdict {
 	defer g.mu.Unlock()
 	for i := len(g.runs) - 1; i >= 0; i-- {
 		if run := g.runs[i]; run.Head == head {
-			return rankVerdict{Posted: true, Conclusion: run.Conclusion, Title: run.Title}
+			return rankVerdict{Posted: true, Conclusion: run.Conclusion, Title: run.Title, Summary: run.Summary}
 		}
 	}
 	return rankVerdict{}
@@ -410,10 +485,16 @@ func (g *rankWindowGitHub) encode(w http.ResponseWriter, status int, v any) {
 }
 
 func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
-	repo := "/repos/" + rankWindowRepo
+	repo := "/repos/" + g.repo
 	path := r.URL.Path
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	for _, other := range g.others {
+		if path == "/repos/"+other.repo || strings.HasPrefix(path, "/repos/"+other.repo+"/") {
+			other.serve(w, r)
+			return
+		}
+	}
 	switch {
 	case r.Method == http.MethodGet && path == "/app":
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "slug": "delivery-rank-window"})
@@ -423,7 +504,7 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "app_slug": "delivery-rank-window",
 			"permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": "write"}})
 	case r.Method == http.MethodGet && path == repo:
-		g.encode(w, http.StatusOK, map[string]any{"id": 1, "full_name": rankWindowRepo, "default_branch": "main"})
+		g.encode(w, http.StatusOK, map[string]any{"id": g.repoID, "full_name": g.repo, "default_branch": "main"})
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
 		var grant struct {
 			RepositoryIDs []int             `json:"repository_ids"`
@@ -432,7 +513,14 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&grant)
 		var scope []map[string]any
 		if len(grant.RepositoryIDs) > 0 {
-			scope = []map[string]any{{"id": 1, "full_name": rankWindowRepo}}
+			if slices.Contains(grant.RepositoryIDs, g.repoID) {
+				scope = append(scope, map[string]any{"id": g.repoID, "full_name": g.repo})
+			}
+			for _, repository := range g.others {
+				if slices.Contains(grant.RepositoryIDs, repository.repoID) {
+					scope = append(scope, map[string]any{"id": repository.repoID, "full_name": repository.repo})
+				}
+			}
 		}
 		token := "ghs_delivery_rank_window_read"
 		if grant.Permissions["checks"] == "write" {
@@ -526,17 +614,17 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 		g.encode(w, http.StatusOK, []any{})
 	default:
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": "", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", rankWindowRepo, n),
+			"number": n, "title": p.Title, "body": "", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
 			"state": "open", "merged": false, "updated_at": p.ApprovedAt.Format(time.RFC3339),
-			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": rankWindowRepo}},
-			"base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": rankWindowRepo}},
+			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": g.repo}},
+			"base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": g.repo}},
 		})
 	}
 }
 
-// node is p as the reconcile's GraphQL selection reads a pull request, its one approval by alice,
-// who can write to the repository: in its latest opinions, and in its approval history (reviews),
-// whose complete read a review approval needs before the window judges the head.
+// node is p as the reconcile's GraphQL selection reads a pull request: alice's latest opinion
+// and full review history, with her write access. ChangesRequestedAt adds her later request for
+// changes to the history and replaces the approval in her latest opinion.
 func (p rankWindowPull) node() map[string]any {
 	var stack any
 	if p.Stack != nil {
@@ -546,24 +634,52 @@ func (p rankWindowPull) node() map[string]any {
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}}
 	history := maps.Clone(review)
 	history["authorCanPushToRepository"] = true
+	opinion := review
+	histories := []any{history}
+	if !p.ChangesRequestedAt.IsZero() {
+		opinion = maps.Clone(review)
+		opinion["databaseId"] = 100*p.Number + 2
+		opinion["state"] = "CHANGES_REQUESTED"
+		opinion["submittedAt"] = p.ChangesRequestedAt.Format(time.RFC3339Nano)
+		changed := maps.Clone(opinion)
+		changed["authorCanPushToRepository"] = true
+		histories = append(histories, changed)
+	}
 	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
-		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{review}},
-		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{history}}}
+		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
+		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}
+}
+
+type rankWindowQuery struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
 }
 
 // graphQL answers the reconcile's queries of the repository: its merge queue, which is empty, and
 // its default branch at main's commit; its open pull requests; a search of approved ones; and the
 // direct read of numbered ones.
 func (g *rankWindowGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
-	}
+	var body rankWindowQuery
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		g.t.Errorf("decode a GraphQL request: %v", err)
 	}
+	owner, _ := body.Variables["owner"].(string)
+	name, _ := body.Variables["name"].(string)
+	search, _ := body.Variables["query"].(string)
+	for _, other := range g.others {
+		if owner+"/"+name == other.repo || strings.Contains(search, "repo:"+other.repo+" ") {
+			other.mu.Lock()
+			defer other.mu.Unlock()
+			other.answerGraphQL(w, body)
+			return
+		}
+	}
+	g.answerGraphQL(w, body)
+}
+
+func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQuery) {
 	numbers := make([]int, 0, len(g.pulls))
 	for n := range g.pulls {
 		numbers = append(numbers, n)
@@ -577,15 +693,15 @@ func (g *rankWindowGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var errs []any
 	switch {
 	case strings.Contains(body.Query, "mergeQueue"):
-		data["repository"] = map[string]any{"nameWithOwner": rankWindowRepo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
+		data["repository"] = map[string]any{"nameWithOwner": g.repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
-		data["repository"] = map[string]any{"nameWithOwner": rankWindowRepo,
+		data["repository"] = map[string]any{"nameWithOwner": g.repo,
 			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": strconv.Itoa(len(nodes))}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
 	default:
-		repository := map[string]any{"nameWithOwner": rankWindowRepo}
+		repository := map[string]any{"nameWithOwner": g.repo}
 		for i := 0; ; i++ {
 			n, ok := body.Variables[fmt.Sprintf("n%d", i)].(float64)
 			if !ok {

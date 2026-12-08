@@ -315,7 +315,8 @@ func TestBuildAcross(t *testing.T) {
 	}
 }
 
-// wantAcross spells empty explanation arrays once for expected answers.
+// wantAcross spells empty explanation arrays, and the empty stack lending, once for expected
+// answers.
 func wantAcross(entries ...OrderEntry) Across {
 	for i := range entries {
 		if entries[i].RankChain == nil {
@@ -328,5 +329,5 @@ func wantAcross(entries ...OrderEntry) Across {
 			entries[i].DoneBoundary = []string{}
 		}
 	}
-	return Across{Order: entries}
+	return Across{Order: entries, StackLending: []StackLending{}}
 }

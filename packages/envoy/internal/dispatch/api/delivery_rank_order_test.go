@@ -241,15 +241,15 @@ func TestDeliveryRankOrderRefusesBadInput(t *testing.T) {
 }
 
 // requireDeliveryRankOrder fails t unless response is an order across projects with a snapshot
-// time.
+// time and a stack lending array, empty where none is stored, never null or omitted.
 func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder) deliveryRankOrder {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("rank order: %d %s", response.Code, response.Body.String())
 	}
 	answer := decodeStrict[deliveryRankOrder](t, response)
-	if answer.Order == nil || answer.ReadAt.IsZero() {
-		t.Fatalf("rank order %s, want an order and a snapshot time", response.Body.String())
+	if answer.Order == nil || answer.StackLending == nil || answer.ReadAt.IsZero() {
+		t.Fatalf("rank order %s, want an order, a stack lending array and a snapshot time", response.Body.String())
 	}
 	for _, entry := range answer.Order {
 		if entry.RankChain == nil || entry.RankInputs == nil || entry.DoneBoundary == nil {
