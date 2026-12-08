@@ -42,6 +42,7 @@ import {
   type Envelope,
   EnvelopeSchema,
   githubDefaultBranchWorkflowSubject,
+  githubForkPullRequestSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   isAgentStreamTurnFrame,
   legacyDispatchIssueSubject,
@@ -7281,11 +7282,12 @@ describe("envoy OMP extension", () => {
   );
   const storedSlackTopic = "notifications.slack.T00000000.C00000000.mention";
   const storedIssueTopic = "notifications.github.acme.widgets.issue.91.>";
-  /** Resumes `ses_omp`, whose stored row holds the three topics above, with the bridge's two
-   * flags as given, and answers every listener request it made, in order. */
+  /** Resumes `ses_omp`, whose stored row holds `stored` (the three topics above unless given),
+   * with the bridge's two flags as given, and answers every listener request it made, in order. */
   const resumeController = async (
     label: string,
-    owned: { readonly watched: boolean; readonly slack: boolean }
+    owned: { readonly watched: boolean; readonly slack: boolean },
+    stored: readonly string[] = [watchedTopic, storedSlackTopic, storedIssueTopic]
   ) => {
     const requests: { readonly path: string; readonly topics: readonly string[] }[] = [];
     globalThis.fetch = async (input, init) => {
@@ -7300,7 +7302,7 @@ describe("envoy OMP extension", () => {
           session_id: "ses_omp",
           machine_id: "test",
           dir: "/tmp",
-          topics: ["notifications.agent.ses_omp", watchedTopic, storedSlackTopic, storedIssueTopic],
+          topics: ["notifications.agent.ses_omp", ...stored],
         });
       }
       return responseWithRegistration(input, init, {});
@@ -7384,6 +7386,41 @@ describe("envoy OMP extension", () => {
     expect(followed).toEqual(
       expect.arrayContaining([watchedTopic, storedSlackTopic, storedIssueTopic])
     );
+  });
+
+  // The fork lane, `….fork.pr.*` (`githubForkPullRequestSubject`), is a GitHub topic the controller
+  // subscribes again at each start, so its resumed session unregisters it from its stored row
+  // before it restores the rest, exactly as it does a watched workflow's default-branch topic: an
+  // edge listener that cannot read the project's repositories would otherwise refuse the role
+  // claim over it. The second row is the control, a session that is no controller.
+  const forkLaneTopic = githubForkPullRequestSubject("acme", "widgets", "*");
+
+  test("a resumed controller unregisters its stored fork-lane topic before it restores the rest", async () => {
+    const resumed = await resumeController("fork-lane-retired", { watched: true, slack: false }, [
+      forkLaneTopic,
+      storedIssueTopic,
+    ]);
+
+    expect(resumed.unregistered).toEqual([[forkLaneTopic]]);
+    for (const topics of resumed.registeredBeforeRemoval) {
+      expect(topics).not.toContain(storedIssueTopic);
+    }
+    for (const topics of resumed.registered) expect(topics).not.toContain(forkLaneTopic);
+    const followed = await resumed.followed();
+    expect(followed).not.toContain(forkLaneTopic);
+    expect(followed).toContain(storedIssueTopic);
+    expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([storedIssueTopic]));
+  });
+
+  test("control: a resumed session that is no controller restores its stored fork-lane topic with the rest", async () => {
+    const resumed = await resumeController("fork-lane-kept", { watched: false, slack: false }, [
+      forkLaneTopic,
+      storedIssueTopic,
+    ]);
+
+    expect(resumed.unregistered).toEqual([]);
+    const followed = await resumed.followed();
+    expect(followed).toEqual(expect.arrayContaining([forkLaneTopic, storedIssueTopic]));
   });
 
   // The listener's record keeps a claimed role's lane in the form it writes it,

@@ -987,6 +987,15 @@ func GithubDefaultBranchWorkflowSubject(owner, repo, workflowFilename, action, e
 	return GithubRepositoryPrefix(owner, repo) + ".default_branch.workflow." + SanitizeSubjectSegment(workflowFilename) + "." + SanitizeSubjectSegment(action) + "." + SanitizeSubjectSegment(event)
 }
 
+// GithubForkPullRequestSubject is the fork lane of a pull request: the listener publishes a
+// pull_request event there too, first and with the same event id and dedupe key, when the pull
+// request's head repository is not the event's repository or GitHub names none. The owner and the
+// name are each one segment, sanitized; the number is written as given, so "*" names every fork
+// pull request of the repository. Mirrored on the TS side as `githubForkPullRequestSubject`.
+func GithubForkPullRequestSubject(owner, repo, pullRequestNumber string) string {
+	return GithubRepositoryPrefix(owner, repo) + ".fork.pr." + pullRequestNumber
+}
+
 // GithubJobSubject names a finished GitHub Actions job on the default branch, of a run with no pull
 // request, by its run. Mirrored on the TS side as `githubJobSubject`.
 func GithubJobSubject(owner, repo, runID, action string) string {

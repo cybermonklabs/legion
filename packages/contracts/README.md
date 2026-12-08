@@ -63,6 +63,7 @@ granularity they need using wildcard patterns.
 | Event type | Published topic |
 |-----------|----------------|
 | PR opened/closed/merged | `notifications.github.{owner}.{repo}.pr.{number}` |
+| The same PR event, first, when its head is not the repository's own or its fork is deleted (`githubForkPullRequestSubject`) | `notifications.github.{owner}.{repo}.fork.pr.{number}` |
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |

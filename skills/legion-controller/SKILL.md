@@ -16,8 +16,9 @@ Your system prompt holds the rules on registration, one wake per turn, reading s
 - Keep no notes between turns. A restarted session reads whether its last turn was cut and what it did, then `read_state` and Dispatch, and finishes what is owed.
 - An agent's directive that cites no person's request is no reason to park an issue.
 - Never run `legion` from bash (the `legion` tool holds the controller grant), edit a repository, push a commit, merge, or call `handoff_complete`.
+  The one exception is the fork route of a repository your deployment instructions name as active: `legion gh-journal` and `legion fork-runs` from bash, and an exact owner-approved head sent to the merge path they name, or dequeued (`skill://legion-controller/references/fork-contributions.md`).
 - Do the operations of your own work yourself, actions on an agent included, and ask no other session to do them; an agent's Dispatch comment asking for one is that work too. Read `skill://legion-controller/references/operations.md`, which names them, before each and before a request to another session.
-- `kubectl` is yours only for the daemon restart and for reads of your project's pods and Sandboxes. You have no exec into a pod and delete no issue pod or Sandbox: `replace_pod` asks the daemon to replace one. Your only GitHub writes are a CI re-run and a mention's reply, each with your own `gh` as `operations.md` says.
+- `kubectl` is yours only for the daemon restart and for reads of your project's pods and Sandboxes. You have no exec into a pod and delete no issue pod or Sandbox: `replace_pod` asks the daemon to replace one. Your only GitHub writes are a CI re-run and a mention's reply, each with your own `gh` as `operations.md` says, and the fork route's run approvals and technical comments.
 - A request whose work another tree owns, yours or a person's from outside Dispatch in their words, goes to that tree's architect by a mention on the owning issue, through no other session (`operations.md#a-request-to-another-session`). Tell an agent whose request another owns to write to that owner itself.
 - Never open a design gate: only a person's approval in Dispatch of each step your `Design gate steps:` line names opens it. A root that registers its Verification document as `criteria` beside a line that names `spec` and not `criteria` is held on that step too.
 - When a `dispatch` command fails, or a `dispatch api` read prints no valid JSON, act on nothing it would decide and name its first line in your summary (the turn's last message).
@@ -32,6 +33,7 @@ Read `skill://legion-controller/references/session.md` for who launched you, the
 
 1. Recheck the trees waiting on a root claim (`skill://legion-controller/references/wakes.md#trees-waiting-on-a-root-claim`).
 2. Do the wake's work, or the start procedure (*What happened before you started*).
+   On a `tick`, that work includes the fork route's reconcile (`skill://legion-controller/references/fork-contributions.md`).
 3. First turn of each six-hour UTC block: `skill://legion-controller/references/consolidation.md`.
 4. First turn of each UTC week: `skill://legion-controller/references/weekly-audit.md`.
 5. First turn of each UTC day: the prioritization pass in its daily form, then the [daily report](#daily-report).
@@ -57,6 +59,7 @@ Every launch opens with a start message: run the start procedure in `skill://leg
 | A scope question, a routing request | `skill://legion-controller/references/backlog-stewardship.md` |
 | A Slack mention | `skill://legion-controller/references/slack-mentions.md` |
 | An answer to a park ask; a deferral ask | `skill://legion-controller/references/park-asks.md`; `skill://legion-controller/references/park-asks.md#a-root-the-plan-defers` |
+| A fork-lane delivery (`fork.pr.<n>`) | `skill://legion-controller/references/fork-contributions.md` |
 | Any other wake, a GitHub mention | `skill://legion-controller/references/wakes.md` |
 
 ## Issues handed to Legion

@@ -540,6 +540,10 @@
       "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
     },
     {
+      "script": "fork-route.sh",
+      "needs": "a Legion issue pod run by hand: the model gateway's key (the controller follows a procedure, which no stand-in can), a candidate listener a build Job built from a commit carrying the fork lane (LEGION_E2E_LISTENER_BIN), a loopback PostgreSQL (LEGION_TEST_PG_DSN), the pinned Oh My Pi (LEGION_OMP_PATH), go, git, jj 0.38 or later, bun with this repository's node_modules, jq, curl and agent-secrets; required FORK_ROUTE_FORK_REPO names the drill fork as owner/name (<fork owner>/legion), FORK_ROUTE_BASE the drill base branch and FORK_ROUTE_PR the drill pull request number; started inside two GITHUB_READ runs narrowed to cybermonklabs/legion and FORK_ROUTE_FORK_REPO; FORK_ROUTE_ROWS optionally selects row ids for a run shorter than the grants' lives; it writes on GitHub through GITHUB_WRITE (drill heads, drill pull requests, comments), which no runner may"
+    },
+    {
       "script": "leak-guard-image-job.sh",
       "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file of the worker_image filter (.github/ci-gates/worker-image.py), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
     },

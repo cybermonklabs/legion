@@ -16,6 +16,7 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   isGithubDefaultBranchWorkflowSubject,
+  isGithubForkPullRequestSubject,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
@@ -5628,10 +5629,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // hears its listed channels through the topics its role owns (pi-legion's
     // controller-session.ts). In a controller of either launch form (the bridge's
     // `watchedWorkflowsRoleOwned`) the same holds for every default-branch workflow topic
-    // (`isGithubDefaultBranchWorkflowSubject`), its watched workflows' topics, for one more
-    // reason: an edge listener judges the GitHub topics of the session's stored row at each
-    // registration, so a restored one would refuse the role claim and every other topic while the
-    // edge cannot read the project's repositories. Both kinds go in one removal.
+    // (`isGithubDefaultBranchWorkflowSubject`), its watched workflows' topics, and every fork-lane
+    // topic (`isGithubForkPullRequestSubject`), which the controller subscribes again at its start,
+    // for one more reason: an edge listener judges the GitHub topics of the session's stored row at
+    // each registration, so a restored one would refuse the role claim and every other topic while
+    // the edge cannot read the project's repositories. All of these go in one removal.
     // The topics the newest ledger state names come back too: the listener keeps a stopped
     // session's subscriptions for its next registration, but a listener of an earlier build
     // reaps a dead session's interests after its grace, and the transcript still says what the
@@ -5644,7 +5646,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     //    (`session_shutdown` deregisters, and a kill runs nothing), so the row still holds it.
     //    It is not followed as the session's own; the role this session wants opens it below.
     //  - Retired: a Slack topic in the daemon-launched controller, or a default-branch workflow
-    //    topic in a controller of either launch form.
+    //    topic or a fork-lane topic in a controller of either launch form.
     //  - Followed again, so the registration that ends this pass carries it and the session's
     //    consumer relays what the stream kept for it.
     // A topic of the row the person unfollowed, whose release the ledger still owes
@@ -5665,7 +5667,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : roleTopics.names(topic) && !own.has(topic)
           ? "role"
           : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-              (watchedRetired && isGithubDefaultBranchWorkflowSubject(topic))
+              (watchedRetired &&
+                (isGithubDefaultBranchWorkflowSubject(topic) ||
+                  isGithubForkPullRequestSubject(topic)))
             ? "retired"
             : "follow";
     const fates = new Map(

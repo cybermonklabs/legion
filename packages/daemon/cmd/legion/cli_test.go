@@ -96,6 +96,8 @@ var legionHidden = [][]string{
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
+	{"gh-journal"}, {"gh-journal", "open"}, {"gh-journal", "curl"}, {"gh-journal", "close"}, {"gh-journal", "path"},
+	{"fork-runs"},
 	{"leak-check"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 

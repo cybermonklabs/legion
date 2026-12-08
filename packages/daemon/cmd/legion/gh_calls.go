@@ -84,6 +84,9 @@ type ghCallRecord struct {
 	kind   ghCallKind
 	budget *ghBudget
 	relays *ghRelays
+	// journal is the controller unit LEGION_GH_JOURNAL_UNIT names (ghJournalFor), which the
+	// relay records each upstream attempt in, and nil for a call that names none.
+	journal *ghJournal
 
 	command, owner, repository, appSlug string
 	// guard is how much of the leak guard ran, and guardSource where its visibility answer came
@@ -244,7 +247,7 @@ func ghRESTKey(path string) string {
 // Even on a budget error, the record owns its relays so the caller can end it normally.
 func newGhCall(env map[string]string, stderr io.Writer) (*ghCallRecord, error) {
 	ghRelayPlatformStart()
-	call := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone}
+	call := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone, journal: ghJournalFor(env)}
 	if name := env["GIT_AUTHOR_NAME"]; strings.HasSuffix(name, "[bot]") && ghroute.CallerToken(env) == "" {
 		call.appSlug = strings.TrimSuffix(name, "[bot]")
 	}

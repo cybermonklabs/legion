@@ -42,6 +42,7 @@ var guardingPackages = []string{
 	"internal/repocache",
 	"internal/runtime/sandbox",
 	"internal/shim",
+	"internal/testenvoy",
 	"internal/workspace",
 }
 

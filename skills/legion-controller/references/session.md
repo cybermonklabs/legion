@@ -1,6 +1,7 @@
 # How the controller session runs
 
-Read this when you need to know who launched you, what the `legion` tool does, where `set_status` takes its `sequence` from, how to restart a root, how to read a pull request or Dispatch's API, why `set_status` answers 403 or 409, or how a person takes the controller over by hand. The `How this controller runs` part of your system prompt says who launched you.
+Read this for who launched you, the `legion` tool, `set_status`'s `sequence` and 403 or 409 answers, root restarts, pull-request or Dispatch API reads, or manual controller takeover.
+Your system prompt's `How this controller runs` part names your launcher.
 
 ## Launched by the operator (`controller: operator`, the default)
 
@@ -12,12 +13,13 @@ The daemon runs you in a pod under Kubernetes, or a pane in its own tmux window 
 
 ## What happened before you started
 
-The start procedure (`skill://legion-controller/SKILL.md`, *What happened before you started*). Every launch opens with a start message. On it:
+Every launch opens with a start message. On it:
 
 1. Read `read_state`. Handle each issue held with `holdReason: escalated`, and each root whose `architect.state` is `failed` and whose `phase` is not `done`, as its wake says. Name each root at `phase: done` whose `status` is `in_progress`, `testing`, `needs_review` or `retro`: Legion no longer runs it. Take them from the summary's `<KEY> done <status>` lines, ten keys an `issues` read, never from `phase: "done"`.
-2. Triage what was handed over meanwhile (`skill://legion-controller/references/triage.md#at-every-start`).
-3. Catch up (`skill://legion-controller/references/finding-asks.md#catch-up-at-every-start`).
-4. Run the parked-root walk (`skill://legion-controller/references/parked-decisions.md#the-walk`).
+2. Subscribe to the fork lane your deployment instructions name, then reconcile past the journal spacing (`skill://legion-controller/references/fork-contributions.md`).
+3. Triage what was handed over meanwhile (`skill://legion-controller/references/triage.md#at-every-start`).
+4. Catch up (`skill://legion-controller/references/finding-asks.md#catch-up-at-every-start`).
+5. Run the parked-root walk (`skill://legion-controller/references/parked-decisions.md#the-walk`).
 
 ## The `legion` tool
 

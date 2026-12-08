@@ -1,0 +1,36 @@
+{
+  "action": "opened",
+  "number": 7169,
+  "pull_request": {
+    "number": 7169,
+    "title": "style(dispatch): the Machines pages and Delivery's custom range draw the shared primitives",
+    "body": "## Summary\n\nThis is a trial of the shared primitives from #7168 on real pages, to test their API before more pages move. The pages are ported from the polish in #5773. No other open pull request changes these files.\n\n- **Machines page and a machine's page:** the heads are drawn with `PageHeader`. The way back sits above the title and the description under it. On a machine's page, \"Agents on this machine\" is at the right of the title.\n- **Machine rows:** each row is a `Card`, the whole row is the link, and the row tints under the pointer.\n- **Delivery's custom range:** the two dates are `Input` and Apply is `Button`, both at the page's `ControlSize`, so they match the Window list's height.\n\n**This branch holds #7168's commit too.** A pull request in this repository cannot be based on a fork's branch, so the first commit is #7168's and only the second is this change. It merges after #7168, and is rebased onto `main` when #7168 merges. It stays a draft until #7168 has a review.\n\n## Tests\n\n- **Results** (rebased on #7168 and `main`): typecheck passes, and the 3,226 tests of `features/machines`, `features/delivery`, `theme/` and `one-definition.test.ts` pass. CI runs the whole web suite.\n- **Screenshot baselines:** none should change. The Machines pages have no visual baseline, and Delivery's baseline shows a preset window, where the custom range is not drawn.\n- **Not run locally:** the visual and browser suites. On current `main`, the e2e server does not start on macOS, so CI runs them when this leaves draft.\n\n",
+    "html_url": "https://github.com/cybermonklabs/legion/pull/7169",
+    "user": {
+      "login": "Liam-DeVoe"
+    },
+    "head": {
+      "sha": "a0e9dcc296530425a8c1bcfdcd2201122cf42a14",
+      "ref": "ui-pages-trial",
+      "repo": null
+    },
+    "base": {
+      "ref": "main"
+    },
+    "state": "open",
+    "draft": true,
+    "merged": false,
+    "updated_at": "2026-12-06T11:04:26Z"
+  },
+  "sender": {
+    "login": "Liam-DeVoe",
+    "type": "User"
+  },
+  "repository": {
+    "name": "legion",
+    "full_name": "cybermonklabs/legion",
+    "owner": {
+      "login": "cybermonklabs"
+    }
+  }
+}

@@ -50,6 +50,7 @@ repository's topic:
 
 ```text
 notifications.github.<owner>.<repo>.pr.<n>            pull request opened, updated, closed, merged
+notifications.github.<owner>.<repo>.fork.pr.<n>       the same pull request event, when its head is not the repository's own
 notifications.github.<owner>.<repo>.pr.<n>.comment    comments
 notifications.github.<owner>.<repo>.pr.<n>.review     reviews
 notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the trigger (@legion)
@@ -66,6 +67,17 @@ The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
 stack fields mean no stack. An older listener's payload without `stack_read`
 does not clear membership already recorded in Dispatch.
+
+The listener publishes a `pull_request` event a second time, on the pull request's fork lane
+`notifications.github.<owner>.<repo>.fork.pr.<n>`, when the pull request's head repository
+(`pull_request.head.repo.full_name`) is not the event's repository, compared without case, or the
+event names none, as GitHub sends it once a fork is deleted. A pull request whose head is a branch
+of the repository itself has no such copy, and no other event of a pull request has one. The copy
+is published before the `pr.<n>` envelope, with the same `event_id`, payload and dedupe key, so a
+session that follows both topics is handed the event once, on the fork lane. A subscriber to
+`notifications.github.acme.widgets.fork.pr.*` hears only `pull_request` webhook events of fork pull requests of
+`acme/widgets` and no event of the repository's own pull requests. Every other subject is
+unchanged: `pr.<n>` carries every pull request's events, a fork's included, as before.
 
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and

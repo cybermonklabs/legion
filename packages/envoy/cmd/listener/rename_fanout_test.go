@@ -46,8 +46,11 @@ const (
 )
 
 // The subjects the four events are published on, under the repository's current name and under
-// the former name each copy is addressed to.
+// the former name each copy is addressed to. The pull_request delivery names no head repository,
+// as GitHub sends a pull request whose fork was deleted, so it is published on its fork lane too,
+// first (contracts.GithubEnvelopes).
 var (
+	renameCurFork    = contracts.GithubForkPullRequestSubject("cybermonklabs", "legion", renamePR)
 	renameCurPR      = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR)
 	renameCurChecks  = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".checks")
 	renameCurReview  = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".review")
@@ -55,6 +58,7 @@ var (
 	renameCurRepoMen = contracts.GithubSubject("cybermonklabs", "legion", "mention")
 	renameCurComment = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".comment")
 
+	renameOldFork    = contracts.GithubForkPullRequestSubject("sjawhar", "legion", renamePR)
 	renameOldPR      = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR)
 	renameOldChecks  = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".checks")
 	renameOldReview  = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".review")
@@ -75,9 +79,12 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	// D5: each event's own topic is on the stream BEFORE its copy, read in stream order. For the
 	// mention delivery all six are here in their exact order: contracts.GithubEnvelopes gives the
 	// most specific mention first, then the repository-wide mention, then the comment's own topic,
-	// and the publisher puts each copy straight after the envelope it copies.
+	// and the publisher puts each copy straight after the envelope it copies. The pull_request
+	// delivery, which names no head repository, has its fork-lane copy first, then its pr.<n>
+	// envelope, each followed by its copy under the former name.
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{
 		renameCurChecks, renameOldChecks,
+		renameCurFork, renameOldFork,
 		renameCurPR, renameOldPR,
 		renameCurReview, renameOldReview,
 		renameCurMention, renameOldMention,
@@ -92,9 +99,12 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	// is also the whole of the Legion daemon's safety, because factID leaves the topic out of a
 	// fact's identity, so the two copies fold into one fact only while every other field matches.
 	// Every field of contracts.Envelope is compared, through reflection, so a field added to the
-	// envelope later is compared here without this test being touched.
+	// envelope later is compared here without this test being touched. The fork-lane copy is the
+	// pull_request delivery's envelope on another topic, so it is held to the same identity.
 	assertRenameCopy(t, rig.listener, "the CI settlement", frames[0], frames[1])
-	assertRenameCopy(t, rig.listener, "the pull_request delivery", frames[2], frames[3])
+	assertRenameCopy(t, rig.listener, "the pull_request delivery's fork-lane copy", frames[2], frames[3])
+	assertRenameCopy(t, rig.listener, "the pull_request delivery", frames[4], frames[5])
+	assertRenameCopy(t, rig.listener, "the pull_request delivery on its fork lane and on pr.<n>", frames[4], frames[2])
 
 	// S1 subscribed to the former name, as a session that registered before the rename did: it
 	// receives every event of the repository, each as the copy published under that name.
@@ -145,7 +155,7 @@ func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 	frames := rig.drive(t, false)
 
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{
-		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurRepoMen, renameCurComment,
+		renameCurChecks, renameCurFork, renameCurPR, renameCurReview, renameCurMention, renameCurRepoMen, renameCurComment,
 	})
 
 	// S3 receives every event: the rig drove all four, so a silent S1 and S2 below is the absent
@@ -228,11 +238,11 @@ func startRenameCase(t *testing.T, machineID, renames string) *renameCase {
 // configured, which is what decides how many messages each event leaves. It returns every message
 // the stream holds on notifications.github.>, in stream order.
 //
-// One pull_request delivery is published on the bare pr.<n> and on nothing a pr.<n>.> subscriber
-// matches, so all four events are needed to cover the subscriber shapes: the review is the event a
-// subscriber of notifications.github.sjawhar.legion.pr.<n>.> hears, the CI settlement is the only
-// proof of the second GitHub producer, and the mention is the delivery that fans out to three
-// topics at once.
+// One pull_request delivery is published on the bare pr.<n>, and first on its fork lane since its
+// body names no head repository, and on nothing a pr.<n>.> subscriber matches, so all four events
+// are needed to cover the subscriber shapes: the review is the event a subscriber of
+// notifications.github.sjawhar.legion.pr.<n>.> hears, the CI settlement is the only proof of the
+// second GitHub producer, and the mention is the delivery that fans out to three topics at once.
 func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 	t.Helper()
 	per := 1
@@ -244,16 +254,17 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 	// schedule: waiting for it here is what keeps it out of the middle of a webhook's fan-out.
 	// The record was seeded before the listener started, so this is the loop's first pass over it.
 	want := per
-	c.awaitStream(t, want)
+	awaitGitHubStream(t, c.client, want)
 
-	// Event 1: a pull_request delivery, published on the bare pr.<n>.
+	// Event 1: a pull_request delivery, published on its fork lane and then on the bare pr.<n>:
+	// its body names no head repository.
 	postRenameWebhook(t, c.listener, "pull_request", renameDelivPR,
 		`{"action":"opened","number":`+renamePR+`,`+
 			`"pull_request":{"number":`+renamePR+`,"title":"rename fan-out","html_url":"https://github.com/cybermonklabs/legion/pull/`+renamePR+`","user":{"login":"rename-author"},"body":"a pull request body with no trigger in it"},`+
 			`"repository":{"name":"legion","owner":{"login":"cybermonklabs"},"full_name":"cybermonklabs/legion"},`+
 			`"sender":{"login":"rename-author","type":"User"}}`)
-	want += per
-	c.awaitStream(t, want)
+	want += 2 * per
+	awaitGitHubStream(t, c.client, want)
 
 	// Event 2: a pull_request_review, published on pr.<n>.review, which is what a subscriber of
 	// pr.<n>.> hears. Its body carries no trigger, so it fans out to no mention topic.
@@ -264,7 +275,7 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 			`"repository":{"name":"legion","owner":{"login":"cybermonklabs"},"full_name":"cybermonklabs/legion"},`+
 			`"sender":{"login":"rename-reviewer","type":"User"}}`)
 	want += per
-	c.awaitStream(t, want)
+	awaitGitHubStream(t, c.client, want)
 
 	// Event 4: an issue_comment on a pull request whose body carries the mention trigger, which is
 	// three topics and so three copies: six messages for one delivery.
@@ -275,17 +286,17 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 			`"repository":{"name":"legion","owner":{"login":"cybermonklabs"},"full_name":"cybermonklabs/legion"},`+
 			`"sender":{"login":"rename-author","type":"User"}}`)
 	want += 3 * per
-	return c.awaitStream(t, want)
+	return awaitGitHubStream(t, c.client, want)
 }
 
-// awaitStream waits for the stream to hold count messages on notifications.github.> and returns
-// them in stream order.
-func (c *renameCase) awaitStream(t *testing.T, count int) []bus.StoredMessage {
+// awaitGitHubStream waits for count messages on notifications.github.> and returns stream order.
+// Both the rename and fork-lane fan-out proofs use it.
+func awaitGitHubStream(t *testing.T, client *bus.Client, count int) []bus.StoredMessage {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var frames []bus.StoredMessage
 	testwait.Until(t, "the stream to hold "+strconv.Itoa(count)+" messages on notifications.github.>", func() ([]string, bool) {
-		frames = renameStreamFrames(t, ctx, c.client)
+		frames = renameStreamFrames(t, ctx, client)
 		return renameStoredSubjects(frames), len(frames) >= count
 	})
 	return frames

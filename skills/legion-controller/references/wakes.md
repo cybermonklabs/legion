@@ -1,6 +1,8 @@
 # Wakes
 
-Read this when the skill's wake table sends you here, and for the every-turn check of trees waiting on a root claim. Check each in `read_state` before you act. A notice's `reason` is the daemon's own account: quote it, never rewrite it.
+Read this when the wake table sends you here, and each turn to check trees waiting on a root claim.
+Check each in `read_state` before you act.
+A notice's `reason` is the daemon's own account: quote it, never rewrite it.
 
 ## Trees waiting on a root claim
 
@@ -51,6 +53,10 @@ Read `skill://legion-controller/references/workspace-notices.md`.
 ## A root architect's stuck tool call
 
 Its plugin tells you ``The architect of <KEY> has a `<tool>` call it cannot recover from on its own: <reason>``. The session will not end that call: `suspend` the root's architect, then `resume_agent` it once `read_state` shows its claim suspended, so it starts again in its own session with the task it owes (`skill://legion-controller/references/operations.md`).
+
+## A fork-lane delivery
+
+Read `skill://legion-controller/references/fork-contributions.md`.
 
 ## GitHub mentions
 

@@ -10,6 +10,8 @@
 //   - Envoy: the listener release production pins (testenvoy.PinnedBinary), built from that
 //     commit, with production's configured session age (rigSessionAge) and its own NATS user,
 //     which every pane and the daemon reach through a front (rigFront, rig_runtime_live_test.go).
+//     A proof that asks (rigOptions.candidate) runs instead a listener built from a candidate
+//     commit (testenvoy.CandidateBinary), with its GitHub webhook route mounted.
 //     A run that leaves it out (rigLeaveOutEnv) starts none and points the front at a socket that
 //     never answers, so a proof's steps read what a missing listener does to them.
 //   - The daemon: run, the function `legion start` calls, over the package's run database
@@ -116,6 +118,19 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// candidate runs the listener built from a candidate commit that the run names
+	// (testenvoy.CandidateListenerEnv, testenvoy.CandidateBinary) in place of production's pinned
+	// release, for a proof of a listener change production does not run yet. Its GitHub webhook
+	// route is mounted under a secret of the run's own (testenvoy.Options.GitHubWebhooks), so the
+	// proof posts signed deliveries to it (r.listener.PostGitHub), and its NATS user holds the set
+	// of production's webhook listener (core.WebhookListenerHostPermissions at
+	// testenvoy.PinnedGrantsRevision), which may publish on GitHub's lane. Without it the rig runs
+	// the pinned release, and refuses a run that names a candidate.
+	candidate bool
+	// verdictAppID is the candidate's ENVOY_VERDICT_APP_ID, the GitHub App whose `tester` and
+	// `architect` check runs it records as verdicts, which a listener with its GitHub webhook route
+	// refuses to start without.
+	verdictAppID string
 }
 
 // rig is one run of the rig.
@@ -155,16 +170,28 @@ type rig struct {
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
 // its boot (seed) and then boots it (boot). It skips the test, naming the variable and the script
-// that sets it, only where the run gives no Oh My Pi, no pinned listener or no grants: a driver run
+// that sets it, only where the run gives no Oh My Pi, no listener or no grants: a driver run
 // outside its script, as every live proof of this package skips. Every other input the script
-// always gives fails the test, with the reason, when it cannot be used.
+// always gives fails the test, with the reason, when it cannot be used, and so does a listener
+// other than the one the proof runs: the candidate where it runs the pinned release, and the
+// pinned release where it runs the candidate (rigOptions.candidate).
 func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
-	for _, name := range []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv} {
-		if os.Getenv(name) == "" {
+	listenerEnv, otherListenerEnv := testenvoy.PinnedListenerEnv, testenvoy.CandidateListenerEnv
+	if opts.candidate {
+		listenerEnv, otherListenerEnv = otherListenerEnv, listenerEnv
+	}
+	for _, name := range []string{liveOmpPathEnv, listenerEnv, rigGrantsEnv} {
+		if os.Getenv(name) == "" && (name != listenerEnv || os.Getenv(otherListenerEnv) == "") {
 			t.Skipf("%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
 		}
+	}
+	if other := os.Getenv(otherListenerEnv); other != "" {
+		if opts.candidate {
+			t.Fatalf("%s names %s, production's pinned release, and this proof runs a candidate listener: run %s with %s naming one", otherListenerEnv, other, opts.script, testenvoy.CandidateListenerEnv)
+		}
+		t.Fatalf("%s names %s, a candidate listener, and this proof runs production's pinned release: run %s without %s", otherListenerEnv, other, opts.script, testenvoy.CandidateListenerEnv)
 	}
 	omp := os.Getenv(liveOmpPathEnv)
 	natsBinary := os.Getenv(rigNATSBinEnv)
@@ -179,7 +206,19 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	listenerBinary := testenvoy.PinnedBinary(t)
+	var listenerBinary, candidateRevision string
+	if opts.candidate {
+		if opts.verdictAppID == "" {
+			t.Fatalf("rigOptions.candidate mounts the listener's GitHub webhook route, which takes the verdict App's id: set rigOptions.verdictAppID")
+		}
+		if grants.WebhookListener == nil {
+			t.Fatalf("%s names the rig's grants %s, which hold no webhook_listener set for the candidate listener's user: scripts/e2e/lib/live-rig.sh renders it where %s names a candidate",
+				rigGrantsEnv, os.Getenv(rigGrantsEnv), testenvoy.CandidateListenerEnv)
+		}
+		listenerBinary, candidateRevision = testenvoy.CandidateBinary(t)
+	} else {
+		listenerBinary = testenvoy.PinnedBinary(t)
+	}
 	r := &rig{opts: opts, built: &built{}, root: t}
 	r.evidence = t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
@@ -188,7 +227,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	model := r.modelInputs(t)
 	r.choice = model.choice
 
-	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	r.nats = startRigNATS(t, natsBinary, grants, opts.candidate, r.evidence)
 	cfg := workflowConfig(t, r.nats.url)
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
@@ -212,6 +251,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	} else {
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
 			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
+			GitHubWebhooks: opts.candidate, VerdictAppID: opts.verdictAppID,
 		})
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)
@@ -280,6 +320,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if r.listener == nil {
 		r.note("the listener is left out (%s=%s): the front and the rig's reads of the listener reach %s, a socket the rig holds and never accepts on",
 			rigLeaveOutEnv, rigLeaveOutListener, r.listenerURL)
+	} else if opts.candidate {
+		health := r.listenerHealth()
+		r.note("the listener: the candidate %s, built from %s, at %s: %v, session_max_age %v, its GitHub webhook route %s mounted under the run's own secret, its NATS user holding core.WebhookListenerHostPermissions(%s) of %s (%s)",
+			listenerBinary, candidateRevision, r.listenerURL, health["status"], health["session_max_age"], testenvoy.GitHubWebhookPath,
+			grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
 	} else {
 		health := r.listenerHealth()
 		r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",

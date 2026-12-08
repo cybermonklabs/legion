@@ -1193,6 +1193,65 @@ func TestAWorkflowRunEnvelopeIsNoFact(t *testing.T) {
 	}
 }
 
+// Envoy publishes a pull_request event of a fork's pull request, or of one whose fork is deleted,
+// a second time first, on `notifications.github.<owner>.<repo>.fork.pr.<n>`, with the same payload
+// and dedupe key as its pr.<n> envelope. The repository's GitHub filter takes that subject, and the
+// copy decodes as its envelope does, by the payload's kind: its head is in no repository of the
+// event's own, so it is no fact and no poison, whatever its action, on an issue's branch or on the
+// fork's own branch, and both copies decode under the one fact id the dedupe key gives.
+func TestAForkLaneCopyIsNoFact(t *testing.T) {
+	t.Parallel()
+	const forkSubject = "notifications.github.sjawhar.legion.fork.pr.42"
+	if filter := githubFilters(capturedRepositories)[0]; !strings.HasPrefix(forkSubject, strings.TrimSuffix(filter, ">")) {
+		t.Fatalf("the repository's filter %s does not take the fork-lane subject %s, so this proves nothing", filter, forkSubject)
+	}
+	ownBranch := func(t *testing.T, action string) []byte {
+		t.Helper()
+		// The captured fork pull request's head (cybermonklabs/legion#7169, from Liam-DeVoe/legion).
+		body, err := json.Marshal(map[string]any{"kind": "pr", "repo": "sjawhar/legion", "number": "42", "action": action,
+			"head_ref": "ui-pages-trial", "head_sha": "a0e9dcc296530425a8c1bcfdcd2201122cf42a14", "head_repo": "Liam-DeVoe/legion"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for _, head := range []struct {
+		name    string
+		payload func(t *testing.T, action string) []byte
+	}{
+		{"a fork's pull request on an issue's branch", func(t *testing.T, action string) []byte {
+			return headRepositoryPayload(t, "sjawhar/legion", action, "contributor/legion")
+		}},
+		{"a deleted fork's pull request on an issue's branch", func(t *testing.T, action string) []byte {
+			// Envoy leaves head_repo out of the payload when GitHub names no head repository.
+			return headRepositoryPayload(t, "sjawhar/legion", action, noHeadRepo{})
+		}},
+		{"a fork's pull request on the fork's own branch", ownBranch},
+	} {
+		for _, action := range headRepositoryActions {
+			t.Run(head.name+"/"+action, func(t *testing.T) {
+				for _, subject := range []string{forkSubject, "notifications.github.sjawhar.legion.pr.42"} {
+					envelope, err := json.Marshal(map[string]any{
+						"event_id": "fork", "source": "github", "source_event_id": "fork-delivery", "topic": subject,
+						"dedupe_key": "github.fork-delivery", "issued_at": 1, "payload_summary": "pull_request " + action,
+						"payload": string(head.payload(t, action)), "trace_id": "fork",
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, envelope, nil)
+					if err != nil {
+						t.Fatalf("decode %s: %v, want no poison", subject, err)
+					}
+					if decoded.Fact != nil || decoded.EventID != "github.fork-delivery" {
+						t.Fatalf("%s decodes fact %#v under id %q, want no fact under the dedupe key github.fork-delivery", subject, decoded.Fact, decoded.EventID)
+					}
+				}
+			})
+		}
+	}
+}
+
 // A checks settlement names its pull request in its subject, where a dotted repository name is one
 // segment, a dot as `_`: the settlement decodes for the repository its payload names.
 func TestDecodeChecksForADottedRepository(t *testing.T) {

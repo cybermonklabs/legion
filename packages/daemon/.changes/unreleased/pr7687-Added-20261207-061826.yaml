@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `legion fork-runs --repo <owner>/<repo> --head <sha> [--until <RFC 3339 time>]`, which the controller's fork route runs, lists every workflow run at one head as one JSON object: `result`, `requests`, `runs` (each run's id, name, path, event, status, conclusion, created_at, html_url and head_sha) and `incomplete`, the `{from, to}` slices left.
+  It reads `actions/runs?head_sha=<sha>&per_page=100`, every page it reaches before `--until`, through the `legion gh` relay of its own process, so each request is budgeted, counted on the call's line and, under `LEGION_GH_JOURNAL_UNIT`, journaled as `gh api`'s are.
+  GitHub lists at most 1,000 results of a run search, so a search that reports 1,000 or more is split by `created` time and each slice that still does is halved down to one second, the runs deduplicated by id.
+  `--until` bounds every request, the head search's own pages included, and a `--until` already past reads nothing.
+  `result` is `time` when `--until` stops a request the read still has to make, or a page lists no run though the search's `total_count` counts runs on it.
+  The read cannot tell which runs GitHub left out from such a page.
+  Otherwise, `result` is `ceiling` where a one-second slice still reports 1,000, otherwise `complete`.
+  Each call starts at the search's first page, with no resume from an earlier call.
+  On `time`, the next turn reads the head again.
+  A build tagged `e2e_forkruns_stub`, which no release build sets, sends its requests to the stub server `LEGION_FORK_RUNS_STUB_URL` names, for the live proof.
+time: 2026-12-07T06:18:26Z
+custom:
+    Issue: pr7687

@@ -2538,6 +2538,47 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 	}
 }
 
+// A controller subscribes the fork lane of each repository it watches,
+// `notifications.github.<owner>.<repo>.fork.pr.*` (contracts.GithubForkPullRequestSubject). The
+// lane's first token after the repository, fork, is a GitHub topic kind, so the listener reads the
+// repository the topic was built for, a dotted name written with `_` among them, with kind fork
+// after it, looks in the stream for that repository's events alone, and warns nothing: neither a
+// misspelt repository nor a pull request's bare lifecycle subject. A listener without the kind
+// reads fork as the second token of a dotted repository name and warns that the topic misspells it.
+func TestSubscribeHandlerReadsAForkLaneTopicsRepositoryWithoutWarning(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	inspector := &fakeStreamInfo{info: &nats.StreamInfo{State: nats.StreamState{Subjects: map[string]uint64{"notifications.github.example-org.example-repo.pr.7": 1}}}}
+	state := onStillClock(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client), streamName: "notifications", streamInfo: inspector}, clocktest.New(time.Now()))
+	for _, tc := range []struct{ topic, owner, repo, filter string }{
+		{
+			topic: contracts.GithubForkPullRequestSubject("example-org", "example-repo", "7"),
+			owner: "example-org", repo: "example-repo", filter: "notifications.github.example-org.example-repo.>",
+		},
+		{
+			topic: contracts.GithubForkPullRequestSubject("example-org", "example-repo", "*"),
+			owner: "example-org", repo: "example-repo", filter: "notifications.github.example-org.example-repo.>",
+		},
+		{
+			topic: contracts.GithubForkPullRequestSubject("example-org", "site.io", "7"),
+			owner: "example-org", repo: "site_io", filter: "notifications.github.example-org.site_io.>",
+		},
+	} {
+		parsed, ok := parseGithubRepositoryTopic(tc.topic)
+		if !ok || parsed.owner != tc.owner || parsed.repo != tc.repo || !parsed.kindFollows || len(parsed.rest) == 0 || parsed.rest[0] != "fork" {
+			t.Errorf("parseGithubRepositoryTopic(%s) = %+v, %t; want %s/%s with kind fork after it", tc.topic, parsed, ok, tc.owner, tc.repo)
+		}
+		calls := inspector.calls
+		if got := subscribeWarnings(t, state, tc.topic); len(got) != 0 {
+			t.Errorf("subscribe %s: warnings %q, want none", tc.topic, got)
+		}
+		if inspector.calls != calls+1 || inspector.subjectsFilter != tc.filter {
+			t.Errorf("subscribe %s read the stream %d times, the last for %q; want once, for %q", tc.topic, inspector.calls-calls, inspector.subjectsFilter, tc.filter)
+		}
+	}
+}
+
 // A registration naming a GitHub topic checks that the topic's repository is wired
 // (unwiredRepositoryWarning), and the check is advice: a stream-info lookup that never answers is
 // abandoned at the check's own bound, unwiredRepositoryWarningTimeout on the route's clock

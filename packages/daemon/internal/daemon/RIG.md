@@ -14,9 +14,9 @@ Each file's header says what it holds.
 | Workers | the real `legion worker-shim` this checkout builds (`buildProofLegion`) around a real Oh My Pi, each launch a child process group of the driver, which the rig starts through `localRuntime` itself | `r.rt` (`localRuntime`) |
 | PostgreSQL | the server `LEGION_TEST_PG_DSN` names, on a loopback host; the daemon runs on a clone of the package's migrated template there (`testDSN`) | `r.cfg.PostgresDSN`, `r.st` |
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
-| The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
+| The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)`, or, where the proof runs the candidate listener with its GitHub webhook route (`rigOptions.candidate`), `core.WebhookListenerHostPermissions(legion-rig)`, production's webhook listener's set, the one that may publish on GitHub's lane (`notifications.github.>`); Dispatch holds `core.DispatchPermissions(legion-rig)`; every set of `core` is read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built, with production's configured session age (`rigSessionAge`) and its own NATS user | `testenvoy.PinnedBinary`, `testenvoy.Start`, `r.listener` |
+| Envoy | the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built, with production's configured session age (`rigSessionAge`) and its own NATS user; or, for a proof that asks (`rigOptions.candidate`), a listener a build Job built from a candidate commit, the same but for its GitHub webhook route, mounted under a secret of the run's own | `testenvoy.PinnedBinary` or `testenvoy.CandidateBinary`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
@@ -41,19 +41,23 @@ Each file's header says what it holds.
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run.
   Without it the run installs `nats_version` with `go install` into a GOBIN of its own.
 
+- `LEGION_E2E_LISTENER_BIN`, optional: a listener a build Job built from a candidate commit, which the run checks and runs in place of production's pinned release (`candidate-listener`, below).
+  Only a proof that asks for the candidate (`rigOptions.candidate`) takes it, and every other proof refuses a run that names one.
+
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, 90 minutes when unset.
 
 - The evidence directory, which the entry script reads from a variable of its own (`LIVE_RIG_SMOKE_EVIDENCE_DIR` for the smoke), optional: a fresh directory under `TMPDIR` when it is unset.
 
 - `LEGION_E2E_RIG_LEAVE_OUT`, which a negative control sets (below): `listener`, or empty, which runs every part.
 
-The run hands the driver these, and the driver skips its test, naming the variable and the script, only where `LEGION_OMP_PATH`, `LEGION_E2E_ENVOY_LISTENER` or `LEGION_E2E_RIG_GRANTS` is unset, which is a driver run outside its script.
+The run hands the driver these, and the driver skips its test, naming the variable and the script, only where `LEGION_OMP_PATH`, `LEGION_E2E_RIG_GRANTS` or both listener variables are unset, which is a driver run outside its script.
 Every other input it cannot use fails the test with the reason.
 
 | Variable | Is | The driver |
 | --- | --- | --- |
-| `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | refuses a binary `testenvoy.CheckPinned` refuses |
-| `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`) |
+| `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built, unset in a run that names a candidate | refuses a binary `testenvoy.CheckPinned` refuses, and is refused by a proof that runs the candidate |
+| `LEGION_E2E_LISTENER_BIN` (`testenvoy.CandidateListenerEnv`) | the absolute path of the candidate `candidate-listener` checked, unset in every other run | refuses a binary `testenvoy.CheckCandidate` refuses, and is refused by a proof that runs the pinned release |
+| `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`); a proof that runs the candidate also refuses one that holds no `webhook_listener` set |
 | `LEGION_E2E_NATS_BIN` (`rigNATSBinEnv`) | the nats-server | refuses an unset one and one that is no executable |
 | `LEGION_E2E_RIG_MODEL` (`rigModelEnv`) | `standin` or `gateway`, the model the run took | refuses an unset or unknown value, and one the proof does not take (`rigModelFor`) |
 | `LEGION_E2E_RIG_LEAVE_OUT` (`rigLeaveOutEnv`) | the part a control leaves out | refuses any value but `listener` and the empty one |
@@ -82,14 +86,17 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
 `PATTERN` is the driver's `-test.run`, `EXPECT` is `pass` (the default) or `fail`, and `MODEL` is `standin`, `gateway` or `either` (the default).
-Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 for every other failure.
-A failed `proof` is the one exception: it is printed, `teardown` still runs, and the run then exits 1.
+Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an explicit input refusal and exit 1 for every other failure.
+A failed `proof` is printed and `teardown` still runs.
+The run then exits 1, including for a driver panic or timeout whose raw status is 2.
+Only a driver's explicit preflight refusal, recorded in the wrapper-owned `LIVE_RIG_INPUT_ERROR_FILE`, preserves exit 2.
 The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)`.
 
 | Check | What it holds |
 | :--- | :--- |
 | `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or installed |
 | `pinned-listener` | both pins, read from `testenvoy`'s `pinned.go`; each commit fetched into a git repository of the run's own and checked out detached there; the listener built as its image's Dockerfile builds it (`testenvoy.PinnedBuild`), after `bun run gen:go` left its tracked files as they were, and its build information naming `PinnedRevision` and an unmodified tree (`vcs.revision`, `vcs.modified`), as `testenvoy.CheckPinned` holds the driver's listener to; and `lib/live-rig-grants.go` run in the grants tree's `packages/envoy/infra`, whose answer the evidence keeps as `grants.json` |
+| `candidate-listener` | in `pinned-listener`'s place where `LEGION_E2E_LISTENER_BIN` names a candidate: no listener built, and the named binary held to an executable file whose Go build information names the listener's package (`path`), a full commit (`vcs.revision`) and an unmodified tree (`vcs.modified`), as `testenvoy.CheckCandidate` holds the driver's listener to, each failure refused with exit 2; the grants pin fetched and the grants rendered as `pinned-listener` renders them, with `webhook_listener`, the set of production's webhook listener's user (`core.WebhookListenerHostPermissions`), beside the others |
 | `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
 | `proof` | the driver, with `-test.run PATTERN` and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables; it fails when the pattern matched no test or the test skipped, and, with `EXPECT` `pass`, when the driver exited non-zero or printed no `--- PASS` line for the test |
 | `teardown` | after the driver exits, whatever its status, no process of the run is left (below) |
@@ -116,9 +123,9 @@ It holds:
 
 - `model.txt`;
 
-- `listener.txt`: both pins, production's image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
+- `listener.txt`: both pins, production's image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information; with a candidate, the commit it was built from, the release it stands in for, its path, its sha256 and its build information, the grants' pin and where it was fetched from, and the set the listener's user holds;
 
-- `listener-build.log`, every fetch and build of `pinned-listener`;
+- `listener-build.log`, every fetch and build of `pinned-listener`, or the grants' fetch of `candidate-listener`;
 
 - `grants.json`;
 
@@ -126,7 +133,8 @@ It holds:
 
 - what a step keeps beside them, such as the smoke's `stored-role-message.json`.
 
-The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees, the listener, the driver and the driver's own `TMPDIR`, and is removed on any exit.
+The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees (with a candidate, only the grants' tree), the listener `pinned-listener` built, the driver and the driver's own `TMPDIR`, and is removed on any exit.
+A candidate stays where `LEGION_E2E_LISTENER_BIN` named it.
 Nothing of the run writes to the checkout's git: a pinned commit the checkout's git holds is fetched from it by its path, a fetch that only reads it, and any other from the public repository with no credential.
 
 A proof whose script is a row of `.github/e2e-scripts.json`'s `hosted` list also runs on a GitHub-hosted runner (`gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=<script>`).
@@ -203,7 +211,8 @@ The smoke prints both pins, in `listener.txt` and in its first step's note, and 
 
 ## The seams the rig carries
 
-The rig carries each seam that two or more of the proofs on it use, and a step of the smoke runs each one, but for the listener's `Stop(t)`, which no step runs (below).
+The rig carries each seam that two or more proofs use, with one exception: a candidate listener lets a live proof exercise a listener change before the production pin moves.
+A step of the smoke runs each one, but for the listener's `Stop(t)`, which no step runs (below), and the candidate listener, which the smoke, a proof of production's pinned release, does not run: `testenvoy`'s own tests hold it.
 The smoke's steps, in order:
 
 1. `the-listener-is-the-pinned-release-with-productions-session-age`
@@ -231,9 +240,10 @@ The smoke's steps, in order:
 | Seam | Call | Steps |
 | --- | --- | --- |
 | The pinned listener's build check | `testenvoy.PinnedBinary(t)`, which `startRig` calls, and `testenvoy.CheckPinned(path)`, which step 1 calls again, each reading the binary's Go build information against `PinnedRevision`; beside them the pins `PinnedImage`, `PinnedRelease`, `PinnedGrantsRevision`, `PinnedGrantsRelease` and `PinnedListenerEnv`, and `PinnedBuild`, which states the build `lib/live-rig.sh` runs and which no code reads | 1 |
-| The listener | `testenvoy.Start(t, binary, natsURL, testenvoy.Options{MachineID, NATSSeedFile, SessionAge})`; `r.listener.BaseURL()`, `Token()` and `TokenFile(t)`, which steps 1 and 2 read; `Output()`, which `listener_test.go` reads; and `Stop(t)`, which no step runs: the rig carries it for the checks after this piece | 1, 2 |
+| The candidate listener | `rigOptions{candidate: true, verdictAppID}` has `startRig` take `testenvoy.CandidateBinary(t)` in place of `PinnedBinary`: the binary `LEGION_E2E_LISTENER_BIN` (`testenvoy.CandidateListenerEnv`) names, which a build Job built from the candidate's public commit and the run does not build, held by `testenvoy.CheckCandidate(path)` to the listener's package, a full commit and an unmodified tree, and the commit it answers; it starts it with `testenvoy.Options{GitHubWebhooks: true, VerdictAppID}`, which sets `ENVOY_WEBHOOKS=github`, `ENVOY_GITHUB_WEBHOOK_SECRET` to a secret `Start` makes for that listener alone, and `ENVOY_VERDICT_APP_ID`, and gives its NATS user `rigGrants.WebhookListener`; `r.listener.PostGitHub(t, event, delivery, body)` posts a delivery to `testenvoy.GitHubWebhookPath` (`/webhook/github`) as GitHub sends it, signed with that secret (`X-Hub-Signature-256`, HMAC-SHA256 of the body), and answers the listener's status and body | none: `TestACandidateListenerIsTakenOnlyAsTheUnmodifiedCommitItsBuildNames` (`pinned_test.go`) holds the check, and `TestAListenerWithGitHubWebhooksTakesTheDeliveriesPostGitHubSigns` (`listener_test.go`) the route |
+| The listener | `testenvoy.Start(t, binary, natsURL, testenvoy.Options{MachineID, NATSSeedFile, SessionAge, GitHubWebhooks, VerdictAppID})`; `r.listener.BaseURL()`, `Token()` and `TokenFile(t)`, which steps 1 and 2 read; `Output()`, which `listener_test.go` reads; and `Stop(t)`, which no step runs: the rig carries it for the checks after this piece | 1, 2 |
 | The nats-server with production's grants | `readRigGrants`, `startRigNATS`; `r.nats.connections()`, `r.nats.userOf(c)`, `r.nats.storedOn(subject)`, where a wildcard subject reads every subject it matches | 1, 3, 5, 6, 9; the grants control |
-| The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
+| The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch, candidate, verdictAppID})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
 | A role's notices | `r.noticesFor(session, kind)`, every notice of kind the listener stored for one session, each stored message read with `noticeIn` and kept with the notice (`data`), which step 9 reads for the controller's session; and `r.roleNotices(token, kind)`, the same read for the live holder of token's role, which fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
@@ -251,7 +261,6 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
 
 | Seam | The piece that adds it |
 | --- | --- |
-| A listener built from the checkout's own commit in place of production's pin, and the run's check that builds it | dispatch://INFRA-6995 |
 | The listener's other two session windows (its live window and its gone horizon), an environment of the caller's for the listener, and the read of the shape of its session list | dispatch://INFRA-6998 |
 | The listener started again on its port each time it exits, as its Kubernetes Deployment starts it, and the count of those starts | dispatch://INFRA-6997 |
 | The nats-server stopped and started again on its own client port and store, the port held by the rig while the server is stopped | dispatch://INFRA-6997 |
@@ -264,6 +273,35 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
+
+### The fork-route controller's write boundary
+
+`scripts/e2e/fork-route.sh` uses `localRuntime.claimEnvironment` to give only its controller a gated `agent-secrets` on PATH.
+`lib/live-rig.sh` installs `lib/write-gate.sh` in the run's work directory and records the real client's path separately.
+The driver supplies the current part's mode and an owned-drill target set, including pull request node ids and recorded run ids.
+The gate resolves each mutation before the real client runs.
+The gate accepts one journaled curl command, directly or in the documented credential shell.
+It resolves quoted positional arguments without executing that shell and rejects extra commands or unresolved targets.
+Read-only, captured and history parts allow no mutation.
+Before a non-live part, the driver disables the activation record and waits for existing route work to finish.
+It restores the previous activation only after that part ends, and runs no drill cleanup inside the non-live part.
+The evidence's `write-calls.jsonl` holds call metadata, never a credential, header value or request body.
+The credential-write check resolves its first executable through that same gate-first PATH and requires its owned comment's forwarded entry in `write-calls.jsonl`.
+
+The fork-route manifest, `scripts/e2e/fork-route-rows.txt`, is also the selection and result inventory.
+Invalid selections exit 2 before the rig or mutable setup; an unmarked driver exit 2 is a proof failure, exit 1.
+Each driver names its exact manifest part; missing, duplicate and extra drivers fail the inventory.
+Each part has its own result in `rows.txt`; a read-only observation cannot become a live PASS.
+The e2e-tagged harness regressions need no live rig, and `bash scripts/e2e/lib/write-gate.test.sh` needs no network.
+Dispatch witnesses retain explicit pre-act object-id snapshots, including a new boundary before an approval is dismissed or changed.
+Recorded public outcomes resolve their GraphQL node and compare the returned link, identity, author, time, body and exact-head form with the receipt.
+S36b uses a separate owned drill pull request, so its failing files cannot affect later green-check rows.
+S36 and S36c keep a pending-only negative only while its check remains pending; a completion during the observation gives WAIT.
+Their command seam keeps only the head, journal unit and allowlisted `filter` value in `check-read-values-<row>.jsonl`; a journal query key alone proves no value.
+S70's `cap-reached` part interrupts three POSTs of one change, then requires no fourth POST, a private finding and an owed or unknown decision, with no invented outcome.
+Every physical pending reservation counts across purposes, units and recovery; identical retries retain one logical pending UUID and body.
+The live driver stays a build-Job binary: do not compile the daemon's e2e package in a pod whose memory limit is below its measured build requirement.
+
 
 ## The controls
 

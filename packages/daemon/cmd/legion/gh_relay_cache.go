@@ -444,8 +444,15 @@ func (s *ghCacheCapture) store() {
 		return
 	}
 	// gh can close after the last byte, and relay shutdown cancels its HTTP context.
+	// Detach that cancellation, but retain an explicit cutoff such as fork-runs' --until.
 	// Only finalization gets this bound; upstream work and invalidations keep the request context.
-	ctx, cancel := s.read.cache.finalizeContext(context.WithoutCancel(s.read.ctx), ghCacheFinalizeBound)
+	parent := context.WithoutCancel(s.read.ctx)
+	if deadline, ok := s.read.ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		parent, cancel = context.WithDeadline(parent, deadline)
+		defer cancel()
+	}
+	ctx, cancel := s.read.cache.finalizeContext(parent, ghCacheFinalizeBound)
 	defer cancel()
 	// Transport fills trailer values at EOF, after the initial metadata was encoded.
 	if len(s.answer.Trailer) != 0 {

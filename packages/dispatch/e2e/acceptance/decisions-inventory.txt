@@ -1903,6 +1903,7 @@ packages/claude-envoy/codex/README.md	no
 packages/contracts/AGENTS.md	no
 packages/contracts/README.md	no
 packages/contracts/fixtures/classification/README.md	no
+packages/daemon/cmd/legion/testdata/gh-journal/README.md	no
 packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
 packages/daemon/internal/prompts/code_precedence_test.go	no
@@ -1961,6 +1962,7 @@ packages/envoy/internal/dispatch/deliveryaudit/README.md	no
 packages/envoy/internal/dispatch/store/README.md	no
 packages/envoy/loadtest/README.md	no
 packages/envoy/scripts/README.md	no
+packages/envoy/scripts/fixtures/github/README.md	no
 packages/pi-envoy/AGENTS.md	no
 packages/pi-envoy/README.md	no
 packages/pi-envoy/scripts/README.md	no
@@ -2090,3 +2092,11 @@ packages/dispatch/e2e/acceptance/README.md	no
 packages/dispatch/e2e/stub/README.md	no
 docs/rollbacks/20261205174728_release_cyber_policy_holds.md	no
 docs/rollbacks/20261204085751_cap_prompt.md	no
+skills/legion-controller/references/fork-contributions.md	no
+skills/legion-controller/references/fork-contributions-steps.md	no
+skills/legion-controller/references/fork-contributions-lists.md	no
+skills/legion-controller/references/fork-contributions-bounds.md	no
+skills/legion-controller/references/fork-contributions-runs.md	no
+skills/legion-controller/references/fork-contributions-journal.md	no
+skills/legion-controller/references/fork-contributions-record.md	no
+skills/legion-controller/references/fork-contributions-posts.md	no

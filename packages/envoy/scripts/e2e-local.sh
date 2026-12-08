@@ -1329,6 +1329,12 @@ post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.
 post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
 post_github push "${fixture_dir}/push.json"
+# A fork's pull request, captured from GitHub (cybermonklabs/legion#7169 from Liam-DeVoe/legion),
+# opened, and the same pull request as GitHub sends it once its fork is deleted. The session
+# follows only the placeholder repository, so neither reaches it; both are read on the bus below.
+post_github pull_request "${fixture_dir}/pull-request-fork-opened.json"
+post_github pull_request "${fixture_dir}/pull-request-fork-deleted.json"
+wait_for_topic_count "notifications.github.cybermonklabs.legion.pr.7169" 2
 # Twenty-four frames: the five before window (ii) (three direct messages, two reviewer-role
 # forwards), the escalation role's kept copy its claim was handed after the relaunch, and the
 # eighteen GitHub frames the tally below names - one for each of sixteen deliveries, and one more
@@ -1399,6 +1405,36 @@ jq -es --arg prefix "notifications.github.example-org.example-repo." '
   jq -c 'select(.dedupe_key | startswith("github.e2e-workflow_run-e2e-")) | {topic, dedupe_key, event_id}' "$session_frames_file" >&2
   exit 1
 }
+
+# A pull request whose head is not a branch of its repository is stored on its fork lane first and
+# then on its pr.<n> topic, under one event id and one dedupe key, its payload naming the fork as
+# head_repo, or carrying no head_repo once the fork is deleted. A pull request of the repository's
+# own head (the
+# placeholder repository's #42, opened, moved and merged) is stored on pr.<n> alone, and nothing
+# is stored on its fork lane. Read on the bus capture, which holds every stored message in
+# publish order.
+jq -es --arg fork "notifications.github.cybermonklabs.legion.fork.pr.7169" \
+  --arg pr "notifications.github.cybermonklabs.legion.pr.7169" \
+  --arg prefix "notifications.github.example-org.example-repo." '
+  def delivered($fixture): map(select(.dedupe_key == "github.e2e-pull_request-" + $fixture));
+  def head_repos: map(.payload | fromjson | .head_repo);
+  . as $all
+  | (delivered("pull-request-fork-opened")
+    | map(.topic) == [$fork, $pr] and (map(.event_id) | unique | length) == 1
+      and head_repos == ["Liam-DeVoe/legion", "Liam-DeVoe/legion"])
+  and (delivered("pull-request-fork-deleted")
+    | map(.topic) == [$fork, $pr] and (map(.event_id) | unique | length) == 1
+      and head_repos == [null, null])
+  and ([("pull-request-opened", "pull-request-synchronize", "pull-request-closed-merged")
+    | . as $fixture | $all | delivered($fixture) | map(.topic) == [$prefix + "pr.42"]] | all)
+  and ($all | map(select(.topic == $prefix + "fork.pr.42")) | length) == 0
+' "$envelopes_file" >/dev/null || {
+  printf 'ERR: the bus did not store each fork pull request on its fork lane and then on pr.<n> under one event id, with each same-repository pull request on pr.<n> alone; the pull request messages it stored:\n' >&2
+  jq -c 'select(.dedupe_key | startswith("github.e2e-pull_request-")) | {topic, dedupe_key, event_id}' "$envelopes_file" >&2
+  exit 1
+}
+printf 'fork lane: each fork pull request was stored on %s first, then on its pr topic, under one event id\n' \
+  "notifications.github.cybermonklabs.legion.fork.pr.7169"
 
 # What the transport offered this session, read on the offers file as this file's header says.
 # The session's consumer was deleted and created again twice in this run - the deregistration

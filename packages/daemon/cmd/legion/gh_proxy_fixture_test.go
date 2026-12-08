@@ -70,6 +70,9 @@ type captureProxy struct {
 
 	relayAnswers  map[string][]ghRelayReply
 	relayRequests []ghRelayCapturedRequest
+	// handler answers a request a row answers by its own rule (relayHandler), before every other
+	// answer, where it says it did.
+	handler func(http.ResponseWriter, *http.Request) bool
 }
 
 var capturedRESTOwner = regexp.MustCompile(`^/repos/([^/]+)/`)
@@ -96,6 +99,15 @@ func (p *captureProxy) clearAnswers() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.answers = nil
+}
+
+// relayHandler has the proxy answer each request handler says it answered, before every other
+// answer: for a row whose answers depend on the request's query, such as a run search's created
+// range (fork_runs_test.go).
+func (p *captureProxy) relayHandler(handler func(http.ResponseWriter, *http.Request) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.handler = handler
 }
 
 func startCaptureProxy(t *testing.T) *captureProxy {
@@ -229,7 +241,11 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 		key = "graphql " + match[1]
 	}
 	answer, answered := p.answers[key]
+	handler := p.handler
 	p.mu.Unlock()
+	if handler != nil && handler(w, r) {
+		return
+	}
 	if p.answerRelay(w, r) {
 		return
 	}

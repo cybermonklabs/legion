@@ -232,9 +232,10 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 
 // With the merge window off, every subject but a pull request's own, a workflow run's and a push
 // of a branch's is acknowledged on its subject alone, with no decode: a comment, a mention, a
-// review and the checks of a pull request, a merge group, an issue, a push of a tag and a job
-// event. The pull request's own message is decoded, once. (A window repository's review, checks
-// and merge group are decoded: TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
+// review and the checks of a pull request, a merge group, an issue, a push of a tag, a job event
+// and a pull request's fork-lane copy. The pull request's own message is decoded, once. (A window
+// repository's review, checks and merge group are decoded:
+// TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
 	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
 	// the process decodes with, so another test's intake would count in decodes.
@@ -253,7 +254,7 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	awaitBoundDurable(t, natsClient)
 
 	payload := `{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`
-	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "pr.7.checks", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
+	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "pr.7.checks", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed", "fork.pr.7"} {
 		publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", kind), payload)
 	}
 	awaitAcknowledged(t, natsClient)
@@ -1134,6 +1135,14 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			// subject the intake keys, so the run is handled once, under its workflow topic.
 			name:    "the default-branch copy of a workflow run",
 			subject: "notifications.github.cybermonklabs.legion.default_branch.workflow.deploy_yml.completed.push", payload: workflowPayload,
+		},
+		{
+			// A pull request whose head is a fork's, or whose fork is deleted, is published on its
+			// fork lane too, first, beside its pr.<n> topic above, with the same payload and dedupe
+			// key: its fifth token is no subject the intake keys, so the pull request is handled
+			// once, under pr.<n>, and the copy is acknowledged with no decode.
+			name:    "the fork-lane copy of a pull request",
+			subject: "notifications.github.cybermonklabs.legion.fork.pr.42", payload: prPayload,
 		},
 		{
 			name:    "a repository name holding a dot, which the subject sanitizes",
