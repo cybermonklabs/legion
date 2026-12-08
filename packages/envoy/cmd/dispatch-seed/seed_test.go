@@ -477,8 +477,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 // holding a mention at that document's latest version. As
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
 // from a database migrated to the head, since a test process has no checkout of that release to
-// migrate from: the one table and the one column of server_processes, which no trigger, view or
-// function names.
+// migrate from: the two tables, which no trigger, view or function names.
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
 // reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
@@ -489,7 +488,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop table reference_excerpt_owed;
-		alter table server_processes drop column excerpts_owed_by_document`); err != nil {
+		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
