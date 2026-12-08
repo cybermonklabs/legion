@@ -155,7 +155,8 @@ var entryFactKinds = []string{
 }
 
 // decisionEntriesRead is the statement decisionEntries reads an issue's entries with, bound to
-// the issue $1, the acting credential $2 (refs.VisibilityArg) and entryFactKinds $3. It reads no
+// the issue $1, the acting credential $2 (refs.VisibilityArg), entryFactKinds $3 and the waiting
+// block types $4 (pmdoc.WaitingTypes). It reads no
 // node of another issue: the asks by asks.issue_key, and the decisions from the issue's own
 // documents (artifacts.issue_key), each document through its own rows. A document the block
 // index has indexed lists its decisions in its document_blocks rows (type `decision`); one that
