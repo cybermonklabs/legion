@@ -348,6 +348,9 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	f.board.project = forkProject
 	f.controller = claim.ControllerToken(f.project)
 	f.stateHome = rigRoleStateHome(f.cfg.StateDir, f.controller)
+	if err := os.MkdirAll(f.journalDir(), 0o700); err != nil {
+		f.t.Fatalf("create the controller's journal directory: %v", err)
+	}
 
 	f.bundle = filepath.Join(f.cfg.StateDir, "fork-route-controller-gh")
 	if _, err := ghconfig.WriteBundle(f.bundle, ghconfig.Bundle{Default: "cybermonklabs", Dirs: map[string]ghconfig.Rendered{

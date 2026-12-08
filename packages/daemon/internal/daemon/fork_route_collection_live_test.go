@@ -20,9 +20,9 @@
 //     regular file; its exchanges are held to the recorder's journal (forkTraceProblems). The
 //     harness's recorded read and write are each held to GitHub's own counts, GET /rate_limit
 //     before and after, which must name one window: the answer's used count above the first and
-//     no more than the second, whatever reset its own header names (forkRateBetween). These two
-//     units are the harness's, run in the controller pane's environment, and no launch of the
-//     controller.
+//     no more than the second, whatever positive reset its own header names (forkRateBetween).
+//     These two units are the harness's, run in the controller pane's environment, and no launch
+//     of the controller.
 //   - The controller's own `legion gh` and `legion fork-runs` calls write their legion_gh_calls
 //     lines to its pane's log (the local runtime gives the shim a pipe as its standard error). The
 //     collection row compares, for the launch the harness made last and ended after a quiet wait,
@@ -703,8 +703,8 @@ func forkRateNumbers(answered forkAnswered) (used, reset int64, resource string,
 // its request, "" where it does: both GET /rate_limit reads must name one window of its resource by
 // one positive reset (a reset that changed between them fails), and the answer must count more used
 // than the first and no more than the second. The answer's x-ratelimit-reset must be positive, and
-// is evidence each problem names, not the window's identity: a response's x-ratelimit-* headers may
-// differ from GET /rate_limit
+// is evidence the problems that depend on it name, not the window's identity: a response's
+// x-ratelimit-* headers may differ from GET /rate_limit
 // (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#checking-the-status-of-your-rate-limit).
 func forkRateBetween(answered forkAnswered, before, after map[string]forkRateWindow) string {
 	used, reset, resource, ok := forkRateNumbers(answered)
@@ -1231,6 +1231,8 @@ func TestForkRouteIndependentObservationsHoldTheJournal(t *testing.T) {
 		{"between", answers[0], window(9, reset), window(12, reset), false, nil},
 		{"no more than before", answers[0], window(10, reset), window(12, reset), true, nil},
 		{"more than after", answers[0], window(8, reset), window(9, reset), true, nil},
+		{"an answer with no numeric used count", labelled("not-a-number", "1800000000"), window(9, reset), window(12, reset), true, nil},
+		{"no resource before the request", answers[0], map[string]forkRateWindow{}, window(12, reset), true, nil},
 		{"a read between counts of the window its header labels a second early", labelled("2539", "1796693017"), window(2538, body), window(2539, body), false, nil},
 		{"a write between counts of the window its header labels a second early", labelled("2543", "1796693017"), window(2541, body), window(2544, body), false, nil},
 		{"no more than before under another label", labelled("2541", "1796693017"), window(2541, body), window(2544, body), true, nil},
