@@ -55,8 +55,8 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":dispatch-modules_lib"],
-    # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
-    # trees outside the runfiles, with the runner's module cache.
+    # Its tests run the host go (go list) and git over fixture trees outside the runfiles,
+    # with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

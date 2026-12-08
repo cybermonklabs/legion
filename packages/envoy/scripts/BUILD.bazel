@@ -7,8 +7,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # packages/envoy. Each target's comment names the job and the unit that run it; each harness takes
 # its paths from its own (BASH_SOURCE[0]).
 #
-# Not a target: dev-airlock-lease.test.sh, which no job runs (bazel/test-inventory.sh's
-# EXCLUDED).
+# Not a target: dev-airlock-lease.test.sh, which no job runs.
 
 # The scripts of this directory and their lib/ and fixtures/, which the harnesses here source, run
 # and read: every file but the harnesses, each of which is its own target's src.
@@ -163,6 +162,7 @@ harness_test(
     src = "legacy-subjects-gate.test.sh",
     data = [
         ":files",
+        "//packages/envoy:infra/core/testdata/authorization-callout.golden",
     ],
     parts = "--groups",
     shard_count = 2,
@@ -231,8 +231,7 @@ harness_test(
 # against both databases of the job's Postgres service: it runs in the checkout, outside the
 # sandbox, and holds what those runs compile and read: the sources of each package's tests and of
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; and bazel_patterns.py, which
-# database-skips-targets.py, run by control 7, imports.
+# package's own files, its testdata among them.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -242,7 +241,6 @@ harness_test(
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
-        "//bazel:bazel_patterns.py",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -433,8 +431,7 @@ filegroup(
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
-# target (//.github/ci/jobs:formal-models_steps).
+# formal-models' step target (//.github/ci/jobs:formal-models_steps).
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
@@ -669,7 +666,6 @@ exports_files(
         "backend-count.sh",
         "build-dispatch-build.sh",
         "corpus-copy.sh",
-        "database-skips-targets.py",
         "database-skips.sh",
         "dev-postgres.sh",
         "e2e-local.sh",

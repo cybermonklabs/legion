@@ -196,7 +196,7 @@ bun_script_test(
         "bash",
         "scripts/build-checks.sh",
     ],
-    data = _BUILD_DATA,
+    data = _BUILD_DATA + ["scripts/build-checks.sh"],
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the

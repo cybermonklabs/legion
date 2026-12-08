@@ -53,8 +53,7 @@ exports_files(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list.
 # keep
 filegroup(
     name = "tree",
@@ -402,8 +401,7 @@ filegroup(
 )
 
 # The context_files of every package under this directory, for the image targets whose builds copy
-# it whole: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# it whole: bazel/tree-aggregates.sh writes the list.
 # keep
 filegroup(
     name = "context_tree",
@@ -750,9 +748,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the step
-# targets of //.github/ci/jobs, whose setup-go reads it.
+# go.mod for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the
+# step targets of //.github/ci/jobs, whose setup-go reads it.
 # keep
 exports_files(
     ["go.mod"],
@@ -1144,9 +1141,8 @@ go_srcs(
     ],
 )
 
-# The listener alone (scripts/e2e/lib/held-port.test.ts and the tests of infra/gcp,
-# infra/host/heldportwrapper and packages/daemon/internal/testenvoy, which build it with the host
-# go).
+# The listener alone, which scripts/e2e/lib/held-port.test.ts and
+# packages/daemon/internal/testenvoy build with the host go.
 # keep
 go_srcs(
     name = "listener_go_srcs",
@@ -1157,8 +1153,7 @@ go_srcs(
     deps = ["//packages/envoy/cmd/listener"],
 )
 
-# The Dispatch server and the listener (packages/daemon/internal/intake and
-# packages/envoy/infra/core, which build both with the host go).
+# The Dispatch server and the listener, which packages/daemon/internal/intake builds with the host go.
 # keep
 go_srcs(
     name = "dispatch_listener_go_srcs",
@@ -1205,8 +1200,7 @@ go_srcs(
 
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages' go_library targets.
+# bazel/tree-aggregates.sh writes the list.
 # keep
 go_srcs(
     name = "go_tree_srcs",
@@ -1542,8 +1536,7 @@ go_srcs(
 
 # The go_files (bazel/go/defs.bzl) of every package under this directory outside a Go module of
 # its own below it, and go_tree_srcs, for the steps that read or type-check the directory's
-# packages: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages.
+# packages: bazel/tree-aggregates.sh writes the list.
 # keep
 filegroup(
     name = "go_tree",
@@ -1889,4 +1882,51 @@ filegroup(
         "//packages/envoy/tlstimeout/tlstimeouttest:go_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["infra/README.md"],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/bus/kvrecords:__pkg__",
+        "//packages/envoy/internal/holdrecord:__pkg__",
+    ],
+)
+
+# Files the listener tests read from the infra module, which is not a Bazel package.
+# keep
+exports_files(
+    [
+        "infra/docs/nats-hub.md",
+        "infra/gcp/clusteredhub_listener.go",
+        "infra/gcp/testdata/clustered-hub-listener-pod.golden",
+        "infra/gcp/testdata/dispatch-listener-pod.golden",
+    ],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+# Files the Dispatch pod grace-period test reads from the infra module.
+# keep
+exports_files(
+    [
+        "infra/gcp/dispatch.go",
+        "infra/gcp/testdata/dispatch-pod.golden",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# The hub authorization text the legacy-subjects gate harness reads.
+# keep
+exports_files(
+    ["infra/core/testdata/authorization-callout.golden"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# The image scanner's input under the infra module.
+# keep
+exports_files(
+    ["infra/host/heldportwrapper/Dockerfile"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

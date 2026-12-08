@@ -380,7 +380,7 @@ go_test(
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the host go, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

@@ -38,7 +38,7 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":boot"],
-    # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
+    # Its boundary test runs the host go's go list, with the
     # runner's module cache.
     tags = [
         "no-sandbox",

@@ -1,9 +1,9 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
-# `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
-# run, and `bazel run //:gazelle` writes it.
+# CI's lint job runs `bazel run --config=ci //:gazelle` in write mode on a pull request and fails
+# when a changed Go package's BUILD.bazel is not the one Gazelle writes
+# (.github/scripts/gazelle-changed-packages.sh). `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
 # rule is //bazel/go:defs.bzl's, which declares the package's all_files and context_files, and its
@@ -56,8 +56,7 @@ filegroup(
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
 # manifest installs, the patches, and the Bun version. Every Bun target with the install holds
-# them, so a change to one reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's
-# lock-inputs case holds this list to the root manifest.
+# them, so a change to one reaches each of them.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -526,8 +525,7 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list.
 # keep
 filegroup(
     name = "tree",
@@ -535,7 +533,6 @@ filegroup(
         ":all_files",
         "//.github/actions:all_files",
         "//.github/actions/architecture-check:all_files",
-        "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
         "//.github/actions/dispatch-results:all_files",
@@ -1067,9 +1064,9 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# The tool list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose
+# install actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj
+# reads. modelreplay also reads the tool paths it names.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1079,4 +1076,15 @@ exports_files(
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
     ],
+)
+
+# Files the step targets of //.github/ci/jobs read: the linter version and the image references.
+# keep
+exports_files(
+    [
+        "tools/quality/internal/tools/golangci.go",
+        "tools/quality/internal/tools/shellcheck.go",
+        "tools/quality/internal/tools/sqruff.go",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

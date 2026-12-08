@@ -420,12 +420,17 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
+        "//packages/envoy:infra/README.md",  # keep
+        "//packages/envoy:infra/docs/nats-hub.md",  # keep
+        "//packages/envoy:infra/gcp/clusteredhub_listener.go",  # keep
+        "//packages/envoy:infra/gcp/testdata/clustered-hub-listener-pod.golden",  # keep
+        "//packages/envoy:infra/gcp/testdata/dispatch-listener-pod.golden",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
     ],
     embed = [":listener_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the host go, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

@@ -31,8 +31,8 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":tables"],
-    # Its tests read the checkout (testcheckout), and run the host go (go list) there and over
-    # fixture trees outside the runfiles, with the runner's module cache.
+    # Its tests run the host go (go list) over fixture trees outside the runfiles,
+    # with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

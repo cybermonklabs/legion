@@ -4,9 +4,9 @@
 #
 # The packages are the directories of the .go files that
 # `git diff --no-renames --name-only HEAD^1 HEAD` lists (added, deleted and edited, and both
-# sides of a move), each one that still exists in the checkout. HEAD is the merge ref GitHub
-# builds a pull request's run on, and HEAD^1 the base branch's commit under it, so the packages
-# are the pull request's own. A HEAD with fewer than two parents is no merge ref, and is refused.
+# sides of a move), each one that still exists in the checkout and is outside the plain
+# gazelle:exclude directories of the root BUILD.bazel. HEAD is the merge ref GitHub builds a
+# pull request's run on, and HEAD^1 its base branch's commit. Fewer than two parents is refused.
 #
 #   --list  prints each package, one directory per line, and nothing where no .go file changed.
 #           Lint's step "List the Go packages this pull request changes" reads it, so a pull
@@ -67,12 +67,22 @@ if ! changed=$(git diff --no-renames --name-only -z "$base" HEAD -- '*.go' | tr 
   echo "::error file=$script::git diff of $base and HEAD failed, so the Go files this pull request changes are unknown" >&2
   exit 1
 fi
+excludes=()
+while read -r comment directive path rest; do
+  if [[ $comment == '#' && $directive == gazelle:exclude && -z $rest && $path != *[\*\?\[]* ]]; then
+    excludes+=("${path%/}")
+  fi
+done < BUILD.bazel
+
 # Each changed file's directory, `.` for one at the root, once, in a stable order.
 declare -A seen=()
 while IFS= read -r file; do
   [[ -n $file ]] || continue
   dir=.
   if [[ $file == */* ]]; then dir=${file%/*}; fi
+  for excluded in "${excludes[@]}"; do
+    if [[ $dir == "$excluded" || $dir == "$excluded/"* ]]; then continue 2; fi
+  done
   if [[ -d $dir ]]; then seen[$dir]=1; fi
 done <<< "$changed"
 packages=()

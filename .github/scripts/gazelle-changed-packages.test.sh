@@ -11,7 +11,8 @@
 # BUILD.bazel listing those files, as Gazelle writes one per Go package, and records each call. A
 # prepared pull request commits what the stand-in writes, as a developer commits what Gazelle
 # writes. main holds pkg/a and pkg/gone prepared, and pkg/stale with a BUILD.bazel the stand-in
-# rewrites, the drift a pull request that does not touch the package is not blamed for.
+# rewrites, the drift a pull request that does not touch the package is not blamed for. The root
+# BUILD.bazel excludes tools and packages/envoy/infra; excluded-only changes run no Bazel.
 #
 # Run from anywhere: .github/scripts/gazelle-changed-packages.test.sh
 # CI runs it in ci.yaml's test job.
@@ -78,10 +79,12 @@ git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
 git_fixture -C "$origin" config uploadpack.allowFilter true
 seed="$work/seed"
 git_fixture init -q -b main "$seed"
-mkdir -p "$seed/pkg/a" "$seed/pkg/gone" "$seed/pkg/stale"
+mkdir -p "$seed/pkg/a" "$seed/pkg/gone" "$seed/pkg/stale" "$seed/tools"
 echo 'package a' > "$seed/pkg/a/a.go"
 echo 'package gone' > "$seed/pkg/gone/gone.go"
 echo 'package stale' > "$seed/pkg/stale/stale.go"
+echo 'package source' > "$seed/tools/source.go"
+printf '# gazelle:exclude tools\n# gazelle:exclude packages/envoy/infra\n' > "$seed/BUILD.bazel"
 echo '# A fixture.' > "$seed/README.md"
 gazelle "$seed"
 echo '# A BUILD.bazel no Gazelle wrote.' > "$seed/pkg/stale/BUILD.bazel"
@@ -234,6 +237,102 @@ run_check "$dir" moves --list
 check "it exits 0" "$(is "$status" 0)"
 check "it prints the root, pkg and pkg/a, sorted, and not the deleted pkg/gone" "$(is "$out" "$(printf '.\npkg\npkg/a')")"
 check "it calls no Bazel" "$(is "$calls" '')"
+
+tools_only() {
+  mkdir -p tools/probe
+  echo 'package tools' > tools/p.go
+  echo 'package probe' > tools/probe/p.go
+}
+echo "case: tools-only Go changes are excluded before listing or running Bazel"
+sha=$(pull 7 tools_only)
+dir=$(checkout tools-only "$sha")
+FAKE_GAZELLE_STATUS=3 run_check "$dir" tools-only
+check "it exits 0 even when Bazel would fail" "$(is "$status" 0)"
+check "it says no Go package changed" "$(contains "$out" '^No Go package changed against ')"
+check "it calls no Bazel" "$(is "$calls" '')"
+FAKE_GAZELLE_STATUS=3 run_check "$dir" tools-only-list --list
+check "--list exits 0" "$(is "$status" 0)"
+check "and lists no package" "$(is "$out" '')"
+check "--list calls no Bazel" "$(is "$calls" '')"
+
+infra_only() {
+  mkdir -p packages/envoy/infra/probe
+  echo 'package infra' > packages/envoy/infra/p.go
+  echo 'package probe' > packages/envoy/infra/probe/p.go
+}
+echo "case: infra-only Go changes are excluded before listing or running Bazel"
+sha=$(pull 8 infra_only)
+dir=$(checkout infra-only "$sha")
+FAKE_GAZELLE_STATUS=3 run_check "$dir" infra-only
+check "it exits 0 even when Bazel would fail" "$(is "$status" 0)"
+check "it says no Go package changed" "$(contains "$out" '^No Go package changed against ')"
+check "it calls no Bazel" "$(is "$calls" '')"
+FAKE_GAZELLE_STATUS=3 run_check "$dir" infra-only-list --list
+check "--list exits 0" "$(is "$status" 0)"
+check "and lists no package" "$(is "$out" '')"
+check "--list calls no Bazel" "$(is "$calls" '')"
+
+nearby_names() {
+  mkdir -p toolsx packages/envoy/infrax
+  echo 'package toolsx' > toolsx/p.go
+  echo 'package infrax' > packages/envoy/infrax/p.go
+}
+echo "case: nearby toolsx and infrax names are covered, not excluded by a string prefix"
+sha=$(pull 9 nearby_names)
+dir=$(checkout nearby-names "$sha")
+run_check "$dir" nearby-names-list --list
+check "--list exits 0" "$(is "$status" 0)"
+check "it lists both nearby names" "$(is "$out" "$(printf 'packages/envoy/infrax\ntoolsx')")"
+check "--list calls no Bazel" "$(is "$calls" '')"
+FAKE_GAZELLE_STATUS=3 run_check "$dir" nearby-names
+check "the Bazel sentinel fails the check" "$(is "$status" 1)"
+check "both packages are checked" "$(contains "$out" '^Gazelle checks the BUILD.bazel of 2 Go package(s)')"
+check "it invokes the sentinel once" "$(is "$calls" 'run --config=ci //:gazelle')"
+
+mixed_change() {
+  echo 'package a' > pkg/a/mixed.go
+  echo 'package tools' > tools/mixed.go
+}
+echo "case: a mixed covered and tools change lists and checks only the covered package"
+sha=$(pull 10 mixed_change)
+dir=$(checkout mixed-change "$sha")
+run_check "$dir" mixed-change-list --list
+check "--list exits 0" "$(is "$status" 0)"
+check "it lists only pkg/a" "$(is "$out" 'pkg/a')"
+check "--list calls no Bazel" "$(is "$calls" '')"
+FAKE_GAZELLE_STATUS=3 run_check "$dir" mixed-change
+check "the Bazel sentinel fails the check" "$(is "$status" 1)"
+check "only one package is checked" "$(contains "$out" '^Gazelle checks the BUILD.bazel of 1 Go package(s)')"
+check "it invokes the sentinel once" "$(is "$calls" 'run --config=ci //:gazelle')"
+
+move_from_excluded() {
+  mkdir -p pkg/from-excluded
+  git mv tools/source.go pkg/from-excluded/source.go
+}
+echo "case: a move from excluded tools checks only its covered destination"
+sha=$(pull 11 move_from_excluded)
+dir=$(checkout move-from-excluded "$sha")
+run_check "$dir" move-from-excluded-list --list
+check "--list exits 0" "$(is "$status" 0)"
+check "it lists only the covered destination" "$(is "$out" 'pkg/from-excluded')"
+check "--list calls no Bazel" "$(is "$calls" '')"
+FAKE_GAZELLE_STATUS=3 run_check "$dir" move-from-excluded
+check "the Bazel sentinel fails the check" "$(is "$status" 1)"
+check "only the destination is checked" "$(contains "$out" '^Gazelle checks the BUILD.bazel of 1 Go package(s)')"
+check "it invokes the sentinel once" "$(is "$calls" 'run --config=ci //:gazelle')"
+
+move_to_excluded() { git mv pkg/a/a.go tools/moved.go; }
+echo "case: a move into excluded tools checks only its covered source"
+sha=$(pull 12 move_to_excluded)
+dir=$(checkout move-to-excluded "$sha")
+run_check "$dir" move-to-excluded-list --list
+check "--list exits 0" "$(is "$status" 0)"
+check "it lists only the covered source" "$(is "$out" 'pkg/a')"
+check "--list calls no Bazel" "$(is "$calls" '')"
+FAKE_GAZELLE_STATUS=3 run_check "$dir" move-to-excluded
+check "the Bazel sentinel fails the check" "$(is "$status" 1)"
+check "only the source is checked" "$(contains "$out" '^Gazelle checks the BUILD.bazel of 1 Go package(s)')"
+check "it invokes the sentinel once" "$(is "$calls" 'run --config=ci //:gazelle')"
 
 echo "case: a HEAD with one parent is no merge ref and fails"
 dir=$(checkout one-parent "$(git -C "$seed" rev-parse main)")

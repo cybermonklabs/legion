@@ -5986,7 +5986,7 @@ check "names no unsaved family" "$(is "$(contains "$out" 'restores cache family 
 # tool-cache, that ci.yaml's lint job uses and that restores two families, as
 # .github/actions/setup-bazel restores lint's Bazel caches: tool-shared under a key of its own, and
 # tool-job under a key that names the calling job through an input. ci-caches.yaml's tool job fills
-# both, under those keys with the job's id written out. No workflow's own step restores either.
+# both, under those keys followed by the commit, with the job's id written out. No workflow's own step restores either.
 action_cache_workflow() {
   cache_workflow "$1"
   mkdir -p "$1/.github/actions/tool-cache"
@@ -6003,12 +6003,12 @@ runs:
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/tool-cache/shared
-        key: tool-shared-${{ runner.os }}-${{ github.sha }}
+        key: tool-shared-${{ runner.os }}
         restore-keys: tool-shared-${{ runner.os }}-
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/tool-cache/job
-        key: tool-job-${{ runner.os }}-[${{ inputs.job }}]-${{ github.sha }}
+        key: tool-job-${{ runner.os }}-[${{ inputs.job }}]
         restore-keys: tool-job-${{ runner.os }}-[${{ inputs.job }}]-
 YAML
   cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'

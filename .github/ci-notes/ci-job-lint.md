@@ -117,6 +117,8 @@ The fix it prints is the one command: run `bazel run //:gazelle` from the reposi
 
 The packages are the directories of the `.go` files that `git diff --no-renames --name-only HEAD^1 HEAD` lists, each one that still exists in the checkout.
 `--no-renames` names both sides of a move, so a file moved out of a package checks the package it left as well as the one it joined.
+Directories at or under a plain `gazelle:exclude` directory in the root `BUILD.bazel` are left out before the listing or setup: Gazelle does not write their build files.
+This leaves `tools/` and `packages/envoy/infra/`, which use their own Go workspaces, outside the check.
 HEAD is the merge commit GitHub builds the run on and HEAD^1 the base branch's commit under it, so the diff is the pull request's own change, and main's commits since the branch's base are no part of it.
 The step "Fetch the base commits the daemon API contract check, ShellCheck and the quality report read" fetches HEAD^1 one commit deep without blobs, and the diff compares trees alone, so the check fetches nothing.
 The checkout grafts HEAD's parents away, so the script reads them off `git cat-file commit HEAD`, as `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` does, and refuses a HEAD with fewer than two parents.
@@ -133,6 +135,7 @@ Gazelle writes into the checkout, which the pooled checks read (Biome's whole-tr
 
 The listing, `gazelle-changed-packages.sh --list`, is a plain step after the quality report is queued, and so is `.github/actions/setup-bazel`, which runs only where the listing names a package: a pull request that changes no `.go` file runs no Bazel and restores no Bazel cache.
 The setup comes after every step that runs `go`, since it writes `$GITHUB_ENV` and `$GITHUB_PATH`, and runs while the pool works, so its fetches and restores add nothing to the job's time but where they outlast the pool.
+If setup fails, the job stays failed and the Gazelle check does not run; when setup is skipped because no Go package changed, the check still prints that fact.
 It restores the two caches `.github/workflows/ci-caches.yaml`'s bazel job fills on main (.github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores), so Gazelle runs from a build Bazel already holds: 6 to 11 s, where Gazelle's build from an empty cache took 195 s.
 The step's 10 minutes are about three times that cold build.
 

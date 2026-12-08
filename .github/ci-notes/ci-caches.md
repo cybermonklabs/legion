@@ -593,14 +593,15 @@ lint's runner:
   prefix ending in one job's id never takes the newest entry of a job whose id starts with it.
 
 The bazel job alone saves them, under the commit; no pull request or merge group saves either,
-since setup-bazel restores and never saves. lint restores each with its key without the commit as
-the restore-keys prefix, so it takes the newest fill of main. The fill restores them first through
-the same action, builds //:gazelle with `--config=ci`, the configuration lint's `bazel run` reads,
+since setup-bazel restores and never saves. lint restores each under the key without the commit,
+with that key followed by `-` as restore-keys, so it takes the newest fill of main. The fill restores
+them first through the same action, builds //:gazelle with `--config=ci`, the configuration lint's `bazel run` reads,
 so the actions it caches are the ones lint looks up, and keeps only what that build read or wrote:
 Bazel touches each disk cache file it reads and the file of each repository cache entry it reads,
 so each file older than a stamp the fill takes after its restores is one this head's build does
 not read, and is deleted before the save. refill-superseded then deletes the entries the new ones
 replaced (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
+Bazel 8.9.0 keeps the repository contents cache off unless `--repo_contents_cache` is given ([RepositoryOptions, `repo_contents_cache`](https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java#L53-L67)); this setup gives no such option, so the prune sees only the download cache's `content_addressable/` entries.
 
 The path is /tmp/legion-bazel, one fixed path outside the runner's work directory: the runner
 gives a container job's steps $RUNNER_TEMP as /__w/_temp, and actions/cache hashes the path into the

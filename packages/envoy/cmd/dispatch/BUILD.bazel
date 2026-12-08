@@ -311,6 +311,8 @@ go_test(
         "//packages/cipher-client:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
+        "//packages/envoy:infra/gcp/dispatch.go",  # keep
+        "//packages/envoy:infra/gcp/testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
         # internal/dispatch/api, whatever its build constraint, which :commands_go_srcs leaves out
         # where Gazelle reads it as false.
@@ -327,7 +329,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":dispatch_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the host go, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -502,8 +504,7 @@ go_srcs(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list.
 # keep
 filegroup(
     name = "tree",

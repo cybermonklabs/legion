@@ -18,7 +18,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":fakegcs"],
     # Its tests start NATS containers through the runner's Docker (testnats), and run the host go
-    # in the checkout (testcheckout) with the runner's module cache.
+    # with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

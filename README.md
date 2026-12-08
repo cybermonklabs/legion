@@ -149,6 +149,11 @@ raise them. `tools/` is a module of its own workspace (`tools/go.work`), whose q
 publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.
 
+For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
+the version CI uses: download the binary for your OS and architecture, make it executable on
+Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
+From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
+
 ```sh
 bun install                                                  # every workspace
 .github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read

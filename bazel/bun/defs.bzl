@@ -2,8 +2,7 @@
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
-  bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
-  where bazel/test-inventory.sh finds them.
+  bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
@@ -75,8 +74,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
     tags = list(tags or [])
     if not install:
-        # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
-        # every Bun target but these.
+        # Mark targets that deliberately run without the workspace install.
         tags.append("bun-no-install")
     sh_test(
         name = name,

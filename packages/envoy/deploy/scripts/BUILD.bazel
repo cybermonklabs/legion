@@ -3,8 +3,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 # The deploy scripts' harnesses that envoy-go-checks runs, each
 # a harness_test that holds this directory's scripts (:files) and the compose files its lines
-# name. Their names end _test.sh, not .test.sh, so bazel/test-inventory.sh does not count them;
-# they are targets because envoy-go-checks runs them.
+# name. They are targets because envoy-go-checks runs them.
 
 # The scripts of this directory, which the harnesses here source and run: every file but the two
 # harnesses (compose-2.12.2_test.sh is the library both source, and the job's pull step too).

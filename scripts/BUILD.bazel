@@ -62,8 +62,7 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
-# EXCLUDED).
+# Not a target: daemon-contract-convert.test.sh, which no job runs.
 
 # Job test (unit test/test): the third-party notices' test (`bun test
 # scripts/third-party-notices.test.ts` from the root). It lists the typeface the Dispatch web app
@@ -213,8 +212,7 @@ exports_files(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list.
 # keep
 filegroup(
     name = "tree",

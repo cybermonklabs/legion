@@ -1732,7 +1732,7 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the host go, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

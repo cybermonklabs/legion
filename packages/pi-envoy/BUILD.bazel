@@ -66,7 +66,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + ["scripts/pack-check.sh"],
 )
 
 # The session-stall job's suites of this package: each starts the Envoy stack of
@@ -188,8 +188,7 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list.
 # keep
 filegroup(
     name = "tree",

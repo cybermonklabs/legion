@@ -47,9 +47,9 @@ runs:
             ;;
         esac
         # The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
-        # the checkout's root. The row must be that version, or bazelisk would pass the binary
-        # below over and download the pinned one with no digest held to it
-        # (.github/scripts/check-ci-tools.sh refuses that tree too).
+        # the checkout's root. Refuse a mismatch before installing either binary
+        # (.github/scripts/check-ci-tools.sh refuses that tree too). After setup,
+        # BAZELISK_VERIFY_SHA256 also prevents an unchecked download of another version.
         version=$(ci_tools_field "$bazel_row" version)
         pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
         if [ "$pinned" != "$version" ]; then
@@ -88,21 +88,20 @@ runs:
         } > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
 
-    # The repository cache of this OS and architecture (.github/workflows/ci-caches.yaml's bazel
-    # job saves it under this key). At the commit a fill saved, the key hits directly; on every
-    # other commit the restore-keys prefix takes main's latest save for this platform. Any external
-    # repository the entry lacks is still downloaded.
+    # The repository cache of this OS and architecture: ci-caches.yaml's bazel job saves
+    # under this key followed by the commit, so the prefix takes main's latest save for this
+    # platform. Any external repository the entry lacks is still downloaded.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/repository-cache
-        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
-    # This job's disk cache for this architecture (.github/workflows/ci-caches.yaml's bazel job
-    # saves it under this key). The job id stands in brackets, so that a prefix ending in one
-    # job's id never takes the newest entry of a job whose id starts with it.
+    # This job's disk cache for this architecture: ci-caches.yaml's bazel job saves under this
+    # key followed by the commit. The job id stands in brackets, so that a prefix ending in
+    # one job's id never takes the newest entry of a job whose id starts with it.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/disk-cache
-        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-

@@ -619,18 +619,12 @@ jobs:
           KEY: ${{ steps.go-browser-binaries.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-browser-binaries-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # lint's two Bazel caches, which .github/actions/setup-bazel restores there: the repository
-  # cache of lint's runner's OS and architecture, and lint's disk cache, filled by a build, with no
-  # test, of what lint runs with Bazel, Gazelle (//:gazelle), on lint's runner.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
   bazel:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
-    # Gazelle's build from an empty cache took 195 s; 30 is room for that and a fresh runner's
-    # fetches. A fill this limit cancels saves nothing, so lint keeps main's last good entries.
-    timeout-minutes: 30
+    timeout-minutes: 30 # Gazelle's 195 s cold build plus a fresh runner's fetches
     outputs:
-      # The keys this job saved, under the names refill-superseded reads.
       bazel-repository-arm64: ${{ steps.saved.outputs.bazel-repository-arm64 }}
       bazel-disk-lint-arm64: ${{ steps.saved.outputs.bazel-disk-lint-arm64 }}
     steps:
@@ -638,21 +632,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # The newest entries of both caches, as lint restores them, so this build reads what the
-      # last fill kept and adds what this head changed.
+      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
       - uses: ./.github/actions/setup-bazel
         with:
           job: lint
 
-      # Bazel touches a disk cache file on each read and writes each new one, and the repository
-      # cache's file of each entry it reads, so after the build every file older than the stamp
-      # is one this head's build of Gazelle no longer reads: deleting them keeps each entry to the
-      # working set, not every build since the first fill. The stamp comes after the restores,
-      # whose files carry the times they were saved with.
+      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
       - name: Build Gazelle as lint runs it, with no test, and keep what the build used
         run: |
           stamp="$RUNNER_TEMP/bazel-fill-stamp"
-          # A first fill restores nothing, and a build that writes nothing there makes no directory.
           mkdir -p /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache
           touch "$stamp"
           bazel build --config=ci //:gazelle
@@ -662,8 +650,7 @@ jobs:
           done
           du -sh /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # setup-bazel's paths and keys: the restores there take the newest entry whose key starts
-      # with the key without this commit.
+      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/legion-bazel/repository-cache
@@ -683,8 +670,7 @@ jobs:
           echo "bazel-disk-lint-${RUNNER_ARCH,,}=$DISK" >>"$GITHUB_OUTPUT"
 
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
-  # saved its new one: the Go families, and lint's two Bazel caches, each family as its fill names
-  # its key.
+  # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
     needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries, bazel]

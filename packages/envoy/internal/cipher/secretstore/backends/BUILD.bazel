@@ -32,7 +32,7 @@ go_test(
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],  # keep
     # TestEachStoreStaysInItsPackage, which backends_listing_test below runs with these tags (a
-    # part inherits them), runs the host go in the checkout (testcheckout), with the runner's
+    # part inherits them), runs the host go, with the runner's
     # module cache.
     tags = [
         "no-sandbox",
