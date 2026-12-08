@@ -239,6 +239,13 @@ const SCOPED_BODY = [
     ]),
     fields: exclusions(["method path", "test-only control input"]),
   },
+  {
+    match: routes([
+      ["POST", "/api/v1/statements/_test/read"],
+      ["POST", "/api/v2/_test/statements/read"],
+    ]),
+    fields: exclusions(["method path frames.[]", "test-only read replay control input"]),
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);

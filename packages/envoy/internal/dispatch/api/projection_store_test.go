@@ -566,6 +566,10 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
+	// The commit audit and the index audit a migration lock scenario installs in its own
+	// database (dispatch-migration-locks's auditSQL): both insert into the scenario's
+	// dispatch_migration_locks_audit (auditTable), which is not projected.
+	"packages/envoy/cmd/dispatch-migration-locks/observe.go#main.auditSQL: insert into auditTable": {},
 	// The writer hold's tables in cipher's own database (natshold.Store, created by
 	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at runtime
 	// (Store.table): nats_hold and its log, the hold records and their deletes, and the cutover
