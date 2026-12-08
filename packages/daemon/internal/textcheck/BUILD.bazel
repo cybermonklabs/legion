@@ -24,6 +24,7 @@ go_test(
         "both_readings_test.go",
         "branch_refusals_way_back_doc_test.go",
         "cap_prompt_way_back_doc_test.go",
+        "check_look_way_back_doc_test.go",
         "claim_launch_failure_times_way_back_doc_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
@@ -98,6 +99,7 @@ go_test(
         "//packages/daemon/internal/launcher:testpg_disk_doc_extract.txt",  # keep
         "//packages/daemon/internal/runtime/sandbox:eviction_doc_extract.txt",  # keep
         "//packages/daemon/internal/runtime/sandbox:reclaim_doc_extract.txt",  # keep
+        "//packages/daemon/internal/store:check_look_way_back_extract.txt",  # keep
         "//packages/daemon/internal/store:followed_topic_way_back_extract.txt",  # keep
         "//packages/daemon/internal/store:owner_does_a_step_way_back_extract.txt",  # keep
         "//packages/daemon/internal/store:plan_needs_way_back_extract.txt",  # keep

@@ -144,13 +144,18 @@ func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
 	for _, shape := range heaviestAdmittedShapes(t) {
 		documents = append(documents, coldEditDocument{name: shape.name, markdown: withSentinelWord(t, shape.markdown)})
 	}
-	for _, path := range []string{"docs/superpowers/plans/2026-09-05-dispatch-conversations.md", "scripts/e2e/README.md", "packages/envoy/README.md"} {
+	for _, path := range []string{"docs/superpowers/plans/2026-09-05-dispatch-conversations.md", "packages/envoy/README.md"} {
 		text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", path))
 		if err != nil {
 			t.Fatal(err)
 		}
 		documents = append(documents, coldEditDocument{name: path, markdown: string(text) + "\n\nThe " + sentinelWord + " ends it.\n"})
 	}
+	const e2eDocs = "scripts/e2e/docs"
+	documents = append(documents, coldEditDocument{
+		name:     e2eDocs,
+		markdown: readMarkdownTree(t, filepath.Join("..", "..", "..", "..", e2eDocs)) + "\n\nThe " + sentinelWord + " ends it.\n",
+	})
 	memory := newMemoryHarness(t)
 	writer := memory.start(t)
 	var stored []coldEditDocument
@@ -215,4 +220,38 @@ func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
 		server.stop(t)
 		t.Logf("PROFILED\t%s\tedit in %s\t%s", document.name, elapsed, dir)
 	}
+}
+
+// readMarkdownTree is every Markdown file under root in lexical path order, each followed by a newline.
+func readMarkdownTree(t *testing.T, root string) string {
+	t.Helper()
+	var text strings.Builder
+	var readDirectory func(string)
+	readDirectory = func(directory string) {
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			path := filepath.Join(directory, entry.Name())
+			if entry.IsDir() {
+				readDirectory(path)
+				continue
+			}
+			if filepath.Ext(path) != ".md" {
+				continue
+			}
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text.Write(contents)
+			text.WriteString("\n")
+		}
+	}
+	readDirectory(root)
+	if text.Len() == 0 {
+		t.Fatalf("%s has no Markdown files", root)
+	}
+	return text.String()
 }
