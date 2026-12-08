@@ -18,6 +18,7 @@ import { bounds, rowLimit, runBounded, type StderrBound } from "./bounded-subpro
 import {
   copyLeg,
   type LegRun,
+  legDirectories,
   publicLeg,
   rowsOf,
   script,
@@ -26,10 +27,8 @@ import {
 } from "./outside-agent-fixture";
 import { closedPort } from "./outside-path-reach-fixtures";
 
-// On tmpfs: the afterEach that removes a row's directories has Bun's 5 s for a hook, and on the
-// shared disk one removal of a row's ~30 entries was measured at up to 17.5 s (median 2 ms, 30
-// trials, load ~1500), against at most 16 ms on /dev/shm. A row here holds at most 5 runs of about
-// 40 entries each, so 8 MiB leaves room for 8 runs sharing the host.
+// Prefer tmpfs for both the fixture and the legs' own work. The 8 MiB budget is provisional:
+// it must cover peak file pages and entries for concurrent legs and runs sharing the host.
 const scratch = temporaryDirectories("outside-agent-public", {
   root: memoryRoot({ need: 8 * 2 ** 20 }),
 });
@@ -233,8 +232,7 @@ exit 0
     cwd: scratch("cwd"),
     env: {
       PATH: path,
-      HOME: scratch("home"),
-      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      ...legDirectories(scratch),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_DISPATCH_URL: origin,
       OUTSIDE_BROKER_URL: origin,

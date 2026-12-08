@@ -44,6 +44,7 @@ import {
   codexRows,
   copyLeg,
   type LegRun,
+  legDirectories,
   rowsOf,
   script,
   textToolPath,
@@ -51,8 +52,8 @@ import {
 } from "./outside-agent-fixture";
 import { closedPort } from "./outside-path-reach-fixtures";
 
-// On tmpfs, as the other two files of these legs keep theirs: a row here holds at most 4 runs of
-// about 40 entries each.
+// Prefer tmpfs for both the fixture and the legs' own work. The 8 MiB budget is provisional:
+// it must cover peak file pages and entries for concurrent legs and runs sharing the host.
 const scratch = temporaryDirectories("outside-agent-codex", {
   root: memoryRoot({ need: 8 * 2 ** 20 }),
 });
@@ -679,8 +680,7 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
     cwd: scratch("cwd"),
     env: {
       PATH: bin,
-      HOME: scratch("home"),
-      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      ...legDirectories(scratch),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_DISPATCH_URL: `http://127.0.0.1:${await closedPort()}`,
       OUTSIDE_BROKER_URL: `http://127.0.0.1:${await closedPort()}`,
@@ -1308,8 +1308,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
     async () => {
       const env = {
         PATH: process.env.PATH ?? "",
-        HOME: scratch("home"),
-        ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+        ...legDirectories(scratch),
       };
       const run = async (leg: string) => {
         const ran = await runBounded({

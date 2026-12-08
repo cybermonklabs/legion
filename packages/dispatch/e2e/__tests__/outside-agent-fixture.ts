@@ -1,11 +1,11 @@
-/** What `outside-agent-acceptance.test.ts` and `outside-agent-public.test.ts` share: where the
- *  legs are, the rows each prints, and the helpers that copy a leg, make a PATH of text tools and
- *  read a TSV. It starts no process; each test file runs its legs itself, through `runBounded`, so
- *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that makes a directory takes
- *  the test file's own `scratch`, whose directories that file's hooks remove. */
+/** What the outside agent's acceptance test files share: where the legs are, the rows each prints,
+ *  and the helpers that copy a leg, make a PATH of text tools, give a leg its HOME and TMPDIR,
+ *  and read a TSV. It starts no process; each test file runs its legs itself, through `runBounded`,
+ *  so `e2e/row-limits.ts` reads every row that waits for one. Each helper that makes a directory
+ *  takes the test file's own `scratch`, whose directories that file's hooks remove. */
 
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
@@ -46,6 +46,18 @@ export interface LegRun {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+}
+
+/** A leg's own HOME and TMPDIR, both removed with the file's scratch on its selected filesystem.
+ *  Keep the caller TMPDIR's census characters in the actual child path, but not its whole basename,
+ *  so the tmp leaf stays short. */
+export function legDirectories(scratch: Scratch): { HOME: string; TMPDIR: string } {
+  const home = resolve(scratch("home"));
+  const caller = process.env.TMPDIR ?? "";
+  const characters = [" ", "'", '"', "?", "\\"].filter((char) => caller.includes(char)).join("");
+  const tmp = join(home, `tmp${characters}`);
+  mkdirSync(tmp);
+  return { HOME: home, TMPDIR: tmp };
 }
 
 /** The shell tools the legs read text and lay out their scratch with: `ln` makes the links of
