@@ -69,7 +69,9 @@ func (s *columnSet) add(o columnSet) bool {
 // reach every descendant of the relation, those of an update, a delete or a truncate that names it
 // without only, and routes those Postgres routes into the partitions of a partitioned table, only
 // or not, those of an insert, its do update and a copy (descendants). level is how the write
-// reaches the relation (writeLevel).
+// reaches the relation (writeLevel). unfired, for a statement's own insert alone, holds the
+// triggers of graph_tuples the census proves run for none of its rows (unfiredTriggers); nil for
+// every other write.
 type codeWrite struct {
 	events           rowWrite
 	insert           insertColumns
@@ -77,6 +79,7 @@ type codeWrite struct {
 	setDefaults      columnSet
 	inherits, routes rowWrite
 	level            writeLevel
+	unfired          *unfiredTriggers
 }
 
 // writeLevel is how a write reaches a relation, which decides what of the relation's code runs. A
@@ -217,7 +220,9 @@ type writeSeen struct {
 // and the actions of the foreign keys that reference the relation (keyActions); then the writes it
 // makes of the relation's descendants (descendants). A relation no statement the census read
 // defines, one an EXECUTE it cannot resolve creates among them, is refused: it can be a view, whose
-// base tables the census cannot read.
+// base tables the census cannot read. The insert event of a statement's own insert into
+// graph_tuples passes over the triggers the census proves run for none of its rows (w.unfired),
+// and its code is read apart from that of every other write of the table, which runs them.
 func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s codeScope) {
 	if f.err != nil || r.dropped || w.events == 0 {
 		return
@@ -239,7 +244,11 @@ func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s c
 		if w.events&event == 0 {
 			continue
 		}
-		key := codeWriteVisit{relation: r, event: event, level: w.level, generation: f.c.generation}
+		var unfired []string
+		if event == insertsRows && w.level == namedWrite && w.unfired != nil && r.oid == w.unfired.oid {
+			unfired = w.unfired.triggers
+		}
+		key := codeWriteVisit{relation: r, event: event, level: w.level, generation: f.c.generation, proven: unfired != nil}
 		seen := f.writes[key]
 		first := seen == nil
 		if first {
@@ -255,7 +264,7 @@ func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s c
 			grew = seen.defaults.add(w.setDefaults) || grew
 		}
 		if first || grew {
-			f.eventCode(r, event, w.level, *seen, route, s)
+			f.eventCode(r, event, w.level, unfired, *seen, route, s)
 		}
 		if f.err != nil {
 			return
@@ -267,9 +276,10 @@ func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s c
 }
 
 // eventCode reads the code one event of a write of r at level runs, seen being the columns of the
-// writes read for it so far. The row triggers of each partitioned table r is a partition of fire
-// too (partitionAncestors), on the clones Postgres makes of them.
-func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, level writeLevel, seen writeSeen, route string, s codeScope) {
+// writes read for it so far, but the triggers of r that unfired names, which the census proves run
+// for none of the write's rows (codeWrite.unfired). The row triggers of each partitioned table r is
+// a partition of fire too (partitionAncestors), on the clones Postgres makes of them.
+func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, level writeLevel, unfired []string, seen writeSeen, route string, s codeScope) {
 	set := columnSet{all: seen.set.all, names: slices.Clone(seen.set.names)}
 	changed := set
 	if event == updatesRows && !set.empty() {
@@ -320,7 +330,9 @@ func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, level writeLev
 		if f.err != nil {
 			return
 		}
-		fire(trigger, "")
+		if !slices.Contains(unfired, trigger.name) {
+			fire(trigger, "")
+		}
 	}
 	for _, ancestor := range ancestors {
 		if f.fail(f.c.triggers(ancestor)) {

@@ -389,7 +389,7 @@ func TestCensusJudgesADescendantWriteOnTheDescendantsSize(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			read, err := readParsedCode(ctx, conn, nil, row.sql, statements, nil, newCodeReader(ctx, conn, nil))
+			read, err := readParsedCode(ctx, conn, nil, row.sql, statements, nil, newCodeReader(ctx, conn, nil), unfiredTriggers{})
 			if err != nil {
 				t.Fatal(err)
 			}

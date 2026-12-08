@@ -1081,9 +1081,11 @@ waiting its turn. One wake has its session read its whole context again, which t
 as uncached input — a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
 1,327,888 — and the pacing is what spreads that over the minutes after a restart. A wave sustains
 about two thirds of the rate, about 5 a minute at the default, so a hundred claims take about
-twenty minutes. A wake for a role that has an Envoy message waiting, and the relaunch of a role
-whose own process died, wait in a first queue that the pacing lets out ahead of the rest, which
-keep one turn in four ([legion.yaml](/legion/legion/running-legion/#legionyaml)). A restart
+twenty minutes. A wake for a role that has an Envoy message waiting, the relaunch of a role whose
+own process died, and the merger's start after an architect signs off an issue wait in a first
+queue that the pacing lets out ahead of the rest, which keep one turn in four
+([legion.yaml](/legion/legion/running-legion/#legionyaml)); the line `supervise: wake ran` of a
+wake that queue let out names why in `reason` (`message`, `death` or `sign-off`). A restart
 forgets each waiting wake's place. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
@@ -1145,6 +1147,16 @@ A claim whose process the daemon found dead before the restart is on that list a
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
 the restart's own wave and in the pacing's first queue, ahead of the launches the previous daemon
 did not finish, without waiting for the runtime to report the death a second time.
+A merger started after an architect's sign-off whose launch had not run before the restart is on
+that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim
+until the merger's session is ready or takes a turn, a later start of the merger runs, or the
+marked launch fails, its issue leaves the start or the claim retires, so a restart and a pause
+keep it there, while a later start of the merger in `merging`, for a merge forward, a CI
+settlement or a held merge's retry, waits in the second queue.
+A merger whose sign-off an earlier release made, which the store's records could not prove owed,
+gets no sign-off priority, though a waiting message or a charged death still puts it first, and
+the daemon names its start at Warn with the reason (`workflow: the merger's start has no proved
+sign-off priority: ...`); each boot logs how many such sign-offs still stand.
 A claim whose pod something outside it ended is on that list too: its record says that end was
 charged nothing, so it is relaunched charged nothing, in its own session, whichever of the boot's
 relaunch and the runtime's report of the ended pod reaches it first.
@@ -2590,6 +2602,27 @@ its log whose stored payload Dispatch cannot read answers `500` for that log alo
 waits on that issue, and the error it logs at each attempt names it (`prepare who set the label of
 <KEY> for admission: …`). To let the boot complete, move that issue out of `triage`, to `todo`,
 or take its `legion` label off: the next attempt reads no log for it, and the listing applies.
+
+### A recorded issue whose next change's `todo` the listing shows
+
+The same line also comes from a recorded issue whose next change's own `todo` write the daemon has not yet seen come back.
+For such an issue, when the listing shows another status than the record, the daemon reads the issue's Dispatch event log after the record's sequence and up to the listing's, to learn whether the status the listing shows is that write's (its event carries the write's `write_id`).
+When that read cannot decode an event, the line above names the event, and the daemon leaves that one issue out of the listing's admission.
+
+When Dispatch answers that read with a 5xx, the daemon logs the error line `workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again`, with the fields `issue`, `status`, `code` and `error`, and leaves that one issue out too.
+Every other failure of that read (no answer at all, or any 4xx) fails the whole listing, as for the label's read above.
+
+An issue left out either way is not lost: after the boot, once the daemon has prepared the repositories its records name, it reads the project's listing and that issue's log again, first after 30 seconds and then at a doubling interval up to 10 minutes.
+Each failed attempt is logged.
+Once both reads succeed, the listing's status applies as the boot's listing would have applied it.
+The retry ends there, or earlier once the issue leaves the workflow or the daemon has applied a fact of the issue at or past the listing's sequence.
+
+A 5xx clears by itself: once Dispatch answers the read, the next attempt applies the listing's status, and nobody needs to act.
+
+An event the daemon cannot decode fails every attempt the same way, because Dispatch never rewrites a log.
+The line comes back at each attempt, every 10 minutes once the interval has reached its cap, and the listing's status never applies.
+The retry ends only once the daemon applies the issue's next event or the issue leaves the workflow.
+A person ends the line: any change to the issue in Dispatch, such as a new title or a move to another status, writes the issue's next event, and once the daemon has applied that event the retry no longer reads the issue.
 
 ## An architect is told `pull-request-missing`
 

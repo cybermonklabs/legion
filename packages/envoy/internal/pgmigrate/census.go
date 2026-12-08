@@ -32,12 +32,18 @@ import (
 // table above the limit is also admitted, table by table, where every statement of the migration
 // that touches it is a bounded write of it (boundedWrites): an insert of at most BoundedWriteRows
 // literal rows, or an update of at most that many rows by their primary key, which costs the same
-// whatever the table holds and fires no event trigger, on a table whose every enabled trigger is
-// one a person has reviewed (reviewedTriggers); an earlier pending migration that can create or
-// alter an event trigger unseen voids it too, since such a statement can also change the table
-// the census read. Sizes and lock holders are still reported, holders still refuse, and
-// no table above the limit is counted: an exact count that large during a deploy is load for
-// nothing.
+// whatever the table holds and fires no event trigger, where each of the table's enabled triggers
+// is on reviewedTriggers or, on graph_tuples, the census proves that none of its three question
+// triggers runs for the writes (questionTupleTriggers), which it proves only where each statement
+// of the migration is a bounded insert into graph_tuples none of whose rows they run for, a
+// bounded write of another ordinary table (an update of it by its primary key sets no column of
+// the key and none a foreign key references, so it starts no ON UPDATE action) or a timeout
+// setting, and no earlier pending migration names graph_tuples but in such an insert, names a
+// relation that a statement of the migration names but in a bounded write of it, or makes code
+// (questionTriggersUnfired). An earlier pending migration that can create or alter an event
+// trigger unseen voids it too, since such a statement can also change the table the census read.
+// Sizes and lock holders are still reported, holders still refuse, and no table above the limit is
+// counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30
 
 // BoundedWriteRows is the most rows a bounded write may insert or update (boundedWrites): an
@@ -146,8 +152,11 @@ type TableCensus struct {
 	Holders []Session
 	// BoundedWrites is, for a table above the limit that the migration names, how many of the
 	// migration's statements touch it where every one of them is a bounded write of it, which
-	// admits the table (boundedWrites); 0 otherwise. Triggers then names its enabled triggers,
-	// each on reviewedTriggers. A write those bodies make is followed too, and gets no exemption.
+	// admits the table (boundedWrites); 0 otherwise. Triggers are then the table's enabled
+	// triggers that are on reviewedTriggers, whether or not those writes run them, without the
+	// question triggers of graph_tuples the census proves run for none of them
+	// (questionTupleTriggers). The report names them. A write those bodies make is followed too,
+	// and gets no exemption.
 	BoundedWrites int
 	Triggers      []string
 }
@@ -480,7 +489,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, schema: schema, changedBy: changedBy, reviewed: options.reviewedTriggers}
+		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, schema: schema, changedBy: changedBy, reviewed: options.reviewedTriggers, migration: migration.Name, earlier: report.Pending}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":
@@ -497,10 +506,18 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if len(report.Pending) == 0 && len(unrecorded) > 0 {
 			entry.refuse("%s records no version, yet the database holds %s: the runner would apply every migration from this one over it", versionTable, someTables(unrecorded))
 		}
+		// The proof that graph_tuples' question triggers run for none of the rows the migration's
+		// own inserts write there is read first (questionProof), from the tables each statement
+		// names, so the code reader passes over those triggers for those inserts alone, and the
+		// census then admits or refuses graph_tuples by the same proof (boundedWrites).
+		unfired, err := writes.questionProof(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("census: %s: read the writes of graph_tuples: %w", migration.Name, err)
+		}
 		// The census reads the migration's tables from the parse it made above, under the
 		// current_schema() it read (reader), and refuses each statement whose tables it cannot
 		// read, with what it did read still judged.
-		read, err := readParsedCode(ctx, tx, schema, migration.SQL, p.statements, p.parseErr, code)
+		read, err := readParsedCode(ctx, tx, schema, migration.SQL, p.statements, p.parseErr, code, unfired)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
@@ -1546,7 +1563,7 @@ func (r *Report) Write(w io.Writer) {
 				if len(table.Triggers) > 0 {
 					triggers = strings.Join(table.Triggers, ", ")
 				}
-				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; enabled triggers, which run for each row those writes write: %s; locks held by other sessions: %s\n",
+				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; reviewed enabled triggers: %s; locks held by other sessions: %s\n",
 					name, touches, size, limit, statements, Thousands(BoundedWriteRows), Thousands(BoundedWriteRows), triggers, holders)
 			case table.Bytes > r.TableLimit:
 				size, limit := sizesAbove(table.Bytes, r.TableLimit)

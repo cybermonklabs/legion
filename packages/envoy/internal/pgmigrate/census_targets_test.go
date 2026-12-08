@@ -145,7 +145,7 @@ func checkTargets(t *testing.T, ctx context.Context, conn, check *pgx.Conn, row 
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := readParsedCode(ctx, conn, nil, row.sql, statements, nil, newCodeReader(ctx, conn, nil))
+	read, err := readParsedCode(ctx, conn, nil, row.sql, statements, nil, newCodeReader(ctx, conn, nil), unfiredTriggers{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestCensusChecksAdditionalPartitionAndInheritanceLockTargets(t *testing.T) 
 		}
 		code := newCodeReader(ctx, refusingCatalogQuerier{}, nil)
 		code.ready, code.path = true, []string{"public"}
-		_, err = readParsedCode(ctx, refusingCatalogQuerier{}, nil, sql, statements, nil, code)
+		_, err = readParsedCode(ctx, refusingCatalogQuerier{}, nil, sql, statements, nil, code, unfiredTriggers{})
 		if err == nil || !strings.Contains(err.Error(), "unexpected catalog query") {
 			t.Errorf("readParsedCode(%q) = %v; want the failed necessary lookup returned", sql, err)
 		}

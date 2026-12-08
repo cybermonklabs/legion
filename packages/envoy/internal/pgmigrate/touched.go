@@ -157,21 +157,24 @@ func (e *UnreadError) Error() string {
 //   - the table of each index the migration drops or alters (an index the database does not have
 //     yet is skipped: the pending migration that creates it names its table);
 //   - every table reached by a function, procedure or fired trigger, with a Route naming the
-//     statement, calls and writes. SQL and PL/pgSQL definitions are followed in statement order
-//     across pending migrations, under their search paths. Operators and casts contribute every
-//     candidate function. Bodies that cannot be read, or natives with unknown effects, refuse the
-//     route. Index expressions stored for later writes and implicit operators and casts absent
-//     from the parse tree, but a literal's input below, are not followed. The code a write runs
-//     includes the stored expressions of the rows it writes (defaults, generation expressions,
-//     checks, domain checks and row-level security policies), the actions of the rules of the
-//     relation it writes, and the queries of the views a statement reads
-//     (codeFollower.writeCode, viewQuery). A literal runs the input function of its type,
-//     followed as a call with what that function reads and calls (a domain's base type, an
-//     array's element type, a composite type's attributes, a range's subtype, canonical function
-//     and subtype comparison function, a multirange's range type): an explicit coercion's type,
-//     the type of the column a write gives it, and, for an untyped literal anywhere else, a
-//     definition Postgres stores among them, every type the catalog holds or a pending migration
-//     creates (codeFollower.typeInput, literal);
+//     statement, calls and writes. A trigger fires for each write of its event, whatever its WHEN
+//     clause: CensusTables holds no proof that a trigger does not run, so it follows graph_tuples'
+//     question triggers too, which Census passes over for a migration's own inserts into the
+//     table only where it proves that none of them runs for their rows (questionProof). SQL and
+//     PL/pgSQL definitions are followed in statement order across pending migrations, under their
+//     search paths. Operators and casts contribute every candidate function. Bodies that cannot
+//     be read, or natives with unknown effects, refuse the route. Index expressions stored for
+//     later writes and implicit operators and casts absent from the parse tree, but a literal's
+//     input below, are not followed. The code a write runs includes the stored expressions of
+//     the rows it writes (defaults, generation expressions, checks, domain checks and row-level
+//     security policies), the actions of the rules of the relation it writes, and the queries of
+//     the views a statement reads (codeFollower.writeCode, viewQuery). A literal runs the input
+//     function of its type, followed as a call with what that function reads and calls (a
+//     domain's base type, an array's element type, a composite type's attributes, a range's
+//     subtype, canonical function and subtype comparison function, a multirange's range type):
+//     an explicit coercion's type, the type of the column a write gives it, and, for an untyped
+//     literal anywhere else, a definition Postgres stores among them, every type the catalog
+//     holds or a pending migration creates (codeFollower.typeInput, literal);
 //   - every base table of a view the migration writes, with the write's kind, through views over
 //     views, as a table the statement names (Via "a view"), Conditional only where an instead of
 //     trigger or a do instead rule takes the write over;
@@ -205,7 +208,7 @@ func (e *UnreadError) Error() string {
 // did read with an *UnreadError that names each such statement; any other error answers no table.
 func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, error) {
 	statements, parseErr := statementsOfText(sql)
-	read, err := readParsedCode(ctx, q, nil, sql, statements, parseErr, newCodeReader(ctx, q, nil))
+	read, err := readParsedCode(ctx, q, nil, sql, statements, parseErr, newCodeReader(ctx, q, nil), unfiredTriggers{})
 	if err != nil {
 		return nil, err
 	}
@@ -482,16 +485,20 @@ func readMigrationTables(ctx context.Context, q Querier, schema *string, sql str
 // statements or parseErr, through a reader on q and schema (readMigrationTables). A text that does
 // not parse reads no table and one refusal (unparsedText).
 func readParsed(ctx context.Context, q Querier, schema *string, sql string, statements []statement, parseErr error) (censusReading, error) {
-	return readParsedCode(ctx, q, schema, sql, statements, parseErr, nil)
+	return readParsedCode(ctx, q, schema, sql, statements, parseErr, nil, unfiredTriggers{})
 }
 
 // readParsedCode adds calls and fired triggers to the direct reading, in statement order.
 // A nil code reader keeps the runner's first locks and bounded-write proofs on direct names.
-func readParsedCode(ctx context.Context, q Querier, schema *string, sql string, statements []statement, parseErr error, code *codeReader) (censusReading, error) {
+// unfired are the triggers of graph_tuples the census proves the migration's own inserts into it
+// run for none of the rows of (questionProof), which the code reader passes over for those inserts
+// alone; the zero value, as a reading without the census's proof takes it (CensusTables), follows
+// every trigger.
+func readParsedCode(ctx context.Context, q Querier, schema *string, sql string, statements []statement, parseErr error, code *codeReader, unfired unfiredTriggers) (censusReading, error) {
 	if parseErr != nil {
 		return censusReading{unread: []string{unparsedText(sql, parseErr)}}, nil
 	}
-	r := &reader{ctx: ctx, q: q, schema: schema, schemaRead: schema != nil, code: code}
+	r := &reader{ctx: ctx, q: q, schema: schema, schemaRead: schema != nil, code: code, unfired: unfired}
 	if code != nil {
 		code.start()
 		r.memo = code.memo
@@ -538,6 +545,8 @@ func unparsedText(sql string, err error) string {
 // found at whyLine). readStatement reads one parsed statement node, and readBody a DO block's
 // PL/pgSQL body. memo is the code reader's (codeReader.memo), where the reader has one, so the
 // code follower parses no body or statement text the reader parsed; nil where it has none.
+// unfired are the triggers the code follower passes over for the statements it names
+// (readParsedCode).
 type reader struct {
 	ctx         context.Context
 	q           Querier
@@ -553,6 +562,7 @@ type reader struct {
 	memo        *parseMemo
 	resolveName func(schema, name string) (string, error)
 	resolveErr  error
+	unfired     unfiredTriggers
 }
 
 // readStatements reads the top-level statements of a migration, as statementsOfText gives them,
@@ -570,7 +580,11 @@ func (r *reader) readStatements(statements []statement) error {
 			r.reading.unread = append(r.reading.unread, fmt.Sprintf("the census cannot read the tables of statement %d of the migration (%q): %s", r.statement, firstLine(s.text), r.why))
 		}
 		if r.code != nil {
-			if err := r.code.follow(s, i+1, &r.reading); err != nil {
+			var proven *unfiredTriggers
+			if slices.Contains(r.unfired.statements, i) {
+				proven = &r.unfired
+			}
+			if err := r.code.follow(s, i+1, &r.reading, proven); err != nil {
 				return err
 			}
 		}

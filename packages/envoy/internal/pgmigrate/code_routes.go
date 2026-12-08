@@ -44,13 +44,15 @@ type codeVisit struct {
 }
 
 // codeWriteVisit is one event of a relation a follower has read the code of, at a generation of
-// the model and at a level of the write (writeLevel), whose code differs; writeSeen holds the
-// columns it has read that code for.
+// the model and at a level of the write (writeLevel), whose code differs, and proven where the
+// write passes over triggers the census proves run for none of its rows (codeWrite.unfired), whose
+// code differs from every other write's; writeSeen holds the columns it has read that code for.
 type codeWriteVisit struct {
 	relation   *codeRelation
 	event      rowWrite
 	level      writeLevel
 	generation uint64
+	proven     bool
 }
 
 // codeViewVisit is one view whose query a follower has read, at a generation of the model.
@@ -61,7 +63,9 @@ type codeViewVisit struct {
 
 // codeFollower reads the code one statement runs. typed holds the literals whose column's type it
 // reads (columnLiterals), not as untyped ones, and literals the generations and paths it has read
-// an untyped literal under (literal). err is its first fatal error (fail).
+// an untyped literal under (literal). err is its first fatal error (fail). proven is the statement
+// itself where it is an insert whose rows the census proves the triggers of unfired run for none
+// of (unfiredTriggers), and nil otherwise.
 type codeFollower struct {
 	c        *codeReader
 	read     *censusReading
@@ -74,15 +78,22 @@ type codeFollower struct {
 	locked   []lockedRoute
 	why      string
 	err      error
+	proven   *pg_query.InsertStmt
+	unfired  *unfiredTriggers
 }
 
 // follow reads the code statement number runs into read: its routes, the refusal of the first
 // route it cannot read (unread), and each route whose stored expressions another session's lock
 // kept it from reading (locked), which Census refuses only where it does not refuse the table for
-// that lock.
-func (c *codeReader) follow(s statement, number int, read *censusReading) error {
+// that lock. unfired, nil where the census proves nothing of the statement, holds the triggers of
+// graph_tuples the census proves the statement, an insert into it, runs for none of the rows of
+// (unfiredTriggers): the follower passes over them for that insert's own write of the table alone.
+func (c *codeReader) follow(s statement, number int, read *censusReading, unfired *unfiredTriggers) error {
 	f := &codeFollower{c: c, read: read, seen: map[codeVisit]bool{}, active: map[codeVisit]uint64{}, writes: map[codeWriteVisit]*writeSeen{}, views: map[codeViewVisit]bool{},
 		typed: map[*pg_query.A_Const]bool{}, literals: map[string]bool{}}
+	if unfired != nil {
+		f.proven, f.unfired = s.tree.GetInsertStmt(), unfired
+	}
 	f.node(s.tree, codeScope{route: fmt.Sprintf("statement %d", number)}, s.text)
 	if f.err != nil {
 		return f.err
@@ -251,6 +262,9 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.fromList(n.GetFromClause(), s)
 	case *pg_query.InsertStmt:
 		w := codeWrite{events: insertsRows, insert: insertColumnsOf(n)}
+		if n == f.proven {
+			w.unfired = f.unfired
+		}
 		literals := insertLiterals(n)
 		if n.GetOnConflictClause().GetAction() == pg_query.OnConflictAction_ONCONFLICT_UPDATE {
 			w.events |= updatesRows
