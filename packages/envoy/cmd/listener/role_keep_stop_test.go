@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -91,10 +92,9 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 	if logs := harness.logs.String(); strings.Contains(logs, "role handovers still running at shutdown") {
 		t.Fatalf("the stop gave up its wait for the handover, which never ended:\n%s", logs)
 	}
-	guards.mu.Lock()
-	running := guards.running
-	guards.mu.Unlock()
-	if running != 0 {
-		t.Fatalf("the stop returned with %d handovers still running", running)
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !guards.await(ended) {
+		t.Fatal("the stop returned with handovers still running")
 	}
 }

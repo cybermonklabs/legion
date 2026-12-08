@@ -211,6 +211,9 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		select {
 		case early := <-answers[i]:
 			got[i] = &early
+			if early.status == http.StatusOK {
+				t.Errorf("%s's registration answered 200 while the hub was cut: %s", sessionID, early.body)
+			}
 			t.Logf("%s's registration answered %d while the hub was cut, before the restore: %s", sessionID, early.status, early.body)
 		default:
 		}

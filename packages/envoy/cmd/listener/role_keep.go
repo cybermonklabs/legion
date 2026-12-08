@@ -403,22 +403,28 @@ func settleConfirm(ctx context.Context, cfg listenerDeliveryHandlerConfig, err e
 	if !errors.As(err, &unsettled) || unsettled.report == nil {
 		return
 	}
-	stored, readErr := cfg.client.ReadKeptRoleCursor(ctx, unsettled.role)
-	if readErr != nil || stored.Cursor.Kept < unsettled.kept {
-		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its unsettled cursor write not stored once the connection was back",
+	for {
+		stored, readErr := cfg.client.ReadKeptRoleCursor(ctx, unsettled.role)
+		if bus.Reconnected(ctx, readErr) {
+			continue
+		}
+		if readErr != nil || stored.Cursor.Kept < unsettled.kept {
+			cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its unsettled cursor write not stored once the connection was back",
+				slog.String("role", unsettled.role),
+				slog.String("session_id", unsettled.holder),
+				slog.Uint64("kept", unsettled.kept),
+				slog.Uint64("stored_kept", stored.Cursor.Kept),
+				slog.Bool("read_failed", readErr != nil))
+			return
+		}
+		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its unsettled cursor write stored once the connection was back",
 			slog.String("role", unsettled.role),
 			slog.String("session_id", unsettled.holder),
 			slog.Uint64("kept", unsettled.kept),
-			slog.Uint64("stored_kept", stored.Cursor.Kept),
-			slog.Bool("read_failed", readErr != nil))
+			slog.Uint64("stored_kept", stored.Cursor.Kept))
+		unsettled.report()
 		return
 	}
-	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its unsettled cursor write stored once the connection was back",
-		slog.String("role", unsettled.role),
-		slog.String("session_id", unsettled.holder),
-		slog.Uint64("kept", unsettled.kept),
-		slog.Uint64("stored_kept", stored.Cursor.Kept))
-	unsettled.report()
 }
 
 // release gives up the claim this walk holds on one copy, so the role's next walk reads that copy
@@ -480,13 +486,9 @@ type roleKeepGuards struct {
 	// handovers is the context run hands each handover, which end ends.
 	handovers context.Context
 	cancel    context.CancelFunc
-	mu        sync.Mutex
-	// running is how many handovers run started have not returned, under mu; returned, when not
-	// nil, is closed once it reaches 0 while await waits.
-	running  int
-	returned chan struct{}
-	// awaiting, nil outside tests, runs when await begins to wait for a handover still running, so
-	// a row can tell by order a stop that waits for the handovers from one that does not.
+	running   inflight
+	// awaiting, nil outside tests, runs right before await waits, so a row can tell by order a
+	// stop that waits for the handovers from one that does not.
 	awaiting func()
 }
 
@@ -520,24 +522,7 @@ func (g *roleKeepGuards) run(handover func(ctx context.Context)) {
 		go handover(context.Background())
 		return
 	}
-	g.mu.Lock()
-	g.running++
-	g.mu.Unlock()
-	go func() {
-		defer g.done()
-		handover(g.handovers)
-	}()
-}
-
-// done counts a handover run started as returned.
-func (g *roleKeepGuards) done() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.running--
-	if g.running == 0 && g.returned != nil {
-		close(g.returned)
-		g.returned = nil
-	}
+	g.running.Go(func() { handover(g.handovers) })
 }
 
 // end ends the context of every handover run started and of every one it starts from now on: the
@@ -556,25 +541,10 @@ func (g *roleKeepGuards) await(ctx context.Context) bool {
 	if g == nil {
 		return true
 	}
-	g.mu.Lock()
-	if g.running == 0 {
-		g.mu.Unlock()
-		return true
-	}
-	if g.returned == nil {
-		g.returned = make(chan struct{})
-	}
-	returned := g.returned
-	g.mu.Unlock()
 	if g.awaiting != nil {
 		g.awaiting()
 	}
-	select {
-	case <-returned:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return g.running.wait(ctx)
 }
 
 // guard is role's own guard, made on the first handover of that role: a channel of one, which the

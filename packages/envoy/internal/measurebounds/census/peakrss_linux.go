@@ -19,15 +19,18 @@ const rssSampling = 50 * time.Millisecond
 type rssWatch struct {
 	sampledKB atomic.Int64
 	done      chan struct{}
+	stopped   chan struct{}
 }
 
 // watchRSS starts the watch, which samples only on a system with no VmHWM.
 func watchRSS() *rssWatch {
-	w := &rssWatch{done: make(chan struct{})}
+	w := &rssWatch{done: make(chan struct{}), stopped: make(chan struct{})}
 	if _, ok := statusKB("VmHWM:"); ok {
+		close(w.stopped)
 		return w
 	}
 	go func() {
+		defer close(w.stopped)
 		ticker := time.NewTicker(rssSampling)
 		defer ticker.Stop()
 		for {
@@ -51,6 +54,7 @@ func (w *rssWatch) sample() {
 // peak ends the watch, and returns the peak in MiB and whether it has one.
 func (w *rssWatch) peak() (int64, bool) {
 	close(w.done)
+	<-w.stopped
 	if kB, ok := statusKB("VmHWM:"); ok {
 		return kB / 1024, true
 	}

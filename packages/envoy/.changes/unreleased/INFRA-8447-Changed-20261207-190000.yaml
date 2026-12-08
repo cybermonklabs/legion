@@ -14,15 +14,14 @@ body: |-
   `ErrReconnecting`, an oversized message still answers `ErrTooLarge`, and `Rooms.Close` still
   ends the request with `ErrClosed`. The request uses confirmed publish before it waits for replies.
 
-  `/v1/messages/send` and `/v1/messages/publish` send each stored publish once. A send or counted
-  publish whose connection closes under its acknowledgement answers 503 with
+  `/v1/messages/send` and `/v1/messages/publish` send ordinary inbox and topic publishes once,
+  excluding role-keep retries. A send or counted publish whose connection closes under its
+  acknowledgement answers 503 with
   `code: "maybe_stored"` and `Retry-After: 1`, since the stream may already hold it. A retry under
   the same event-naming key answers the stored copy with `duplicate: true` if the first send
   landed, or stores the first copy otherwise. The unanswered publish costs one sender-limit
   message; a duplicate retry costs nothing. `envoy_sends_unresponsive_total` does not count the
-  failed send or a duplicate retry, only a successful nonduplicate send. This supersedes
-  pr4431's claim that the bus resends a counted publish after a closed connection and charges the
-  resulting duplicate.
+  failed send or a duplicate retry, only a successful nonduplicate send.
 time: 2026-12-07T19:00:00Z
 custom:
     Issue: INFRA-8447

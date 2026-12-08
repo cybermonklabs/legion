@@ -846,7 +846,7 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // The same answer for a close or a ForceReconnect of the connection, once the connection was lost
 // (closedUnder), is that loss too; a stopped client's close answers nats.ErrConnectionClosed, and a
 // close answer of a handle on a connection the client has replaced stays nats.go's
-// (ErrRequestLostWithConnection).
+// (nats.ErrConnectionClosed).
 //
 // request runs on a goroutine of its own, handed a context that ends with ctx and at the loss.
 // RequestOnConnection answers the loss as soon as the watch sees it, or ctx's own error, not the

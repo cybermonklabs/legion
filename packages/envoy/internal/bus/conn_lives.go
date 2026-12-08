@@ -86,9 +86,8 @@ var connLives struct {
 // status listener can wait for nats.go's connection lock, so a caller that must not wait for that
 // lock makes it inside a bound (Bounded), as window.pinFirst does. A request's watch registers it
 // as it reads the connection (watchConnection), within the bound its caller gives the request
-// (watchConnectionWithin); a forward registers it on its caller's goroutine, right before its
-// inbox's subscribe, which waits for that lock too (StartRequestStoredTo). connLives' lock is not
-// held across that registration.
+// (watchConnectionWithin); a forward does the same before subscribing to its reply inbox
+// (startStoredForward). connLives' lock is not held across that registration.
 func lifeOf(conn *nats.Conn) *connLife {
 	connLives.mu.Lock()
 	life := connLives.of[conn]

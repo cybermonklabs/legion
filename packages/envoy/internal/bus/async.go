@@ -184,7 +184,7 @@ type window struct {
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
-// repeated sends of this envelope on the same topic store one copy (envelopeMsgID).
+// repeated sends under a non-empty id on the same topic store one copy (envelopeMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 	return outcomeOf(w.send(item.Topic, item, envelopeMsgID(item)))
 }

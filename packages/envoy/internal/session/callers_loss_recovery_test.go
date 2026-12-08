@@ -32,8 +32,8 @@ func newSessionLossRig(t *testing.T) *sessionLossRig {
 	return &sessionLossRig{client: client, hold: hold, ctx: testwait.Context(t)}
 }
 
-// lose returns before restoring the connection: a caller that waited for reconnect
-// could not answer. A held acknowledgement proves a write reached the real server.
+// lose requires the call to answer before restoring the connection, then waits for the client to
+// reconnect before returning. A held acknowledgement proves a write reached the real server.
 func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) error {
 	t.Helper()
 	held := r.hold.Hold(subject)

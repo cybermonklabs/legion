@@ -22,9 +22,9 @@ import (
 // reconnect until Restore, as Proxy.Cut does, so a test can see what the client does while it is
 // disconnected, however long the box takes. It can hold a flush's PONG the same way (HoldFlush), so
 // a flush waits on a PONG that never comes, which is what it sees of a flush whose PONG the drop
-// lost. A new connection's replies and flushes are not held unless Hold or HoldFlush names them
-// again; Release ends every hold and leaves the connections as they are. Every other protocol line
-// is relayed as it is, so the connection is a real one on a real server.
+// lost. Holds apply across every connection until Release, Drop or Cut ends them. Release leaves
+// the connections as they are. Every other protocol line is relayed as it is, so the connection is
+// a real one on a real server.
 type ReplyHold struct {
 	listener net.Listener
 	target   string
@@ -106,7 +106,7 @@ func StartReplyHold(t testing.TB, target string) *ReplyHold {
 func (h *ReplyHold) URL() string { return h.url }
 
 // Hold holds the reply to every request the client sends from now on whose subject starts with
-// prefix, until Release or Drop, and reports when it has withheld the first of them and when the
+// prefix, until Release, Drop or Cut, and reports when it has withheld the first of them and when the
 // first PONG after it reached the client (HeldReplies).
 func (h *ReplyHold) Hold(prefix string) *HeldReplies {
 	h.mu.Lock()
@@ -119,7 +119,7 @@ func (h *ReplyHold) Hold(prefix string) *HeldReplies {
 
 // HoldFlush holds the PONG of the flush of every publish the client sends from now on whose subject
 // starts with prefix - the PONG answering the first PING the client sends on the connection after
-// such a publish - until Drop, and reports when it has withheld the first of them (HeldFlush). A
+// such a publish - until Release, Drop or Cut, and reports when it has withheld the first (HeldFlush). A
 // test that drops the connection then drops it while that flush is still waiting.
 func (h *ReplyHold) HoldFlush(prefix string) *HeldFlush {
 	h.mu.Lock()
@@ -244,7 +244,7 @@ func (h *ReplyHold) withhold(subject string) bool {
 func (h *ReplyHold) keepPong(conn *flushes) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if conn.kept == 0 || conn.pongs+1 != conn.kept {
+	if h.flush == nil || conn.keptFor != h.flush || conn.kept == 0 || conn.pongs+1 != conn.kept {
 		return false
 	}
 	conn.pongs++

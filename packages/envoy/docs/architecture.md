@@ -452,7 +452,7 @@ No other line of the listener carries that field.
 write inside the same 3.5 s budget taken from the request's own context, where a silent bus held
 each for the 10 s JetStream wait: nats.go's KV reads, writes and deletes take no context, so each
 bucket call waits through `bus.BoundedOn` (`internal/bus/kv.go`), which stops waiting when the
-context ends, and ends the call at the reconnect of the connection it went out on, with
+context ends, and ends the call at the drop of the connection it went out on, with
 `bus.ErrRequestLostWithConnection`. While NATS reconnects, `bus.BoundedOn` first waits for the
 bucket's connection within the same context, since with the reconnect buffer off nats.go refuses
 every send at once then. Store work that did not answer, whatever it names, is

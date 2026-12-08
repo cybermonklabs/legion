@@ -89,8 +89,8 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 
 // PublishEachWithin publishes item on its own topic as PublishAckWithin does, and once the
 // publish succeeds calls published, when it is not nil, with that topic and the stream's
-// acknowledgement: its duplicate verdict, and whether the verdict answers a resend
-// (StoredAck.Resent), which can make a duplicate this call's own first copy. It is the webhook
+// acknowledgement: its duplicate verdict and resent=false (StoredAck.Resent). The publish is sent
+// once, so a duplicate names a copy stored before this call. It is the webhook
 // handlers' publisher (webhook.Publisher), which a publisher that also puts copies on other
 // topics implements by calling published once for each topic it published on
 // (ghrename.Publisher).

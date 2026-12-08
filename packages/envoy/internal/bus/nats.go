@@ -4216,7 +4216,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
-		return nil, err
+		return nil, c.refusedAtSend(subject, err)
 	}
 	forward := &nats.Msg{
 		Subject: subject,

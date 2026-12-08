@@ -191,15 +191,15 @@ func TestARequestWhoseReplyTheDropLostFailsAtTheDrop(t *testing.T) {
 		}},
 		{"KV read", "$JS.API.DIRECT.GET.KV_envoy_lost_reply", noFlush, func(t *testing.T, c *Client) func(context.Context) error {
 			kv := lostReplyBucket(t, c)
-			return func(context.Context) error {
-				_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+			return func(ctx context.Context) error {
+				_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 				return err
 			}
 		}},
 		{"KV write", "$KV.envoy_lost_reply.", noFlush, func(t *testing.T, c *Client) func(context.Context) error {
 			kv := lostReplyBucket(t, c)
-			return func(context.Context) error {
-				_, _, err := BoundedOn(t.Context(), kv, func() (uint64, error) { return kv.Put("key", []byte("value")) })
+			return func(ctx context.Context) error {
+				_, _, err := BoundedOn(ctx, kv, func() (uint64, error) { return kv.Put("key", []byte("value")) })
 				return err
 			}
 		}},

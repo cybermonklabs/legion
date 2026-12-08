@@ -31,8 +31,8 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 	done := make(chan bool, 1)
 	started := time.Now()
 	go func() {
-		_, responding := (&server{}).replayAgentStream(context.Background(), withheldReplay{}, "ses_withheld_replay")
-		done <- responding
+		replay := (&server{}).replayAgentStream(context.Background(), withheldReplay{}, "ses_withheld_replay")
+		done <- replay.responding
 	}()
 	select {
 	case responding := <-done:

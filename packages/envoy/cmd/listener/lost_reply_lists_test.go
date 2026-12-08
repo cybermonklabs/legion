@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
@@ -77,8 +80,8 @@ func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) 
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
-	if info, err := js.ConsumerInfo(bus.Stream, name); err == nil {
-		t.Fatalf("the consumer %s of a session that ended is still on the stream after the pass (created %s)", name, info.Created)
+	if _, err := js.ConsumerInfo(bus.Stream, name); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Fatalf("read the consumer %s after the sweep: %v, want nats.ErrConsumerNotFound", name, err)
 	}
 }
 

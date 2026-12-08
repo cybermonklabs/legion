@@ -980,8 +980,9 @@ it, whatever the answer is, except where this section says it costs nothing. A r
 forward. The listener does not tell a `504` that forwarded nothing from one whose forward the
 stream may hold. A `503` after the listener sent the message to the stream costs one too, since
 the stream may hold it. This includes an acknowledgement that did not arrive in time or was lost
-with the connection. `/v1/messages/send` and `/v1/messages/publish` send each stored publish once
-and answer such a loss `503` with `code: "maybe_stored"` and `Retry-After: 1`.
+with the connection. `/v1/messages/send` and `/v1/messages/publish` send ordinary inbox and topic
+publishes once, excluding role-keep retries, and answer such a loss `503` with
+`code: "maybe_stored"` and `Retry-After: 1`.
 A retry under the same event-naming key is answered from the stored copy if the first send landed,
 with `duplicate: true`, and costs nothing. If the first send stored nothing, the retry stores the
 first copy and costs one. A message the listener refuses before any store or wake report costs
@@ -991,9 +992,10 @@ nothing too: one the stream answers as a `duplicate`, a repeat of a role message
 role's next holder, and a repeat of a role forward the route made in the last 10 minutes. So does
 an echo, a role message from the session that holds the role. So does a role message whose keep
 for the role's next holder stored nothing because the stream does not capture the role's kept lane,
-answered with a `503` as above, though its wake report went out. The bus sends each publish once,
-so its duplicate verdict cannot name a copy an earlier send of that call stored. The listener can
-publish again after an in-process refusal of an unanswered send. A duplicate on that retry costs
+answered with a `503` as above, though its wake report went out. The bus sends each ordinary inbox
+or topic publish once, excluding role-keep retries, so its duplicate verdict cannot name a copy an
+earlier send of that call stored. The listener can publish again after an in-process refusal of an
+unanswered send. A duplicate on that retry costs
 one because the unanswered send may have stored it. A role send's echo, repeat, `403` or keep that stored
 nothing costs nothing only while the send has made no forward. After an earlier forward of the same
 send it costs one, as any answer then does, since that forward may have stored the message. A

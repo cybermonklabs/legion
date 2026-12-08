@@ -70,10 +70,10 @@ type SessionResumeRecord struct {
 // (Client.publishStoredRaw).
 //
 // Each write draws its own Nats-Msg-Id once (id.New), shared by its sends, so a send made again
-// after a closed connection stores no second copy. A later write is a record of its own under a
-// fresh id, even when its body is equal. A lost connection, or a replacement that is down,
-// answers the loss at once on the session consumers' client (withLossAtOnce): the delete deletes
-// nothing, and its caller retries once the connection is back with no lock held (Reconnected).
+// after nats.go refuses a closed connection stores no second copy. A later write is a record of
+// its own under a fresh id, even when its body is equal. A lost reply, or a replacement that is
+// down, answers the loss at once on the session consumers' client (withLossAtOnce): the delete
+// deletes nothing, and its caller retries once the connection is back with no lock held (Reconnected).
 //
 // The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
 // sequence, as the stream read this call makes reads it (streamState, whose read begins after this
