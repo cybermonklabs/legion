@@ -58,6 +58,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` so a test process makes its first CI reconcile tick at startup rather than waiting the five minutes a deployment waits. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 			Description: "How often a test process's CI reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile's interval after each pass's start: `5m`, or `DISPATCH_TEST_CI_RECONCILE_INTERVAL`", Required: "no",
+			Description: "The moment each of a test process's CI reconcile passes ends where it stands and leaves the heads it did not reach for the next pass, in place of the interval that bounds a deployment's pass: an RFC 3339 moment, the test's give-up, or `none` for no end, for an end-to-end test whose waits outlast a pass a loaded machine holds up past a short interval, and never a real deployment. The interval stays the loop's period. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_REDELIVERY_INTERVAL", Default: "`2m`", Required: "no",
 			Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",

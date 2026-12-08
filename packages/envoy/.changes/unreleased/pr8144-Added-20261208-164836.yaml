@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` lets a test process end each CI reconcile pass at the test's absolute give-up instead of the loop interval. A pass delayed beyond a short test interval can still read its heads whole. The interval remains the loop's period. This test-only setting requires `DISPATCH_TEST_HOOKS=1` and takes an RFC 3339 moment or `none` for no end. Deployments leave it unset and keep the interval bound.
+time: 2026-12-08T16:48:36Z
+custom:
+    Issue: pr8144
