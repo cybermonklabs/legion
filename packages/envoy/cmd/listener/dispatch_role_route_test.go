@@ -68,6 +68,9 @@ type roleRouteRig struct {
 	// nats is the rig's own NATS account: testnats gives each subtest an account of its own, so
 	// a session a row registers stands in on this one, where the rig's listeners are.
 	nats string
+	// relayClock holds the relay's receipt and pause timers until a row moves it. In particular,
+	// an offline relay stays paused while its replacement subscriber opens and registers.
+	relayClock *clocktest.Fake
 	// resume is one pass of the rig's Dispatch's delivery sweep (dispatchapi.Background
 	// ResumeDeliveries), which the maintenance loop runs once a minute in cmd/dispatch.
 	resume func(context.Context) error
@@ -130,7 +133,8 @@ func (s *sendWatch) answered() []watchedSend {
 func newRoleRouteRig(t *testing.T) *roleRouteRig {
 	t.Helper()
 	warm, cold, sessionClock := stillRouteListeners(t)
-	deliveryLog := startListenerDelivery(t, warm)
+	relayClock := clocktest.New(time.Now())
+	deliveryLog := startListenerDeliveryOnRelayClock(t, warm, relayClock)
 	useDispatchPrincipal(cold, rigDispatchPrincipal)
 
 	broker := ciphertokentest.NewStubBroker(t)
@@ -159,7 +163,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 	rig := &roleRouteRig{
 		dispatchRig: &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, sessionClock: sessionClock},
 		issuer:      issuer, listener: listener, url: server.URL, sends: sends,
-		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t),
+		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t), relayClock: relayClock,
 	}
 	tokenFile := accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
 	rig.dispatch, rig.resume = roleRouteDispatchMux(t, rig.database, server.URL, warm.client, func(input *dispatchapi.DepsInput) {
@@ -553,12 +557,16 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		message := dispatchRoleMessage(t, rig.dispatch, key, role, "Continues message")
 		comment, _ := rig.roleMention(t, key, role, "Continues mention")
 
-		// Let the offline relay pause before the replacement subscription opens.
-		// Otherwise the old epoch can send to the new subscriber before it registers.
-		testwait.Until(t, "the offline relay to pause", func() (int, bool) {
+		// End the unanswered frame's receipt wait, then hold the relay's pause timer. Opening
+		// the replacement subscription cannot let the old epoch send again: only the new
+		// epoch's registration can end this pause, by cancelling the old run (sessionRelays.apply).
+		expireReceiptWait(t, rig.relayClock)
+		testwait.Until(t, "the offline relay to pause on the held clock", func() (int, bool) {
 			pauses := len(edgeSessionLogLines(rig.deliveryLog.String(), "INFO", relayPausedPrefix, holder.id))
 			return pauses, pauses > 0
 		})
+		rig.relayClock.AwaitArmedAt(t, "the held relay pause", rig.relayClock.Now().Add(relayPauseFirst))
+		awaitSessionConsumerStored(t, rig.warm.client.Conn, holder.id)
 
 		resumed := rig.register(t, holder.id, "Holder")
 		texts := []string{"Continues message", "Continues mention"}
