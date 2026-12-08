@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 )
 
@@ -753,7 +755,7 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		en := &e.entries[i]
 		switch {
 		case path.Base(en.Path) == "go.mod":
-			if mod := modulePath(blobs[en.OID]); mod != "" {
+			if mod := modfile.ModulePath(blobs[en.OID]); mod != "" {
 				modules[mod] = path.Dir(en.Path)
 			}
 		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):

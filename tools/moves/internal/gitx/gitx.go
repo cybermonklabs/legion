@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -475,6 +476,68 @@ func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string,
 	return strings.TrimSpace(string(out)), err
 }
 
+// SelectPaths returns the paths selected by git's pathspecs, using temporary indexes and the
+// empty blob without reading or writing the checkout's index or files. Paths are split into
+// layers by the number of their ancestors also in paths: update-index --index-info replaces a
+// file/directory conflict, so a path and its ancestor must never share an index. Each layer uses
+// one update-index and one ls-files. With no pathspecs, git selects every path.
+func (r *Repo) SelectPaths(ctx context.Context, pathspecs, paths []string) (map[string]bool, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	selected := map[string]bool{}
+	present := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		present[p] = true
+	}
+	var layers [][]string
+	for _, p := range paths {
+		layer := 0
+		for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if present[dir] {
+				layer++
+			}
+		}
+		for len(layers) <= layer {
+			layers = append(layers, nil)
+		}
+		layers[layer] = append(layers[layer], p)
+	}
+	empty, err := r.HashBlob(ctx, []byte{})
+	if err != nil {
+		return nil, err
+	}
+	scratch, err := os.MkdirTemp("", "legion-carry-select-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	args := append([]string{"ls-files", "-z", "--"}, pathspecs...)
+	for i, layer := range layers {
+		if len(layer) == 0 {
+			continue
+		}
+		env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, strconv.Itoa(i))}
+		var info bytes.Buffer
+		for _, p := range layer {
+			fmt.Fprintf(&info, "100644 %s\t%s\x00", empty, p)
+		}
+		if _, err := r.exec(ctx, env, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
+			return nil, err
+		}
+		out, err := r.exec(ctx, env, nil, args...)
+		if err != nil {
+			return nil, err
+		}
+		for p := range strings.SplitSeq(string(out), "\x00") {
+			if p != "" {
+				selected[p] = true
+			}
+		}
+	}
+	return selected, nil
+}
+
 // scratchIdentity is the author and committer of the parentless commits MergeTree wraps a tree
 // in. The date is fixed, so one tree is always wrapped in one commit.
 var scratchIdentity = []string{
@@ -624,6 +687,27 @@ func (r *Repo) DiffPaths(ctx context.Context, a, b string) ([]string, error) {
 	for record := range strings.SplitSeq(string(out), "\x00") {
 		if record != "" {
 			paths = append(paths, record)
+		}
+	}
+	return paths, nil
+}
+
+// DiffNames compares a and b with git diff --no-renames --exit-code, restricted to pathspecs.
+// Exit 0 means no paths differ, exit 1 names the differing paths, and any other failure remains
+// an error rather than a verified difference.
+func (r *Repo) DiffNames(ctx context.Context, a, b string, pathspecs []string) ([]string, error) {
+	args := append([]string{"diff", "--no-renames", "--exit-code", "--name-only", "-z", a, b, "--"}, pathspecs...)
+	out, err := r.Run(ctx, nil, args...)
+	if err == nil {
+		return nil, nil
+	}
+	if exitCode(err) != 1 {
+		return nil, err
+	}
+	var paths []string
+	for p := range strings.SplitSeq(string(out), "\x00") {
+		if p != "" {
+			paths = append(paths, p)
 		}
 	}
 	return paths, nil

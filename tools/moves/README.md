@@ -37,7 +37,8 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
-In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
+In a jj workspace, it uses the name and email from jj for the merge commit.
+It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
 ## The map
@@ -79,7 +80,11 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
-- `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
+- `reads`, `writes` and `non_go_targets` use [Git's pathspec dialect](https://git-scm.com/docs/gitglossary#def_pathspec).
+  A pattern containing `*`, `?` or `[` is a `:(glob)` pathspec; every other pattern is a `:(literal)` pathspec.
+  A literal path selects itself and everything under it, including a literal directory's descendants.
+  In a glob, `**` matches any number of path segments.
+  An empty list selects nothing.
   A `file_rename` reads for their specifiers the TypeScript and JavaScript files `reads` selects, and every moved file whatever `reads` says.
   A TypeScript move names in `reads` each tree whose files may import a moved file (for a file of `packages/dispatch`: `packages/dispatch/**`, `docs/site/media/**`, `packages/pi-legion/scripts/**` and `scripts/e2e/**`), and the same paths in `writes`.
   `writes` is the move's whole write set: the map test refuses any change outside it.
@@ -302,7 +307,7 @@ Outside the Legion procedure, `legion-carry` also makes an ordinary merge if the
 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
-| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge. Then push it as you push the branch. |
+| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | Finish the merge if you used `--no-commit`, then push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
 | 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |

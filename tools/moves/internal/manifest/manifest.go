@@ -34,7 +34,7 @@ const (
 )
 
 // Manifest is one move's map. Paths are repository-relative slash paths. Reads, Writes and
-// NonGoTargets hold patterns (Match): an exact path stands for itself and everything under it.
+// NonGoTargets hold patterns (Pathspecs): an exact path selects itself and everything under it.
 type Manifest struct {
 	// ID is <YYYYMMDDHHMMSS>-<slug>, the UTC second the move was made and a name; the registry
 	// directory holding the map is named by it.
@@ -318,43 +318,26 @@ func unordered(commit string, ids []string, why string) error {
 		Next:   "each move lands its map in a commit of its own (tools/moves/README.md, \"Make a move\"); carry onto a target whose history adds them one by one"}
 }
 
-// Match reports whether a map's pattern selects p. A pattern with no *, ? or [ is a path: it
-// selects itself and everything under it. Otherwise it is matched segment by segment with
-// path.Match, as git's glob pathspec matches: a leading or inner ** segment matches any number
-// of segments, none included, and a trailing one matches everything under the directory before
-// it, but not that directory itself.
-func Match(pattern, p string) bool {
-	if !strings.ContainsAny(pattern, "*?[") {
-		return Under(p, pattern)
+// Pathspecs expresses the map's patterns in git's dialect: a pattern with no *, ? or [ is a
+// literal path, which selects itself and everything under it; every other pattern is a glob.
+// A backslash is not a glob character.
+func Pathspecs(patterns []string) []string {
+	specs := make([]string, len(patterns))
+	for i, p := range patterns {
+		magic := ":(literal)"
+		if strings.ContainsAny(p, "*?[") {
+			magic = ":(glob)"
+		}
+		specs[i] = magic + p
 	}
-	return matchSegments(strings.Split(pattern, "/"), strings.Split(p, "/"))
+	return specs
 }
 
-func matchSegments(pattern, p []string) bool {
-	for len(pattern) > 0 {
-		if pattern[0] == "**" {
-			if len(pattern) == 1 {
-				return len(p) > 0
-			}
-			for skip := 0; skip <= len(p); skip++ {
-				if matchSegments(pattern[1:], p[skip:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(p) == 0 {
-			return false
-		}
-		if ok, err := path.Match(pattern[0], p[0]); err != nil || !ok {
-			return false
-		}
-		pattern, p = pattern[1:], p[1:]
+// Select returns which paths the patterns select. An empty pattern list or path list selects
+// nothing and runs no git command.
+func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[string]bool, error) {
+	if len(patterns) == 0 || len(paths) == 0 {
+		return nil, nil
 	}
-	return len(p) == 0
-}
-
-// MatchAny reports whether any of patterns selects p.
-func MatchAny(patterns []string, p string) bool {
-	return slices.ContainsFunc(patterns, func(pattern string) bool { return Match(pattern, p) })
+	return r.SelectPaths(ctx, Pathspecs(patterns), paths)
 }

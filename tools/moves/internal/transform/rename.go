@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -142,12 +144,20 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		if err != nil {
 			return "", err
 		}
-		for _, hit := range hits {
+		hits = slices.DeleteFunc(hits, func(hit string) bool {
 			e := byPath[hit]
-			if e.Mode == "120000" || e.Type != "blob" {
-				continue
-			}
-			if manifest.MatchAny(m.NonGoTargets, newPath(moved, hit)) {
+			return e.Mode == "120000" || e.Type != "blob"
+		})
+		paths := make([]string, len(hits))
+		for i, hit := range hits {
+			paths[i] = newPath(moved, hit)
+		}
+		selected, err := manifest.Select(ctx, r, m.NonGoTargets, paths)
+		if err != nil {
+			return "", err
+		}
+		for _, hit := range hits {
+			if selected[newPath(moved, hit)] {
 				textFiles = append(textFiles, hit)
 			}
 		}
@@ -161,7 +171,10 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	for p := range clauseFiles {
 		changing[p] = true
 	}
-	pass := newSpecPass(m, entries, moved)
+	pass, err := newSpecPass(ctx, r, m, entries, moved)
+	if err != nil {
+		return "", err
+	}
 	inPass := make(map[string]bool, len(pass.files))
 	for _, f := range pass.files {
 		inPass[f.Path] = true
@@ -438,7 +451,7 @@ func importPath(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry,
 			if err != nil {
 				return "", "", err
 			}
-			module := modulePath(data)
+			module := modfile.ModulePath(data)
 			if module == "" {
 				return "", "", nil
 			}
@@ -454,20 +467,6 @@ func importPath(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry,
 			return "", "", nil
 		}
 	}
-}
-
-// modulePath is the path a go.mod's module directive names.
-func modulePath(goMod []byte) string {
-	for line := range strings.Lines(string(goMod)) {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[0] == "module" {
-			if unquoted, err := strconv.Unquote(fields[1]); err == nil {
-				return unquoted
-			}
-			return fields[1]
-		}
-	}
-	return ""
 }
 
 // packageName is a Go file's package clause, or "" where it does not parse.

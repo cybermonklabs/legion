@@ -43,9 +43,13 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries 
 		sides [4]*gitx.Stage
 	}
 	byPath := map[string]*candidate{}
+	owners, err := settleOwners(ctx, r, moves, merged.Conflicted)
+	if err != nil {
+		return merged, err
+	}
 	var candidates []*candidate
 	for _, p := range merged.Conflicted {
-		if m := settleOwner(moves, p); m != nil && len(m.Settle) > 0 {
+		if m := owners[p]; m != nil && len(m.Settle) > 0 {
 			c := &candidate{path: p, owner: m}
 			byPath[p] = c
 			candidates = append(candidates, c)
@@ -131,16 +135,26 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries 
 	return out, nil
 }
 
-// settleOwner is the first file_split map of moves whose destinations hold p, where p is not
-// the map's shared file, or nil.
-func settleOwner(moves []manifest.Loaded, p string) *manifest.Loaded {
+// settleOwners gives each path the first file_split map whose destinations hold it, excluding
+// each map's shared file. Selection is batched once per map, not once per conflicted path.
+func settleOwners(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, paths []string) (map[string]*manifest.Loaded, error) {
+	owners := map[string]*manifest.Loaded{}
 	for i := range moves {
 		m := &moves[i]
-		if m.Kind == manifest.FileSplit && p != m.Sources[0] && manifest.MatchAny(m.Destinations, p) {
-			return m
+		if m.Kind != manifest.FileSplit {
+			continue
+		}
+		selected, err := manifest.Select(ctx, r, m.Destinations, paths)
+		if err != nil {
+			return nil, err
+		}
+		for p := range selected {
+			if owners[p] == nil && p != m.Sources[0] {
+				owners[p] = m
+			}
 		}
 	}
-	return nil
+	return owners, nil
 }
 
 // settleCopy is one side's copy of an entry: its mode, its lines, each with its newline, and its

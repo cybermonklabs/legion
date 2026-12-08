@@ -1,0 +1,3 @@
+// module example.com/commented
+
+go 1.27

@@ -238,28 +238,3 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 		t.Fatalf("unordered-move-map subject = %q, want %q", refusal.Subject, wantSubject)
 	}
 }
-
-// Match takes an exact path as itself and everything under it, and a glob segment by segment,
-// with ** for any number of segments.
-func TestMatch(t *testing.T) {
-	for _, tc := range []struct {
-		pattern, path string
-		want          bool
-	}{
-		{"internal/dispatch/asks", "internal/dispatch/asks", true},
-		{"internal/dispatch/asks", "internal/dispatch/asks/a.go", true},
-		{"internal/dispatch/asks", "internal/dispatch/askstats/a.go", false},
-		{"docs/**", "docs/a/b.md", true},
-		{"docs/**", "docs", false},
-		{"**/*.md", "README.md", true},
-		{"**/*.md", "a/b/c.md", true},
-		{"*.md", "a/b.md", false},
-		{".github/workflows/*.yaml", ".github/workflows/ci.yaml", true},
-		{"a/**/z.txt", "a/z.txt", true},
-		{"a/**/z.txt", "a/b/c/z.txt", true},
-	} {
-		if got := manifest.Match(tc.pattern, tc.path); got != tc.want {
-			t.Errorf("Match(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
-		}
-	}
-}

@@ -232,6 +232,7 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 				"record 5 (docs/other.md)", splitShared,
 			},
 		},
+		{name: "a dot path", script: `printf '.\0entry\0docs/guide.md\0skeleton\0'`, says: []string{"record 1 (.): not a clean repository-relative path"}},
 		{name: "no output", script: `cat > /dev/null`, says: []string{"wrote nothing", splitShared}},
 		{name: "a path with no content", script: `printf 'docs/guide/a\0A\0docs/guide.md\0'`, says: []string{"record 2 (docs/guide.md)", "no content"}},
 		{name: "no final NUL", script: `printf 'docs/guide.md\0skeleton'`, says: []string{"NUL"}},
