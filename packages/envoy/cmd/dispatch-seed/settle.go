@@ -75,20 +75,21 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	return r.checkKeywordFillCaughtUp(ctx)
 }
 
-// settleKeywordFill runs the server's own keyword fill (textversions.FillToHorizon) over the
-// seeded log once, to its safe horizon, from the empty cursor the migrations leave
-// (20261120021308), so search_text_versions holds the rows a server's fill writes of each seeded
-// event and the fill's cursor (search_text_versions_fill) stands at the newest one, where a
-// running server keeps it. A server runs this fill on its own from its boot (textversions.Run),
-// over every event above the cursor: on a seeded database with no cursor row it read the whole
-// log, about 1.34 million events at --scale 1, and wrote about 103,500 rows in its first 5
-// minutes, so a measurement taken then read a database the server was still writing. It is a step
-// of its own, after every step that writes an event and before the settle step's checks, so that
-// settleOwedWork's check (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than
-// fill it again.
+// settleKeywordFill runs the batches of the server's own keyword fill over the seeded log once, to
+// its safe horizon, from the empty cursor the migrations leave (20261120021308), with no rest
+// between them (textversions.FillToHorizonUnpaced): a server's fill rests after each batch as long
+// as it ran, to take at most half of one backend's time, and no server serves the seed's database.
+// So search_text_versions holds the rows a server's fill writes of each seeded event, and the
+// fill's cursor (search_text_versions_fill) stands at the newest one, where a running server keeps
+// it. A server runs this fill on its own from its boot (textversions.Run), over every event above
+// the cursor: on a seeded database with no cursor row it read the whole log, about 1.34 million
+// events at --scale 1, and wrote about 103,500 rows in its first 5 minutes, so a measurement taken
+// then read a database the server was still writing. It is a step of its own, after every step
+// that writes an event and before the settle step's checks, so that settleOwedWork's check
+// (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than fill it again.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -245,22 +246,24 @@ const owedWorkCounts = `
 // reference_excerpt_freshness (20261204150510), the two counts a seed has to be told about: the
 // mentions stamped below their document's latest version whose document's freshness is missing or
 // below that version too, which it would owe again, and the documents holding a mention whose
-// freshness is missing or below their latest version, whose freshness row it would write. The
-// documents with 28 versions make the first the common case for a seed that stamped its excerpts
-// at version 1, and the second is the one a seed that stamped them at the latest version but
-// recorded no freshness fails on: such a seed owes no mention, and a server's first pass would
-// still write the freshness row of every document holding one. Each document's latest version and
-// freshness are read through their keys, as MarkStaleExcerpts reads them.
+// freshness is missing or below their latest version (its staleExcerptDocumentsQuery), which it
+// would list and whose freshness row it would write where the document owes no excerpt after it
+// (markStaleDocumentStatement). The documents with 28 versions make the first the common case for
+// a seed that stamped its excerpts at version 1, and the second is the one a seed that stamped
+// them at the latest version but recorded no freshness fails on: such a seed owes no mention, and
+// a server's first pass would still list every document holding one and write its freshness row.
+// Each document's latest version and freshness are read through their keys, as MarkStaleExcerpts
+// reads them.
 //
 // Both counts copy MarkStaleExcerpts' rule (staleExcerptDocumentsQuery, markStaleDocumentStatement)
 // as it stood before reference_excerpt_owed (20261205112557), with no read of an owed row. The
-// rule now also leaves out a document whose owed row holds its latest version, but the seed writes
-// no owed row: it records every document's excerpts at its latest version
-// (refs.QueueRecordExcerpts, or recordExcerptsBeforeOwed on a schema with no
-// reference_excerpt_owed, which writes the freshness as that does). So this copy still counts
-// every mention and document the rule would, and it also runs on a schema that carries
-// reference_excerpt_freshness and not reference_excerpt_owed, where a statement naming that table
-// would fail whole.
+// rule now also leaves out a document whose owed row holds its latest version, and moves no
+// freshness over a document owed whole, but the seed writes no owed row: it records every
+// document's excerpts at its latest version (refs.QueueRecordExcerpts, or recordExcerptsBeforeOwed
+// on a schema with no reference_excerpt_owed, which writes the freshness as that does). So this
+// copy still counts every mention and document the rule would, and it also runs on a schema that
+// carries reference_excerpt_freshness and not reference_excerpt_owed, where a statement naming that
+// table would fail whole.
 const staleExcerptCounts = `
 	select (select count(*) from refs r
 	         cross join lateral (select coalesce(max(v.number), 0) as number from artifact_versions v

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -29,6 +30,68 @@ func wayBackOf(t *testing.T, version int, what string) string {
 		t.Fatalf("read the way back of %s: %v", what, err)
 	}
 	return block
+}
+
+// droppedColumn is a table column a way back removes: the table it belonged to and its name.
+type droppedColumn struct {
+	table, column string
+}
+
+// checkWayBackTakesKeyOff holds store to the way back of version, named by release: it queues a
+// supervise start (start) and a notice that both carry key, runs the way back, and checks that the
+// way back strips key from the start and keeps every other key, leaves the notice's key since its
+// update touches supervise rows alone, drops each column, and deletes the version row. The stripped
+// start still decodes under DecodeOutboxPayload; the key-set equality is what shows its keys are
+// among those the release before, which decodes strictly, knows.
+func checkWayBackTakesKeyOff(t *testing.T, store *Store, version int, release, key, start string, columns []droppedColumn) {
+	t.Helper()
+	ctx := context.Background()
+	notice := `{"kind":"task-stopped","role":"implementer","` + key + `":true}`
+	var startID, noticeID int64
+	for _, row := range []struct {
+		kind, payload string
+		id            *int64
+	}{{"supervise", start, &startID}, {"notice", notice, &noticeID}} {
+		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '') returning id`, row.kind, row.payload).Scan(row.id); err != nil {
+			t.Fatalf("queue the %s row: %v", row.kind, err)
+		}
+	}
+
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, version, release)); err != nil {
+		t.Fatalf("run the way back: %v", err)
+	}
+
+	for _, c := range columns {
+		if got := rowsAsText(t, store, `select column_name::text from information_schema.columns where table_name = $1 and column_name = $2`, c.table, c.column); len(got) != 0 {
+			t.Fatalf("the columns of %s after the way back hold %v, want no %s", c.table, got, c.column)
+		}
+	}
+
+	var payload []byte
+	if err := store.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, startID).Scan(&payload); err != nil {
+		t.Fatalf("read the start after the way back: %v", err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(start), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(payload, &after); err != nil {
+		t.Fatal(err)
+	}
+	delete(before, key)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("the start after the way back = %v, want %v: %s taken off and every other key kept", after, before, key)
+	}
+	if _, err := record.DecodeOutboxPayload(record.OutboxRow{ID: startID, Kind: record.OutboxKind("supervise"), Payload: payload}); err != nil {
+		t.Fatalf("decode the start after the way back: %v", err)
+	}
+	if got := rowsAsText(t, store, `select jsonb_exists(payload, $2)::text from outbox where id = $1`, noticeID, key); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("the notice after the way back = %v, want it as it was: the way back takes the key off supervise rows alone", got)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, version); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
+	}
 }
 
 // rowsAsText is each row query answers on store, with args bound to its parameters, as text, in the

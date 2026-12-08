@@ -4,14 +4,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ciResultsEnvelope is the payload of the listener's workflow envelope of run 7001 of repo, a run of
@@ -107,15 +112,22 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 // attempt GitHub names in progress, one GitHub answers with a 502, and an envelope whose
 // run_attempt is past the int32 range, which readCIResultsRun answers as malformed, are logged at
 // WARN as the intake logs every failed read (`process event`), and the envelope is acknowledged
-// with nothing recorded: the CI reconcile pass reads the run once it can.
+// with nothing recorded: the CI reconcile pass reads the run once it can. The intake runs on a
+// fake clock of the row's own (intakeTuning.clock), which its reader of CI-results runs waits on
+// between the tries of a page read (newIntake): a read GitHub answers 502 asks again after 1 s and
+// then 2 s (githubPageRetryWait), and the row moves the fake past each of those waits and reads
+// the waits made. The negative control is a reader left on the real clock: it arms no wait on the
+// fake, and the row fails naming the waits it saw, none.
 func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, words, attempt string
 		change               func(*ciResultsGitHub)
+		waits                []time.Duration
 	}{
 		{name: "a pending read", words: "its read is pending", attempt: "1", change: func(g *ciResultsGitHub) { g.run["status"] = "in_progress" }},
-		{name: "a failed read", words: "read CI-results run 7001 attempt 1", attempt: "1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway }},
+		{name: "a failed read", words: "read CI-results run 7001 attempt 1", attempt: "1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway },
+			waits: []time.Duration{githubPageRetryWait, 2 * githubPageRetryWait}},
 		{name: "an attempt past the int32 range", words: "malformed run_attempt", attempt: "2147483648", change: func(*ciResultsGitHub) {}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -124,12 +136,17 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			github := newCIResultsGitHub(t)
 			github.change(row.change)
 			natsClient := intakeTestClient(t)
-			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed()))
+			tuning := tuningFor(t)
+			waits := fakeIntakeClock()
+			tuning.clock = waits
+			startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed()))
 			awaitBoundDurable(t, natsClient)
 
 			topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
 			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", row.attempt))
-			awaitAcknowledged(t, natsClient)
+			if spans := acknowledgePastPageWaits(t, natsClient, waits); !slices.Equal(spans, row.waits) {
+				t.Fatalf("%s waited %v before asking GitHub again, want %v", row.name, spans, row.waits)
+			}
 
 			warned := false
 			for _, record := range logs() {
@@ -146,6 +163,42 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			}
 		})
 	}
+}
+
+// acknowledgePastPageWaits waits for the intake to have acknowledged every message the test's
+// stream holds, as awaitAcknowledged does, and meanwhile moves waits, the intake's own clock, past
+// each wait its reader of CI-results runs arms before it asks a GitHub page again. It moves the
+// fake only to the deadline of the read's next wait, githubPageRetryWait times the attempt the
+// wait follows, counted from where the fake stands: the intake arms other deadlines on that clock
+// too, the handling's message deadline (Intake.deliver) among them, and a move past one of those
+// would end the handling. It returns the span of each wait it moved past, in order. A read retries
+// at most githubPageAttempts-1 times, so past that many waits it only waits for the
+// acknowledgement. An intake that neither acknowledges nor arms the next wait fails the row at
+// testwait's give-up, naming the stream's last sequence, the consumer's state and its error, and
+// what the fake holds armed.
+func acknowledgePastPageWaits(t *testing.T, natsClient *bus.Client, waits *clocktest.Fake) []time.Duration {
+	t.Helper()
+	last := streamLastSeq(t, natsClient)
+	var spans []time.Duration
+	for attempt := 1; attempt < githubPageAttempts; attempt++ {
+		next := waits.Now().Add(time.Duration(attempt) * githubPageRetryWait)
+		acknowledged := false
+		testwait.Until(t, "the intake to acknowledge the stream, or its read to arm its wait before asking a page again", func() (failureText, bool) {
+			info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+			acknowledged = err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
+			armed := waits.Armed()
+			return func() string {
+				return fmt.Sprintf("intake has not acknowledged through stream sequence %d: %+v, %v; the read's next wait until %v is not armed, the fake holds %v armed", last, info, err, next, armed)
+			}, acknowledged || slices.ContainsFunc(armed, next.Equal)
+		})
+		if acknowledged {
+			return spans
+		}
+		spans = append(spans, next.Sub(waits.Now()))
+		waits.Set(next)
+	}
+	awaitAcknowledged(t, natsClient)
+	return spans
 }
 
 // TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun: a completed run of another workflow path, a

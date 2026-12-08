@@ -1,10 +1,5 @@
 package textcheck
 
-// This file holds the reader of the guide's fenced blocks that the extract checks beside it
-// (followed_topic, plan_needs and step_variant) hold each committed copy to, in the text-check job.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for wayBackBlockOfTheGuide
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for wayBackBlockOfTheGuide
-
 import (
 	"errors"
 	"fmt"

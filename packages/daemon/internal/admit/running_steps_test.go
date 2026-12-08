@@ -145,7 +145,7 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
 	putThreeTasks(t, pool, member)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		putClaimRow(t, pool, rmRoot, member, role, 1, "suspended")
+		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
 	}
 	root := issue(t, pool, rmRoot)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
