@@ -57,14 +57,16 @@ jobs:
       contents: read
     env:
       NOTICES_PROFILE_PART: ${{ matrix.part }}
-      UPLOADS: profile ${{ runner.temp }}/notices-profile-${{ matrix.part }}-${{ github.run_attempt }}/
     steps:
       - name: Record the job's first step
+        env:
+          UPLOADS: profile ${{ runner.temp }}/notices-profile-${{ matrix.part }}-${{ github.run_attempt }}/
         run: |
           start=$EPOCHREALTIME
           read -r name dir <<<"$UPLOADS"
           mkdir "$dir"
           echo "NOTICES_PROFILE_DIR=$dir" >> "$GITHUB_ENV"
+          echo "UPLOADS=$UPLOADS" >> "$GITHUB_ENV"
           printf 'mark\tepoch\n%s\t%s\n' job-first-step "$start" > "$dir/phases.tsv"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
