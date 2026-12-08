@@ -118,7 +118,6 @@ export function DocumentRefPicker({
     []
   );
 
-  // While the picker is set on the editor, the editor's field names it (`PICKER_FIELD`).
   useEffect(() => {
     if (!enabled) return;
     editor?.setReferencePicker(bridge);

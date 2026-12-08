@@ -85,7 +85,7 @@ export const PICKER = Object.freeze({
 } as const);
 
 /** What a field's `PICKER_FIELD` lists. */
-export type PickerName = (typeof PICKER)[keyof typeof PICKER];
+type PickerName = (typeof PICKER)[keyof typeof PICKER];
 
 /** The attribute that says a field opens `pickers`, as props to spread on the field:
  *  `<textarea {...pickerFieldMark(PICKER.references)}>`. */

@@ -1186,26 +1186,19 @@ async function openMultiSelect(page: Page, trigger: Locator): Promise<void> {
   openMultiSelectIds.set(page, panelId);
 }
 
-/** The `MultiSelect` panel `openMultiSelect` opened on `page`, the witness of `state`: with none
- *  opened, the failure names `state` by its key in `scannedRouteStates`. */
-function openedMultiSelectPanel(page: Page, state: ReviewState): Locator {
+/** The `MultiSelect` panel `openMultiSelect` opened on `page`, a `MultiSelect` state's witness. */
+function openedMultiSelectPanel(page: Page): Locator {
   const panelId = openMultiSelectIds.get(page);
   if (panelId === undefined) {
-    const key = scannedRouteStates.find((item) => item.state === state)?.key ?? state.name;
-    throw new Error(`${key}: no MultiSelect panel was opened on this page`);
+    throw new Error("no MultiSelect panel was opened on this page");
   }
   return page.locator(`[id="${panelId}"]`);
 }
 
 /** A state whose `open` opens a `MultiSelect` through `openMultiSelect`: its witness is the
- *  panel that open remembered (`openedMultiSelectPanel`), which is passed the state itself. */
+ *  panel that open remembered (`openedMultiSelectPanel`). */
 function multiSelectState(state: Omit<ReviewState, "opened" | "opens">): ReviewState {
-  const built: ReviewState = {
-    ...state,
-    opened: (page) => openedMultiSelectPanel(page, built),
-    opens: ["components/MultiSelect.tsx"],
-  };
-  return built;
+  return { ...state, opened: openedMultiSelectPanel, opens: ["components/MultiSelect.tsx"] };
 }
 
 /** The rail's Search button (`RAIL_SEARCH_BUTTON`), carrying `aria-haspopup="dialog"`. */
@@ -4029,8 +4022,7 @@ const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
 /** The `project-documents` states: its New document, and the palette and shortcut list as this
  *  page draws them. It has no `reviews-open`, since its list draws no approval chip: it lists
  *  the project's own documents (`DocumentList.tsx`, `listProjectArtifacts` with `unlinked`), and
- *  the corpus's one, the runbook, carries no approval (the opener read of its settled row found
- *  no dialog trigger in the list). */
+ *  the corpus's one, the runbook, carries no approval. */
 const projectDocumentsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: {
@@ -4269,11 +4261,8 @@ const ISSUE_PARTS =
   "The issue header, the issue margin and the issue palette it draws are `issue-conversation`'s " +
   "states, which name every `issue-*` entry in their `coversOn`";
 
-/** What the opener read found on a page with no opener of its own. */
 const NO_OPENER_OF_ITS_OWN = "No opener of its own at 1280 px in the review corpus.";
 
-/** What the opener read found on `issue-steps` and `issue-collaborators`, on the layout stress
- *  seed: openers of the issue header and the margin only. */
 const ISSUE_TAB_HEADER_ONLY =
   "No opener of its own at 1280 px: on the layout stress seed, it drew only the issue " +
   'header\'s and the margin\'s ("Details", "Edit labels", "+3, show all 13 labels", "Reaches 6").';

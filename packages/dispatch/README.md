@@ -211,7 +211,8 @@ Fix findings in `web/src`.
 The only exception mechanism is `e2e/accessibility-exclusions.ts`, whose header gives the approval and stale-entry rules.
 
 `e2e/focus-not-obscured.e2e.ts` walks the same route states with Tab.
-It rejects wholly covered focus, focus without a visible box, zero focused elements and an unfinished walk at its press bound.
+It rejects wholly covered focus, focus without a visible box, focus dropped partway and zero focused elements.
+It also rejects an unfinished walk at its press bound.
 Each row prints a `FOCUS` line and attaches its element readings.
 `e2e/focus-obscured.stub.e2e.ts` checks the instrument with controlled covers, clipping and focus transitions.
 
@@ -307,8 +308,9 @@ decision is recorded. A list row, a card, a table cell, a settings row and a sta
 marks they show, because a reader chooses an item by them.
 
 Forced colours remove every `box-shadow`, so the focus ring (`focus-visible:ring-2`) draws
-nothing there. `web/src/theme/shell-classes.ts` (`focusVisibleRing`) says which outline stands for
-it. `e2e/forced-colours-focus.e2e.ts` holds the rule on real controls under Playwright's
+nothing there. `web/src/theme/shell-classes.ts` (`keyboardFocusRing`, `keyboardFocusRingInInk`
+and `hasKeyboardFocusRing`) says which outline stands for it.
+`e2e/forced-colours-focus.e2e.ts` holds the rule on real controls under Playwright's
 `forcedColors: 'active'`: each shared control of `web/src/components/control-names.ts`, every
 control a key reaches in its bars, menus, panels, lists and tables, both shapes of `TableShell`, a
 `badge-select` list over its badge, the issue's status select over its pill, a field marked by its

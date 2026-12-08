@@ -832,7 +832,6 @@ export async function walkFocus(
 
   type Walked = { readonly id: number; readonly element: ElementDescription };
   let presses = 0;
-  // The element the focus last moved to.
   let last: Walked | null = null;
   // The element that held the focus before a press that left the focus on no element, set until
   // the reading of the press after it, which decides whether the focus was dropped there.
