@@ -38,46 +38,94 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 ## The modules that check each plan, and its last measured run
 
-The Modules column names the main modules whose plans hold each plan, and the job of
-`.github/workflows/ci-job-models.yaml` and its parts (its legs) that run them. INFRA-1232 normal is a plan of the fast
-check's modules (`plan_workflow.qnt` and `fast_<text>.qnt`, the job `model-plan-workflow`, whose `checks` leg also runs
-its `quint test`) and of the deep run's setups part (`deep.qnt`, `deep_<text>.qnt`, and alone at the family's bounds
-`family_1232_<text>.qnt`: the legs `plan-workflow-setups-<text>` of the job `formal-models-deep`). INFRA-4681 normal,
-INFRA-3193 normal and INFRA-3585 normal each have a corpus part of the deep run, the plan alone at the family's bounds
-(`corpus_INFRA_<n>_normal_<text>.qnt`: the legs `plan-workflow-corpus-INFRA-<n>-normal-<text>` of
-`formal-models-deep`). Every plan is in the deep run's simulator (`sim_deep.qnt` and `sim_deep_<text>.qnt`, through
-`all.qnt`: the legs `plan-workflow-simulator-<text>` of `formal-models-deep`). Each step of those legs is one call of
-`.github/scripts/quint-check.sh`. The model's README (`../README.md`), "The deep run's parts", gives each leg, and its
-"Corpus plans that the deeper run's TLC stage does not hold" says why for each other plan. The time of each plan's last
-measured run is here. The run, at
-the head the row names, was one build Job for each plan, with one failed report for each step and every other bound 0:
-TLC's run of the hold invariants for each text, within 1,800 s, and where it did not end, Quint's simulator (500
-samples of 200 steps, seed 0x6542) on each invariant. dispatch://INFRA-6542/artifact/report-md gives every row and
-trace. The build Job of each row at `be044c86` is `rp2-<plan>`, with the plan's name as in the first column; the two
-rows at `997cc243` ran in the Jobs `infra6542-quint-mwqwf` and `infra6542-quint-gthcz`, one Job for each of the two
-plans (dispatch://INFRA-6542/artifact/report-md@v3, "The runs of this document"). INFRA-3585 normal's later run, of the
-16 hold properties alone with no time limit in build Jobs from `89909839`, ended in each text, which makes it a corpus
-part; the model's README, "The deep run's parts", gives its states and times. The runs of the column
-"Bounded at 27,000 s (approved, variant, variant2)" are TLC's runs of the 16 `hold` properties with the text's kept
-`violate` properties, bounded at 27,000 s, in build Jobs from the throwaway commit `229aeac5`, and
-dispatch://INFRA-6542/artifact/plan-workflow-corpus-27000s-2026-12-07-tar-gz at version 2 holds their logs.
+The model runs only `approved`, which states root spec version 40.
+The Modules column names current modules and parts in `.github/workflows/ci-job-models.yaml`.
+INFRA-1232 normal is in `plan_workflow.qnt` and `deep.qnt`.
+The `checks` leg of `model-plan-workflow` also runs its `shapeTest`.
+The deep setups part checks it alone at the family's bounds in `family_1232_approved.qnt`.
+The three other normal plans with corpus parts are INFRA-4681, INFRA-3193 and INFRA-3585.
+Each generated `corpus_INFRA_<n>_normal_approved.qnt` module checks its plan alone at the family's bounds.
+`sim_deep.qnt` includes all fourteen plans through `all.qnt`.
+The model README (`../README.md`), "The deep run's parts", gives the current checker commands and result ids.
 
-| Plan | Modules: job, parts | Approved text | Variant | Bounded at 27,000 s (approved, variant, variant2) | Head |
+Final-head approved-text measurements are not supplied here.
+The exhaustive results, elapsed times and measured bounds remain pending for all fourteen plans.
+Current corpus placement is provisional until those measurements complete.
+The historical 1,800-second and 27,000-second runs do not establish the new model's corpus cutoff.
+A pending measurement is neither a pass nor a negative result.
+
+The result columns below are historical.
+Their `approved` text was root version 37, not the current approved model.
+Each initial run used one failed report per step and other bounds 0.
+TLC checked the hold properties within 1,800 s.
+Where it did not finish, the simulator checked each invariant at seed `0x6542`, 500 samples and 200 steps.
+dispatch://INFRA-6542/artifact/report-md gives every row and trace.
+At `be044c86`, the Jobs were `rp2-<plan>`, with the first column's plan name.
+The two `997cc243` rows ran in `infra6542-quint-mwqwf` and `infra6542-quint-gthcz`
+(dispatch://INFRA-6542/artifact/report-md@v3, "The runs of this document").
+The later INFRA-3585 normal runs from `89909839` checked the 16 hold properties without a time limit.
+Their states and times remain in the model README's "Historical deep results".
+
+The 27,000-second column records the old approved text, `variant` and `variant2`, in that order.
+Those runs checked the 16 hold properties plus each text's kept properties.
+They ran from `229aeac5`.
+Their logs are in dispatch://INFRA-6542/artifact/plan-workflow-corpus-27000s-2026-12-07-tar-gz at version 2.
+The `variant3` and `variant4` large-plan Jobs from `9113348b` were stopped without completed bound measurements.
+They are neither timeouts nor passes.
+
+| Plan | Modules: current job, parts | Historical approved (v37) | Historical variant | Historical 27,000 s (approved, variant, variant2) | Initial measured head |
 | --- | --- | --- | --- | --- | --- |
-| [INFRA-1042-normal](INFRA-1042-normal.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (410,842 states); simulator: no violation | TLC: no end in 1800 s (387,353 states); simulator: no violation | no end: 4,818,391 distinct states, 1,055,980 in the queue at 26948 s; no end: 3,910,167 distinct states, 937,446 in the queue at 26956 s; no end: 3,930,332 distinct states, 942,249 in the queue at 26956 s | `be044c86` |
-| [INFRA-1042-speed](INFRA-1042-speed.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (330,107 states); simulator: no violation | TLC: no end in 1800 s (251,077 states); simulator: no violation | no end: 3,942,278 distinct states, 1,640,795 in the queue at 26949 s; no end: 2,988,225 distinct states, 1,266,761 in the queue at 26916 s; no end: 2,994,035 distinct states, 1,260,118 in the queue at 26914 s | `be044c86` |
-| [INFRA-1232-normal](INFRA-1232-normal.md) | `plan_workflow.qnt`, `fast_<text>.qnt`: `model-plan-workflow`; `deep.qnt`, `deep_<text>.qnt`, `family_1232_<text>.qnt`: `formal-models-deep`, `plan-workflow-setups-<text>`; `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: holds, 13,082 states, 27 s; `completion` broken | TLC: holds, 18,478 states, 35 s | not run: a part | `997cc243` |
-| [INFRA-1702-speed](INFRA-1702-speed.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (645,355 states); simulator: no violation | TLC: no end in 1800 s (441,366 states); simulator: no violation | no end: 3,566,806 distinct states, 1,488,489 in the queue at 26949 s; no end: 3,000,250 distinct states, 1,242,855 in the queue at 26971 s; no end: 2,830,863 distinct states, 1,162,431 in the queue at 26921 s | `be044c86` |
-| [INFRA-1742-normal](INFRA-1742-normal.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (2,261,856 states); simulator: `completion` broken | TLC: no end in 1800 s (1,857,955 states); simulator: no violation | no end: 24,824,647 distinct states, 4,037,423 in the queue at 26946 s; no end: 19,929,835 distinct states, 4,018,177 in the queue at 26946 s; no end: 19,458,593 distinct states, 3,896,521 in the queue at 26946 s | `be044c86` |
-| [INFRA-2043-speed](INFRA-2043-speed.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (1,676,139 states); simulator: `completion` broken | TLC: no end in 1800 s (1,360,268 states); simulator: no violation | no end: 22,018,340 distinct states, 1,780,433 in the queue at 26947 s; no end: 16,973,519 distinct states, 3,150,323 in the queue at 26947 s; no end: 16,436,398 distinct states, 2,997,793 in the queue at 26946 s | `be044c86` |
-| [INFRA-3193-normal](INFRA-3193-normal.md) | `corpus_INFRA_3193_normal_<text>.qnt`: `formal-models-deep`, `plan-workflow-corpus-INFRA-3193-normal-<text>`; `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: holds, 244,416 states, 464 s | TLC: holds, 418,120 states, 1237 s | not run: a part | `be044c86` |
-| [INFRA-3348-speed](INFRA-3348-speed.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (460,346 states); simulator: no violation | TLC: no end in 1800 s (250,316 states); simulator: no violation | no end: 7,682,465 distinct states, 3,028,333 in the queue at 26947 s; no end: 5,861,793 distinct states, 2,357,599 in the queue at 26951 s; no end: 5,831,930 distinct states, 2,343,724 in the queue at 26951 s | `be044c86` |
-| [INFRA-3585-normal](INFRA-3585-normal.md) | `corpus_INFRA_3585_normal_<text>.qnt`: `formal-models-deep`, `plan-workflow-corpus-INFRA-3585-normal-<text>`; `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: holds, 724,732 states, 839 s; `completion` broken | TLC: no end in 1800 s (1,338,920 states); simulator: no violation | not run: a part | `be044c86` |
-| [INFRA-4681-normal](INFRA-4681-normal.md) | `corpus_INFRA_4681_normal_<text>.qnt`: `formal-models-deep`, `plan-workflow-corpus-INFRA-4681-normal-<text>`; `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: holds, 137,504 states, 95 s | TLC: holds, 175,960 states, 143 s | not run: a part | `997cc243` |
-| [INFRA-4681-speed](INFRA-4681-speed.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (1,744,756 states); simulator: no violation | TLC: no end in 1800 s (1,380,254 states); simulator: no violation | no end: 12,048,027 distinct states, 3,126,599 in the queue at 26946 s; no end: 9,400,645 distinct states, 2,507,199 in the queue at 26947 s; no end: 8,799,015 distinct states, 2,320,016 in the queue at 26947 s | `be044c86` |
-| [INFRA-479-normal](INFRA-479-normal.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (395,785 states); simulator: no violation | TLC: no end in 1800 s (368,997 states); simulator: no violation | no end: 2,913,460 distinct states, 1,022,487 in the queue at 26949 s; no end: 2,448,641 distinct states, 884,355 in the queue at 26939 s; no end: 2,409,966 distinct states, 872,669 in the queue at 26941 s | `be044c86` |
-| [INFRA-57-normal](INFRA-57-normal.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (461,857 states); simulator: no violation | TLC: no end in 1800 s (558,450 states); simulator: no violation | no end: 3,228,312 distinct states, 1,160,917 in the queue at 26950 s; no end: 3,872,695 distinct states, 1,739,649 in the queue at 26953 s; no end: 4,131,878 distinct states, 1,847,507 in the queue at 26951 s | `be044c86` |
-| [INFRA-988-speed](INFRA-988-speed.md) | `sim_deep.qnt`, `sim_deep_<text>.qnt`: `formal-models-deep`, `plan-workflow-simulator-<text>` | TLC: no end in 1800 s (264,359 states); simulator: no violation | TLC: no end in 1800 s (168,869 states); simulator: no violation | no end: 2,907,668 distinct states, 1,865,104 in the queue at 26953 s; no end: 2,306,281 distinct states, 1,473,332 in the queue at 26917 s; no end: 2,291,158 distinct states, 1,465,110 in the queue at 26962 s | `be044c86` |
+| [INFRA-1042-normal](INFRA-1042-normal.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (410,842 states); simulator: no violation | TLC: no end in 1800 s (387,353 states); simulator: no violation | no end: 4,818,391 distinct states, 1,055,980 in the queue at 26948 s; no end: 3,910,167 distinct states, 937,446 in the queue at 26956 s; no end: 3,930,332 distinct states, 942,249 in the queue at 26956 s | `be044c86` |
+| [INFRA-1042-speed](INFRA-1042-speed.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (330,107 states); simulator: no violation | TLC: no end in 1800 s (251,077 states); simulator: no violation | no end: 3,942,278 distinct states, 1,640,795 in the queue at 26949 s; no end: 2,988,225 distinct states, 1,266,761 in the queue at 26916 s; no end: 2,994,035 distinct states, 1,260,118 in the queue at 26914 s | `be044c86` |
+| [INFRA-1232-normal](INFRA-1232-normal.md) | `plan_workflow.qnt`: `model-plan-workflow`; `deep.qnt`, `family_1232_approved.qnt`: `formal-models-deep`, `plan-workflow-setups-approved`; `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: holds, 13,082 states, 27 s; `completion` broken | TLC: holds, 18,478 states, 35 s | not run: a part | `997cc243` |
+| [INFRA-1702-speed](INFRA-1702-speed.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (645,355 states); simulator: no violation | TLC: no end in 1800 s (441,366 states); simulator: no violation | no end: 3,566,806 distinct states, 1,488,489 in the queue at 26949 s; no end: 3,000,250 distinct states, 1,242,855 in the queue at 26971 s; no end: 2,830,863 distinct states, 1,162,431 in the queue at 26921 s | `be044c86` |
+| [INFRA-1742-normal](INFRA-1742-normal.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (2,261,856 states); simulator: `completion` broken | TLC: no end in 1800 s (1,857,955 states); simulator: no violation | no end: 24,824,647 distinct states, 4,037,423 in the queue at 26946 s; no end: 19,929,835 distinct states, 4,018,177 in the queue at 26946 s; no end: 19,458,593 distinct states, 3,896,521 in the queue at 26946 s | `be044c86` |
+| [INFRA-2043-speed](INFRA-2043-speed.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (1,676,139 states); simulator: `completion` broken | TLC: no end in 1800 s (1,360,268 states); simulator: no violation | no end: 22,018,340 distinct states, 1,780,433 in the queue at 26947 s; no end: 16,973,519 distinct states, 3,150,323 in the queue at 26947 s; no end: 16,436,398 distinct states, 2,997,793 in the queue at 26946 s | `be044c86` |
+| [INFRA-3193-normal](INFRA-3193-normal.md) | `corpus_INFRA_3193_normal_approved.qnt`: `formal-models-deep`, `plan-workflow-corpus-INFRA-3193-normal-approved`; `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: holds, 244,416 states, 464 s | TLC: holds, 418,120 states, 1237 s | not run: a part | `be044c86` |
+| [INFRA-3348-speed](INFRA-3348-speed.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (460,346 states); simulator: no violation | TLC: no end in 1800 s (250,316 states); simulator: no violation | no end: 7,682,465 distinct states, 3,028,333 in the queue at 26947 s; no end: 5,861,793 distinct states, 2,357,599 in the queue at 26951 s; no end: 5,831,930 distinct states, 2,343,724 in the queue at 26951 s | `be044c86` |
+| [INFRA-3585-normal](INFRA-3585-normal.md) | `corpus_INFRA_3585_normal_approved.qnt`: `formal-models-deep`, `plan-workflow-corpus-INFRA-3585-normal-approved`; `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: holds, 724,732 states, 839 s; `completion` broken | TLC: no end in 1800 s (1,338,920 states); simulator: no violation | not run: a part | `be044c86` |
+| [INFRA-4681-normal](INFRA-4681-normal.md) | `corpus_INFRA_4681_normal_approved.qnt`: `formal-models-deep`, `plan-workflow-corpus-INFRA-4681-normal-approved`; `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: holds, 137,504 states, 95 s | TLC: holds, 175,960 states, 143 s | not run: a part | `997cc243` |
+| [INFRA-4681-speed](INFRA-4681-speed.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (1,744,756 states); simulator: no violation | TLC: no end in 1800 s (1,380,254 states); simulator: no violation | no end: 12,048,027 distinct states, 3,126,599 in the queue at 26946 s; no end: 9,400,645 distinct states, 2,507,199 in the queue at 26947 s; no end: 8,799,015 distinct states, 2,320,016 in the queue at 26947 s | `be044c86` |
+| [INFRA-479-normal](INFRA-479-normal.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (395,785 states); simulator: no violation | TLC: no end in 1800 s (368,997 states); simulator: no violation | no end: 2,913,460 distinct states, 1,022,487 in the queue at 26949 s; no end: 2,448,641 distinct states, 884,355 in the queue at 26939 s; no end: 2,409,966 distinct states, 872,669 in the queue at 26941 s | `be044c86` |
+| [INFRA-57-normal](INFRA-57-normal.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (461,857 states); simulator: no violation | TLC: no end in 1800 s (558,450 states); simulator: no violation | no end: 3,228,312 distinct states, 1,160,917 in the queue at 26950 s; no end: 3,872,695 distinct states, 1,739,649 in the queue at 26953 s; no end: 4,131,878 distinct states, 1,847,507 in the queue at 26951 s | `be044c86` |
+| [INFRA-988-speed](INFRA-988-speed.md) | `sim_deep.qnt`: `formal-models-deep`, `plan-workflow-simulator-approved` | TLC: no end in 1800 s (264,359 states); simulator: no violation | TLC: no end in 1800 s (168,869 states); simulator: no violation | no end: 2,907,668 distinct states, 1,865,104 in the queue at 26953 s; no end: 2,306,281 distinct states, 1,473,332 in the queue at 26917 s; no end: 2,291,158 distinct states, 1,465,110 in the queue at 26962 s | `be044c86` |
+
+The later variant3 and variant4 normal-plan results are historical too.
+Each checked all 21 properties at `55186869`, not the changed approved model:
+
+| Plan | Text | Distinct states | TLC time | Build Job |
+| --- | --- | --- | --- | --- |
+| INFRA-4681 normal | `variant3` | 309,620 | 1,066 s | `infra6542-cq-infra4681n-variant3-4shmg` |
+| INFRA-3193 normal | `variant3` | 462,727 | 551 s | `infra6542-cq-infra3193n-variant3-w2h84` |
+| INFRA-3585 normal | `variant3` | 12,616,586 | 11,286 s | `infra6542-cq-infra3585n-variant3-xktww` |
+| INFRA-4681 normal | `variant4` | 309,620 | 1,023 s | `infra6542-cq-infra4681n-variant4-rrrb9` |
+| INFRA-3193 normal | `variant4` | 462,727 | 1,998 s | `infra6542-cq-infra3193n-variant4-fzkl7` |
+| INFRA-3585 normal | `variant4` | 12,616,586 | 20,116 s | `infra6542-cq-infra3585n-variant4-9thj7` |
+
+The INFRA-3585 logs are in dispatch://INFRA-6542/artifact/plan-workflow-3585-variants-55186869-tar-gz.
+
+Other later standalone measurements of the original three texts are retained separately.
+These checked the 16 hold properties at one failed report per step, under `chains+uncoded`, with other counts 0.
+The INFRA-4681 and INFRA-3193 times include their transpiles:
+
+| Plan | Text | Distinct states | Elapsed time | Measured commit |
+| --- | --- | --- | --- | --- |
+| INFRA-4681 normal | old `approved` | 242,396 | 926.0 s, or 788.9 s on the Job's first pod | `860f35d3` |
+| INFRA-4681 normal | `variant` | 309,620 | 1,566.6 s | `860f35d3` |
+| INFRA-4681 normal | `variant2` | 309,620 | 1,282.7 s | `860f35d3` |
+| INFRA-3193 normal | old `approved` | 274,387 | 991.5 s | `d45f6437` |
+| INFRA-3193 normal | `variant` | 462,727 | 2,958.9 s | `d45f6437` |
+| INFRA-3193 normal | `variant2` | 462,727 | 3,463.5 s | `d45f6437` |
+| INFRA-3585 normal | old `approved` | 903,040 | 885.7 s | `89909839` |
+| INFRA-3585 normal | `variant` | 12,616,586 | 18,132.3 s | `89909839` |
+| INFRA-3585 normal | `variant2` | 12,616,586 | 11,276.7 s | `89909839` |
+
+Sources: dispatch://INFRA-6542/comment/a4d39c12-7619-430c-a0d9-7bde83eacfed,
+dispatch://INFRA-6542/comment/bc8a996b-4852-4922-9815-33bb2e63e57c and
+dispatch://INFRA-6542/comment/37c20a26-3fb4-4fb9-8a30-adbead06ea70.
+Variant and variant2 have equal state counts on INFRA-4681 and INFRA-3193 for the same reason.
+Each task has one implementation step before its attesters, so `v2-return-earlier` selects the same step.
+`MERGE_REFUSALS = 0` and `CI_FAILS = 0` give `v2-retro-once` and `v2-ci-stop` no case.
 
 ## How the files are made
 

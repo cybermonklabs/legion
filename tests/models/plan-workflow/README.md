@@ -1,16 +1,13 @@
-# The plan workflow
+# The plan workflow (root spec version 40)
 
-A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 37, the version a person approved (its
-requirements differ from version 32's only in R13 and R27, which add a read of a merge of main that resolved a conflict
-after the last step, a step below the model's level: the R13 and R27 rows of the requirement map): an owner's plan of
-tasks, their parts under sub-owners, the steps of each task and their agents, attestation, steps that run together,
-returns, the fix after a failed CI check, joins, merges, the retro, the issue's close, and the owner's stop and later
-version. The issue is dispatch://INFRA-6542 (requirements R1 to R7 of its spec). The model checks the approved text; a
-variant, the rules the first model proposed (dispatch://INFRA-3570/comment/46a6d91d-47fc-4409-b633-b434af8a042b); a
-second variant with a candidate rule for each of the three findings the first leaves (INFRA-6542 R5); a third variant,
-the second with one rule in place of its rule for a return, for the break the second shows over R4's family (INFRA-6542
-R5); a fourth variant, the third with one rule more, for the break the third shows over R4's family (INFRA-6542 R5); and
-a corpus of fourteen real plans.
+A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 40.
+The only runtime text is `approved`.
+It states tasks, parts under sub-owners, steps and agents, attestation, joined steps, returns, CI fixes, joins, merges,
+the retro, the issue's close, stops and later versions of a plan.
+The issue is dispatch://INFRA-6542 (requirements R1 to R7 of spec v30).
+Root version 37 remains only in fixed-action tests of historical findings 1 to 7.
+No production run checks version 37 or any of the four deleted variants.
+Their measured results, plans and traces remain below as historical evidence, not measurements of the approved model.
 
 It leaves out what Dispatch, GitHub, the deployment and an agent's text hold (see "Gaps" and the requirement map):
 the text of a task, roles' models and prompts, records and pages, conflicts of a join, more than one CI check per task,
@@ -19,31 +16,37 @@ checked against the daemon's Go code.
 
 ## Run it
 
-R4 and R6 of the issue's spec run the model as ordinary CI jobs, each check a step that runs a checker's own command:
-the fast check, `ci.yaml`'s job `model-plan-workflow`, which each pull request that changes this directory or a file of
-its jobs waits for, and the deeper run, off the merge path, the model's parts of the job `formal-models-deep` of the
-same shared file, which `ci.yaml`'s job of that id calls ("The deep run's parts", below). The fast check is one job of
-`.github/workflows/ci-job-models.yaml`, which every model's jobs share, keyed by its caller's id: `model-plan-workflow`,
-in eight legs, `checks`, `approved`, `variant`, `variant2`, `variant3`, `variant4` and `witnesses`, which run Quint, and
-`gen`, which runs the generators' tests and typecheck. `gen` is a leg of this job rather than the job of a caller of its
-own in `ci.yaml`, which keeps its room, about 411 bytes a caller, for other models' callers. GitHub names each leg's
-check run `model-plan-workflow / model-plan-workflow (<leg>)`, the leg being the matrix's one value, and the
-declarations' `test.job` names `model-plan-workflow / model-plan-workflow`, without the leg. Each check is a step whose
-id is `check-<check id>`, the check id being the `<check>` of its selector `plan-workflow <check>` in
-`.dispatch/spec/plan-workflow.yaml`, which begins with the leg's name: the step `check-plan-workflow-approved-hold` is
-the check `plan-workflow-approved-hold`. No other step's id begins `check-`. The job's last two steps report the leg's
-checks to Dispatch: `.github/scripts/model-outcomes.sh` (with `--leg plan-workflow-<leg>`) writes one line
-`<check id>=<outcome>` for each check step of the leg and fails the job where a check step that ran has no check or a
-check of the leg has no step, and `.github/actions/dispatch-results` writes the result of each line.
+The fast check is `ci.yaml`'s job `model-plan-workflow`.
+It calls `.github/workflows/ci-job-models.yaml` with four legs: `checks`, `approved`, `witnesses` and `gen`.
+The first three run Quint, and `gen` runs the generators' tests and TypeScript check.
+GitHub names each leg `model-plan-workflow / model-plan-workflow (<leg>)`.
+The declarations in `.dispatch/spec/plan-workflow.yaml` use `test.job: model-plan-workflow / model-plan-workflow`,
+without the leg.
 
-These are the legs' commands, run from the repository's root with Bun and the pinned Quint
-(`.github/actions/install-model-tools/install.sh <tools dir>` installs it and prints `QUINT` and the other settings to
-export; `tests/models/README.md`, "Run a model"). Each Quint step is one call of `.github/scripts/quint-check.sh` from
-the model's directory, whose header says what each kind runs and passes on: Quint exits 1 for a violation and for an
-error alike, so the script reads the `status` of Quint's `--out` JSON, and `hold` passes only on `ok`, `violate` only
-on `violation`; on a violation it prints the trace's states and keeps the trace under `$RUNNER_TEMP/traces`. Every
-simulator run has the seed `0x6542`, 2,000 samples and 30 steps, and every test run one sample. Only the TLC half of
-one step runs Java.
+Selection uses `BAZEL_UNIT: model-plan-workflow/model-plan-workflow` and these `BAZEL_TARGETS`:
+`//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and
+`//.github/ci/jobs:model-plan-workflow_steps`.
+`tests/models/BUILD.bazel` gives the first two targets the model's files as data.
+`.github/ci/jobs/BUILD.bazel` gives the steps target the scripts, actions and model files that the job reads.
+The `changes` job's `model_plan_workflow` output selects the caller in `ci.yaml`.
+
+Each checker step has id `check-<check id>`.
+Its declaration's selector is `plan-workflow <check id>`.
+For example, `check-plan-workflow-approved-hold` reports `plan-workflow-approved-hold`.
+No other step's id begins `check-`.
+The last reporting steps use `.github/scripts/model-outcomes.sh` with `--leg plan-workflow-<leg>`, then
+`.github/actions/dispatch-results` with its `outcomes` output.
+The script fails when a check step that ran has no declaration, or a declared check of the leg has no step.
+
+Run the commands below from the repository root with Bun and the pinned Quint.
+`.github/actions/install-model-tools/install.sh <tools dir>` prints the settings to export
+(`tests/models/README.md`, "Run a model").
+Each Quint step calls `.github/scripts/quint-check.sh`.
+The script reads the `status` of Quint's `--out` JSON because exit 1 can mean either a violation or an error.
+`hold` accepts only `ok`, and `violate` accepts only `violation`.
+On a violation it prints the trace and keeps it under `$RUNNER_TEMP/traces`.
+Fast simulator calls use seed `0x6542`, 2,000 samples and 30 steps.
+Test calls use one sample.
 
 ```text
 # leg gen: the generators' tests and their types
@@ -60,62 +63,41 @@ cd tests/models/plan-workflow
 ../../../.github/scripts/quint-check.sh test faults_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test faults_deep_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
-# legs approved, variant, variant2, variant3 and variant4, on the text's own module, fast_<text>.qnt: the hold
-# properties together with each violate property this run keeps in the text (the table below), which must hold (ok)
-../../../.github/scripts/quint-check.sh hold fast_<text>.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone \
-  noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone \
-  restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures \
-  measureDecreases <each violate property kept in the text>
-# and each violate property this run breaks in the text, alone, which must break (violation)
-../../../.github/scripts/quint-check.sh violate fast_<text>.qnt --seed 0x6542 --samples 2000 --steps 30 <property>
-# completion in the variant, where the simulator gives ok, so TLC decides: with the settings install.sh --java prints,
-# after the step "Start the pinned Apalache server" (below)
-../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback \
-  completion
+# leg approved: one hold run of all 21 properties
+../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 \
+  attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone \
+  closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures \
+  attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
 # leg witnesses: each witness's negation on the fast check's module, which must break (violation)
 ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(<witness>)'
 ```
 
-The variant leg runs Java and the pinned Apalache server for the TLC half of
-`check-plan-workflow-variant-violate-completion`: its step "Start the pinned Apalache server", whose lines are the
-fixture's step of that name (`tests/models/fixture/README.md`, "Run it"), starts the server on `localhost:8822` after
-the install, and Quint's transpile uses it, where a server Quint started itself would write its log into the TLA+ that
-Quint prints. With `--tlc-fallback`, where the simulator gives
-`ok`, the script transpiles `fast_variant.qnt` with `--invariant completion`, runs TLC's own command on it with a heap of
-12G and 4 workers, passes only on TLC's exit 12, an invariant broken, and keeps TLC's trace at
-`$RUNNER_TEMP/traces/fast_variant-violate-completion-tlc.json`. In a pod, which holds no JDK, it refuses with exit 2
-there.
+The `gen` leg runs the test command through
+`.github/scripts/bun_test_run.py plan-workflow-gen bun test tests/models/plan-workflow/gen` to retain its reports.
+The checker commands above are unchanged by that wrapper.
 
-Each leg's `timeout-minutes` is its checker steps' time in an issue pod of 2 CPUs on 2026-12-07, which is about 2.5
-times GitHub's runner's (106.3 s on the runner for checks the pod ran in 215 to 285 s), rounded up to the minute, and 2
-minutes for the checkout and the install of Quint (3 with Java), until GitHub's own times set it again: `checks` 6, the
-typechecks 63.9 s and the tests 166.2 s; `approved` 5, the hold run 46.2 s and the five violate runs 94.6 s; `variant` 9,
-the hold run 34.8 s and the simulator's runs of the two it breaks 46.8 s, and 4 minutes for the TLC half of
-`completion`, which no pod runs (on GitHub's runner at `16be535f` a violate run's TLC took 50.4 s at most and a
-transpile 35.6 s, "The two runs", 3.6 minutes at 2.5 times); `variant2` 3, the hold run 29.9 s; `variant3` 3 (provisional
-until the dispatch on the branch measures it), the hold run 33 s; `variant4` 3 (provisional until the dispatch on the
-branch measures it), the hold run 44 s; `witnesses` 10, the 23 runs of 16.4 s to 23.4 s each, 432.7 s (13 s to 18 s
-each, 366 s, once `variant3` joined the texts of `plan_workflow.qnt`; not measured since `variant4` joined them); `gen`
-5, the tests 9.3 s and the typecheck 2.1 s, and a frozen Bun install that took 86.83 s at most in the seven days to
-2026-12-03 (`.github/ci-notes/ci.md`, "The Claude Envoy frozen Bun install budget").
+The non-witness fast check ids are:
 
-Which `violate` properties each text's leg breaks and which it keeps is this run's own result at its seed and bounds:
+| Leg | Check ids |
+| --- | --- |
+| `checks` | `plan-workflow-checks-typecheck-plan-workflow`, `plan-workflow-checks-typecheck-deep`, `plan-workflow-checks-typecheck-sim-deep`, `plan-workflow-checks-test-workflow`, `plan-workflow-checks-test-faults`, `plan-workflow-checks-test-faults-deep`, `plan-workflow-checks-test-corpus-infra1232-normal` |
+| `approved` | `plan-workflow-approved-hold` |
+| `gen` | `plan-workflow-gen-test`, `plan-workflow-gen-typecheck` |
 
-| Leg | Breaks (each alone, `violation`) | Keeps (in the hold run, `ok`) | Measured by |
-| --- | --- | --- | --- |
-| `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | the simulator on `fast_approved.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 30 steps: each run alone gave `violation` |
-| `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the simulator on `fast_variant.qnt`, the same seed and bounds: `oneRetroPerMerge` gave `violation`, the three kept ones `ok` each alone and `ok` with the hold properties; `completion` gave `ok` there (and at 10,000 samples), and TLC breaks it on the setup `done-target-restart-variant` (dispatch://INFRA-6542/artifact/report-md@v3, "ci, variant"), so its step passes `--tlc-fallback`, and passes only on TLC's exit 12 where the simulator gives `ok` |
-| `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant2.qnt`, the same seed and bounds: each gave `ok` alone and with the hold properties |
-| `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant3.qnt`, the same seed and bounds, in the issue pod on 2026-12-07: the hold run of the 16 `hold` properties with the five gave `ok` (33 s), and each of the five alone gave `ok` (25 s to 32 s each); `ok` is a sample with no trace, not a proof that none exists |
-| `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant4.qnt`, the same seed and bounds, in the issue pod on 2026-12-07: the hold run of the 16 `hold` properties with the five gave `ok` (44 s), and each of the five alone gave `ok` (28 s to 31 s each); `ok` is a sample with no trace, not a proof that none exists |
+Each witness has its own `plan-workflow-witnesses-<name>` id, with the camel-case witness split by hyphens.
+For example, `didFixNoCommit` reports `plan-workflow-witnesses-did-fix-no-commit`.
+The witness table below lists all 23 source names.
 
-Each of the 23 witnesses is reached in the simulator.
 
-The generated files are written into the model's directory, and gen/'s tests fail when a committed file differs: the
-corpus plans' modules, the plan families of `plans/`, and the per-text modules (`fast_<text>.qnt`, `deep_<text>.qnt`,
-`sim_deep_<text>.qnt`, `family_1232_<text>.qnt` and `corpus_INFRA_<n>_normal_<text>.qnt`), which `gen/texts.ts` writes
-from one place, each property of them by its name from `SHARD_HOLDS` and `VIOLATES` of `gen/families.ts`, and the
-fast modules' weights from `plan_workflow.qnt`'s `WEIGHTS`:
+The current fast limits are provisional: `checks` 6 minutes, `approved` 5, `witnesses` 10 and `gen` 5.
+Final-head measurements must establish the checker times and the five-minute fast-check bound.
+The workflow keeps all 21 properties in the approved hold run.
+That configured expectation is not an exhaustive result or a claim that every witness was reached at the final head.
+
+`gen/`'s tests compare committed generated files with their writers.
+`gen/texts.ts` now writes only `family_1232_approved.qnt` and the three `corpus_INFRA_<n>_normal_approved.qnt` modules.
+The fast, exhaustive and simulator modules are `plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt` themselves.
+The writers' commands are:
 
 ```text
 bun tests/models/plan-workflow/gen/plans.ts write
@@ -133,79 +115,48 @@ MODELS_JAVA=1 bun tests/models/plan-workflow/gen/deadends.ts [--budget SECONDS]
 
 ### The deep run's parts
 
-The deep run is the model's 57 parts, each a leg of the job `formal-models-deep` of
-`.github/workflows/ci-job-models.yaml`, which every model's deep parts share, keyed by its caller's id. `ci.yaml`'s job of
-that id runs it on the daily schedule and on a deep dispatch, `gh workflow run ci.yaml --ref <branch> -f
-formal-models-deep=true -f formal-models-models=plan-workflow`, and no merge waits for it. GitHub names each leg's check
-run `formal-models-deep / formal-models-deep (<part>)`, the part being the matrix's one value. A part's name is
-`plan-workflow-setups-<text>`, `plan-workflow-shard-<text>-<shard>`, `plan-workflow-corpus-<plan>-<text>` or
-`plan-workflow-simulator-<text>`: the leg's step "Read the plan-workflow part's kind, text, shard, plan and
-properties" reads them off it into the environment (`KIND`, `TEXT`, `SHARD`, `PLAN`) for the steps after it, with the
-model id, the leg (`plan-workflow-<kind>`) and the suffix of the leg's check ids (`OUTCOMES_MODEL`, `OUTCOMES_LEG` and
-`OUTCOMES_SUFFIX`) for its outcomes step, and leaves `KIND` empty where the install failed, so that each check step,
-which tests it, reads `skipped` there. The job's matrix includes the 57 parts where its `models` input is empty or names
-`plan-workflow`, by the test that its `exclude` entries apply to the other models' parts: 57 such entries would take
-the file past the 64,000 bytes that `.github/scripts/check-workflow-files.sh` allows. Each text runs in each kind of
-part, `variant3` and `variant4` too (INFRA-6542 R4 and R5;
-dispatch://INFRA-6542/comment/f20ae85b-9c89-4082-bba1-ad4919a64f82;
-dispatch://INFRA-6542/comment/33678eaa-e7a5-40f2-ac86-2c18e98e35ee), and the shards run two texts of the five. The
-parts:
+The model has 21 approved-only parts in `formal-models-deep` of `.github/workflows/ci-job-models.yaml`.
+`ci.yaml` calls that job on the daily schedule and on a deep dispatch.
+No merge waits for it.
+GitHub names a part `formal-models-deep / formal-models-deep (<part>)`.
+Its declaration uses `test.job: formal-models-deep / formal-models-deep`.
+The parts are:
 
-- **setups**, one leg for each text: TLC on `deep_<text>.qnt`, which is `deep.qnt` with `TEXTS` and `SETUPS` cut to
-  the text, then on `family_1232_<text>.qnt`, INFRA-1232 normal alone at the family's bounds (bound as a shard's main
-  module is, through `shardMainImports` of `gen/families.ts`: one failed report for each step, every other count 0,
-  the scope `chains+uncoded`, no setup and no witness). A `violate` property counts as broken over the family only by a
-  counterexample on a plan of the family at those bounds, and INFRA-1232 normal is one, so each break of this run is a
-  break of the family; a trace at the wider bounds of `deep_<text>.qnt` is a result of its own, at its own bounds.
-  Then each break over the family in the text gets a run of its own: TLC on `shards/<plan>_<text>.qnt`, the plan that
-  breaks it alone at the family's bounds and reduction, bound as a shard is, with the property alone
-  (dispatch://INFRA-6542/comment/5abb9447-e33d-47e4-89b6-6ef4b6a0fbee;
-  dispatch://INFRA-6542/comment/595d3360-b040-404e-a182-c154aad99b9b). Today's breaks are `onlyAllowedStarts` on `p662`
-  and `noSilentStuck` on `p6406` in `approved`, `onlyAllowedStarts` and `completion` on `p6031` in `variant` and in
-  `variant2`, and `completion` on `p6031` in `variant3` (the table below). The leg writes each plan's module before its runs with the family-plan command, `bun
-  tests/models/plan-workflow/gen/families.ts plan ci_shape_1232 16 <plan> <text>`, which writes the shard file that
-  holds the plan, `shards/plans_<shard>.qnt`, as the `shards` command does, and the main module
-  `shards/<plan>_<text>.qnt`: the plan alone (`PLANS = [shard::p<n>]`), the text alone, `REDUCE_CHAINS_UNCODED`,
-  `K = 1` and every other count 0, `SETUPS = List()` and `WITNESS_FLAGS = false`, with each of the 16 `hold` properties
-  and each of the five `violate` properties by its name, so that a step can name any of them. **The guard:** a plan's
-  id is its place in the generator's output, so a change to the generator could give `p6031` to another plan without
-  a sign. Before it writes anything, the command checks the plan against its committed shape in `gen/plan-shapes.json`
-  (the plan's value in Quint but its name: each task's parent, sub-owner, needs, `merges` and attests, and each step's
-  task, role, agent and place), and where they differ it fails, naming the plan id, the first place where they differ
-  and both shapes; it refuses a plan id with no committed shape and a text that is none of the five. The shapes of
-  `p662`, `p6406` and `p6031` were written once from the generator's output at `7fbb5e3a`, today's plans, which the
-  shard runs measured; `gen/families.test.ts` checks that the command writes each of them as its shape, and that a
-  shape that differs in one field fails, naming the plan.
-- **shard**, 32 legs: shard 0 to 15 of `ci_shape_1232` in 16, in `approved` and in `variant4` (`SHARD_TEXTS` of
-  `gen/families.ts`; `variant3` took the place of `variant2`, whose 16 shards are measured below, and `variant4` takes
-  the place of `variant3`), each written by the leg before its one TLC run on `shards/<text>_<shard>.qnt`.
-- **corpus**, fifteen legs: INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal, the corpus plans other than
-  INFRA-1232 normal whose TLC run of the `hold` properties alone ended in each text measured (corpus README, "The modules
-  that check each plan", and the table below), in each text: TLC on `corpus_INFRA_<n>_normal_<text>.qnt`, the plan
-  alone at the family's bounds, bound as a shard's main module is (`gen/texts.ts`).
-- **simulator**, one leg for each text: Quint's simulator on `sim_deep_<text>.qnt`, which is `sim_deep.qnt` with
-  `TEXTS` and `SETUPS` cut to the text, at seed `0x6542`, 2,000 samples and 60 steps, the bounds of the deep
-  simulator's run of `sim_deep.qnt` at `16be535f` (the manifest entry's `depths.deep.simulate`).
+- **setups**, `plan-workflow-setups-approved`: TLC on `deep.qnt`, then on `family_1232_approved.qnt`.
+  The family module checks INFRA-1232 normal alone at the family's bounds.
 
-Each part runs, for each text it checks, one run of the 16 `hold` properties with the `violate` properties that the
-part keeps there, which must hold, and only in the setups' and the simulator's parts, one run of each `violate` property
-that the part breaks there, alone, which must break, and in the setups' part one run of each break over the family on
-its plan, which must break; a shard and a corpus part run no property alone. Each list of properties is in one place:
-the `env:` of that step (`HOLDS`, and `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEPS` and
-`SIM_KEEPS`, each a JSON map from the text to what the part keeps in it), which writes each list for the part's text
-into the environment of the steps after it. They are not the job's `env:`, which would reach the go command of the
-airlock's fuzz part that the job's gate pins whole (`.github/scripts/check-ci-filters.sh`, rule 5). For a shard,
-`SHARD_HOLDS` and `SHARD_KEEPS` of `gen/families.ts` are the lists, which the shard's main module declares and its step
-passes whole, and the step writes none of the maps' lists. Each violate step runs where its part's list keeps no such
-property; one that the list skips is no check of the part, which the outcomes step passes over. Each leg's
-`timeout-minutes` is provisional until a deep dispatch on the issue's branch measures each part: 360, GitHub's limit
-for a job, for a TLC part (a run of one shard of `variant4` took TLC up to 6,694 s, about 112 minutes, in a build Job of
-4 CPUs), and 60 for the simulator's.
-`plan-workflow-corpus-INFRA-3585-normal-variant` takes 360 for another
-reason, which the job's map names it for: its TLC run took 18,132.3 s in a build Job, about 13,200 to 14,300 s on
-GitHub's runner, which takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), and
-a part whose doubled time passes GitHub's 6-hour limit for a job takes the limit itself
-(dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee), about 1.5 times its time there.
+- **shard**, `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-15`: one TLC run per shard of
+  `ci_shape_1232`.
+  Each leg writes its shard before the run.
+
+- **corpus**, `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
+  `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC run per normal plan alone.
+
+- **simulator**, `plan-workflow-simulator-approved`: `sim_deep.qnt`, seed `0x6542`, 2,000 samples and 60 steps.
+
+Each hold run checks the 16 `hold` properties and all five properties historically classified as `violate`.
+The workflow's `HOLDS`, `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEPS` and `SIM_KEEPS` supply those lists.
+Shards declare `SHARD_HOLDS` and `SHARD_KEEPS` from `gen/families.ts`.
+All kept lists and timeouts remain provisional until the changed approved model is measured.
+The configured TLC limit is 360 minutes per part, and the simulator's is 60 minutes.
+No family expected-violation step is configured.
+A new break requires its own plan and trace at that part's bounds.
+The historical results below do not establish that the final approved model holds those properties.
+
+The part-reading step sets `KIND`, `TEXT`, `SHARD` and `PLAN`, plus `OUTCOMES_MODEL`, `OUTCOMES_LEG` and
+`OUTCOMES_SUFFIX` for reporting.
+It leaves `KIND` empty after a tool-install failure, so checker steps skip.
+The outcomes script appends `-approved`, `-approved-shard<n>` or `-infra<n>-normal-approved` to the step's check id.
+These are the current result ids:
+
+| Part | Check ids |
+| --- | --- |
+| `plan-workflow-setups-approved` | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-family-hold-approved` |
+| `plan-workflow-shard-approved-<n>`, n from 0 to 15 | `plan-workflow-shard-approved-shard<n>` |
+| `plan-workflow-corpus-INFRA-4681-normal-approved` | `plan-workflow-corpus-infra4681-normal-approved` |
+| `plan-workflow-corpus-INFRA-3193-normal-approved` | `plan-workflow-corpus-infra3193-normal-approved` |
+| `plan-workflow-corpus-INFRA-3585-normal-approved` | `plan-workflow-corpus-infra3585-normal-approved` |
+| `plan-workflow-simulator-approved` | `plan-workflow-simulator-hold-approved` |
 
 Each TLC step is one call of the `tlc` kind of `.github/scripts/quint-check.sh`, TLC's own command: it transpiles the
 main module once (`quint compile --target=tlaplus --main <module> --invariant true`) through the pinned Apalache server
@@ -220,108 +171,50 @@ the directory as the artifact `trace-<part>-<attempt>`, so a leg's broken checks
 development pod, which holds no JDK, it refuses with exit 2. These are the parts' commands, from the model's directory:
 
 ```text
-# part setups: the one run of deep_<text>.qnt, which must hold, then each violate property it breaks, alone
-../../../.github/scripts/quint-check.sh tlc hold deep_<text>.qnt "$RUNNER_TEMP/traces/deep-hold-<text>.json" \
-  attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone \
-  closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures \
-  attestedMergeOnFixtures measureDecreases <each violate property kept in the text>
-../../../.github/scripts/quint-check.sh tlc violation deep_<text>.qnt \
-  "$RUNNER_TEMP/traces/deep-violate-<text>-<property>.json" <property>
-# and the same at the family's bounds
-../../../.github/scripts/quint-check.sh tlc hold family_1232_<text>.qnt "$RUNNER_TEMP/traces/family-hold-<text>.json" \
-  <the 16 hold properties> <each violate property kept in the text>
-../../../.github/scripts/quint-check.sh tlc violation family_1232_<text>.qnt \
-  "$RUNNER_TEMP/traces/family-violate-<text>-<property>.json" <property>
-# and each break over the family in the text, on its plan alone: write the plan's module, which fails where the plan
-# differs from its committed shape, then the property alone, which must break
-bun gen/families.ts plan ci_shape_1232 16 <plan> <text>
-../../../.github/scripts/quint-check.sh tlc violation shards/<plan>_<text>.qnt \
-  "$RUNNER_TEMP/traces/plan-violate-<text>-<plan>-<property>.json" <property>
-# part shard: write the shard, then one run of every property its main module declares
-bun gen/families.ts shards ci_shape_1232 16 <shard>
-module=shards/<text>_<shard>.qnt
+# The variables below name the same property lists as the workflow.
+HOLDS='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases'
+KEEPS='attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
+# part setups
+../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-approved.json" $HOLDS $KEEPS
+../../../.github/scripts/quint-check.sh tlc hold family_1232_approved.qnt \
+  "$RUNNER_TEMP/traces/family-hold-approved.json" $HOLDS $KEEPS
+# part shard: SHARD is a number from 0 to 15
+bun gen/families.ts shards ci_shape_1232 16 "$SHARD"
+module=shards/approved_$SHARD.qnt
 mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
-../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-<text>-<shard>.json" \
+../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-approved-$SHARD.json" \
   "${properties[@]}"
-# part corpus: one run, which must hold
-../../../.github/scripts/quint-check.sh tlc hold corpus_INFRA_<n>_normal_<text>.qnt \
-  "$RUNNER_TEMP/traces/corpus-INFRA-<n>-normal-<text>.json" <the 16 hold properties> <each violate property kept>
-# part simulator: the one run, which must give ok, then each violate property it breaks, alone, which must give violation
-../../../.github/scripts/quint-check.sh hold sim_deep_<text>.qnt --seed 0x6542 --samples 2000 --steps 60 \
-  <the 16 hold properties> <each violate property kept in the text>
-../../../.github/scripts/quint-check.sh violate sim_deep_<text>.qnt --seed 0x6542 --samples 2000 --steps 60 <property>
+# part corpus: PLAN is INFRA-4681-normal, INFRA-3193-normal or INFRA-3585-normal
+../../../.github/scripts/quint-check.sh tlc hold "corpus_${PLAN//-/_}_approved.qnt" \
+  "$RUNNER_TEMP/traces/corpus-$PLAN-approved.json" $HOLDS $KEEPS
+# part simulator
+../../../.github/scripts/quint-check.sh hold sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 $HOLDS $KEEPS
 ```
 
-Which `violate` properties each part breaks and keeps in each text is that run's own result at its bounds (the shards'
-and the corpus' by the rule of dispatch://INFRA-6542/spec at version 26, Design, R6):
 
-| Part and module | Text | Breaks (each alone, `violation`) | Keeps (in the one run, `ok`) | Measured by |
-| --- | --- | --- | --- | --- |
-| setups, `deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | TLC, build Job `infra6542-setups-approved-88sw5` at `0fdebe00` (branch `infra-6542-measure2`), through that commit's script of one TLC run, whose run the `tlc` kind of `quint-check.sh` makes with the same arguments: the `hold` run held over 110,855 states in 83 s, and each `violate` run broke (388 to 27,501 states, 2 to 21 s), each with its `-dumpTrace json` file |
-| setups, `deep_variant.qnt` | `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the same, build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 104,959 states in 89 s; `onlyAllowedStarts` alone held over the same 104,959 states, since no variant setup reaches finding 1; `oneRetroPerMerge` and `completion` broke, each with its trace |
-| setups, `deep_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 45,363 states in 45 s |
-| setups, `family_1232_approved.qnt` | `approved` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, exhaustive (dispatch://INFRA-6542/comment/052607c6-6b92-4f6a-b8e1-66c0bd59761c), and TLC as above in build Job `infra6542-setups-approved-88sw5`: the `hold` run held and `completion` alone broke, with its trace |
-| setups, `family_1232_variant.qnt` | `variant` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 21,640 states in 20 s |
-| setups, `family_1232_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 21,640 states in 21 s |
-| setups, `deep_variant3.qnt` | `variant3` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, build Job `infra6542-su-variant3-fwjhl` from the throwaway commit `55186869`: `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge` and `noSilentStuck` each held alone over 59,119 states (129 s to 138 s), and `completion` broke alone over 34,678 states in 82 s, with its trace |
-| setups, `family_1232_variant3.qnt` | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-su-variant3-fwjhl` from `55186869`: the hold run of the 16 `hold` properties with all five held over 21,640 states in 31 s, and each of the five held alone (30 s to 31 s) |
-| setups, `deep_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, build Job `infra6542-su-variant4-rcgrp` from the throwaway commit `55186869`: the hold run of the 16 `hold` properties with all five held over 58,744 states in 34 s, and each of the five held alone (31 s to 34 s) |
-| setups, `family_1232_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-su-variant4-rcgrp` from `55186869`: the hold run of the 16 `hold` properties with all five held over 21,640 states in 13 s, and each of the five held alone (12 s to 13 s) |
-| setups, `shards/p662_approved.qnt` | `approved` | `onlyAllowedStarts` | none: the module's runs are its breaks alone | the break over the family: TLC on the approved text's shards (dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe); TLC on the plan alone: not measured yet |
-| setups, `shards/p6406_approved.qnt` | `approved` | `noSilentStuck` | none, as above | as above |
-| setups, `shards/p6031_variant.qnt` | `variant` | `onlyAllowedStarts`, `completion` | none, as above | TLC on `p6031` alone, build Job `infra6542-v1p-tcg5r` from the throwaway commit `b2580aad` (11,979 states; finding 9): `onlyAllowedStarts` broke in 9 states and `completion` in 35 states |
-| setups, `shards/p6031_variant2.qnt` | `variant2` | `onlyAllowedStarts`, `completion` | none, as above | the breaks over the family: TLC on shard 15 of `variant2`, over 405,029 and 951,005 states (finding 8; dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe), and the simulator on the plan alone broke `onlyAllowedStarts` ("Findings"); TLC on the plan alone: not measured yet |
-| setups, `shards/p6031_variant3.qnt` | `variant3` | `completion` | none, as above | TLC on `p6031` alone, build Job `infra6542-v3p-v5bnf` from the throwaway commit `ec2cbc23` (finding 9): `completion` broke in a trace of 41 states over 7,901 distinct states |
-| shard, `shards/approved_<n>.qnt` | `approved` | none alone | `attestedMerge`, `oneRetroPerMerge` | TLC, exhaustive, in build Jobs of 4 CPUs from the throwaway commit `55d12270`: each of the 16 shards held this list with the 16 `hold` properties, over 940,673 to 1,532,016 states in 1,107.8 s to 3,154.4 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66); the family's plan `p662` breaks `onlyAllowedStarts` and `p6406` breaks `noSilentStuck` (dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe). Each shard's one run checks the list that `SHARD_KEEPS` of `gen/families.ts` names for the text |
-| shard, `shards/variant4_<n>.qnt` | `variant4` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, in build Jobs of 4 CPUs from the throwaway commit `55186869`, 2026-12-07: the one run of the 16 `hold` properties with `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` held on each of the 16 shards, over 1,728,408 to 3,271,988 distinct states, in 1,320 s to 6,428 s (Jobs `infra6542-v4s<n>-*`). `onlyAllowedStarts` alone held on each of the 16 shards, in 1,286 s to 6,460 s, and `completion` alone held on each of the 16, in 1,596 s to 6,694 s (Jobs `infra6542-v4o<n>-*`). Each such run checked the same states as its shard's kept-list run. So `SHARD_KEEPS` of `gen/families.ts` names all five for `variant4`, the measured list (dispatch://INFRA-6542/comment/661749b1-ed35-41ef-b811-2ad8bcc7ed89). `variant4` takes the place of `variant3` (`SHARD_TEXTS`), in which `p6031` breaks `completion` (finding 9). The 16 shards of `variant3` were measured before `variant4` took its place, from the throwaway commits `ec2cbc23` (kept list) and `75401983` (one property alone). The 16 `hold` properties with `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` held on each of the 16, over 1,860,108 to 3,742,241 distinct states, in 1,750 s to 5,362 s. `onlyAllowedStarts` alone held on each of the 16, in 1,932 s to 4,935 s. `completion` alone broke on each of the 16, each time on a plan of that shard, in traces of 29 or 30 states, after 786,608 to 1,003,747 distinct states, in 880 s to 1,445 s. The last state of each trace has the shape of finding 9 (dispatch://INFRA-6542/comment/902aafcd-9969-4018-9b2c-574013b60602). The 16 shards of `variant2` held `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` with the 16 `hold` properties in TLC, in build Jobs of 4 CPUs from the throwaway commit `c148bbc1`, over 1,860,108 to 3,760,945 states in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66), where `p6031` breaks `onlyAllowedStarts` and `completion` (finding 8) |
-| corpus, `corpus_INFRA_4681_normal_approved.qnt`, `corpus_INFRA_3193_normal_approved.qnt`, `corpus_INFRA_3585_normal_approved.qnt` | `approved` | none alone | none | the text's kept set ("Findings"), which a corpus part keeps; TLC's run of the `hold` properties held on each plan alone (corpus README); on INFRA-3585 normal, the 16 `hold` properties held over 903,040 states in 885.7 s in TLC on a build Job of 4 CPUs, `infra6542-m3585n-approved-xqp7k`, from the throwaway commit `89909839` |
-| corpus, `corpus_INFRA_4681_normal_variant.qnt`, `corpus_INFRA_3193_normal_variant.qnt`, `corpus_INFRA_3585_normal_variant.qnt` | `variant` | none alone | `attestedMerge`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 18,132.3 s, build Job `infra6542-m3585n-variant-2qhhq`. So its leg's `timeout-minutes` is 360, GitHub's limit for a job: GitHub's runner takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), about 13,200 to 14,300 s here, and a part whose doubled time passes 6 hours takes the limit itself, about 1.5 times its time (dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee) |
-| corpus, `corpus_INFRA_4681_normal_variant2.qnt`, `corpus_INFRA_3193_normal_variant2.qnt`, `corpus_INFRA_3585_normal_variant2.qnt` | `variant2` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 11,276.7 s, build Job `infra6542-m3585n-variant2-bcdd4` |
-| corpus, `corpus_INFRA_4681_normal_variant3.qnt`, `corpus_INFRA_3193_normal_variant3.qnt` | `variant3` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC from the throwaway commit `55186869`: INFRA-4681 normal held all 21 properties over 309,620 states in 1,066 s (build Job `infra6542-cq-infra4681n-variant3-4shmg`); INFRA-3193 normal held all 21 over 462,727 states in 551 s (build Job `infra6542-cq-infra3193n-variant3-w2h84`) |
-| corpus, `corpus_INFRA_3585_normal_variant3.qnt` | `variant3` | none alone | not measured yet (`CORPUS_KEEPS` holds all five until its build Job ends) | TLC: not measured yet |
-| corpus, `corpus_INFRA_4681_normal_variant4.qnt`, `corpus_INFRA_3193_normal_variant4.qnt` | `variant4` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC from the throwaway commit `55186869`: INFRA-4681 normal held all 21 properties over 309,620 states in 1,023 s (build Job `infra6542-cq-infra4681n-variant4-rrrb9`); INFRA-3193 normal held all 21 over 462,727 states in 1,998 s (build Job `infra6542-cq-infra3193n-variant4-fzkl7`) |
-| corpus, `corpus_INFRA_3585_normal_variant4.qnt` | `variant4` | none alone | not measured yet (`CORPUS_KEEPS` holds all five until its build Job ends) | TLC: not measured yet |
-| simulator, `sim_deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | provisional, as the setups' part |
-| simulator, `sim_deep_variant.qnt` | `variant` | `onlyAllowedStarts`, `oneRetroPerMerge`, `completion` | `attestedMerge`, `noSilentStuck` | provisional, as above |
-| simulator, `sim_deep_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | provisional, as above |
-| simulator, `sim_deep_variant3.qnt` | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `sim_deep_variant3.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 60 steps: the hold run of the 16 `hold` properties with the five gave `ok` (121 s), and each of the five alone gave `ok` (107 s to 118 s each); `ok` is a sample with no trace, not a proof that none exists |
-| simulator, `sim_deep_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `sim_deep_variant4.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 60 steps: the hold run of the 16 `hold` properties with the five gave `ok` (115 s), and each of the five alone gave `ok` (106 s to 113 s each); `ok` is a sample with no trace, not a proof that none exists |
+The family-plan command remains available for controls and investigation, although CI configures no expected family break:
 
-Each part's name and the check ids its outcomes step reports, the `<check>` of the selector `plan-workflow <check>`:
-each is the id of a check step of the part without `check-`, with the suffix that the part's name gives appended. The
-steps are `check-plan-workflow-setups-deep-hold`, `check-plan-workflow-setups-deep-violate-<property>`,
-`check-plan-workflow-setups-family-hold`, `check-plan-workflow-setups-family-violate-completion`,
-`check-plan-workflow-setups-plan<n>-violate-<property>`, `check-plan-workflow-shard`, `check-plan-workflow-corpus`,
-`check-plan-workflow-simulator-hold` and `check-plan-workflow-simulator-violate-<property>`, each `<property>` in lower
-case with a `-` between its words (`only-allowed-starts`). The suffix is `-<text>` for the setups and the simulator,
-`-<text>-shard<n>` for a shard, and `-<plan>-<text>` for a corpus part, the plan in lower case with its digits joined to
-the word before them (`infra4681-normal`):
+```text
+bun gen/families.ts plan ci_shape_1232 16 p6031 approved
+```
 
-| Part | Check ids |
-| --- | --- |
-| `plan-workflow-setups-approved` | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-deep-violate-attested-merge-approved`, `plan-workflow-setups-deep-violate-only-allowed-starts-approved`, `plan-workflow-setups-deep-violate-one-retro-per-merge-approved`, `plan-workflow-setups-deep-violate-completion-approved`, `plan-workflow-setups-deep-violate-no-silent-stuck-approved`, `plan-workflow-setups-family-hold-approved`, `plan-workflow-setups-family-violate-completion-approved`, `plan-workflow-setups-plan662-violate-only-allowed-starts-approved`, `plan-workflow-setups-plan6406-violate-no-silent-stuck-approved` |
-| `plan-workflow-setups-variant` | `plan-workflow-setups-deep-hold-variant`, `plan-workflow-setups-deep-violate-one-retro-per-merge-variant`, `plan-workflow-setups-deep-violate-completion-variant`, `plan-workflow-setups-family-hold-variant`, `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant`, `plan-workflow-setups-plan6031-violate-completion-variant` |
-| `plan-workflow-setups-variant2` | `plan-workflow-setups-deep-hold-variant2`, `plan-workflow-setups-family-hold-variant2`, `plan-workflow-setups-plan6031-violate-only-allowed-starts-variant2`, `plan-workflow-setups-plan6031-violate-completion-variant2` |
-| `plan-workflow-setups-variant3` | `plan-workflow-setups-deep-hold-variant3`, `plan-workflow-setups-deep-violate-completion-variant3`, `plan-workflow-setups-family-hold-variant3`, `plan-workflow-setups-plan6031-violate-completion-variant3` |
-| `plan-workflow-setups-variant4` | `plan-workflow-setups-deep-hold-variant4`, `plan-workflow-setups-family-hold-variant4` |
-| `plan-workflow-shard-approved-<n>`, for each n of 0 to 15 | `plan-workflow-shard-approved-shard<n>` |
-| `plan-workflow-shard-variant4-<n>`, for each n of 0 to 15 | `plan-workflow-shard-variant4-shard<n>` |
-| `plan-workflow-corpus-INFRA-4681-normal-<text>`, for each text | `plan-workflow-corpus-infra4681-normal-approved`, `plan-workflow-corpus-infra4681-normal-variant`, `plan-workflow-corpus-infra4681-normal-variant2`, `plan-workflow-corpus-infra4681-normal-variant3`, `plan-workflow-corpus-infra4681-normal-variant4` |
-| `plan-workflow-corpus-INFRA-3193-normal-<text>`, for each text | `plan-workflow-corpus-infra3193-normal-approved`, `plan-workflow-corpus-infra3193-normal-variant`, `plan-workflow-corpus-infra3193-normal-variant2`, `plan-workflow-corpus-infra3193-normal-variant3`, `plan-workflow-corpus-infra3193-normal-variant4` |
-| `plan-workflow-corpus-INFRA-3585-normal-<text>`, for each text | `plan-workflow-corpus-infra3585-normal-approved`, `plan-workflow-corpus-infra3585-normal-variant`, `plan-workflow-corpus-infra3585-normal-variant2`, `plan-workflow-corpus-infra3585-normal-variant3`, `plan-workflow-corpus-infra3585-normal-variant4` |
-| `plan-workflow-simulator-approved` | `plan-workflow-simulator-hold-approved`, `plan-workflow-simulator-violate-attested-merge-approved`, `plan-workflow-simulator-violate-only-allowed-starts-approved`, `plan-workflow-simulator-violate-one-retro-per-merge-approved`, `plan-workflow-simulator-violate-completion-approved`, `plan-workflow-simulator-violate-no-silent-stuck-approved` |
-| `plan-workflow-simulator-variant` | `plan-workflow-simulator-hold-variant`, `plan-workflow-simulator-violate-only-allowed-starts-variant`, `plan-workflow-simulator-violate-one-retro-per-merge-variant`, `plan-workflow-simulator-violate-completion-variant` |
-| `plan-workflow-simulator-variant2` | `plan-workflow-simulator-hold-variant2` |
-| `plan-workflow-simulator-variant3` | `plan-workflow-simulator-hold-variant3` |
-| `plan-workflow-simulator-variant4` | `plan-workflow-simulator-hold-variant4` |
+It writes `shards/plans_15.qnt` and `shards/p6031_approved.qnt`, at the family's bounds and reduction.
+The module declares all 21 properties.
+Before writing, `writeFamilyPlan` checks the plan against `gen/plan-shapes.json` through `checkPlanShape`.
+The guard compares every task's parent, sub-owner, needs, merges, attestation targets and added-part status.
+It also compares every step's task, role, agent and position.
+A changed shape fails with the plan id, the first difference and both shapes.
+Missing shapes and texts other than `approved` are refused.
+The committed shapes of `p662`, `p6406` and `p6031` came from `7fbb5e3a`.
+`gen/families.test.ts` checks the outputs and a changed-shape control.
 
 ### The modules of R4's two runs
 
 | R4's run | Module | Its setups |
 | --- | --- | --- |
-| the fast check, the only model check a merge waits for | `plan_workflow.qnt`, module `plan_workflow` (its typecheck and the witnesses), and `fast_approved.qnt`, `fast_variant.qnt`, `fast_variant2.qnt`, `fast_variant3.qnt` and `fast_variant4.qnt` (the hold and violate runs of each text), each `plan_workflow` with `TEXTS` and `SETUPS` cut to its one text | the five texts over the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds, and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner; every move of Legion runs to quiescence (the scope `all`, see "Reductions") |
-| the deeper run, exhaustive | `deep.qnt`, module `deep` (its typecheck), and `deep_approved.qnt`, `deep_variant.qnt`, `deep_variant2.qnt`, `deep_variant3.qnt` and `deep_variant4.qnt` (the setups' part's TLC runs of each text), each `deep` with `TEXTS` and `SETUPS` cut to its one text | as `plan_workflow`, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"); INFRA-1232 normal alone at the family's bounds (`family_1232_<text>.qnt`); each plan of the family that breaks a `violate` property, alone at the family's bounds (`shards/<plan>_<text>.qnt`, which `gen/families.ts plan` writes); the shards of the family `ci_shape_1232` (see "The two runs"); and INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal each alone at the family's bounds (`corpus_INFRA_<n>_normal_<text>.qnt`) |
-| the deeper run, simulator, twelve tasks and three levels of parts | `sim_deep.qnt`, module `sim_deep` (its typecheck), and `sim_deep_approved.qnt`, `sim_deep_variant.qnt`, `sim_deep_variant2.qnt`, `sim_deep_variant3.qnt` and `sim_deep_variant4.qnt` (the simulator's part's runs of each text), each `sim_deep` with `TEXTS` and `SETUPS` cut to its one text | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups |
+| the fast check, the only model check a merge waits for | `plan_workflow.qnt`, module `plan_workflow` | `approved` only, `FIXTURES` and `WITNESSES` from `examples.qnt`, and INFRA-1232 normal with one failed report per step and other counts 0. Plans use `REDUCE_ALL`. Each setup keeps its own bounds and reduction. `WEIGHTS` changes the simulator's draw, not TLC's initial states. |
+| the deeper run, exhaustive | `deep.qnt`, `family_1232_approved.qnt`, `shards/approved_<n>.qnt` and the three `corpus_INFRA_<n>_normal_approved.qnt` modules | `approved` only. `deep.qnt` uses the fast setups and INFRA-1232 normal with one refused merge per task and one defect. Plans use `REDUCE_CHAINS_UNCODED`. Family and corpus modules use one failed report per step and other counts 0, no setup and no witness flag (`shardMainImports`). |
+| the deeper run, simulator | `sim_deep.qnt`, module `sim_deep` | `approved` only, every example plan, all fourteen corpus plans and twenty sampled plans from `plans/sim12.qnt`. The sampled plans have twelve tasks, 24 steps and up to three levels of parts. Plans use every interleaving and each bound 1. Setups keep their own bounds and reduction, with scope `all`. |
 
 ## Files
 
@@ -329,22 +222,19 @@ the word before them (`infra4681-normal`):
 | --- | --- |
 | `plan_form.qnt` | The plan's types, everything derived from a plan, the refusals of root R14, and the shape count. |
 | `workflow.qnt` | The state machine: constants, state, actions, rules (`RULES`), monitors, properties and witnesses. No instance. |
-| `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, plan `p6031` of the family `ci_shape_1232` (`returnsTogether`, findings 8 and 9, apart from `examplePlans`, which `sim_deep.qnt` runs under each text), and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
+| `examples.qnt` | Hand-written plans, `returnsTogether` (`p6031`), `versionBase`/`versionValid`/`versionCycle`, and the approved-text `FIXTURES` and `WITNESSES`. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
-| `fast_approved.qnt`, `fast_variant.qnt`, `fast_variant2.qnt`, `fast_variant3.qnt`, `fast_variant4.qnt` | The fast check's module of each text alone: `plan_workflow.qnt` with `TEXTS` and `SETUPS` cut to that text, on which its hold run and its violate runs check that text's plans and setups only (see "Run it"). `gen/texts.ts` writes it, as each per-text module below. |
-| `deep_approved.qnt`, `deep_variant.qnt`, `deep_variant2.qnt`, `deep_variant3.qnt`, `deep_variant4.qnt` | The deep run's setups part, one module for each text: `deep.qnt` with `TEXTS` and `SETUPS` cut to that text, every other binding as `deep.qnt` has it (see "The deep run's parts"). |
-| `family_1232_approved.qnt`, `family_1232_variant.qnt`, `family_1232_variant2.qnt`, `family_1232_variant3.qnt`, `family_1232_variant4.qnt` | The setups part's run at the family's bounds, one module for each text: INFRA-1232 normal alone, bound as a shard's main module of `ci_shape_1232` is, so that each break of it is a break of the family. |
-| `corpus_INFRA_4681_normal_<text>.qnt`, `corpus_INFRA_3193_normal_<text>.qnt`, `corpus_INFRA_3585_normal_<text>.qnt` | The deep run's corpus parts, one module for each plan and text (fifteen): the corpus plan alone, with one failed report for each step, every other count 0 and the scope `chains+uncoded`, no setup and no witness. |
-| `sim_deep_approved.qnt`, `sim_deep_variant.qnt`, `sim_deep_variant2.qnt`, `sim_deep_variant3.qnt`, `sim_deep_variant4.qnt` | The deep run's simulator part, one module for each text: `sim_deep.qnt` with `TEXTS` and `SETUPS` cut to that text, every other binding as `sim_deep.qnt` has it. |
-| `faults_deep_test.qnt` | `quint test`: one fixed-action test for each planted fault that breaks a property but `v-late-defect`, from its fixture under the deeper run's reading of the reduction (`chains+uncoded`), checking that `enabledWork` offers every act (see "Rules and planted faults"). |
-| `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced; and an act that the reduction's two scopes tell apart (`reduceScopeTest`). |
+| `family_1232_approved.qnt` | INFRA-1232 normal alone at the family's bounds. Generated by `gen/texts.ts`. |
+| `corpus_INFRA_4681_normal_approved.qnt`, `corpus_INFRA_3193_normal_approved.qnt`, `corpus_INFRA_3585_normal_approved.qnt` | The three corpus parts, each plan alone at the family's bounds. Generated by `gen/texts.ts`. |
+| `faults_deep_test.qnt` | Fixed-action fault tests under `REDUCE_CHAINS_UNCODED`. The `deep_fault.act` helper requires every action to appear in `enabledWork`. |
+| `workflow_test.qnt`, `faults_test.qnt` | Plan-form, witness, approved-rule and fault tests. Historical findings 1 to 7 use `v37`. Semantic controls in `workflow_test.qnt` inspect behavior without claiming an R2 violation. |
 | `corpus/` | The corpus of real plans, with its own README. |
 | `plans/` | Generated plan families (`gen/families.ts`). |
-| `shards/` | One shard of a plan family, which `gen/families.ts shards <family> <count> <shard>` writes at run time: the plans i of the family with i mod count = shard in `plans_<shard>.qnt`, and the main modules `approved_<shard>.qnt` and `variant4_<shard>.qnt`, which declare the `hold` properties and the `violate` properties the family keeps in the text (`SHARD_HOLDS` and `SHARD_KEEPS` of `gen/families.ts`), which the deep run's shard part checks in one TLC run (see "The deep run's parts"). And one plan of a family alone, which `gen/families.ts plan <family> <count> <plan> <text>` writes at run time, once the plan is the plan of its committed shape: the plans of its shard in `plans_<shard>.qnt`, and the main module `<plan>_<text>.qnt`, which declares every `hold` and every `violate` property, for the setups part's run of each break over the family on its plan. Not committed (`.gitignore`): a shard of `ci_shape_1232` of 16 is about 888 KB of Quint, 14 MB for all 16, so the deeper run writes the shard it checks before its TLC run (dispatch://INFRA-6542/comment/5f011539-c026-4488-af3a-373acabd7163). |
+| `shards/` | Generated at run time, not committed. `gen/families.ts shards <family> <count> <shard>` writes `plans_<shard>.qnt` and `approved_<shard>.qnt`. `gen/families.ts plan <family> <count> <plan> approved` writes a shape-checked plan module. Each module declares the properties its checker names. A shard of `ci_shape_1232` in 16 was about 888 KB of Quint, 14 MB for all 16 (dispatch://INFRA-6542/comment/5f011539-c026-4488-af3a-373acabd7163). |
 | `gen/` | The scripts that write every generated file, and their tests (`bun test`). |
 | `gen/plan-shapes.json` | The committed shape of each plan of a family that `gen/families.ts plan` writes (`p662`, `p6406` and `p6031` of `ci_shape_1232`), by family and plan id: the plan's value in Quint but its name, written once from the generator's output at `7fbb5e3a`. The command fails where the plan that an id names differs from it (see "The deep run's parts"). |
 | `gen/faults.ts` | The catalog of the planted faults, which `gen/faults.test.ts` holds to `workflow.qnt` and to the fixed-action tests (see "Rules and planted faults"). |
-| `gen/texts.ts` | The writer of the 35 per-text modules above, from one place, which `gen/texts.test.ts` holds to the committed files. |
+| `gen/texts.ts` | The writer of the four generated approved family/corpus modules, checked by `gen/texts.test.ts`. |
 | `gen/deadends.ts` | The witness of the reductions R1 and R2: the states where no work can happen, counted with and without them (TLC, with `MODELS_JAVA=1`, in CI or in a build Job). |
 | `gen/testdata/` | Recorded output of TLC that the tests of `gen/deadends.ts` read. |
 
@@ -366,8 +256,9 @@ step, its state, its report, its runs and its failures; the passes each attestin
 and the agent that recorded it; main; each task's merges and retros; the notices Legion sent; the offers of an attested
 head; the budgets of the environment; the waiting defects; whether the issue closed; and the completion measure of the
 state itself (see "Properties"). A commit's id names its step, and so its task, its agent and whether it is behaviour
-(an implementation step's commit) or a cleanup (an attesting step's commit, root R26). Every fact that depends only on
-the plan is computed once at init and never changes.
+(an implementation step's commit) or a cleanup (an attesting step's commit, root R26).
+`facts` computes the plan-derived fields at initialization and after acceptance of a later version.
+`WorkflowState.versions` retains the accepted plan and pending proposals only in setups that supply proposals.
 
 Each action is a guard `canX` and an effect; `step` fires any enabled action, and `workEnabled` is exactly the union of
 the guards, so that a state where nothing can happen is visible to an invariant.
@@ -375,90 +266,153 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 | Action | Whose | What it states | Root |
 | --- | --- | --- | --- |
 | `startTask` | Legion | A task starts when each task it needs passed its last step, after a needed task's own merge unless the task attests it; from the joined work of its needs, main and its parent's start head; a sub-owner task starts its sub-owner. | R7, R8, R10, R24 |
-| `acquire` | Legion | A ready step starts when its agent does no other step. | R6 |
+| `acquire` | Legion | A ready step starts when its agent does no other step. `proposedAgent` substitutes a fresh agent when the assigned agent authored behavior in the judged change. | R6, R24, R26 |
 | `pass`, `reportFailure` | agent | A step reports. An implementation step pushes a commit; an attesting step may push a cleanup; a pass on a task is recorded at the head the step read, with its agent; an agent passes no behaviour it wrote. A failure names its targets, or an earlier step, or none. | R7, R24, R26 |
-| `settle` | Legion | Once every step of a group reported: the next group, or a return (to the named step, the first implementation step before, an attester's target's last implementation step, a sub-owner that adds its part), once for the group, or a stop with the owner told. | R7, R7a, R24, R25 |
+| `settle` | Legion | Reported groups advance, return together to their earliest destination, share existing rework, or stop with the owner told. An added part is refused if it creates a wait cycle. | R7, R7a, R10, R14, R24, R25 |
 | `rejoin` | Legion | An attesting task that failed a target runs again on the target's new work. | R24 |
-| `confirm` | Legion | Variant: a stale pass runs again at the head that holds the write. | F-A |
+| `confirm` | Legion | A stale step runs again at a head that holds the change. `probeBack` retains the phase to resume, including `Merging`. | R7, R13, R24 |
 | `tellAttested`, `takeHead` | Legion, agent | Legion tells a started task's agent the new attested head of a task it needs; the agent takes it when it chooses. | R24 |
-| `lastDone`, `merge`, `refuseMerge` | Legion, GitHub | A task whose last step passed at its head, with each attester's counted pass holding its head, no fix and CI passed, is done, or starts its merger and its retro together; GitHub merges it after the tasks it needs are done, or refuses, which returns it. | R7, R12, R13, R24 |
+| `lastDone`, `merge`, `refuseMerge` | Legion, GitHub | `mergerStarts` starts the merger and the task's one retro after current last-step and attester passes. `canMerge` also requires `finishChecks` and done needs. A refused merge returns the task. | R7, R12, R13, R24 |
 | `subReport` | sub-owner | The sub-owner reports its task passed once its parts are done; its work is their joined work. | R10 |
 | `ciReport`, `startFix`, `runFix`, `endFix`, `afterFix`, `ciNotice` | CI, Legion, agent | A CI result at a head; a fix of the first implementation step when the conditions of R7a hold, at most once for each check and head, in its agent's session; no other push while it runs; the three ways after it; the owner told when no fix can start. | R7, R7a |
 | `stop`, `restart` | owner | The owner stops a task and its parts; a later version restarts a stopped task at its first step. | R16 |
+| `proposeVersion` | owner | Delivers the next candidate while the workflow runs. `versionRefusals` checks its structure, ownership, editable task phases and new attestation targets. Refusal retains accepted runtime. | R14, R16 |
+| `rerunCi`, `returnByOwner` | told owner | After an unhandled failed-check notice, runs the job again at the same head or returns to an implementation step already reached. | R7a, issue R1/R2 |
 | `reportDefect`, `nextChange`, `close` | role, Legion | A defect seen after the last step passed waits and starts the next change; the issue closes when every task is done, CI passed and no defect waits. | R22, R23 |
 
-## The five texts
+## The approved text
 
-Each run is one plan under one text, chosen at init among the pairs the refusals accept.
+`plan_form.isV40` and `workflow.v40` identify `approved` as root spec version 40.
+`v40Rule` applies its rules unless a test drops one.
+The `v-`, `v2-`, `v3-` and `v4-` prefixes are retained rule names, not runtime variants.
+`v37` is a test-only text in `workflow_test.qnt` for findings 1 to 7.
+The three main modules and `gen/families.ts`'s `TEXTS` and `SHARD_TEXTS` select only `approved`.
 
-- `approved`: dispatch://INFRA-3570/spec at version 37. Its rules for the workflow are those of version 32, which states
-  the same text as version 30: version 32 changes from version 30 only which checks a testing step runs again at a later
-  head (R26, R27), which is below the model's level (the R27 row below). Version 37 adds to R13 and R27 a read of a
-  merge of main that resolved a conflict after the last step, which the model does not state (the R13 and R27 rows
-  below), and it changes in its Design how R23's texts ship.
-- `variant`: the approved text with the rules of the first model's early-start arm, ported from its sources
-  (dispatch://INFRA-3570/artifact/workflow-model-v29-policies-tar-gz): a stale pass runs again at the head that holds the
-  write, and a re-read whose only new commits are cleanups pushes nothing (F-A, `v-confirm-stale`, `v-cleanup-readonly`);
-  an attester that wrote part of the judged change is replaced by a fresh agent of its role (`v-substitute`); a done
-  task keeps its verdicts and a later failure of it is a defect (F-C, `v-late-defect`); joined steps that share an agent
-  run in turn (F-E, `v-serialize-joined`); Legion tells every newly attested head, and a task that started early takes
-  it before it is done (`v-notify-head`, `v-adopt-head`); an attesting task finishes only after its targets are done
-  (`v-targets-done`); and the refusals change: any attester keyed to an implementation step of its target (F-B) and any
-  cycle of waits among starts, reports, finishes and merges (F-D) are refused, two joined steps with one key are not.
-- `variant2`: the variant, with each of its rules and refusals (`useVariant` holds for it), and a candidate rule for
-  each of the three findings that the variant keeps (findings 1, 2 and 6 below), so that a person can decide the root's
-  rules on evidence (INFRA-6542 R5). `variant2`, `variant3` and `variant4` apply the last two (`useVariant2`), and only
-  `variant2` the first:
-  - `v2-return-earlier` (finding 1): a failed attestation returns its task to the last implementation step at or before
-    the failed step (where an implementation step runs together with the failed step, to their group, R25). Where
-    there is none (a red test first, plan `stale`), the failure returns nothing: the task goes on to its next group,
-    the step loses its pass, and it runs again after the implementation (`confirm`), so a later attestation must pass.
-  - `v2-retro-once` (finding 2): a task's retro starts once; a later pass of its last step, after GitHub refused the
-    merge, starts the merger alone.
-  - `v2-ci-stop` (finding 6): where no fix can start because the task has no implementation step, Legion stops the task
-    and tells its owner, so the run ends with the task stopped and its owner told.
-- `variant3`: `variant2` with one candidate rule in place of `v2-return-earlier`, for that rule's break over R4's
-  family (finding 8 below), as the root's architect decided
-  (dispatch://INFRA-6542/comment/ad4ee605-d7ce-4ec6-b41a-c360187f6478; INFRA-6542 R5). It applies the variant's rules
-  and refusals (`useVariant`), `v2-retro-once` and `v2-ci-stop` (`useVariant2`), and not `v2-return-earlier`; its own
-  rule applies in `variant3` and in `variant4` (`useVariant3`):
-  - `v3-return-together` (finding 8; R7, R24): returns that land on one task are decided together. Each return names a
-    step: a failed attestation of its own task the last implementation step at or before the failed step, as
-    `v2-return-earlier` names it, and none where there is none, so the task goes on as there (`ownReturn`); an
-    attester's failure of another task that task's last implementation step (R24); and every other failure what it
-    names in the approved text. Where one settle returns a task both for its own group of the settle's batch (R25) and
-    for an attester of another group, the task goes back to the earliest step that either names (`settle`), and
-    `enter` resets every step of the task from that step on: its state goes back to `Idle`, `Ready` for the step's
-    group, and its report to none, so that no later step is `Ready` until its earlier steps pass again. A return that
-    lands on a task that an earlier return sent back, which has not passed its last implementation step again since,
-    shares that rework, as in the other texts.
+The approved text replays stale passes (`confirm`, `v-confirm-stale`) and refuses cleanup-only replays that push
+(`v-cleanup-readonly`, R24/R26).
+`proposedAgent` substitutes an independent agent and retains that substitute for later runs (`v-substitute`, R6/R24/R26).
+Done targets keep their verdicts, and later failures become defects (`doReportFailure`, `v-late-defect`, R7/R22).
+Joined same-key steps run in turn (`freeForStep`, `v-serialize-joined`, R6/R14).
+`captureCertificates` and `tellAttested` announce every new attested head, including the first and heads attested during a fix.
+`earlySatisfied` requires consumers to hold their attested inputs (`v-notify-head`, `v-adopt-head`, R24).
+`targetsDone` keeps an external attester's task unfinished until its targets are done (`v-targets-done`, R7/R24).
 
-  `gen/families.ts` wrote each shard's main module for `variant3` in place of `variant2` (`SHARD_TEXTS`), until
-  `variant4` took that place. Its fixture `returns-together-variant3` is a setup of `plan_workflow.qnt`,
-  `deep.qnt` and `sim_deep.qnt`, as every fixture is, and of the modules cut to `variant3`: `fast_variant3.qnt`,
-  `deep_variant3.qnt` and `sim_deep_variant3.qnt`. `variant3` runs in every run of the model, as the other texts do: the
-  fast check's leg `variant3` and the deep run's setups, corpus and simulator parts (INFRA-6542 R4 and R5;
-  dispatch://INFRA-6542/comment/f20ae85b-9c89-4082-bba1-ad4919a64f82).
-- `variant4`: `variant3` with one candidate rule more, for `variant3`'s break of `completion` over R4's family
-  (finding 9 below), as the root's architect decided
-  (dispatch://INFRA-6542/comment/33678eaa-e7a5-40f2-ac86-2c18e98e35ee; INFRA-6542 R5). It applies every rule and
-  refusal of `variant3` (`useVariant`, `useVariant2`, `useVariant3`); only `variant4` applies its own rule
-  (`useVariant4`):
-  - `v4-return-ends-replay` (finding 9; R7, R24): a return that lands on a task while a replay of its stale passes
-    (`confirm`) is open ends that replay. Each replayed step that has not reported goes back to the report it had before
-    the replay, so it runs again, at the head that holds the rework, once the task has passed its last step again. In
-    the model the rule is in `resetTarget`, before `enter`: each step of the task's open replay (`probe`) whose state is
-    not `Reported` goes back to `Reported`; `confirm` clears neither the step's report nor its pass, so the old stale
-    pass is still there and `staleStep` takes the step again. The rule is not in `enter`, where `rejoin` and `afterFix`
-    would end replays with no failure to pay for them in the completion measure (`measureDecreases`); only a settle
-    that returns a task, whose failed report pays for it, and GitHub's refusal of a merge, which finds no replay open,
-    call `resetTarget`.
+`ownReturn` selects an implementation step at or before a failed own-task attestation.
+Without one, the task goes on and the failed step runs again after the last step passed (R7/R24).
+`settle` combines returns in one report batch at one head and chooses their earliest destination (`v3-return-together`).
+Returns from different heads apply in sequence and share unfinished rework through `repairing` (R24).
+`resetTarget` ends open replays before a return and retains their stale reports and passes (`v4-return-ends-replay`).
+`replay-ended-notice` records why those runs ended.
+`v3ReturnTogetherTest` and `v4ReturnEndsReplayTest` check the repaired paths on `returnsTogether`.
+Their planted faults retain the wrong-start and stranded-replay cases in `faults_test.qnt` and `faults_deep_test.qnt`.
 
-  `gen/families.ts` writes each shard's main module for `variant4` in place of `variant3` (`SHARD_TEXTS`). Its fixture
-  `returns-together-variant4` is a setup of `plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt`, and of the modules cut
-  to `variant4`: `fast_variant4.qnt`, `deep_variant4.qnt` and `sim_deep_variant4.qnt`. `variant4` runs in every run of
-  the model, as the other texts do: the fast check's leg `variant4` and the deep run's setups, shard, corpus and
-  simulator parts (INFRA-6542 R4 and R5; dispatch://INFRA-6542/comment/33678eaa-e7a5-40f2-ac86-2c18e98e35ee).
+`lastDone` starts a merging task's merger and retro after its last step and attesters pass at its head
+(`merger-at-attested`, R13).
+The merge still waits for `finishChecks`.
+`v2-retro-once` prevents a second retro after a refused merge (`v2RetroOnceTest`).
+`ciNotice` stops a task with no implementation step only before its merge (`v2-ci-stop`, R7a).
+`v2CiStopTest` checks that stop, and `ciStopBeforeMergeTest` checks the notice and owner's rerun at the merge.
+
+### Verdicts and shared rework
+
+Two confirmed departures of historical `variant4` from version 40 have separate rules and fixed tests:
+
+- `fail-records-verdicts` (R7/R24): `doReportFailure` records a verdict on every live target.
+  It removes the pass of each failed target and records a pass on every other live target at the report's read head.
+  A report that fails only done targets therefore passes its remaining targets.
+  `failRecordsVerdictsTest` closes that case on `multitarget`.
+  `failRecordsUnfailedPassTest` checks an unfailed live target when another live target fails.
+  Dropping the rule breaks `completion` in `faults_test.qnt`'s `failRecordsVerdictsTest` and
+  `failRecordsVerdictsReducedTest`.
+
+- `return-shares-rework` (R7a/R24): `rework` marks returns from a task's own group and a fix's first or second way.
+  `resetTarget` marks external returns too.
+  A later return shares that work until the task passes its last implementation step again.
+  `returnSharesReworkTest` checks a fix followed by an external failure on `returnsTogether`.
+  The same-named fault test and `returnSharesReworkReducedTest` break `onlyAllowedStarts` when the rule is dropped.
+
+`return-waits-fix` retains a return while a fix is open or awaits its end handling (R7/R7a).
+`Fix.held`, `resetTarget`, `groupReturn` and `afterFix` apply the earliest pending destination.
+`returnWaitsFixTest` checks a fix with no commit.
+`returnSharesFixReworkTest` checks a return that shares a fix's new commits.
+These behavior checks are separate from a property-breaking fault.
+
+### The told owner's failed-check actions
+
+After `ciNotice` records `fail-noticed`, `ownerMayAct` offers the told owner two actions.
+`rerunCi` gives a new result at the same head and charges another failure to `ciFails`.
+`returnByOwner` returns to the last implementation position at or before the current position.
+The decision treats that owner as a fair agent (issue R1/R2 and
+dispatch://INFRA-6542/comment/6c23f196-ba13-4712-8dfa-e57b02328147).
+`completion`, `stoppedAndTold` and `noSilentStuck` keep their existing endpoints.
+
+`sharedPartRerunTest` and `sharedPartReturnTest` both close the `shared-part` case after a no-commit fix and another failure.
+`independentRerunTest` and `independentReturnTest` close the `independent` case at its merge, with one retro.
+The fault `action-owner-ci` removes both owner actions.
+`actionOwnerCiDeepTest` then checks the stuck `shared-part` state through the deep reduction's `enabledWork` guard.
+
+`ownerReturn` offers no return before the task reaches an implementation position.
+`ownerReturnBeforeImplementationTest` checks the INFRA-57 normal regression.
+Its task 21 remains at planner step 40, implementation step 41 stays idle, and a same-head rerun remains available.
+`doPass` clears `repairing` when the last implementation step passes.
+`ownerReturnAfterReworkTest` checks that rule on `oldinput` after a refused merge.
+The next owner return resets the implementation instead of sharing completed rework, and the issue closes with one retro.
+
+### Later versions and wait-cycle refusals
+
+This subsection describes the delivered API at `81e94ca5`.
+That revision does not yet satisfy R16's required task addition and removal.
+The architect requires both in plan v53
+(dispatch://INFRA-6542/comment/d31d01b3-f79c-4375-85e9-0adcf2533ecd).
+The fixed-task slice is not an accepted gap in the requirement.
+
+R14's wait-cycle refusal is applied at three points:
+
+- Initialization uses `refusals`, `refusalsAt` and `initialTasks` in `plan_form.qnt`, through `admits`.
+
+- Adding a reserved part uses `facts.refusedAdds` and `resetTarget`'s `add-wait-cycle`.
+  `addCycleTest` and `addWaitCycleTest` check that the initial plan runs before the cyclic part is refused.
+  The existing tasks remain present, the sub-owner is told, and the returned task stops with its owner told.
+  `addWaitCycleDeepTest` checks the fault that admits the cyclic part.
+
+- Each proposed later version uses `versionRefusals` and `refusalsAt(candidate, text, present)`.
+  `version-wait-cycle` removes only the delivery-time wait-cycle refusal in its fault tests.
+  It does not change initial admission.
+
+`Proposal` is `{ owner: int, plan: Plan }`.
+`Setup.proposals` is a bounded list in delivery order.
+With proposals, `WorkflowState.versions[0]` holds the accepted plan and later entries hold undelivered candidates.
+Initialization admits only the initial plan, not those candidates.
+`canProposeVersion` requires version budget, a pending candidate and a running workflow.
+`otherMoves` offers `proposeVersion`, and `step` executes `doProposeVersion`.
+An unchanged-plan `restart` is a separate action, not the whole version model.
+
+At `81e94ca5`, `versionShape` keeps tasks, steps, owners and reserved parts fixed.
+Needs, explicit merges and attestation targets may change.
+This describes that revision's limit, not the approved requirement's scope.
+R16 requires later versions to add tasks and remove waiting or stopped tasks.
+The required reserved-slot implementation and its new refusal controls are not described by this older API.
+R16's text-only change to a running task remains outside the model because `Plan` holds no task text.
+
+`versionRefusals` refuses structural edits of running tasks or tasks written by another owner (R16).
+It also refuses newly introduced attestation targets that are already done (R14).
+Acceptance recomputes `facts`.
+A changed stopped task shares `restartTasks` with the unchanged-plan restart, without another version charge or session change.
+A refusal consumes the proposal and one version budget and records `(proposingOwner, "version-refused")`.
+It retains the accepted plan, facts, heads, reports, passes, agents and other runtime fields.
+That path calls `applyStep` directly, without normalizing runtime state.
+
+The fixture `version-cycle` starts from `versionBase` with two proposals and version budget 2.
+`versionValid` changes tester 2's needs without a cycle.
+`versionCycle` also changes reviewer 3's needs and creates a cycle between the separate merges.
+`versionPlansTest` checks those plan refusals.
+`validVersionTest` checks acceptance while both implementers run.
+`refusedVersionTest` compares the whole state across the next refusal, then runs the retained plan to closure.
+Task 0 has already pushed before that refusal.
+`versionRunningTaskRefusedTest`, `versionOtherOwnerRefusedTest` and `versionStoppedTaskTest` check the R16 cases.
+`versionWaitCycleTest`, `versionWaitCycleReducedTest` and `versionWaitCycleDeepTest` drop only `version-wait-cycle`
+and check the resulting completion failure.
+
 
 ## Properties
 
@@ -466,6 +420,10 @@ Each property states a paragraph of the issue spec's R2. A transition monitor (`
 state before and after each action and records the name of each property the action breaks; the monitors are written
 from R2's words, not from the guards, so that a planted fault that removes a guard is still seen. `completion`,
 `noSilentStuck` and `restartable` read the current state.
+The Kind column retains the historical `hold` and `violate (finding)` classification used by the generators.
+It does not assert a current break: every production hold run now includes all 21 properties.
+Final exhaustive results remain unmeasured here.
+
 
 | R2 paragraph | Property | What it says | Kind |
 | --- | --- | --- | --- |
@@ -485,34 +443,30 @@ from R2's words, not from the guards, so that a planted fault that removes a gua
 | Retro and close | `oneRetroPerMerge` | Each merge has exactly one retro. | violate (finding) |
 | Retro and close | `oneRetroPerMergeOnFixtures` | `oneRetroPerMerge` on the fixture setups that name it. | hold |
 | Retro and close | `closeOnlyWhenDone` | The issue closes only when every task is done, CI passed at each task's head and no defect waits. | hold |
-| Completion | `completion` | In every state some action can happen, or the issue closed, or a task stopped with its owner told and nothing else can happen. | violate (finding) |
+| Completion | `completion` | In every state some action can happen, the issue is closed, or a present task is stopped with its owner told (`stoppedAndTold`). | violate (finding) |
 | Completion | `completionOnFixtures` | `completion` on the fixture setups that name it. | hold |
 | Completion | `noSilentStuck` | In every state the issue is closed, or some action can happen, or someone was told. | violate (finding) |
 | Completion | `restartable` | While the issue is open and the owner has a later version left, the owner's restart of each stopped task is among the moves the model offers (`otherMoves`), before the reduction picks the moves that `step` may take now. | hold |
 | Completion | `measureDecreases` | Every step makes the completion measure smaller, so every run is finite: no cycle, and no step that changes nothing. | hold |
-| Refusals | the refusal faults | Each refusal removed but `refuse-joined-key` lets in a plan that breaks a property (see the faults; `refuse-joined-key` breaks none, "Faults that break no property"); every plan the model admits keeps every hold property. | — |
+| Refusals | the refusal faults | The catalog distinguishes property-breaking refusals from refusals subsumed by other rules. Accepted plans are checked against the configured properties. | — |
 
-`completionOnFixtures`, `onlyAllowedStartsOnFixtures`, `oneRetroPerMergeOnFixtures` and `attestedMergeOnFixtures` are
-the four violate properties read only on the fixture setups marked for them, where the setup's text keeps them: each is
-`hold`, and a planted fault that breaks one of them shows a stuck run, a wrong start, a second retro or a merge without
-a current pass that the text itself does not give. The variant's setup of finding 7 marks `attestedMerge`, so its twin
-checks that the variant keeps it. Variant2's setups of findings 1, 2 and 6 (`stale-variant2`, `independent-variant2`,
-`stopped-variant2`) mark `onlyAllowedStarts`, `oneRetroPerMerge` and `completion`, so their twins check that variant2
-keeps each on its finding's plan. Variant3's setup of finding 8 (`returns-together-variant3`, plan `p6031` at the
-family's bounds) marks `onlyAllowedStarts`, so its twin checks that variant3 keeps it there. Variant4's setup of
-finding 9 (`returns-together-variant4`, the same plan at the same bounds) marks `completion`, so its twin checks that
-variant4 keeps it there.
+The four fixture twins read their properties only on setups that name them in `Setup.twins` (`onFixtures`).
+The approved `done-target-restart` fixture names `attestedMerge`.
+`retro-refused` names `oneRetroPerMerge`, and `stopped-ci-fail` names `completion`.
+`returns-together` names `onlyAllowedStarts` and `completion`.
+`add-cycle` and `version-cycle` name `completion`.
+These tests exercise the approved rules, not another run of the historical texts.
 
-`measureDecreases` checks the completion measure (`measure` in `workflow.qnt`): a list of naturals compared in order,
-first the budgets left (later versions, stops, refused merges, defects, failed CI results, failed reports), then the work
-left (failed reports not acted on, returned targets, rechecks to wait for, commits not yet in each head and on main, in
-the variant the passes that are or will be stale, CI results and fixes, the groups and steps left in each task, waiting
-defects, notices and offers to send, the close). An act that moves work back (a return, a replay, a restart) is paid by
-an entry above the ones it raises. A step that its task will still run (an idle step of a waiting task, or of a later
-group of a running one) counts among the passes that will be stale as it will once ready, on its task's head, so that
-a task's start or a group's advance raises no entry. A return to a later group (of a target, or one that ends a replay)
-can leave a step of an earlier group ready or active: the steps left count it, and in the variant it counts as stale,
-since it reports on whatever base its task then holds. A step that does not make the measure smaller breaks the
+`measureDecreases` checks `measure` in `workflow.qnt`, a list of naturals compared lexicographically.
+It counts remaining versions, stops, refused merges, defects, CI failures and failed reports before the work they can create.
+It also counts unhandled failed checks and fixes, repairs, rechecks, missing commits, stale passes, task steps and notices.
+Owner actions `rerunCi` and `returnByOwner` lower the unhandled-failure count.
+An action that moves work back must be paid by an earlier entry.
+A step that its task will still run counts among the passes that will be stale, on its task's head.
+A task's start or a group's advance therefore raises no stale-work entry.
+A return to a later group, including one that ends a replay,
+can leave a step of an earlier group ready or active: `taskRank` counts it and `staleWork` counts its stale read.
+A step that does not make the measure smaller breaks the
 property: `broken` records `measure`. Each state stores its own measure (`measured`), so that each step computes the
 measure of the state it reaches and no other. Such a list cannot get smaller forever, so where it holds every run is
 finite, with no fairness assumption; where `completion` holds too, a run that cannot go on ends closed or with a task
@@ -539,8 +493,8 @@ happens.
 | `didEarlyStart` | a task started before a task it needs was attested | `startOrder`, `attestedMerge` |
 | `didTakeHead` | an agent took an attested head it was told | `attestedMerge`, `measureDecreases` |
 | `didStalePass` | a later write made a pass stale | `attestedDone`, `completion` |
-| `didConfirm` | (variant) a stale pass ran again | `completion`, `measureDecreases` |
-| `didSubstitute` | (variant) a fresh agent took an attesting step whose agent wrote part of the change | `noOwnPass` |
+| `didConfirm` | a stale pass ran again (`confirm`) | `completion`, `measureDecreases` |
+| `didSubstitute` | a fresh agent took an attesting step whose agent wrote part of the change (`proposedAgent`) | `noOwnPass` |
 | `didAgentWait` | a ready step waited while its agent did another step | `oneStepPerAgent` |
 | `didFix` | a fix pushed a commit | `fixAlone`, `oneFixPerHead`, `noLostWork` |
 | `didFixNoCommit` | a fix ended with no commit | `oneFixPerHead` |
@@ -551,32 +505,29 @@ happens.
 | `didRestartedDone` | a restarted task reached done | `restartable`, `completion` |
 | `didDefect` | a defect waited after the last step | `closeOnlyWhenDone` |
 | `didNextChange` | the next change took a waiting defect | `closeOnlyWhenDone` |
-| `didLateDefect` | (variant) a done task's later failure became a defect | `doneStays` |
+| `didLateDefect` | a done task's later failure became a defect (`doReportFailure`) | `doneStays` |
 
 ## Rules and planted faults
 
-Each rule the model states is one guard, named in `RULES` of `workflow.qnt` and written `rule(w, "<name>", ...)`, so
-that dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` can be dropped the same way,
-and so can two actions (`actionOn`): the sub-owner's report (`action-subReport`), the control of the witness check, and
-the owner's restart (`action-restart`), the control of `restartable`. The dropped rule is a fact of the run: it is the
-module's `DROP` (`""` in the three main modules); the refusals of init read it (`admits`), and `facts` records it in
-the run's `info.drop`, which `rule` and `actionOn` read. A planted fault is an instance of `workflow.qnt` that binds
-`DROP` to the fault's name, in a `quint test` that takes fixed actions and fails unless the property of the table
-below breaks (R3). `gen/faults.ts` holds the catalog of the faults, the rows of that table, and
-`gen/faults.test.ts` holds the catalog to the model: it fails when the catalog and `workflow.qnt` name different faults,
-when a fault names neither a property that `workflow.qnt` declares nor a reason, when a fixture is no fixture of
-`examples.qnt`, or when a test of the two files below tests a fault that breaks no property, checks another property
-than the catalog's, or leaves a fault that breaks a property with no test.
+`workflow.qnt`'s `RULES`, `refusalFaults` and `actionOn` name the faults.
+`DROP` selects one, and `facts` records it in `info.drop`.
+Production modules bind `DROP = ""`.
+The action faults remove the sub-owner's report, the unchanged-plan restart or both told-owner CI actions.
+The catalog `FAULTS` in `gen/faults.ts` supplies each rule, root citation, breaking property and fixture, or a `why` entry.
+The table below follows that catalog.
 
-`faults_deep_test.qnt` holds one test for each fault that breaks a property but `v-late-defect`: it starts from the
-fault's fixture under `REDUCE_CHAINS_UNCODED`, the deeper run's reading of the reduction, where every act goes through
-one helper that refuses any move `enabledWork` does not offer. Twice a planted fault was caught by the fast check's
-simulator and missed by the deeper run's TLC because its fixture ran reduced under `chains+uncoded` (`fix-step-order` at
-`7ef94cc0` and `close-no-defect` at `07021c0f`); these tests are the deterministic check of that kind. `faults_test.qnt`
-reaches each fault's violation by fixed actions on its fixture's plan, unreduced and reduced under `all`.
-`v-late-defect` has its tests there alone (`lateDefectTest`, about 40 acts): random runs of its fixture at 30 steps did
-not reach its break (none in 1,000 runs, and 2 in 1,000 at 50 steps). `repeat-attestation` and `take-offer` have no
-fixture: their tests run plan `early`.
+Property-breaking faults have fixed-action tests in `faults_test.qnt`, `faults_deep_test.qnt`, or both.
+The deep tests start from their named `FIXTURES` setup under `REDUCE_CHAINS_UNCODED`.
+`deep_fault.act` refuses any action absent from `enabledWork`.
+`v-late-defect`, `fail-records-verdicts` and `return-shares-rework` have their breaking tests in `faults_test.qnt`, not the deep file.
+The replay-ending fault uses the `chains+uncoded` reduced scope, where its stranded ready tester can occur.
+`take-offer` has no catalog fixture and starts from plan `early`.
+`gen/faults.test.ts` compares the catalog with the model, fixtures, test instances and broken properties.
+
+Earlier reduction checks missed `fix-step-order` at `7ef94cc0` and `close-no-defect` at `07021c0f`.
+The fixed-action deep tests retain those cases.
+An earlier simulator search of `v-late-defect` found no break in 1,000 runs of 30 steps, but two in 1,000 of 50 steps.
+Its deterministic tests do not rely on that search.
 
 | Rule | Root | What it keeps | Fault breaks |
 | --- | --- | --- | --- |
@@ -586,17 +537,15 @@ fixture: their tests run plan `early`.
 | `agent-free` | R6 | A step, or a fix, starts only when its agent does no other step. | `oneStepPerAgent` |
 | `fix-step-order` | R7a | A later implementation step waits while a fix runs or waits. | `onlyAllowedStartsOnFixtures` |
 | `fix-only-push` | R7a | No other step pushes to a task's branch while its fix runs. | `fixAlone` |
-| `own-pass` | R26 | An agent passes no task whose change holds its own implementation commit. | `noOwnPass` |
+| `own-pass` | R26 | An agent passes no behavior it wrote. | none: substitution and keyed-attester refusal subsume it |
 | `return-destination` | R7, R24 | A failure returns to the step it names, or the first implementation step before it, or an attester's target's last implementation step. | `onlyAllowedStartsOnFixtures` |
 | `group-reported` | R25 | A group settles once, after every step of it reported. | `onlyAllowedStartsOnFixtures` |
 | `default-common-head` | R25 | The default steps' acceptance starts only when the tester and the reviewer passed one head. | `onlyAllowedStartsOnFixtures` |
 | `preserve-done` | R7 | A done task does not return, and no stop reaches it. | `doneStays` |
-| `rejoin-repaired` | R24 | An attesting task reads a returned target again only after its implementation step passed again. | `completionOnFixtures` |
-| `repeat-attestation` | R24 | Legion tells a new attested head after a failed attestation passed again. | `measureDecreases` |
+| `rejoin-repaired` | R24 | An attesting task rereads returned work only after its repair. | none: `v-confirm-stale` repeats a premature read |
 | `take-offer` | R24 | An agent takes only a head Legion told it, in a started task. | `measureDecreases` |
 | `last-at-head` | R7 | A task is done only when its last step passed at its head. | none (see below) |
 | `all-attesters` | R7, R24, R26 | A task is done only when each step that attests it passed at a head that holds its head, by an agent with no commit of it. | `attestedDone` |
-| `early-inputs` | R24 | A task that started before an input was attested is done only when that input is attested at a head it holds. | `attestedMergeOnFixtures` |
 | `no-open-fix` | R7a | A task is done only when no fix runs or waits. | `doneStays` |
 | `current-ci` | R7, R7a | A task is done only when CI passed at its head. | `completionOnFixtures` |
 | `separate-merge` | R12 | A task that merges by itself goes through the merger. | `mergeOrder` |
@@ -613,48 +562,90 @@ fixture: their tests run plan `early`.
 | `close-done` | R22 | The issue closes only when every task is done. | `closeOnlyWhenDone` |
 | `close-ci` | R22 | The issue closes only when CI passed at each task's head. | none |
 | `close-no-defect` | R22 | The issue closes only when no defect waits. | `closeOnlyWhenDone` |
-| `v-confirm-stale` | F-A | Variant: a stale pass runs again. | `completionOnFixtures` |
-| `v-cleanup-readonly` | F-A | Variant: a re-read whose new commits are cleanups pushes nothing. | none |
-| `v-substitute` | R26, variant | Variant: an attester that wrote part of the change is replaced by a fresh agent. | `completionOnFixtures` |
-| `v-late-defect` | F-C | Variant: a done task's later failure is a defect. | `completionOnFixtures` |
-| `v-serialize-joined` | F-E | Variant: joined steps that share an agent run in turn. | `oneStepPerAgent` |
-| `v-notify-head` | F-A, variant | Variant: Legion tells every newly attested head. | `completionOnFixtures` |
-| `v-adopt-head` | F-A, variant | Variant: a task that started early takes each attested head of its inputs before it is done. | `attestedMergeOnFixtures` |
-| `v-targets-done` | the early-start arm, variant | Variant: an attesting task finishes only after its targets are done. | `completionOnFixtures` |
-| `v2-return-earlier` | finding 1, INFRA-6542 R5, variant2 | Variant2: a failed attestation returns its task to the last implementation step at or before the failed step; where there is none, it returns nothing, the task goes on and a later attestation must pass. | `onlyAllowedStartsOnFixtures` |
-| `v2-retro-once` | finding 2, INFRA-6542 R5, variant2 | Variant2, variant3 and variant4: a task's retro starts once; after a refused merge, the merger starts alone. | `oneRetroPerMergeOnFixtures` |
-| `v2-ci-stop` | finding 6, INFRA-6542 R5, variant2 | Variant2, variant3 and variant4: where no fix can start because the task has no implementation step, Legion stops the task and tells its owner. | `completionOnFixtures` |
-| `v3-return-together` | R7, R24, finding 8, INFRA-6542 R5, variant3 | Variant3 and variant4: returns that land on one task are decided together: a failed attestation of its own task names the last implementation step at or before the failed step (none where there is none: the task goes on), the task goes back to the earliest step that any of its returns names, and every later step of the task is reset. | `onlyAllowedStartsOnFixtures` |
-| `v4-return-ends-replay` | R7, R24, finding 9, INFRA-6542 R5, variant4 | Variant4: a return that lands on a task while a replay of its stale passes is open ends that replay: each replayed step that has not reported goes back to the report it had before, and runs again at the head that holds the rework once the task has passed its last step again. | `completionOnFixtures` |
-| `refuse-cycle` | R14 | A task that needs itself through other tasks is refused. | `completionOnFixtures` |
+| `v-confirm-stale` | R7, R13, R24, F-A | A stale pass runs again at a head that holds the write. | `completionOnFixtures` |
+| `v-cleanup-readonly` | R24, R26, F-A | A cleanup-only replay pushes nothing. | none: no property limits cleanup commits |
+| `v-substitute` | R6, R24, R26 | A fresh agent takes an attesting step whose agent wrote behavior in the judged change. | `completionOnFixtures` |
+| `v-late-defect` | R7, R22, F-C | A done target's later failure is a defect, not a return. | `completionOnFixtures` |
+| `v-serialize-joined` | R6, R14, F-E | Joined same-key steps run in turn. | `oneStepPerAgent` |
+| `v-notify-head` | R24, F-A | Legion tells every newly attested head. | `completionOnFixtures` |
+| `v-adopt-head` | R24, F-A | A consumer holds each attested input head before it finishes. | `attestedMergeOnFixtures` |
+| `v-targets-done` | R7, R24 | An external attester's task finishes only after its targets are done. | `completionOnFixtures` |
+| `v2-retro-once` | R13, finding 2 | A task has one retro. After a refused merge, the merger restarts alone. | `oneRetroPerMergeOnFixtures` |
+| `v2-ci-stop` | R7a, finding 6 | An unhandled failed check stops a task with no implementation step before its merge. | none: the told owner's rerun also ends the wait |
+| `v3-return-together` | R7, R24, finding 8 | Returns in one settle choose the earliest destination and reset its later steps. | `onlyAllowedStartsOnFixtures` |
+| `v4-return-ends-replay` | R7, R24, finding 9 | A return ends open replays and retains their stale passes for later replay. | `completionOnFixtures` |
+| `fail-records-verdicts` | R7, R24 | A failed report records failures and passes on all its live targets. | `completion` |
+| `return-shares-rework` | R7a, R24 | Own-group returns and fixes mark unfinished rework that later returns share. | `onlyAllowedStarts` |
+| `rerun-failure-goes-on` | R7, R24 | A failed replay with no earlier implementer advances with its report. | none: the post-failure destination property is missing |
+| `merger-at-attested` | R7, R13 | Current last-step and attester passes start the merger and retro before finish checks. | none: no property checks their start time |
+| `replay-ended-notice` | R24 | Legion tells the replayed agent that its run ended and why. | none: notice-content coverage is missing |
+| `return-waits-fix` | R7, R7a | A return waits for the open fix's end and shares any fix return. | none: fix-preservation coverage is missing |
+| `add-wait-cycle` | R10, R14 | A cyclic added part is refused, existing tasks remain, and the returned task stops with notice. | `completionOnFixtures` |
+| `version-wait-cycle` | R14, R16 | A cyclic proposed version is refused at delivery, retaining accepted runtime and notifying its owner. | `completionOnFixtures` |
+| `refuse-cycle` | R14 | A cycle of needs is refused. | none: `refuse-wait-cycle` subsumes it |
 | `refuse-needs-part` | R14 | A task that needs a part of another task is refused. | `completionOnFixtures` |
 | `refuse-steps-and-owner` | R14 | A task with both steps and a sub-owner is refused. | `completionOnFixtures` |
 | `refuse-unattested` | R14, R24 | An implementation task that no step attests is refused. | `attestedDone` |
-| `refuse-attester-keyed` | R14, R24, R26 | An implementation task whose every attester has the key of its implementation step is refused (variant: any attester). | `completionOnFixtures` |
-| `refuse-merge-wait` | R12, R14 | An attester of a task that merges by itself that needs a task waiting for that merge is refused. | `completionOnFixtures` |
-| `refuse-joined-key` | R14, R25 | Two steps with one key among steps that run together are refused (approved text only). | none |
-| `refuse-wait-cycle` | F-D | Variant: any cycle of waits among starts, reports, finishes and merges is refused. | `completionOnFixtures` |
+| `refuse-attester-keyed` | R14, R24, R26 | Any attester keyed to an implementation step of its target is refused. | none: `v-substitute` supplies an independent agent |
+| `refuse-merge-wait` | R12, R14 | An attester cannot need a task waiting for its target's separate merge. | none: `refuse-wait-cycle` subsumes it |
+| `refuse-wait-cycle` | R14, F-D | Initial tasks cannot contain cyclic waits among starts, reports, last passes, finishes and merges. | `completionOnFixtures` |
 | `action-subReport` | R10 | (the witness check's control) The sub-owner's report happens. | `completionOnFixtures`; `didSubReport` unreachable |
 | `action-restart` | R16 | (the control of `restartable`) A later version restarts a stopped task. | `restartable` |
+| `action-owner-ci` | R7a, issue R1/R2 | After an unhandled failed-check notice, the told owner reruns the job or returns to an implementation step already reached. | `completionOnFixtures` |
 
 ### Faults that break no property
 
-R3 asks the README to say, for each such fault, whether a property is missing or the spec does not need the rule.
+R3 requires a reason for every catalog entry with `why` instead of `breaks`.
+A missing property is different from a rule subsumed by another rule.
+The reasons below describe the current catalog, not an exhaustive search of all dropped-rule models.
+An `ok` simulator search proves no absence of counterexamples.
+No property coverage or exhaustive result is claimed for an unsearched fault.
 
-- `last-at-head`: a property is missing. R2 asks that attestations and CI be current at a task's done, but states nothing
-  about the last step of a task that is no attester (an acceptance step) having read the head; the fault lets such a
-  task be done on an acceptance of an older head.
-- `ci-notice-once`: the spec does not need the rule for any property of R2: R2 asks that someone be told, not how often.
-- `defect-after-last`, `next-change-done`: a property is missing. R2 states the close's conditions, not when a defect may
-  be reported or when the next change starts; the faults let a defect be reported, or the next change start, earlier,
-  and the close still waits for its conditions.
-- `close-ci`: the spec does not need the rule given the others: a task is done only when CI passed at its head
-  (`current-ci`), and nothing changes a done task's head, so the close's own CI condition is never the one that stops it.
-- `v-cleanup-readonly`: the spec does not need the rule within the model's bounds: the budget of cleanup commits
-  (`CLEANUPS`) already ends the re-reads it exists to end. Without that budget, `measureDecreases` is the property
-  for it.
-- `refuse-joined-key`: the spec does not need the rule: with the refusal dropped, R6's one-step-per-agent serialises
-  the two joined steps, and every property holds (the first model's finding 6).
+- `own-pass`: substitution before acquisition (`v-substitute`) and `refuse-attester-keyed` already prevent the own-author pass.
+
+- `rejoin-repaired`: `v-confirm-stale` repeats a premature read after the repair makes it stale.
+
+- `last-at-head`: a property is missing for the last group's read head.
+  `attestedDone` checks attester passes, not a non-attesting acceptance step's read.
+
+- `ci-notice-once`: R2 requires notice but has no property counting repeated owner notices.
+
+- `defect-after-last`: a property is missing for the phase in which a defect is reported.
+
+- `next-change-done`: a property is missing for when the next change consumes a defect.
+  The close still requires all tasks done.
+
+- `close-ci`: `current-ci` already requires CI at each done task's head, and done heads do not change.
+
+- `v-cleanup-readonly`: a property is missing that limits cleanup commits.
+  The finite `CLEANUPS` budget bounds them but does not establish this rule.
+
+- `v2-ci-stop`: the told owner's `rerunCi` can end the same wait (`action-owner-ci`).
+  Removing the stop therefore does not by itself remove every completion action.
+
+- `rerun-failure-goes-on`: a property is missing for where a failed replay goes.
+  `rerunFailureGoesOnTest` checks advancement on `stale-twice`.
+  `rerunFailureGoesOnDroppedTest` shows another replay at the same head without an R2 violation.
+
+- `merger-at-attested`: no property checks when the merger and retro start.
+  `mergerAtAttestedTest` and `mergerAtAttestedDroppedTest` distinguish the two start times.
+  `canMerge` still waits for finish checks, and `v2-retro-once` still permits only one retro.
+
+- `replay-ended-notice`: a property is missing for the notice's recipient and reason.
+  `noSilentStuck` checks only that some notice exists.
+  `replayEndedNoticeDroppedTest` shows the missing notice without claiming a property break.
+
+- `return-waits-fix`: a property is missing for the fix state that a return discards.
+  `returnWaitsFixDroppedTest` checks that loss and the existing transition properties.
+  It is a semantic control, not a property-breaking test.
+
+- `refuse-cycle`, `refuse-merge-wait`: `refuse-wait-cycle` already rejects these wait cycles.
+
+- `refuse-attester-keyed`: `v-substitute` supplies a fresh agent if that refusal is dropped.
+
+The four `*DroppedTest` controls above inspect the rule's behavior with exactly one `DROP`.
+They do not assert an R2 violation and do not replace the `why` entries.
+Restoring the dropped rule must invalidate their distinguishing expectation.
 
 ## Reductions
 
@@ -680,9 +671,10 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   do but `stopped`, `stopped-defect` and `shared-part`, the witness setups do not) and takes its module's scope, and
   `sim_deep` runs every interleaving of its plans (its fixtures read `all`). In both scopes the early CI pass of R1
   (below) comes only when nothing else can happen.
-  Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced (`all`) and
-  the unreduced model (`faults_test.qnt`, `workflow_test.qnt`), and each planted fault that breaks a property but
-  `v-late-defect` reaches its violation from its fixture under `chains+uncoded` (`faults_deep_test.qnt`); `no-open-fix`
+  Fixed-action tests in `faults_test.qnt` and `workflow_test.qnt` compare reduced and unreduced paths.
+  The catalog and `faults_deep_test.qnt` identify the faults tested through `enabledWork` under `chains+uncoded`.
+  No deep fault test is claimed for `v-late-defect`, `fail-records-verdicts` or `return-shares-rework`.
+  The `no-open-fix` fault
   needs, reduced, a plan where the agent is busy with another task (`sharedImplementer` in `faults_test.qnt`; its fixture
   `shared-part` runs every interleaving), and `fix-step-order` a plan whose second implementation step is ready while
   the first one's fix waits or runs (`laterImplementation`), where it breaks its property in `chains+uncoded` too
@@ -736,78 +728,87 @@ R3 asks the README to say, for each such fault, whether a property is missing or
 
 ## Bounds
 
-A run is a plan, a text, and these bounds (`Bounds` in `plan_form.qnt`): `k` failed reports for each step, `ciFails`
-failed CI results for each named task, `cleanups` cleanup commits for each attesting step, `mergeRefusals` refused merges
-for each task, `stops` and `versions` of the owner, and `defects` the retro or merger may report. A commit's id is its
-step and its run, below ten runs. Every action is bounded by them, so every run ends (`measureDecreases`).
+A run has the `Bounds` of `plan_form.qnt`: `k` failures per step, `ciFails` per named task, `cleanups` per attester,
+`mergeRefusals` per task, and issue-wide `stops`, `versions` and `defects`.
+`MAX_RUNS` is 9, and `commitOf` encodes the step and run in each commit.
+`versions` bounds both unchanged-plan restarts and delivery of `Setup.proposals`.
+The proposal structure has the separate `versionShape` input bound described above.
+Where `measureDecreases` holds, each action lowers the finite completion measure.
 
-### The two runs
 
-- **The fast check.** To reach the two `violate` properties that only TLC found before without raising the simulator's
-  30 steps, `examples.qnt` `WITNESSES` adds three reduced setups (`retro-refused` and `retro-refused-variant` for
-  `oneRetroPerMerge`, and `done-target-refused` for `attestedMerge`) and `plan_workflow.qnt`'s `init` weights its setup
-  draw (`WEIGHTS`, storing no weight in state so TLC starts from the same setups). At seed `0x6542`, 2,000 samples and
-  30 steps, the simulator breaks `attestedMerge` in 21 traces (`approved`) and `oneRetroPerMerge` in 289 traces (261 in
-  `approved`, 28 in `variant`), while reaching each of the 23 witnesses in at least 10 traces and keeping all 16 `hold`
-  invariants. These counts are from before `variant3` joined the texts of `plan_workflow.qnt`, which adds its plan
-  setup to the draw; with it, each of the 23 witness runs still gave `violation` in the issue pod on 2026-12-07. The
-  witness runs are not measured since `variant4` joined the texts with its plan setup and its fixture.
-- **R4's family.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
-  together only in groups that a test or review step opens and that hold no implementation step, whose needs form no
-  cycle, whose keys follow the patterns of `gen/families.ts` and whose attesting steps attest what their task needs are
-  the family `ci_shape_1232` of `gen/families.ts`: 16,377 plans up to the renaming of tasks. TLC checked every 16th of
-  them (1,024 plans) with one failed report for each step, before R1 and R2: the hold invariants took 5 min 43 s for the
-  approved text (1,771,739 distinct states) and 27 min 24 s for the variant (6,808,651). So TLC's list of every state
-  does not fit the CI job for the whole family; the issue's architect has this measured, with the methods that may
-  (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0). At `e4cfeb32`, with the deeper run's scope
-  `chains+uncoded` and the completion measure, one such shard takes TLC 16 to 19 minutes for the approved text and 37
-  to 68 minutes for `variant2` (dispatch://INFRA-6542/artifact/report-md, "The family of INFRA-1232's shape"): all 16
-  shards come to about 315 and 860 minutes.
-- **The deeper run's TLC stage.** With the scope `chains+uncoded`, at `07021c0f`, the hold run of `deep.qnt` takes 76 s
-  for the approved text (56,428 distinct states), 128 s for the variant (104,930) and 71 s for `variant2` (45,363), and
-  each `violate` run 39 s to 124 s. On GitHub's runner at `16be535f` (run 47714741836, job 146288933254,
-  2026-12-06T23:14:09Z to 2026-12-07T01:46:35Z, every check passed), the longest TLC run of each kind took 251.3 s for
-  the `hold` run, 50.4 s for a `violate` run and 51.3 s for a witness, and the longest transpile (`quint compile
-  --target=tlaplus`) 35.6 s; shard 0 of each family, its generator, transpile and TLC together, took 1,398.8 s for the
-  approved text and 4,542.2 s for `variant2`. Earlier, build Job `infra-6542-transpile-6624s` measured, on 2026-12-02,
-  23 transpiles of 32.6 s to 53.4 s and the hold run's TLC 261.9 s with a transpile of 39.9 s
-  (dispatch://INFRA-6542/comment/1179f753-b8dd-4e8b-a0e1-307bb5ae9309).
-- **The family's shards.** R4 has the deeper run check each of the 16 shards of `ci_shape_1232` (R4's family, above)
-  under the approved text and under `variant4`, which takes the place of `variant3` there, as `variant3` took that of
-  `variant2`, one shard of one text in each part. A part writes its shard with `bun
-  tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <n>`, and TLC checks the `hold` invariants, with
-  the `violate` properties that every shard of the text keeps (`SHARD_KEEPS`), in one run on `shards/approved_<n>.qnt`
-  or on `shards/variant4_<n>.qnt` ("The deep run's parts").
-  The `hold` invariants alone took TLC 1,093 s to 1,253 s for the approved text (991,832 to 1,326,172 distinct states)
-  and 2,306 s to 4,225 s for `variant2` (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers
-  (shards 0, 3 and 11); with the kept lists, every shard held, the approved text's in 1,107.8 s to 3,154.4 s and
-  `variant2`'s in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66).
-- **`faults_deep_test.qnt`.** It runs 21 of its 48 tests once for each sample, because reduction R1's early CI pass
-  (`recordStep`) is a nondeterministic choice on reduced fixtures with `ciFails: 0` (the other 27 run once;
-  `v3ReturnTogetherDeepTest` and `v4ReturnEndsReplayDeepTest` are two of the 21). At `--seed=0x6542
-  --max-samples=2000`, the 45 tests before `v3ReturnTogetherDeepTest` took 451 s (494 s wall). With `--max-samples 1`,
-  Quint reported the 47 tests passing in 17.2 s, 33 s of wall time, in the issue pod of 2 CPUs on 2026-12-07.
-- **The corpus.** INFRA-1232 normal is a plan of the fast check's module and of `deep.qnt`; INFRA-4681 normal,
-  INFRA-3193 normal and INFRA-3585 normal each have a corpus part of the deep run, alone at the family's bounds ("The
-  deep run's parts"); every plan is in the deeper run's simulator (`sim_deep.qnt`).
-  With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
-  INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
-  normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
-  and the simulator checks it. With no time limit, the run of the 16 `hold` properties on INFRA-3585 normal ends in each
-  text, in 885.7 s, 18,132.3 s and 11,276.7 s (build Jobs of 4 CPUs from `89909839`; "The deep run's parts").
-  In `plan_workflow.qnt` the simulator checks INFRA-1232 normal, `quint test` checks its
-  shape, and the deeper run's TLC stage (`deep.qnt`) holds it too. At `5c0d7582`, in `deep.qnt` the hold run took
-  127 s; with INFRA-4681 normal or INFRA-3193 normal added it takes 1,113 s or 1,648 s, and with INFRA-3585 normal it
-  does not end within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below).
-  dispatch://INFRA-6542/artifact/report-md gives each plan's results, and the corpus README the module that checks each
-  plan and the time of its last measured run.
+## Historical results
 
-## Findings
+These results measured earlier source, not the final approved model.
+Here `approved` means the old runtime text, root version 37.
+`variant`, `variant2`, `variant3` and `variant4` name deleted modules and their measured policies.
+The first variant kept findings 1, 2 and 6 and removed 3, 4, 5 and 7.
+The second added return, retro and CI-stop rules but showed finding 8.
+The third decided simultaneous returns together but showed finding 9.
+The fourth ended open replays on a return and broke no property over the measured family bounds.
+The approved text now states those rules plus the changes described in "The approved text".
+The historical traces are on dispatch://INFRA-6542/artifact/plan-workflow-traces-2026-12-07-tar-gz.
+dispatch://INFRA-6542/artifact/report-md holds the earlier per-property results and traces of findings 1 to 7.
+An older row without a measured commit does not acquire one from the cutover.
 
-The model finds 1 to 7 in the approved text, 8 in `variant2` and 9 in `variant3` over R4's family. Each of 1 to 8 has
-a fixed-action test in `workflow_test.qnt`, and 9 the tests of the planted fault that takes its rule out of `variant4`
-(`faults_test.qnt`, `faults_deep_test.qnt`); each has a counterexample in the exhaustive check
-(dispatch://INFRA-6542/artifact/report-md has the traces of 1 to 7).
+The first variant ported the first model's early-start policies from
+dispatch://INFRA-3570/artifact/workflow-model-v29-policies-tar-gz.
+Its stale-pass replay, readonly cleanup replay, fresh-agent substitution, done-target defects, joined-key serialization,
+head notices, input adoption and target-completion rules remain named in the current rule catalog.
+It also refused keyed attesters and wait cycles.
+The second variant added `v2-return-earlier`, `v2-retro-once` and `v2-ci-stop`.
+The third replaced `v2-return-earlier` with `v3-return-together`
+(dispatch://INFRA-6542/comment/ad4ee605-d7ce-4ec6-b41a-c360187f6478).
+The fourth added `v4-return-ends-replay`
+(dispatch://INFRA-6542/comment/33678eaa-e7a5-40f2-ac86-2c18e98e35ee).
+None of these historical policies is a separate current runtime text.
+
+### Historical fast results
+
+The old timeout calculation used the following measurements from a 2-CPU issue pod on 2026-12-07.
+The runner took 106.3 s for checks that took 215 to 285 s in the pod.
+The old limits used a factor of about 2.5, rounded to minutes, plus 2 minutes for checkout/install or 3 with Java.
+`checks` was 6 minutes: typechecks 63.9 s and tests 166.2 s.
+`approved` was 5: hold 46.2 s and five violation calls 94.6 s.
+`variant` was 9: hold 34.8 s, two simulator calls 46.8 s and 4 minutes for the completion TLC fallback.
+At `16be535f`, a violation's TLC took at most 50.4 s and its transpile 35.6 s.
+Their scaled sum was 3.6 minutes.
+`variant2` was 3 minutes, with a 29.9 s hold.
+The provisional `variant3` and `variant4` limits were 3 minutes, with holds of 33 s and 44 s.
+`witnesses` was 10: 23 calls of 16.4 to 23.4 s, totaling 432.7 s.
+After `variant3` joined the old setup draw, they took 13 to 18 s each, totaling 366 s.
+No witness timing after the fourth variant joined was recorded here.
+`gen` was 5: tests 9.3 s, typecheck 2.1 s and frozen Bun install at most 86.83 s in the week to 2026-12-03
+(`.github/ci-notes/ci.md`, "The Claude Envoy frozen Bun install budget").
+These are historical timings and limits, not final-head budgets.
+
+Which `violate` properties each text's leg breaks and which it keeps is this run's own result at its seed and bounds:
+
+| Leg | Breaks (each alone, `violation`) | Keeps (in the hold run, `ok`) | Measured by |
+| --- | --- | --- | --- |
+| `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | the simulator on `fast_approved.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 30 steps: each run alone gave `violation` |
+| `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the simulator on `fast_variant.qnt`, the same seed and bounds: `oneRetroPerMerge` gave `violation`, the three kept ones `ok` each alone and `ok` with the hold properties; `completion` gave `ok` there (and at 10,000 samples), and TLC breaks it on the setup `done-target-restart-variant` (dispatch://INFRA-6542/artifact/report-md@v3, "ci, variant"), so its step passes `--tlc-fallback`, and passes only on TLC's exit 12 where the simulator gives `ok` |
+| `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant2.qnt`, the same seed and bounds: each gave `ok` alone and with the hold properties |
+| `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant3.qnt`, the same seed and bounds, in the issue pod on 2026-12-07: the hold run of the 16 `hold` properties with the five gave `ok` (33 s), and each of the five alone gave `ok` (25 s to 32 s each); `ok` is a sample with no trace, not a proof that none exists |
+| `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant4.qnt`, the same seed and bounds, in the issue pod on 2026-12-07: the hold run of the 16 `hold` properties with the five gave `ok` (44 s), and each of the five alone gave `ok` (28 s to 31 s each); `ok` is a sample with no trace, not a proof that none exists |
+
+### Findings
+
+Findings 1 to 7 describe the old approved text.
+Their current `v37` tests in `workflow_test.qnt` are:
+
+| Finding | Plan | Test and reduced counterpart |
+| --- | --- | --- |
+| 1 | `stale` | `forwardReturnFindingTest`, `forwardReturnReducedFindingTest` |
+| 2 | `independent` | `secondRetroFindingTest`, `secondRetroReducedFindingTest` |
+| 3 | `mergeCycle` | `mergeWaitCycleFindingTest`, `mergeWaitCycleReducedFindingTest` |
+| 4 | `stale` | `staleAttestationFindingTest`, `staleAttestationReducedFindingTest` |
+| 5 | `ineligible` | `keyedAttesterFindingTest`, `keyedAttesterReducedFindingTest` |
+| 6 | `stopped` | `ciWithoutFixFindingTest`, `ciWithoutFixReducedFindingTest` |
+| 7 | `multitarget` (`doneTargetRestart`) | `doneTargetRestartFindingTest`, `doneTargetRestartReducedFindingTest` |
+
+The narrative below retains the historical variant test and fixture names.
+They refer to the measured revisions, not executable variants at the current head.
+Current approved-text tests are named in "The approved text".
 
 1. **A return to a later step** (`onlyAllowedStarts`; approved text and variant; variant2 states a candidate rule,
    `v2-return-earlier`). In a task whose testing step comes before its implementation step (a red test first, plan
@@ -908,21 +909,120 @@ a fixed-action test in `workflow_test.qnt`, and 9 the tests of the planted fault
    (dispatch://INFRA-6542/comment/b5eeeee7-aabc-4ecc-b99f-5835432c0e41). So at the family's bounds `variant4` holds
    every property over the family, and its rule removes the break.
 
-The variant keeps 1, 2 and 6, shows 9 on `p6031` too, and removes 3, 4, 5 and 7. Variant2 states a candidate rule for
-each of 1, 2 and 6, on top of the variant's rules; each rule's test in `workflow_test.qnt` runs its finding's acts in
-variant2 and the finding's property holds at the end, and each rule is a planted fault whose twin its fixture checks.
-Variant2 shows 8 over the family, and variant3 states a candidate rule for it in place of `v2-return-earlier`, with its
-test, its planted fault and its twin in the same way. Variant3 shows 9 over the family, and variant4 states a candidate
-rule for it on top of variant3's rules, in the same way. Variant4 holds every property over R4's family at the family's
-bounds (finding 9). Whether the root's architect takes a variant to the person is the architect's;
-dispatch://INFRA-6542/artifact/report-md gives each property's result for each text, at the heads it names.
+These comparisons led to root version 40, which is approved.
+They remain evidence at their measured commits.
+They do not prove the changed approved model.
+dispatch://INFRA-6542/artifact/report-md gives the earlier per-property results at its named heads.
 
-### Corpus plans that the deeper run's TLC stage does not hold
+### Historical deep results
 
-R7 lets the simulator check a corpus plan only when the plan's check does not fit the deeper run. `deep.qnt` holds only
-INFRA-1232 normal of the corpus, and the corpus parts INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal alone,
-so `sim_deep.qnt` checks the other 10 plans by itself (dispatch://INFRA-6542/artifact/report-md, "Corpus plans in the
-deeper run's TLC stage", gives every run):
+The table retains each former part's measured result and any fields that were still provisional.
+Deleted module names identify the measured input.
+They are not execution instructions.
+The `SHARD_KEEPS` and `SHARD_TEXTS` references in historical rows describe those commits, not today's approved-only lists.
+
+| Part and module | Text | Breaks (each alone, `violation`) | Keeps (in the one run, `ok`) | Measured by |
+| --- | --- | --- | --- | --- |
+| setups, `deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | TLC, build Job `infra6542-setups-approved-88sw5` at `0fdebe00` (branch `infra-6542-measure2`), through that commit's script of one TLC run, whose run the `tlc` kind of `quint-check.sh` makes with the same arguments: the `hold` run held over 110,855 states in 83 s, and each `violate` run broke (388 to 27,501 states, 2 to 21 s), each with its `-dumpTrace json` file |
+| setups, `deep_variant.qnt` | `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the same, build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 104,959 states in 89 s; `onlyAllowedStarts` alone held over the same 104,959 states, since no variant setup reaches finding 1; `oneRetroPerMerge` and `completion` broke, each with its trace |
+| setups, `deep_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 45,363 states in 45 s |
+| setups, `family_1232_approved.qnt` | `approved` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, exhaustive (dispatch://INFRA-6542/comment/052607c6-6b92-4f6a-b8e1-66c0bd59761c), and TLC as above in build Job `infra6542-setups-approved-88sw5`: the `hold` run held and `completion` alone broke, with its trace |
+| setups, `family_1232_variant.qnt` | `variant` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant-c8dlf`: the `hold` run held over 21,640 states in 20 s |
+| setups, `family_1232_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, as above, and TLC as above in build Job `infra6542-setups-variant2-hrxjh`: the `hold` run held over 21,640 states in 21 s |
+| setups, `deep_variant3.qnt` | `variant3` | `completion` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `noSilentStuck` | TLC, build Job `infra6542-su-variant3-fwjhl` from the throwaway commit `55186869`: `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge` and `noSilentStuck` each held alone over 59,119 states (129 s to 138 s), and `completion` broke alone over 34,678 states in 82 s, with its trace |
+| setups, `family_1232_variant3.qnt` | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-su-variant3-fwjhl` from `55186869`: the hold run of the 16 `hold` properties with all five held over 21,640 states in 31 s, and each of the five held alone (30 s to 31 s) |
+| setups, `deep_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, build Job `infra6542-su-variant4-rcgrp` from the throwaway commit `55186869`: the hold run of the 16 `hold` properties with all five held over 58,744 states in 34 s, and each of the five held alone (31 s to 34 s) |
+| setups, `family_1232_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the same, build Job `infra6542-su-variant4-rcgrp` from `55186869`: the hold run of the 16 `hold` properties with all five held over 21,640 states in 13 s, and each of the five held alone (12 s to 13 s) |
+| setups, `shards/p662_approved.qnt` | `approved` | `onlyAllowedStarts` | none: breaks alone | Shard 6 at `4bbed013`, Job `infra6542-fam-b2s6-cvglv`: broke after 9,672 states. Plan-alone TLC remained unmeasured. Trace: dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe and the historical trace archive. |
+| setups, `shards/p6406_approved.qnt` | `approved` | `noSilentStuck` | none: breaks alone | The same shard and commit: broke after 219,567 states. Plan-alone TLC remained unmeasured. Trace: the same comment and archive. |
+| setups, `shards/p6031_variant.qnt` | `variant` | `onlyAllowedStarts`, `completion` | none, as above | TLC on `p6031` alone, build Job `infra6542-v1p-tcg5r` from the throwaway commit `b2580aad` (11,979 states; finding 9): `onlyAllowedStarts` broke in 9 states and `completion` in 35 states |
+| setups, `shards/p6031_variant2.qnt` | `variant2` | `onlyAllowedStarts`, `completion` | none: breaks alone | Shard 15 at `9e10eef6`, Job `infra6542-fam-v2s15-8r7zn`: broke after 405,029 and 951,005 states respectively. Plan-alone simulator: 29-state wrong-start trace, finding 8. Plan-alone TLC remained unmeasured. Traces: dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe and the historical trace archive. |
+| setups, `shards/p6031_variant3.qnt` | `variant3` | `completion` | none, as above | TLC on `p6031` alone, build Job `infra6542-v3p-v5bnf` from the throwaway commit `ec2cbc23` (finding 9): `completion` broke in a trace of 41 states over 7,901 distinct states |
+| shard, `shards/approved_<n>.qnt` | `approved` | none alone | `attestedMerge`, `oneRetroPerMerge` | TLC, exhaustive, in build Jobs of 4 CPUs from the throwaway commit `55d12270`: each of the 16 shards held this list with the 16 `hold` properties, over 940,673 to 1,532,016 states in 1,107.8 s to 3,154.4 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66); the family's plan `p662` breaks `onlyAllowedStarts` and `p6406` breaks `noSilentStuck` (dispatch://INFRA-6542/comment/189817be-5b75-4d8e-9c3f-251477967bfe). Each shard's one run checks the list that `SHARD_KEEPS` of `gen/families.ts` names for the text |
+| shard, `shards/variant4_<n>.qnt` | `variant4` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC, exhaustive, in build Jobs of 4 CPUs from the throwaway commit `55186869`, 2026-12-07: the one run of the 16 `hold` properties with `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` held on each of the 16 shards, over 1,728,408 to 3,271,988 distinct states, in 1,320 s to 6,428 s (Jobs `infra6542-v4s<n>-*`). `onlyAllowedStarts` alone held on each of the 16 shards, in 1,286 s to 6,460 s, and `completion` alone held on each of the 16, in 1,596 s to 6,694 s (Jobs `infra6542-v4o<n>-*`). Each such run checked the same states as its shard's kept-list run. So `SHARD_KEEPS` of `gen/families.ts` names all five for `variant4`, the measured list (dispatch://INFRA-6542/comment/661749b1-ed35-41ef-b811-2ad8bcc7ed89). `variant4` takes the place of `variant3` (`SHARD_TEXTS`), in which `p6031` breaks `completion` (finding 9). The 16 shards of `variant3` were measured before `variant4` took its place, from the throwaway commits `ec2cbc23` (kept list) and `75401983` (one property alone). The 16 `hold` properties with `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` held on each of the 16, over 1,860,108 to 3,742,241 distinct states, in 1,750 s to 5,362 s. `onlyAllowedStarts` alone held on each of the 16, in 1,932 s to 4,935 s. `completion` alone broke on each of the 16, each time on a plan of that shard, in traces of 29 or 30 states, after 786,608 to 1,003,747 distinct states, in 880 s to 1,445 s. The last state of each trace has the shape of finding 9 (dispatch://INFRA-6542/comment/902aafcd-9969-4018-9b2c-574013b60602). The 16 shards of `variant2` held `attestedMerge`, `oneRetroPerMerge` and `noSilentStuck` with the 16 `hold` properties in TLC, in build Jobs of 4 CPUs from the throwaway commit `c148bbc1`, over 1,860,108 to 3,760,945 states in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66), where `p6031` breaks `onlyAllowedStarts` and `completion` (finding 8) |
+| corpus, `corpus_INFRA_4681_normal_approved.qnt`, `corpus_INFRA_3193_normal_approved.qnt`, `corpus_INFRA_3585_normal_approved.qnt` | `approved` | none alone | none | the text's kept set ("Findings"), which a corpus part keeps; TLC's run of the `hold` properties held on each plan alone (corpus README); on INFRA-3585 normal, the 16 `hold` properties held over 903,040 states in 885.7 s in TLC on a build Job of 4 CPUs, `infra6542-m3585n-approved-xqp7k`, from the throwaway commit `89909839` |
+| corpus, `corpus_INFRA_4681_normal_variant.qnt`, `corpus_INFRA_3193_normal_variant.qnt`, `corpus_INFRA_3585_normal_variant.qnt` | `variant` | none alone | `attestedMerge`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 18,132.3 s, build Job `infra6542-m3585n-variant-2qhhq`. So its leg's `timeout-minutes` is 360, GitHub's limit for a job: GitHub's runner takes 0.73 to 0.79 of a build Job's time (dispatch://INFRA-6542/spec at version 26, Design), about 13,200 to 14,300 s here, and a part whose doubled time passes 6 hours takes the limit itself, about 1.5 times its time (dispatch://INFRA-6542/comment/ed03ce48-481d-459c-9428-c151ae7016ee) |
+| corpus, `corpus_INFRA_4681_normal_variant2.qnt`, `corpus_INFRA_3193_normal_variant2.qnt`, `corpus_INFRA_3585_normal_variant2.qnt` | `variant2` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | as above; on INFRA-3585 normal, over 12,616,586 states in 11,276.7 s, build Job `infra6542-m3585n-variant2-bcdd4` |
+| corpus, `corpus_INFRA_4681_normal_variant3.qnt`, `corpus_INFRA_3193_normal_variant3.qnt` | `variant3` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC from the throwaway commit `55186869`: INFRA-4681 normal held all 21 properties over 309,620 states in 1,066 s (build Job `infra6542-cq-infra4681n-variant3-4shmg`); INFRA-3193 normal held all 21 over 462,727 states in 551 s (build Job `infra6542-cq-infra3193n-variant3-w2h84`) |
+| corpus, `corpus_INFRA_3585_normal_variant3.qnt` | `variant3` | none | all five | At `55186869`, all 21 properties held over 12,616,586 distinct states in 11,286 s of TLC. Job `infra6542-cq-infra3585n-variant3-xktww`. Logs: dispatch://INFRA-6542/artifact/plan-workflow-3585-variants-55186869-tar-gz. |
+| corpus, `corpus_INFRA_4681_normal_variant4.qnt`, `corpus_INFRA_3193_normal_variant4.qnt` | `variant4` | none alone | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | TLC from the throwaway commit `55186869`: INFRA-4681 normal held all 21 properties over 309,620 states in 1,023 s (build Job `infra6542-cq-infra4681n-variant4-rrrb9`); INFRA-3193 normal held all 21 over 462,727 states in 1,998 s (build Job `infra6542-cq-infra3193n-variant4-fzkl7`) |
+| corpus, `corpus_INFRA_3585_normal_variant4.qnt` | `variant4` | none | all five | At `55186869`, all 21 properties held over 12,616,586 distinct states in 20,116 s of TLC. Job `infra6542-cq-infra3585n-variant4-9thj7`. Logs: dispatch://INFRA-6542/artifact/plan-workflow-3585-variants-55186869-tar-gz. |
+| simulator, `sim_deep_approved.qnt` | `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | provisional, as the setups' part |
+| simulator, `sim_deep_variant.qnt` | `variant` | `onlyAllowedStarts`, `oneRetroPerMerge`, `completion` | `attestedMerge`, `noSilentStuck` | provisional, as above |
+| simulator, `sim_deep_variant2.qnt` | `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | provisional, as above |
+| simulator, `sim_deep_variant3.qnt` | `variant3` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `sim_deep_variant3.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 60 steps: the hold run of the 16 `hold` properties with the five gave `ok` (121 s), and each of the five alone gave `ok` (107 s to 118 s each); `ok` is a sample with no trace, not a proof that none exists |
+| simulator, `sim_deep_variant4.qnt` | `variant4` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `sim_deep_variant4.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 60 steps: the hold run of the 16 `hold` properties with the five gave `ok` (115 s), and each of the five alone gave `ok` (106 s to 113 s each); `ok` is a sample with no trace, not a proof that none exists |
+
+At `9e10eef6`, INFRA-1232 normal was also checked alone at the family's bounds:
+
+| Historical text | Result | Build Job and trace |
+| --- | --- | --- |
+| old `approved` | `completion` broke in 39 states after 11,111 distinct states searched. Each other formerly violate property held alone over 16,344 states. | `infra6542-fam-a2-9nhqc`. Trace: dispatch://INFRA-6542/comment/052607c6-6b92-4f6a-b8e1-66c0bd59761c. |
+| `variant` | All 21 properties held together over 21,640 distinct states. | `infra6542-fam-a-swgpw`. |
+| `variant2` | All 21 properties held together over 21,640 distinct states. | The same source report. |
+
+The simulator found no break there at seed `0x6542`, 2,000 samples and 30 steps.
+The exhaustive completion trace was longer than that sampled step bound.
+
+The sixteen historical `variant3` shard counterexamples of `completion` were measured at `75401983`.
+Each trace is in dispatch://INFRA-6542/artifact/plan-workflow-traces-2026-12-07-tar-gz.
+The archive also holds `ec2cbc23`'s 41-state `p6031` trace and `b2580aad`'s two `p6031` traces.
+The per-shard plans and trace lengths are:
+
+| Shard | Plan | Trace states | Shard | Plan | Trace states |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `p6480` | 29 | 8 | `p10680` | 29 |
+| 1 | `p6417` | 29 | 9 | `p6425` | 29 |
+| 2 | `p6434` | 30 | 10 | `p6458` | 29 |
+| 3 | `p10771` | 29 | 11 | `p10763` | 29 |
+| 4 | `p6500` | 29 | 12 | `p6508` | 29 |
+| 5 | `p5957` | 30 | 13 | `p6397` | 29 |
+| 6 | `p5766` | 30 | 14 | `p10638` | 29 |
+| 7 | `p6375` | 29 | 15 | `p9855` | 30 |
+
+### Provisional v40 evidence before the final head
+
+The `p6031` pilot ran at `e2ae34501c077aeba0025a87796b54fe8a9afa8e`, using model `fc0f3644`.
+It used four TLC workers and a 12 GiB heap in Job `infra6542-v40p-b9jng`.
+It predates the later-version refusal change and is not final-head evidence.
+
+| Pilot input | Result | Trace and search |
+| --- | --- | --- |
+| Approved text, all 21 properties | Held over 33,244 distinct states. TLC exit 0, 26 s. | No counterexample. |
+| Drop `v4-return-ends-replay`, `completion` alone | Broke. TLC exit 12, 10 s. | 42-state trace, 11,624 distinct states searched. Task 0 `Merging`, task 1 `Last`, task 2 `Done`. Task 1's replayed tester remained `Ready` outside its group, and the issue was open. |
+| Drop `v3-return-together`, `onlyAllowedStarts` alone | Broke. TLC exit 12, 1 s. | 10-state trace, 82 distinct states searched. |
+
+Full log: dispatch://INFRA-6542/artifact/plan-workflow-v40-p6031-pilot-log.
+The 42-state pilot is separate from the historical 41-state `variant3` trace at `ec2cbc23`.
+Approved Verification v27 requires the stranded-replayed-tester condition at the final head, not a fixed trace length.
+
+The saved VersionCycle report describes an uncommitted patch on `fc0f3644f678b146284bf449a63e2ebb252cb792`.
+Its patch SHA-256 is `dac70d09ab116c62549778605767010dee2967fc057763caa745b5313974d16c`.
+That report records 89 workflow tests, 87 fault tests and 42 deep fault tests passing.
+It records generator tests at 53 pass and 0 fail, and TypeScript exit 0.
+Its restored-rule negative control failed at the expected completion assertion.
+Its approved simulator holds gave `ok`: 47 s for 2,000 samples of 30 steps on `plan_workflow.qnt`,
+and 466 s for 2,000 samples of 60 steps on `sim_deep.qnt`, seed `0x6542`.
+These are results of that saved patch, not measurements of the final integrated head.
+
+The report's `VERSIONS=0` comparison found `family_1232_approved.qnt` byte-identical at 2,296 bytes,
+SHA-256 `3558c9c007802a9b46508e8db72a5365623e084bc1b45e386f701aa69aad3d1c`.
+Its source-level argument erases the constant `versions=[]` state field for fixed plans without proposals.
+It is not an exhaustive TLC comparison or a claim of identical compiled output.
+The new `version-cycle` fixture changes the setup union and seeded choices even where main `PLANS` use `VERSIONS=0`.
+Earlier setup counts, sampled traces and timings therefore do not transfer.
+No old `VERSIONS=0` measurement transfers to the revised version model without a final-head `p6031` comparison.
+Its distinct-state count must equal the measured count at `81e94ca5`.
+That comparison is pending here.
+The setups run with later versions must be measured again.
+
+### Historical corpus cutoff measurements
+
+These measurements explain the former placement of the corpus plans.
+Current CI retains three standalone corpus parts and INFRA-1232 normal in `deep.qnt`.
+The other ten plans run in `sim_deep.qnt`, but their final approved-text exhaustive bounds remain unmeasured.
+The old timeouts do not establish the new model's corpus cutoff.
+dispatch://INFRA-6542/artifact/report-md, "Corpus plans in the deeper run's TLC stage", gives the historical runs:
 
 - **INFRA-4681 normal and INFRA-3193 normal.** Added to `deep.qnt` as two setups (both texts, one failed report for
   each step and every other bound 0), at `5c0d7582`, the hold run ends in 1,113 s (739,723 states) and 1,648 s
@@ -939,41 +1039,101 @@ deeper run's TLC stage", gives every run):
   any of the approved text, `variant` and `variant2`. Each of the 30 runs stopped at the bound (exit 124 of
   `timeout`). Each run's queue of states to search still grew over its last hour, except INFRA-2043 speed in the
   approved text: its queue fell from 1,847,367 to 1,780,433, and it had 22,018,340 distinct states at its last line.
-  27,000 s is past the 6 hours of GitHub's limit for a job, so none of the ten fits a part, and each is a finding with
-  its reason (R7), which the simulator checks. The logs and each run's last line are in
-  dispatch://INFRA-6542/artifact/plan-workflow-corpus-27000s-2026-12-07-tar-gz at version 2
-  (dispatch://INFRA-6542/comment/b5eeeee7-aabc-4ecc-b99f-5835432c0e41). The same runs in `variant3` and `variant4`, 20
-  build Jobs from the throwaway commit `9113348b`, started 2026-12-07 19:52Z, are not ended yet. Their results go here
-  when they end.
+  Those runs did not fit a six-hour part at that revision.
+  Their pending searches are not passes or evidence for the changed approved model.
+  Logs: dispatch://INFRA-6542/artifact/plan-workflow-corpus-27000s-2026-12-07-tar-gz at version 2
+  (dispatch://INFRA-6542/comment/b5eeeee7-aabc-4ecc-b99f-5835432c0e41).
+  The 10 `variant3` and 10 `variant4` Jobs from `9113348b`, started 2026-12-07 19:52Z, were stopped.
+  They produced no completed bound measurement.
+  They are neither timeouts nor passes.
 
 With `deep.qnt`'s own bounds (one refused merge for each task and one defect), the hold run with INFRA-4681 normal,
 INFRA-3193 normal or INFRA-3585 normal added does not end within 3,600 s.
 
+### Historical run sizing
+
+- **The fast check.** To reach the two `violate` properties that only TLC found before without raising the simulator's
+  30 steps, `examples.qnt` `WITNESSES` adds three reduced setups (`retro-refused` and `retro-refused-variant` for
+  `oneRetroPerMerge`, and `done-target-refused` for `attestedMerge`) and `plan_workflow.qnt`'s `init` weights its setup
+  draw (`WEIGHTS`, storing no weight in state so TLC starts from the same setups). At seed `0x6542`, 2,000 samples and
+  30 steps, the simulator breaks `attestedMerge` in 21 traces (`approved`) and `oneRetroPerMerge` in 289 traces (261 in
+  `approved`, 28 in `variant`), while reaching each of the 23 witnesses in at least 10 traces and keeping all 16 `hold`
+  invariants. These counts are from before `variant3` joined the texts of `plan_workflow.qnt`, which adds its plan
+  setup to the draw; with it, each of the 23 witness runs still gave `violation` in the issue pod on 2026-12-07. The
+  witness runs are not measured since `variant4` joined the texts with its plan setup and its fixture.
+- **R4's family.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
+  together only in groups that a test or review step opens and that hold no implementation step, whose needs form no
+  cycle, whose keys follow the patterns of `gen/families.ts` and whose attesting steps attest what their task needs are
+  the family `ci_shape_1232` of `gen/families.ts`: 16,377 plans up to the renaming of tasks. TLC checked every 16th of
+  them (1,024 plans) with one failed report for each step, before R1 and R2: the hold invariants took 5 min 43 s for the
+  approved text (1,771,739 distinct states) and 27 min 24 s for the variant (6,808,651). So TLC's list of every state
+  does not fit the CI job for the whole family; the issue's architect has this measured, with the methods that may
+  (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0). At `e4cfeb32`, with the deeper run's scope
+  `chains+uncoded` and the completion measure, one such shard takes TLC 16 to 19 minutes for the approved text and 37
+  to 68 minutes for `variant2` (dispatch://INFRA-6542/artifact/report-md, "The family of INFRA-1232's shape"): all 16
+  shards come to about 315 and 860 minutes.
+- **The deeper run's TLC stage.** With the scope `chains+uncoded`, at `07021c0f`, the hold run of `deep.qnt` takes 76 s
+  for the approved text (56,428 distinct states), 128 s for the variant (104,930) and 71 s for `variant2` (45,363), and
+  each `violate` run 39 s to 124 s. On GitHub's runner at `16be535f` (run 47714741836, job 146288933254,
+  2026-12-06T23:14:09Z to 2026-12-07T01:46:35Z, every check passed), the longest TLC run of each kind took 251.3 s for
+  the `hold` run, 50.4 s for a `violate` run and 51.3 s for a witness, and the longest transpile (`quint compile
+  --target=tlaplus`) 35.6 s; shard 0 of each family, its generator, transpile and TLC together, took 1,398.8 s for the
+  approved text and 4,542.2 s for `variant2`. Earlier, build Job `infra-6542-transpile-6624s` measured, on 2026-12-02,
+  23 transpiles of 32.6 s to 53.4 s and the hold run's TLC 261.9 s with a transpile of 39.9 s
+  (dispatch://INFRA-6542/comment/1179f753-b8dd-4e8b-a0e1-307bb5ae9309).
+- **The family's shards.** The former deep run checked each shard under the old approved text and `variant4`.
+  `variant4` replaced `variant3`, which had replaced `variant2`.
+  The historical main modules were `shards/approved_<n>.qnt` and `shards/variant4_<n>.qnt`.
+  Their measured kept lists and commits are in "Historical deep results".
+  The `hold` invariants alone took TLC 1,093 s to 1,253 s for the approved text (991,832 to 1,326,172 distinct states)
+  and 2,306 s to 4,225 s for `variant2` (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers
+  (shards 0, 3 and 11); with the kept lists, every shard held, the approved text's in 1,107.8 s to 3,154.4 s and
+  `variant2`'s in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66).
+- **`faults_deep_test.qnt`.** It runs 21 of its 48 tests once for each sample, because reduction R1's early CI pass
+  (`recordStep`) is a nondeterministic choice on reduced fixtures with `ciFails: 0` (the other 27 run once;
+  `v3ReturnTogetherDeepTest` and `v4ReturnEndsReplayDeepTest` are two of the 21). At `--seed=0x6542
+  --max-samples=2000`, the 45 tests before `v3ReturnTogetherDeepTest` took 451 s (494 s wall). With `--max-samples 1`,
+  Quint reported the 47 tests passing in 17.2 s, 33 s of wall time, in the issue pod of 2 CPUs on 2026-12-07.
+- **The corpus.** INFRA-1232 normal is a plan of the fast check's module and of `deep.qnt`; INFRA-4681 normal,
+  INFRA-3193 normal and INFRA-3585 normal each have a corpus part of the deep run, alone at the family's bounds ("The
+  deep run's parts"); every plan is in the deeper run's simulator (`sim_deep.qnt`).
+  With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
+  INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
+  normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
+  and the simulator checks it. With no time limit, the run of the 16 `hold` properties on INFRA-3585 normal ends in each
+  text, in 885.7 s, 18,132.3 s and 11,276.7 s (build Jobs of 4 CPUs from `89909839`; "The deep run's parts").
+  In `plan_workflow.qnt` the simulator checks INFRA-1232 normal, `quint test` checks its
+  shape, and the deeper run's TLC stage (`deep.qnt`) holds it too. At `5c0d7582`, in `deep.qnt` the hold run took
+  127 s; with INFRA-4681 normal or INFRA-3193 normal added it takes 1,113 s or 1,648 s, and with INFRA-3585 normal it
+  does not end within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below).
+  dispatch://INFRA-6542/artifact/report-md gives each plan's results, and the corpus README the module that checks each
+  plan and the time of its last measured run.
+
 ## The root spec's requirements
 
-Each requirement of dispatch://INFRA-3570/spec at version 37 (approved), with the actions and properties that state it,
-or the gap and its reason. A gap is a part that Dispatch, GitHub, the deployment or an agent's text holds, which the
-model takes as an input or leaves out.
+Each requirement of dispatch://INFRA-3570/spec at version 40, with its current source symbols and properties, or an
+out-of-model input with its reason.
+The bounded proposal API is described in "Later versions and wait-cycle refusals", separately from external inputs.
 
 | Root | What the model states | Actions | Properties | Gap and reason |
 | --- | --- | --- | --- | --- |
-| R1 (w-tasks) | A plan of tasks with needs, given at one version. The owner is the planner; a planner step is a step of type Other. | `startTask` | `startOrder` | The version given by the `legion` tool and the plan document: the model's plan is fixed at init (`PLANS`). |
+| R1 (w-tasks) | `Plan` supplies tasks and needs. `Proposal` and `Setup.proposals` supply later candidate plans. The owner is the planner. The delivered API at `81e94ca5` still requires plan v53's addition/removal correction. | `initSetup`, `startTask`, `proposeVersion` | `startOrder`, `completion` | Dispatch's document/tree version lookup and plan text are external inputs. Missing task addition/removal is not an accepted gap. |
 | R2 (w-steps) | Steps in order, each with a role's type; steps joined by `+` share a position and run on one head. | `startTask`, `settle` | `onlyAllowedStarts` | What each step must do is the task's text, which an agent reads: no state. |
-| R3 (w-roles) | The type of a role: Impl, Test, Review, Other. The types drive returns (R7), the fix (R7a), the retro's agent (R13). | `reportFailure`, `settle`, `startFix` | `attestedDone` | A role's model and prompt, the deployment's list of types, the commit of R11 and the merge check of INFRA-4192: no state of the workflow. |
+| R3 (w-roles) | `Role` distinguishes Impl, Test, Review and Other. `roleOf` drives attestation, implementation returns and fix eligibility. | `reportFailure`, `settle`, `startFix` | `attestedDone` | Role models, prompts, deployment-defined types, the retro agent, review ranges and repository merge checks are external inputs. |
 | R4 (w-prompt) | A return carries every report of its group; a fix gets the reports given to it. | `settle`, `afterFix` | `oneFixPerHead` | The words an agent's task holds: text, no state. |
 | R5 (w-default) | The default steps `planner implementer tester+reviewer acceptance:owner` as a plan of one task. | (`examples.qnt`) | all | Which defaults a deployment sets, and the issue that gives no plan: the model takes a plan at init. |
-| R6 (w-agents) | Keys: steps with one key share one agent; an unkeyed step has its own; `owner` is the task's owner; a return keeps the step's agent; one agent does one step at a time. | `acquire`, `startFix`, `runFix` | `oneStepPerAgent` | A lost session and the fresh agent that replaces it: an agent's identity is all the model reads, and a fresh agent made no commit, so a loss only widens who may attest. |
-| R7 (w-carry-out) | Pass and fail; the next step on a pass; a task done when its last step passed at its head, each attester passed at a head holding it, no fix runs or waits and CI passed; a merging task done when its merge is on main; a done task does not return; start rules; returns to the named step or the first implementation step before; a stop with the owner told; a stopped task restarts when its owner changes it; only Legion starts a step. | `pass`, `reportFailure`, `settle`, `lastDone`, `merge`, `stop`, `restart` | `attestedDone`, `doneStays`, `startOrder`, `onlyAllowedStarts`, `completion` | The counts at which Legion tells the owner and the hooks that prompt agents: notices with no effect on the state. A testing step's decision on the checks at the head (its own runs, or an earlier pass that counts, R27) is its pass or fail. |
-| R7a (w-fix) | A fix after a failed CI check: when it starts, its agent, its wait, its working copy, no other push while it runs, at most one per check per head, the three ways after it, and the notice when no fix starts. | `ciReport`, `startFix`, `runFix`, `endFix`, `afterFix`, `ciNotice` | `oneFixPerHead`, `fixAlone`, `completion` | One CI check per task: several checks of one task act alike for each head. The job's log, its name and address: text. |
+| R6 (w-agents) | Keys share sessions. `agent` retains a substituted agent. `proposedAgent` replaces an attester that authored behavior in its judged change. Joined same-key steps serialize through `freeForStep`. | `acquire`, `startFix`, `runFix` | `oneStepPerAgent`, `noOwnPass` | Lost-session replacement and its notice are outside the modeled action set. |
+| R7 (w-carry-out) | `finishChecks` requires current last-step and attester passes, no fix and current CI. `doReportFailure` keeps done-target verdicts and records later defects. `ownReturn`, `settle` and `resetTarget` apply earlier returns or stop with notice. Only Legion readies steps. | `pass`, `reportFailure`, `settle`, `lastDone`, `merge`, `restart` | `attestedDone`, `doneStays`, `startOrder`, `onlyAllowedStarts`, `completion` | Return counters, prompt hooks and individual testing-check decisions remain text or external inputs. |
+| R7a (w-fix) | `fixEligible` controls the first implementer's fix. `afterFix` applies its three outcomes, retains pending returns and shares rework. `ciNotice` stops an implementation-free task before its merge, or tells its owner. The owner can rerun or return after that notice. | `ciReport`, `startFix`, `runFix`, `endFix`, `afterFix`, `ciNotice`, `rerunCi`, `returnByOwner` | `oneFixPerHead`, `fixAlone`, `completion` | One CI result per task/head abstracts separate checks. Working-copy contents, job name, address and log are external inputs. |
 | R8 (w-parallel) | Tasks that need nothing of each other run at one time, each on its own head; a task starts from the joined work of what it needs. | `startTask` | `startOrder` | A join that conflicts and its repair by the first step: the model has no conflict. One pod: no state. |
 | R9 (w-place) | A test or review as a task of its own that needs other tasks and attests them. | `settle`, `rejoin` | `attestedDone` | Where the test runs: the task's text. |
-| R10 (w-nested) | A sub-owner in place of steps; parts under it, which need parts of the same task; its report after its parts are done and joined; a task outside needs the whole task. | `startTask`, `subReport` | `startOrder`, `attestedDone` | The sub-owner's writing of its parts at a later version: the parts are in the plan from the start and start only once the sub-owner runs. |
+| R10 (w-nested) | `partsOf`, `present` and `subReport` model nested parts and their joined report. `resetTarget` adds reserved parts. `add-wait-cycle` refuses a newly cyclic part without admitting it. Proposal ownership follows `owner`. | `startTask`, `subReport`, `refuseMerge`, `proposeVersion` | `startOrder`, `attestedDone`, `completionOnFixtures` | Initial parts and possible repair parts are supplied as plan values. Later-version addition/removal remains required under plan v53, not an accepted model gap. |
 | R11 (w-review-range) | — | — | — | The commit a review reads from: a range of text a reviewer reads, which changes no verdict's place. |
 | R12 (w-merge) | Tasks that merge by themselves: `merges`, and a top task that no task needs; a merge holds the task's work not on main; the issue done when every task is done and its checks pass. | `lastDone`, `merge`, `close` | `mergeOrder`, `closeOnlyWhenDone` | — |
-| R13 (w-retro-merge) | The last step starts the merger and the retro together once every attester passed; no step between; the retro returns no work; GitHub's refusal of a merge returns the task. | `lastDone`, `merge`, `refuseMerge` | `oneRetroPerMerge`, `mergeOrder` | The production check, which no task waits for: the issue's close abstracts it (R22). The merger's retries and waits for what GitHub waits for: GitHub's. The merge of main into a task in `Merging` and its read (since version 36): the model merges the head that the last step passed, and the read ends in `merge` or `refuseMerge`. |
-| R14 (w-refusal) | The refusals a plan's structure decides (`refusals` in `plan_form.qnt`): a cycle of needs, a need of another task's part, a task with steps and a sub-owner, an implementation task no step attests, an implementation task whose every attester has an implementer's key, an attester of a separate merge that needs a task waiting for that merge, two joined steps with one key. | `init` | each refusal's planted fault (`refuse-*`), and every hold property over the plans admitted | Undefined roles, unlisted models, one agent on two models' roles, and an element that names steps: the deployment's lists and the script. A step that a later version adds: the model adds no step. |
+| R13 (w-retro-merge) | `mergerStarts` starts the merger and one retro after current passes. `v2-retro-once` prevents another retro after refusal. `confirm` replays stale steps while retaining the merge phase in `probeBack`. The merge waits for `finishChecks`. | `lastDone`, `confirm`, `merge`, `refuseMerge` | `oneRetroPerMerge`, `mergeOrder` | GitHub's retry decisions, production checks, forward merges of main, conflict resolution and its independent read are external. Task-input head adoption is modeled by `takeHead`. |
+| R14 (w-refusal) | `refusalsAt` checks structural refusals and the `waitCycle` graph. `admits` checks initial tasks. `add-wait-cycle` checks a new part. `versionRefusals` checks delivered candidates and newly introduced done targets. Joined same-key steps are accepted (`joinedKeyTest`). The required expanded candidate graph must retain those checks. | `initSetup`, `resetTarget`, `proposeVersion` | Cataloged refusal faults, `addWaitCycleDeepTest`, `versionWaitCycleTest`, `versionWaitCycleReducedTest`, `versionWaitCycleDeepTest` | Deployment roles/models, cross-model agent validation, elements and Dispatch's tree lookup are external. |
 | R15 (w-guidance) | — | — | — | The texts of an owner's prompt. |
-| R16 (w-change) | The owner stops a task, which ends its running steps and its parts'; a later version restarts a stopped task at its first step. | `stop`, `restart` | `restartable`, `completion` | A version that changes only the text of a running task: text, no state. A version that adds a task: the model's plan holds its tasks from the start. |
+| R16 (w-change) | At `81e94ca5`, `stop` ends unfinished descendant work without changing sessions. `restartTasks` serves restarts and accepted stopped-task edits. `versionRefusals` checks proposing ownership and editable phases, retaining runtime on refusal. Task addition/removal and their refusal controls remain required by plan v53. | `stop`, `restart`, `proposeVersion` | `restartable`, `completion`, `validVersionTest`, `refusedVersionTest`, `versionRunningTaskRefusedTest`, `versionOtherOwnerRefusedTest`, `versionStoppedTaskTest` | R16's text-only change to a running task, delivery of new text and the answer listing running steps require task text/Dispatch state absent from `Plan`. |
 | R17 (w-records) | — | — | — | The records of each step are Dispatch's; a simulator trace names each act (`quint run --mbt`). |
 | R18 (w-visible) | — | — | — | Dispatch's pages. |
 | R19 (w-experiment) | The first group (the owner's plan) and the second (the default steps). | — | — | The draw, and the third group, where the owner does the whole issue in one step: outside R24 and R26 by R19's own words. |
@@ -981,9 +1141,9 @@ model takes as an input or leaves out.
 | R21 (w-own-pod) | — | — | — | Legion reads no `SEPARATE-POD` line. |
 | R22 (w-done) | The close: every task done, each check passes, no defect waits; a defect starts the next change. | `close`, `reportDefect`, `nextChange` | `closeOnlyWhenDone`, `noLostWork` | The production check, the issues beneath, and the checks that Dispatch computes after the merge: Dispatch's. The next change's own run: a new generation, out of this model. |
 | R23 (w-forward) | After the last step passed, the retro and the merge return no task for a defect their role sees; it waits as a defect. | `reportDefect`, `refuseMerge` | `oneRetroPerMerge`, `doneStays` | The texts of the roles, and the count that decides a refusal later. |
-| R24 (w-attest) | Which steps attest which tasks; at least one attester that made none of a task's commits; a failed attestation returns each named task to its last implementation step, once per group; a sub-owner task returns to its sub-owner, which adds a part; verdicts kept; re-runs after a return; a task that needs an attesting task starts from the head its steps passed; a task that needs an implementation task starts before it is attested; notices of a failure and of a new attested head; no done and no merge before each early input is attested at a head the task holds. | `pass`, `reportFailure`, `settle`, `rejoin`, `tellAttested`, `takeHead`, `lastDone` | `attestedDone`, `attestedMerge` | — |
+| R24 (w-attest) | `targets`, `doReportFailure` and `counted` record each target's verdict and recorder. `ownReturn` and `settle` combine returns. `rework` shares unfinished repairs. `resetTarget` ends replays and retains stale passes. `confirm`, `captureCertificates`, `tellAttested`, `takeHead`, `earlySatisfied` and `targetsDone` enforce replays, notices, adopted inputs and target completion. | `pass`, `reportFailure`, `settle`, `rejoin`, `confirm`, `tellAttested`, `takeHead`, `lastDone` | `attestedDone`, `attestedMerge`, `onlyAllowedStarts`, `completion` | Envoy notice payloads and session delivery are abstract notices. Conflict-sensitive merges of main remain outside the commit-set model. |
 | R25 (w-together) | Joined steps start on one head and return once after every report, to the earliest step the reports name. | `settle` | `onlyAllowedStarts` | Each review's own range (R11); the round count. |
-| R26 (w-own-work) | No pass where its recorder made an implementation commit of the judged change; cleanup commits change no behavior; the testing step keeps only an earlier pass that counts. | `pass`, `acquire` (variant) | `noOwnPass`, `attestedDone` | The subagent that reviews a cleanup commit, and a commit that changes behavior under an attester's hand, which goes back as a failed attestation: both are the attester's choice to fail. A person's commit: the model has none. |
+| R26 (w-own-work) | `proposedAgent`, `counted` and `canPass` prevent an agent's own-behavior pass. `v-cleanup-readonly` bars pushes on cleanup-only replays. Verdicts retain the recording agent. | `pass`, `reportFailure`, `acquire` | `noOwnPass`, `attestedDone` | The subagent's cleanup review and classification of a behavioral change are agent decisions. Human commits are absent. |
 | R27 (w-checks) | A testing step decides at each head it tests: its pass there is its verdict on that head, recorded at that head. | `pass` | — | Each check, which the model does not state one by one: whether a testing step runs a check again at a later head, or keeps an earlier pass that counts (R26) where the change cannot affect it, is the step's judgment inside its one verdict at the head. Which branches a check names and when Dispatch compares it: Dispatch's. Which checks a merge of main that resolved a conflict runs again is the reader's judgment, as with the other carries of R26. |
 
 ## Gaps of the plan form that the corpus writers reported
@@ -1006,9 +1166,10 @@ form of the root spec at version 30 cannot say (dispatch://INFRA-6542/comment/f0
   - INFRA-3348 speed waits for INFRA-3231's hold path, a root of its own, for one part. The task that needs it ends with
     the owner's acceptance step (`acceptance:owner`), and the owner passes that step only once the other issue merged and
     the task's head carries `main`. The model states that step as a step of type Other whose agent is the owner: it may
-    pass late, which the model's interleaving covers, or fail and return the task. The writer's own form, a sub-owner that
-    adds the waiting parts in a later version of the plan, is a later version that adds parts, which the model does not
-    state (R16's row above): the corpus plan holds the parts the writer gave at its first version.
+    pass late, which the model's interleaving covers, or fail and return the task.
+    The writer instead proposed adding waiting parts in a later version.
+    R16 requires that behavior, and plan v53 requires its model correction.
+    This historical corpus input holds the parts the writer supplied at its first version.
 - **A check that must name the branch of each merge.** INFRA-4681 normal and INFRA-4681 speed split one issue into
   several merges, and their writers noted that the Verification document needs a version whose checks name their branches
   (root R27) before such a plan runs. Which checks a branch has is Dispatch's (R27's row above). The model states each
@@ -1017,15 +1178,23 @@ form of the root spec at version 30 cannot say (dispatch://INFRA-6542/comment/f0
 
 ## Results
 
-The model's results are not in git. R2 and R6 have the jobs of R4 give each property's result for each text, with each
-counterexample's trace, in their logs, and report each check's result to Dispatch at the head it ran. The fast check's
-job and the deep run's parts, legs of `formal-models-deep` ("The deep run's parts"), are in
-`.github/workflows/ci-job-models.yaml`, the file that every model's jobs share (dispatch://INFRA-6551), with `ci.yaml`'s
-callers `model-plan-workflow` and `formal-models-deep`, and each Quint and TLC step calls `.github/scripts/quint-check.sh`.
-Each job and each part reports its checks through two last steps: `.github/scripts/model-outcomes.sh`, the script every
-model's jobs share, holds the check steps to the checks of `.dispatch/spec/plan-workflow.yaml` and writes each one's
-outcome, and `.github/actions/dispatch-results` writes them to Dispatch with the action's `outcomes` of
-dispatch://INFRA-6586. The deep run's parts have not
-run yet: the `formal-models-deep` dispatch on the issue's branch is their first run, which measures each part's time and
-the breaks that the table there marks provisional. dispatch://INFRA-6542/artifact/report-md holds the earlier
-measurements, each with the head and the build Job it comes from.
+Final-head measurements of the approved model are not supplied here.
+A pending measurement is neither a pass nor a negative result.
+The historical tables retain the measured sources and do not stand in for these fields:
+
+| Current run or evidence | Remaining measurement |
+| --- | --- |
+| Fast `checks`, `approved`, `witnesses`, `gen` | Final-head results, checker times and the five-minute fast-check bound. |
+| `deep.qnt` setups and `family_1232_approved.qnt` | Exhaustive property results, states, elapsed time and measured timeout. |
+| Sixteen approved family shards | Each shard's property results, states, elapsed time and measured timeout. |
+| Three approved standalone corpus parts | Each plan's property results, states, elapsed time and measured timeout. |
+| Other ten corpus plans | New approved-text exhaustive bound measurements and simulator results beside each finding. Historical 27,000-second runs do not set this cutoff. |
+| `sim_deep.qnt` | Final-head sampled property results, traces on a break, elapsed time and measured timeout. |
+| Approved `p6031` and removed-rule controls | Final-head all-property result and both controls. The replay control must strand the replayed tester outside its group with the issue open. No fixed trace length is required. |
+
+The jobs report the one approved text through `.github/scripts/model-outcomes.sh` and
+`.github/actions/dispatch-results`, against `.dispatch/spec/plan-workflow.yaml`.
+Logs give each counterexample's trace.
+The deep parts retain `$RUNNER_TEMP/traces` as `trace-<part>-<attempt>`.
+The final approved-text evidence must name its measured commit and actual trace before `c-candidates` can pass.
+The provisional pilot is not that evidence.
