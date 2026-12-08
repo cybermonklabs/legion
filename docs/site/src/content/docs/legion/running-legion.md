@@ -1096,7 +1096,7 @@ What each part is for:
   and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
   returns its next launch before later joins of that queue. A kept first-queue place survives
   clearing a charged death. A current first-queue reason promotes a kept second-queue place.
-  A release that wins the race with the suspension or stop spends the place.
+  A let-out that wins the race with the suspension or stop spends the place.
 
   The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
   launches in owed-work order instead. The operator's direct retry of a launch that still waits
@@ -1104,13 +1104,13 @@ What each part is for:
 
   A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
   Count from its join, a later message mark or the return of its kept place. The bound holds
-  while it stays there until release. `k` counts first-queue let-outs ahead of it in that interval,
-  including returned kept places. An older kept place can delay a newer one. `joinedAt` and
-  `turnsWaited` still count from the original join.
+  while it stays there until its let-out. `k` counts first-queue let-outs ahead of it in that
+  interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
+  and `turnsWaited` count from the original join.
 
-  The pacing reads no rank today. Where shared effective delivery rank orders launches, the saved
-  sequence orders only launches of equal rank. A launch with higher effective delivery rank still
-  goes first.
+  The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
+  sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
+  rank goes first there.
 
   A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`,
   with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line

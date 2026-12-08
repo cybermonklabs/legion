@@ -1913,9 +1913,10 @@ type Machine struct {
 
 	// keptPlace is the position a controller's or an operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which the claim's next launch takes back (placeFor)
-	// and its next let-out or ready agent ends (wakeLetOut, spendKeptPlace, ready). It is mu's, held
-	// in memory alone, and survives a refused claim write, which moves nothing in the pacing.
-	keptPlace *wakepace.KeptPlace
+	// and its next let-out or ready agent ends (wakeLetOut, spendKeptPlace, ready), and the zero
+	// KeptPlace while none is kept (wakepace.KeptPlace.IsZero). It is mu's, held in memory alone,
+	// and survives a refused claim write, which moves nothing in the pacing.
+	keptPlace wakepace.KeptPlace
 
 	timers map[TimerKind]armed
 	seq    uint64

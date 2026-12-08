@@ -13487,25 +13487,25 @@ each issue's pod (every role of it alike) and the image probe's.
 
   - A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
     Count from its join, a later message mark or the return of a kept place.
-    The bound holds while it stays in that queue until release.
+    The bound holds while it stays in that queue until its let-out.
     `k` counts first-queue let-outs ahead of it during that interval, including returned kept places.
     An older kept place can delay a newer one.
-    The log's `joinedAt` and `turnsWaited` still count from the original join.
+    The log's `joinedAt` and `turnsWaited` count from the original join.
 
   - When the controller or operator suspends or stops a waiting launch, its machine keeps the launch's queue position.
     It saves the queue, join sequence, original join time and original join turn.
     After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
     A kept first-queue position survives the clearing of a charged death.
     A current first-queue reason promotes a kept second-queue position.
-    A release that wins the race with the suspension or stop spends the position.
+    A let-out that wins the race with the suspension or stop spends the position.
 
     The kept place is memory-only and ends at the next let-out or ready agent.
     A daemon restart instead restores launches in the existing order of their owed work.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
-  - The pacing reads no rank today.
-    Where shared effective delivery rank orders launches, the saved sequence orders only launches of equal rank.
-    A launch with higher effective delivery rank still goes first.
+  - The pacing reads no rank.
+    Where shared effective delivery rank orders a queue, the saved sequence orders only launches of equal rank in that queue.
+    A launch of higher effective delivery rank goes first there.
 
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.

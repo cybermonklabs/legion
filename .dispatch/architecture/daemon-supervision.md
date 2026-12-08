@@ -16,11 +16,11 @@ The pacing changes no rate or burst.
 
 A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
 Count from its join, a later message mark or the return of a kept place.
-The bound holds while the wake stays in that queue until release.
+The bound holds while the wake stays in that queue until its let-out.
 `k` counts first-queue let-outs ahead of it during that interval, including returned kept places.
 An older kept place can delay a newer one.
 
-`Place.JoinedAt` and `Let.Turns` still refer to the original join.
+`Place.JoinedAt` and `Let.Turns` refer to the original join.
 `Place.Estimate` applies the queue share rule to the current queues.
 
 When the controller or operator suspends or stops a waiting launch, its machine keeps the launch's queue position.
@@ -28,23 +28,22 @@ It saves the queue, join sequence, original join time and original join turn.
 After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
 A kept first-queue position survives the clearing of a charged death.
 A current first-queue reason promotes a kept second-queue position.
-A release that wins the race with the suspension or stop spends the position.
+A let-out that wins the race with the suspension or stop spends the position.
 
-The kept place is memory-only and ends at the next release or ready agent.
+The kept place is memory-only and ends at the claim's next let-out or ready agent.
 After a daemon restart, boot restores the existing owed-work order instead.
 
-The pacing reads no rank today.
-Where shared effective delivery rank orders launches, the saved sequence orders only launches of equal rank.
-A launch with higher effective delivery rank still goes first.
+The pacing reads no rank.
+Where shared effective delivery rank orders a queue, the saved sequence orders only launches of equal rank in that queue.
+A launch of higher effective delivery rank goes first there.
 
 `WakeRanFields` records `queue`, `turnsWaited` and `letOutAt` for each paced release.
 A supervisor release also records `joinedAt`, the original join time.
 A restored launch also records `keptPlace`.
-The existing wait fields remain `dueAtJoin`, `passedBy`, `leftAhead`, `laterThanDue` and `turnLate`.
-Message warnings still name `lateForMessage`.
+The wait fields are `dueAtJoin`, `passedBy`, `leftAhead`, `laterThanDue` and `turnLate`.
+A message warning names `lateForMessage`.
 A catch-up records `letOutAt` but no `joinedAt`, because its notice records no join.
 
-The change adds no outbox payload fields and needs no rollback step.
 An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
 In an issue pod and in the controller's pod, the launcher runs a memory watch when it is the first process of its container (`serveMemoryGuard`). Another launcher logs one line and runs no watch. In a gVisor pod the watch is the memory guard (`internal/memoryguard`). When the pod nears its memory limit, the guard can end processes that the classifier of the launcher does not spare. Except in the cases that this paragraph names later, its first kill at a reading goes to the first process of its order (`rank`). That order puts first the process that grew the most over its last few reads, else the largest process that is new to its stay near the limit and ranks above nothing after the discount of a fork (`inNewTier`), else the process that grew the most since the first kill of that stay, else the largest process. At the first reading at or above the share where the guard acts, that second tier can leave out a process new to the stay that the guard read at the reading before and has not read again at that reading (`settleNew`). When the guard ranks processes by size, it ranks a fork that still runs the program of its parent by what the fork holds over its parent, where the guard read that parent in the stay (`rankSize`). The guard measures the growth of a process on the whole size of the process. At a reading at or above the urgent share, halfway from the share where the guard acts to the limit, it also ends each other process that grew over its last few reads (`urgentEnds`). When the processes that it decides on include one that is not new to the stay, it also ends, at that reading, other processes of three sets (`endsInStay`): a process that is new to the stay and holds memory of its own, a process that grew since the first kill of the stay, and a process that started during the stay, is not a fork, and holds memory of its own. Below the urgent share it ends none of these (`endUrgent`). Each of these is a kill of its own. At the first reading at or above the share where the guard acts, the guard can decide from what it read at the reading before (`endHeld`). Where it does so at or above the urgent share, a process new to the stay that it read at the reading before is in none of these sets until it reads the process again at that reading. Where it does so at or above the urgent share, it first reads again some of the processes that it read at the reading before, and it leaves out each of them that it finds gone or cannot read (`rereadHeld`). At such a reading, if a process that it has not left out grew over its last few reads, its first kill, if it sends one, goes before its search for processes that started since the reading before (`startedSince`). That kill goes to the first process of its order among the processes that it read at the reading before and has not left out (`sendFirst`). A later read at that reading can find another of those processes grown more, and that process then ranks before the first kill. When the processes that it decides on there include one that is not new to the stay, the guard reads on after its kills, for up to one interval from that reading (`readOn`). It reads the processes new to the stay that it read at the reading before and has not read again, and the processes it may end that started since the reading before and that it has not read. It ends each process of the three sets when it reads it, except a fork that runs the program of its parent, where that parent started since the reading before, the guard may end that parent, and the guard has not read it yet. The guard ends such a fork after it reads the parent, if the fork is still in a set, or at the end of that round of reads (`startedSince`). A process that it does not reach in that interval can end at a later reading. In the wait after a kill, at a reading at or above the urgent share, the guard can first end a process that the order does not put first: one that grew since the kill (`endKnown`), or the process of the three sets that the order puts first (`urgentFirst`). An issue pod's guard acts at 75% of the limit by default, and the guard of the controller's pod at 85%. Where the deployment sets no `issue_pods.act_percent`, the daemon's answer to a launcher's hello gives 75% only to an issue pod's launcher whose hello carries `actsAfterGiveUp`, and 85% to every other issue pod's launcher (`launcherHelloAck`). Where an issue pod's guard would otherwise give a rise up, it ends the agent of a role, the Oh My Pi process that the shim of that role started, that grew the most since the first scan of the stay, by the floor or more (`endAgent`), but only for a role whose newest acknowledgement carries `agentKills`. After an issue pod's guard gives a rise up, it acts again at each reading that is 1% of the limit or more above the lowest reading since the give-up (`actAfterStop`): by its order where the processes it may end hold the floor, else the process that grew 1% of the limit or more since the give-up (`endSinceStop`), else the grown agent. After each scan of every process of the pod, the guard writes one `processes` line that names each large process with its role, size and executable, and the guest watch writes the same line beside its hourly line and after each kill of its kernel.

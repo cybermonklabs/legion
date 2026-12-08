@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // PauseRoleStoppedMessage is the line the machine writes once a project pause's stop transaction
@@ -268,14 +269,14 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	}
 	pacer := m.deps.WakePace.Pacer
 	now := m.deps.Clock.Now()
-	waiting.joined = now
 	if pacer == nil {
+		waiting.joined = now
 		m.wake = nil
 		return m.runWake(ctx, waiting, false)
 	}
 	waiting.place, waiting.paid = m.placeFor(nil, now), true
-	waiting.joined = waiting.place.JoinedAt()
 	if let, out := m.bindWake(waiting.place); out {
+		waiting.joined = let.JoinedAt
 		m.wake = nil
 		m.wakeLetOut(let.At)
 		// A place whose turn came before the bind waited a turn: it writes the join line it would
@@ -287,6 +288,7 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 		}
 		return m.runWake(ctx, waiting, true)
 	}
+	waiting.joined = waiting.place.JoinedAt()
 	m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing")
 	return m.waitOnMachine(ctx, waiting)
 }
@@ -445,7 +447,7 @@ func (m *Machine) stopAtResult(ctx context.Context) error {
 // turn then ends — the launch, a held suspension's end, a lifecycle refusal — and the daemon is told
 // of it (tellWaitEnded).
 func (m *Machine) wakeLetOut(at time.Time) {
-	m.keptPlace = nil
+	m.keptPlace = wakepace.KeptPlace{}
 	m.tellWaitEnded(at)
 }
 

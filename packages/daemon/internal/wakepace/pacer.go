@@ -38,24 +38,25 @@ func (q Queue) String() string {
 	return "Queue(" + strconv.Itoa(int(q)) + ")"
 }
 
-// Pacer is two queues in front of one Limiter, each in the order its places joined. The limiter's
-// token bucket gives the turns and so keeps the rate; the pacer decides only which waiting wake
-// takes each turn. A turn goes to the head of First, except that while both queues hold places the
-// turn after three First let-outs in a row goes to the head of Second: First takes three turns in a
-// row and Second the fourth while both wait.
+// Pacer is two queues in front of one Limiter. A Join takes the back of its queue, a Mark moves a
+// Second place to the back of First, and a returned kept place goes back before the first place of
+// its queue whose original join came after its own, or to the back where none did
+// (KeptPlace.Rejoin). The limiter's token bucket gives the turns and so keeps the rate; the pacer
+// decides only which waiting wake takes each turn. A turn goes to the head of First, except that
+// while both queues hold places the turn after three First let-outs in a row goes to the head of
+// Second: First takes three turns in a row and Second the fourth while both wait.
 //
-// A First place is let out within k+2+floor(k/3) turns of the moment it entered First — its Join,
-// a later Mark, or the return of a kept place (KeptPlace.Rejoin) — while it stays in First until
-// its let-out, where k counts the First places let out ahead of it in that interval, strictly before
-// its own release, returned kept places
-// included, whatever Second holds. A place given up by Keep returns at its old position: ahead of
-// every place that joined its queue after its original join, so a returned kept place can delay a
-// newer one. A Let's JoinedAt and Turns always count from the place's original join, whatever
-// moved it since; they are its record, not the start of the bound.
+// A place that enters First — at its Join, a later Mark, or the return of a kept place
+// (KeptPlace.Rejoin) — is let out within k+2+floor(k/3) turns of that entry, whatever Second
+// holds, while it stays in First until its let-out. k counts the First let-outs ahead of it: those
+// after that entry and strictly before its own let-out, returned kept places among them. A returned
+// kept place goes ahead of every place of its queue whose original join came after its own, so it
+// can delay a newer one. A Let's JoinedAt and Turns always count from the place's original join,
+// whatever moved it since; they are its record, not the start of the bound.
 //
-// The queues order places by their joins alone. Where a shared effective delivery rank orders
-// launches, a kept place's saved sequence orders only the launches of its own rank, and
-// higher-ranked work goes first; this package has no rank today.
+// No rank orders either queue. Where a shared effective delivery rank orders a queue, a kept
+// place's saved join sequence breaks ties only among the places of its own rank there, and a place
+// of higher rank goes first.
 //
 // The pacer reserves one turn at a time, the pending turn, and only while a place waits, so a
 // waiting place has drawn no token: a message wake that passes it, or a Leave that drops it, moves
@@ -177,8 +178,10 @@ func (p *Pacer) Join(q Queue) *Place {
 }
 
 // KeptPlace is the position of a place Keep gave up: its queue, its order among the pacer's joins,
-// its original join time and the pacer's turns at that join. Nothing stores it; its holder hands it
-// back to the pacer by Rejoin, once.
+// its original join time and the pacer's turns at that join. The pacer keeps no record of it: its
+// holder keeps it and hands it back by Rejoin, and may hand it back again once the place a Rejoin
+// returned has left, until the let-out of such a place spends the position. The zero KeptPlace
+// holds no position (IsZero).
 type KeptPlace struct {
 	pacer    *Pacer
 	Queue    Queue
@@ -187,10 +190,19 @@ type KeptPlace struct {
 	joined   int
 }
 
+// IsZero reports whether kept holds no position, as the zero KeptPlace does: the position a Keep
+// of a waiting place answers always names its pacer.
+func (kept KeptPlace) IsZero() bool {
+	return kept.pacer == nil
+}
+
 // Rejoin takes the kept position back as a place in q, which may be First for a position kept in
-// Second: ahead of every place that joined q after the original join, behind every place that
-// joined it before, with the original join time and turn count, and otherwise as Join takes a
-// place. Its Let says it was kept (Let.KeptPlace).
+// Second, with the original join time and turn count, and otherwise as Join takes a place. The
+// place goes before the first place of q with a higher original join sequence, or at the back of q
+// where none has one, so it is ahead of every place of q that joined after the original join. It
+// is not always behind every place that joined before: a Mark moves a place to the back of First
+// with its original join sequence, so First need not stand in join order. Its Let says it was kept
+// (Let.KeptPlace).
 func (kept KeptPlace) Rejoin(q Queue) *Place {
 	return kept.pacer.join(q, &kept)
 }
@@ -232,7 +244,9 @@ func (p *Pacer) join(q Queue, kept *KeptPlace) *Place {
 }
 
 // enqueue puts pl in its queue: at the back, or, for a returned kept place, before the first place
-// there that joined after its original join, so it goes before every later join of its queue. The
+// there with a higher original join sequence (Place.seq), and at the back where there is none, so
+// it goes before every later join of its queue. It does not go behind every earlier join: a Mark
+// appends a place to First with the seq of its original join, so First is not in seq order. The
 // caller holds mu.
 func (p *Pacer) enqueue(pl *Place) {
 	queue := p.queues[pl.queue]

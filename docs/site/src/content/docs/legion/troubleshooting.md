@@ -1090,20 +1090,20 @@ A controller's or operator's suspension or stop keeps a waiting launch's queue p
 The machine saves its queue, join sequence, original join time and original join turn.
 A resume, retry or fresh session returns the next launch before later joins of its queue.
 A kept first-queue place survives clearing a charged death. A current first-queue reason
-promotes a kept second-queue place. A release that wins the race with the suspension or stop
+promotes a kept second-queue place. A let-out that wins the race with the suspension or stop
 spends the place.
 
 The place ends at the claim's next let-out or ready agent.
 The operator's direct retry of a launch that still waits runs immediately, without a paced turn.
-The pacing reads no rank today. Where shared effective delivery rank orders launches, the saved
-sequence orders only launches of equal rank. A launch with higher effective delivery rank still
-goes first.
+The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
+sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
+rank goes first there.
 
 A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
 The entry is its join, a later message mark or the return of a kept place. The bound holds while
-it stays in that queue until release. `k` counts first-queue let-outs ahead of it in that interval,
-including returned kept places. An older kept place can delay a newer one. The log's
-`joinedAt` and `turnsWaited` still count from the original join.
+it stays in that queue until its let-out. `k` counts first-queue let-outs ahead of it in that
+interval, including returned kept places. An older kept place can delay a newer one. The log's
+`joinedAt` and `turnsWaited` count from the original join.
 
 A daemon restart forgets each waiting wake's place. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go

@@ -360,7 +360,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 			m.wakeRan(kind, true, let.At.Sub(let.JoinedAt), let, nil)
 			return run(ctx)
 		}
-		ran := &wake{place: place, joined: place.JoinedAt(), kind: kind}
+		ran := &wake{place: place, joined: let.JoinedAt, kind: kind}
 		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
 		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
 		return run(ctx)
@@ -684,10 +684,11 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // — rather than as it stood at the park (launchNow, letGo, recordEnd).
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
 	// A run the pacing did not decide is the let-out of the launch a suspension or stop kept a
-	// position for, however it ends below; a paced one spent it at the pacer's let-out (wakeLetOut).
-	var unpaced wakepace.Let
+	// position for, however it ends below, and its line names that kept position; a paced one spent
+	// it at the pacer's let-out (wakeLetOut), and its line names the pacer's Let.
+	var let wakepace.Let
 	if !paced {
-		unpaced = m.spendKeptPlace()
+		let = m.spendKeptPlace()
 	}
 	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
 		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
@@ -727,7 +728,6 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	// itself still owed: a try a gate holds, or a retry (endRefreshLane, laneLaunchOwed).
 	m.holdPluginRelaunch(waiting.pluginMark)
 	if !waiting.ran {
-		let := unpaced
 		if paced {
 			let, _ = waiting.letOut()
 		}
@@ -846,10 +846,10 @@ func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, le
 // a position was kept.
 func (m *Machine) spendKeptPlace() wakepace.Let {
 	var let wakepace.Let
-	if kept := m.keptPlace; kept != nil {
+	if kept := m.keptPlace; !kept.IsZero() {
 		let.KeptPlace, let.JoinedAt = true, kept.JoinedAt
 	}
-	m.keptPlace = nil
+	m.keptPlace = wakepace.KeptPlace{}
 	return let
 }
 

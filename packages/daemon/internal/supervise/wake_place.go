@@ -88,7 +88,7 @@ func WakeQueue(c *Claim) wakepace.Queue {
 func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Place {
 	queue := WakeQueue(&m.claim)
 	if carried == nil {
-		if kept := m.keptPlace; kept != nil {
+		if kept := m.keptPlace; !kept.IsZero() {
 			if kept.Queue == wakepace.First {
 				queue = wakepace.First
 			}
@@ -282,11 +282,11 @@ func (m *Machine) markMessage(at time.Time) {
 func (m *Machine) keepWakePlace() {
 	if w := m.wake; w != nil && w.place != nil && StartsProcess(w.kind) {
 		if kept, waiting := w.place.Keep(); waiting {
-			m.keptPlace = &kept
+			m.keptPlace = kept
 		} else if _, out := w.place.Let(); out {
 			// The turn may have beaten the suspension while its TimerWake
 			// still waits in the machine's inbox. That old position is spent.
-			m.keptPlace = nil
+			m.keptPlace = wakepace.KeptPlace{}
 		}
 	}
 }

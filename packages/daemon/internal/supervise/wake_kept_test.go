@@ -117,7 +117,7 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 			h.m.mu.Lock()
 			kept := h.m.keptPlace
 			h.m.mu.Unlock()
-			if kept != nil {
+			if !kept.IsZero() {
 				t.Fatal("the machine kept the position after its next let-out")
 			}
 		})
@@ -222,7 +222,7 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 	h.m.mu.Lock()
 	kept := h.m.keptPlace
 	h.m.mu.Unlock()
-	if kept == nil || !returned.Estimate().IsZero() {
+	if kept.IsZero() || !returned.Estimate().IsZero() {
 		t.Fatalf("after the daemon's suspension the machine keeps %+v and the returned place estimates %s; want the position kept and the place given up",
 			kept, returned.Estimate())
 	}
@@ -271,7 +271,7 @@ func TestAnOperatorsRetryOfAReturnedWaitingLaunchNamesItsKeptPlace(t *testing.T)
 	h.m.mu.Lock()
 	kept := h.m.keptPlace
 	h.m.mu.Unlock()
-	if kept != nil {
+	if !kept.IsZero() {
 		t.Fatal("the machine kept the position after the retry ran the launch")
 	}
 }
