@@ -547,7 +547,7 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  *  parse here as text the server then refuses on settlement. `directives` is how many container
  *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
  *  does not open (./directive-container) and is read as text, which the server refuses. */
-function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
+export function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
   if (line.startsWith(":::")) {
     if (line === ":::") return undefined;
     if (/^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) {

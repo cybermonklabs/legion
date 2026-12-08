@@ -236,6 +236,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Later lines and paragraphs keep their existing reading.
     Its `MarkdownNode` carries the list item's `checked`, and its comments say why.
 
+72. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

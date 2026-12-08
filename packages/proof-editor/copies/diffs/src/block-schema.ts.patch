@@ -555,7 +555,7 @@
 + *  parse here as text the server then refuses on settlement. `directives` is how many container
 + *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
 + *  does not open (./directive-container) and is read as text, which the server refuses. */
-+function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
++export function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
    if (line.startsWith(":::")) {
 -    if (line === ":::" || /^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) return undefined;
 +    if (line === ":::") return undefined;

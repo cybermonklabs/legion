@@ -5,12 +5,13 @@
  * reads as a directive other than a typed block's opening: `:`, a character a directive's name
  * can start with (an ASCII letter or digit, `_` or `-`) and a `{` anywhere on the line, a leaf
  * directive (`::name`), or three colons that open no typed block. They are this package's strict
- * parse (`unsupportedDirectiveReason` in ./block-schema.ts, a copy of the fork's) and Go's
- * (`browserLineReason` and the unsupported-directive block parser in
- * packages/envoy/internal/dispatch/pmdoc/directive.go). The strict parse reads a paragraph's later
- * line from its start, so a quote's marker there keeps it text; Go's block parser reads every line
- * past the markers of the quotes and list items around it and up to three spaces, a setext
- * heading's lines among them.
+ * parse and Go's (`browserLineReason` and the unsupported-directive block parser in
+ * packages/envoy/internal/dispatch/pmdoc/directive.go). The strict parse's refusal of a line,
+ * `unsupportedDirectiveReason` in ./block-schema.ts (a copy of the fork's), holds this package's
+ * one reading of that grammar, and the writer asks it of each line it wrote, so both read one
+ * grammar. The strict parse reads a paragraph's later line from its start, so a quote's marker
+ * there keeps it text; Go's block parser reads every line past the markers of the quotes and list
+ * items around it and up to three spaces, a setext heading's lines among them.
  *
  * The writer's own rules escape such a colon only in part: mdast-util-directive's escapes a colon
  * before a letter, and one before a colon at a line's start past spaces and tabs,
@@ -32,15 +33,13 @@
 
 import { defaultHandlers, type Handle, type Options, type State } from "mdast-util-to-markdown";
 import type { Processor } from "unified";
-
-/** A typed block's opening, which the strict parse reads as text in a paragraph. */
-const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{.*\}$/;
+import { unsupportedDirectiveReason } from "./block-schema.js";
 
 /** Whether the readers refuse a paragraph line whose text, past the whitespace it opens with, is
- *  `read`. */
+ *  `read`: the strict parse's refusal of it, as a line that stands inside no container directive,
+ *  where a typed block's opening reads as text. */
 function readsAsDirective(read: string): boolean {
-  if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
-  return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
+  return unsupportedDirectiveReason(read, 0) !== undefined;
 }
 
 /** What Go's block parser reads of a line as the writer wrote it, without the markers of the
@@ -86,10 +85,11 @@ function refusedHeadingLines(lines: readonly string[]): boolean[] {
   return lines.map((line) => readsAsDirective(blockParserRead(line)));
 }
 
-/** A colon before a colon or a character a directive's name can start with, past the whitespace
- *  that opens its line: `[^\S\n]` is the whitespace `trimStart` takes, other than the line feed
- *  the readers split lines at. */
-const LINE_OPENING_COLON = /(^|\n)([^\S\n]*):(?=[:A-Za-z0-9_-])/g;
+/** A colon past the whitespace that opens its line: `[^\S\n]` is the whitespace `trimStart`
+ *  takes, other than the line feed the readers split lines at. The second writing escapes each
+ *  such colon, and only a line the readers refuse is taken from it, so which colons open a
+ *  directive is decided once, by `readsAsDirective`. */
+const LINE_OPENING_COLON = /(^|\n)([^\S\n]*):/g;
 
 /** `written`, what the text writer wrote for a text right after `before`, with a backslash before
  *  each colon that opens one of its lines. Its first character opens a line where `before` ends
