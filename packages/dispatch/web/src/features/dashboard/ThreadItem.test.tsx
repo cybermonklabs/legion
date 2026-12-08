@@ -332,9 +332,9 @@ test("a Dashboard row whose words cite a comment by a session opens no agents vi
   );
   try {
     await waitFor(() =>
-      expect(
-        view.container.querySelector(`a[data-row-reference="${cited}"]`)?.textContent
-      ).toBe(`${KEY} · comment by ${CONTROL_LABELS.unnamed_author}`)
+      expect(view.container.querySelector(`a[data-row-reference="${cited}"]`)?.textContent).toBe(
+        `${KEY} · comment by ${CONTROL_LABELS.unnamed_author}`
+      )
     );
     await act(async () => {});
     expect(views.agents.subscribes()).toEqual([]);
