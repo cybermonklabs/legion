@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	pgquery "github.com/wasilibs/go-pgquery"
 )
 
 // TestMain points the owner check at the server DISPATCH_TEST_DATABASE_URL names, as storetest's
@@ -362,6 +364,118 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			"-- owner: issues\nalter table issues rename to swap; alter table events rename to issues; alter table swap rename to events; delete from issues;",
 			`owner "issues" cannot write or alter table "events", owned by "platform"`},
 	})
+
+	// Use the existing scratchRun.judge seam so the run stays open for a read after refusal.
+	// Non-transactional files make the sentinel proof independent of transaction rollback.
+	ctx := context.Background()
+	template, err := scratch.template(ctx, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pathRefusal = "it changes search_path and runs another command"
+	for _, row := range []struct {
+		name, sql string
+		refused   bool
+	}{
+		{"qualified set_config", `do $$ begin perform pg_catalog.set_config('search_path', 'public, pg_temp', false); delete from events; end $$;`, true},
+		{"case-varied set_config", `do $$ begin perform set_config('SEARCH_PATH', 'public, pg_temp', false); delete from events; end $$;`, true},
+		{"quoted SET", `do $$ begin set "SEARCH_PATH" = public, pg_temp; delete from events; end $$;`, true},
+		{"SQL helper", `create function set_path() returns text language sql as $$ select set_config('search_path', 'public, pg_temp', false) $$;
+			do $$ begin perform set_path(); delete from events; end $$;`, true},
+		{"PLpgSQL helper", `create function set_path() returns void language plpgsql as $$ begin set search_path = public, pg_temp; end $$;
+			do $$ begin perform set_path(); delete from events; end $$;`, true},
+		{"RESET search_path", `do $$ begin reset search_path; delete from events; end $$;`, true},
+		{"RESET ALL", `do $$ begin reset all; delete from events; end $$;`, true},
+		{"constant EXECUTE", `do $$ begin execute 'set search_path = public, pg_temp'; delete from events; end $$;`, true},
+		{"transitive helper", `create function set_path() returns text language sql as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;
+			create function set_path_again() returns text language sql as $$ select set_path() $$;
+			do $$ begin perform set_path_again(); delete from events; end $$;`, true},
+		{"unqualified set_config control", `do $$ begin perform set_config('search_path', 'public, pg_temp', false); delete from events; end $$;`, true},
+		{"upper-case SET", `do $$ begin SET SEARCH_PATH = public, pg_temp; delete from events; end $$;`, true},
+		{"quoted SET LOCAL", `do $$ begin SET LOCAL "SEARCH_PATH" = public, pg_temp; delete from events; end $$;`, true},
+		{"quoted RESET", `do $$ begin RESET "SEARCH_PATH"; delete from events; end $$;`, true},
+		{"nonconstant set_config setting", `do $$ begin perform pg_catalog.set_config(lower('SEARCH_PATH'), 'public, pg_temp', false); delete from events; end $$;`, true},
+		{"session change overrides function-local path", `create function set_path() returns text language sql set search_path = public, pg_temp as $$ select set_config('search_path', 'public, pg_temp', false) $$;
+			do $$ begin perform set_path(); delete from events; end $$;`, true},
+		{"SET overrides function-local path", `create function set_path() returns void language plpgsql set search_path = public, pg_temp as $$ begin set search_path = public, pg_temp; end $$;
+			do $$ begin perform set_path(); delete from events; end $$;`, true},
+		{"local helper without function scope", `create function set_path() returns text language sql as $$ select set_config('search_path', 'public, pg_temp', true) $$;
+			do $$ begin perform set_path(); delete from events; end $$;`, true},
+		{"top-level SET control", `set search_path = public, pg_temp; delete from issues;`, false},
+		{"function-local path", `create function clear_archive() returns void language sql SET "SEARCH_PATH" = archive as $$ delete from archive_rows $$;
+			do $$ begin perform clear_archive(); delete from events; end $$;`, false},
+		{"function-local effect stays scoped", `create function set_path() returns text language sql set search_path = public, pg_temp as $$ select set_config('search_path', 'public, pg_temp', true) $$;
+			do $$ begin perform set_path(); delete from events; end $$;`, false},
+		{"SET LOCAL stays in function scope", `create function set_path() returns void language plpgsql set search_path = public, pg_temp as $$ begin set local search_path = public, pg_temp; end $$;
+			do $$ begin perform set_path(); delete from events; end $$;`, false},
+		{"helper changes another setting", `create function set_timeout() returns text language sql as $$ select set_config('statement_timeout', '0', false) $$;
+			do $$ begin perform set_timeout(); delete from events; end $$;`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, sentinel := range []bool{false, true} {
+				name := "empty"
+				if sentinel {
+					name = "sentinels"
+				}
+				t.Run(name, func(t *testing.T) {
+					run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := run.close(); err != nil {
+							t.Error(err)
+						}
+					}()
+					if err := run.markBase(ctx, records, records); err != nil {
+						t.Fatal(err)
+					}
+					judge := func(name, sql string) error {
+						migration := pgmigrate.Migration{Name: name, SQL: "-- pgmigrate:non-transactional\n" + sql, NonTransactional: true}
+						parsed, err := pgquery.Parse(migration.SQL)
+						if err != nil {
+							t.Fatal(err)
+						}
+						owner, err := ownerLine(migration, records)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return run.judge(ctx, addedFile{path: testDir + "/" + name, migration: migration, owner: owner, parsed: parsed}, func(s *session) fileRules {
+							return &writeReader{owner: owner, baseSet: records, headSet: records, catalog: s, report: ruleError}
+						})
+					}
+					var want []int32
+					if sentinel {
+						// This earlier added file is judged and admitted under events' owner.
+						if err := judge("20000000000000_sentinels.up.sql", "-- owner: platform\ninsert into public.events values (41), (42);"); err != nil {
+							t.Fatalf("earlier platform file: %v", err)
+						}
+						want = []int32{41, 42}
+					}
+					err = judge(testFile, "-- owner: issues\ncreate temp table events (id int);\n"+row.sql)
+					if row.refused {
+						if err == nil || !strings.Contains(err.Error(), pathRefusal) {
+							t.Errorf("refusal = %v, want %q", err, pathRefusal)
+						}
+					} else if err != nil {
+						t.Errorf("valid body refused: %v", err)
+					}
+					conn, err := pgx.Connect(ctx, run.url)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close(ctx)
+					var got []int32
+					if err := conn.QueryRow(ctx, "select array_agg(id order by id) from public.events").Scan(&got); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("public.events after the check = %v, want unchanged sentinel rows %v", got, want)
+					}
+				})
+			}
+		})
+	}
 }
 
 // A write reaches each table its rows reach: an update, a delete, or a merge that updates or deletes
