@@ -19,7 +19,7 @@ name: CI results push
 # rule 19 (p) holds the one job below, key by key.
 on:
   push:
-    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
+    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**', 'scratch/infra-7843/edits/**']
 
 # A newer push of a branch replaces the older push run of that branch, whose results the newer
 # commit's own results stand in for.

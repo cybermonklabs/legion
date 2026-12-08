@@ -1,0 +1,124 @@
+name: PR Title trial
+# Scratch-only proof scaffolding for INFRA-7843, deleted before the last reviewed head: it never
+# reaches main. A branch cannot run its own copy of a pull_request_target workflow, so this file
+# models the candidate .github/workflows/private-names.yaml's path for an edit of a pull request
+# into main under `pull_request` `edited`, public-only, and only on a scratch pull request from a
+# `scratch/infra-7843/edits/` branch into `scratch/infra-7843/edits/main`, the main-equivalent base: every job's
+# `if:` holds both. It has the candidate's run name and concurrency groups (`pr-title-trial-`
+# prefix), an edit job that reports `pr-title` and runs the repair helper with `--apply`, and a scan
+# job, `trial-private-names`, for a change of the base into that base. Under `pull_request` it
+# runs the merge tree's scripts, not main's. The edit job holds `actions: write`, which only the
+# repair step uses, beside `contents`, `issues` and `pull-requests` read, and reads no secret and
+# no Environment. Its finite post-check hold waits on an owned scratch ref for the burst case.
+run-name: >-
+  PR #${{ github.event.pull_request.number }} ${{ github.event.action }}:${{
+  github.event.changes.title && ' title' || '' }}${{
+  github.event.changes.body && ' body' || '' }}${{
+  github.event.changes.base && ' base' || '' }}${{
+  github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.body && !github.event.changes.base && ' nothing' || '' }}
+
+on:
+  pull_request:
+    types: [edited]
+
+concurrency:
+  group: pr-title-trial-${{ github.event.pull_request.number }}-${{ (github.event.changes.title || github.event.changes.body) && 'text' || (github.event.action != 'edited' || github.event.changes.base) && 'scan' || 'none' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: ${{ startsWith(github.head_ref, 'scratch/infra-7843/edits/') && github.base_ref == 'scratch/infra-7843/edits/main' && (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
+    if: startsWith(github.head_ref, 'scratch/infra-7843/edits/') && github.base_ref == 'scratch/infra-7843/edits/main' && (github.event.changes.title || github.event.changes.body)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      JOB_TIMEOUT_MINUTES: 55 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the title, body, branch name, commits, comments and reviews, public-only
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
+      - name: Hold after checking the pre-burst text, at most 40 minutes
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          body=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""')
+          case $body in
+            *INFRA-7843-TRIAL-HOLD*)
+              for ((i=0; i<160; i++)); do
+                gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/scratch/infra-7843/edits/hold-$PR_NUMBER" >/dev/null 2>&1 || break
+                sleep 15
+              done ;;
+          esac
+
+      - name: Set up Go for the repair helper
+        id: setup-go
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Re-run the head's newest pr-title.yaml run where it failed or was cancelled before this edit
+        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        working-directory: tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
+        run: |
+          go run ./ci/cmd/pr-title-repair edit repair --repo "$GITHUB_REPOSITORY" --pull-request "$PR_NUMBER" --head "$PR_HEAD" --edited-at "$PR_UPDATED_AT" --apply
+
+  private-names:
+    needs: pr-title
+    if: ${{ !cancelled() && startsWith(github.head_ref, 'scratch/infra-7843/edits/') && github.base_ref == 'scratch/infra-7843/edits/main' && !(github.event.changes.title || github.event.changes.body) && github.event.changes.base }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check no file names the private deployment repository, company, internal host or tailnet host, public-only
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
+
+      - name: Check the title, body, branch name, commits, comments and reviews, public-only
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"

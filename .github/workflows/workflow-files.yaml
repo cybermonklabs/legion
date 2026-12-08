@@ -3,6 +3,7 @@ name: Workflow files
 # why: .github/ci-notes/workflow-files.md#why-the-check-has-a-workflow-of-its-own-and-when-it-runs
 on:
   pull_request:
+    branches-ignore: ['scratch/infra-7843/edits/**']
     paths:
       - '.github/workflows/**'
 

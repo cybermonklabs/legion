@@ -84,7 +84,7 @@ run-name: >-
 on:
   pull_request:
     types: [edited]
-    branches-ignore: [main]
+    branches-ignore: [main, 'scratch/infra-7843/edits/main', 'scratch/infra-7843/edits/cut']
 
 # `cancel-in-progress: false`: no run of this workflow cancels a run of it that is in progress,
 # because this job's own check run is named `pr-title`, the name main's ruleset requires, and a

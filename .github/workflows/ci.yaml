@@ -8,6 +8,7 @@ run-name: "${{ inputs.replaces-run && format('CI replacement: run {0}, work {1},
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+    branches-ignore: ['scratch/infra-7843/edits/**']
   merge_group:
     types: [checks_requested]
   # why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
