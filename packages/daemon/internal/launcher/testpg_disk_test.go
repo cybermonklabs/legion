@@ -125,7 +125,7 @@ func requirePGDisk(t *testing.T, script string) {
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	if out, err := exec.Command(script, "check").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector: %s check: %v: %s",
+		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
 }
