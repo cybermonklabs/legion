@@ -429,10 +429,7 @@ const searchAsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uui
 // searchAsOfEditedAt is the edited_at at the cut of the post whose id the expression id gives (a
 // column of a row of text_posts or of the post's present table, or a post window's item), read
 // from table's shadow (comments, asks or messages) by that id. It is the one column the row
-// filters read of a post that a write changes, and each reader gives it to searchAsOfWrittenSince
-// alone: the keyword arms (searchAsOfPostRowFilters), the ask and message arms
-// (searchAsOfPostFilters), and the meaning comment arm for a comment with a state event after the
-// cut (searchAsOfMeaningCommentEditedAt).
+// filters read of a post that a write changes.
 func searchAsOfEditedAt(table, id string) string {
 	return "(select x.edited_at from " + table + " x where x.id = " + id + ")"
 }

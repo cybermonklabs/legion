@@ -2776,6 +2776,10 @@ type Ask struct {
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
+	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
+	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
+	// payloads.
+	Rewrite *TextRewrite `json:"rewrite,omitempty"`
 }
 
 // AskAnchorArtifact is the document containing an ask's quoted anchor.
@@ -3083,8 +3087,77 @@ type AskEditEventPayload struct {
 	// (events.Broker.Notify) and reaches no follower (the outbox's follower routes), while the
 	// event log and the event feed carry it as they carry every event. The first move after an
 	// opening or a hand-back is not quiet, even when a thread reply left the request waiting on its
-	// agent, unless it keeps the request waiting on the human.
+	// agent, unless it keeps the request waiting on the human. Every rewrite's edit (Rewrite set)
+	// is quiet too, so a rewrite starts no turn of any agent.
 	Quiet bool `json:"quiet,omitempty"`
+	// Rewrite is set on the ask.edited of a rewrite: whose rewrite it
+	// is, who asked for it and why, and whether it read the asking session's answer. Previous
+	// holds the original wording. Its actor and EditedBy are Dispatch itself.
+	// The key `rewrite` shadows the read-only Ask.Rewrite, which no payload carries.
+	Rewrite *AskRewriteEdit `json:"rewrite,omitempty"`
+	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
+}
+
+// RewriteByPerson is the kind of a person's Rewrite (AskRewriteEdit.By, TextRewrite.By).
+const RewriteByPerson = "person"
+
+// AskRewriteEdit is the record of a rewrite an ask.edited carries: By is RewriteByPerson,
+// AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
+// whether the rewrite read the asking session's answer to Dispatch's side question, and
+// QuestionMessage the message that keeps that question and its answer, on the asking session's
+// own conversation, absent where no side question was sent.
+type AskRewriteEdit struct {
+	By              string `json:"by"`
+	AskedBy         Actor  `json:"asked_by"`
+	Reason          string `json:"reason"`
+	AgentAnswer     bool   `json:"agent_answer"`
+	QuestionMessage string `json:"question_message,omitempty"`
+}
+
+// The states of a rewrite (TextRewrite.State).
+const (
+	// RewriteRewriting is a person's Rewrite that runs.
+	RewriteRewriting = "rewriting"
+	// RewriteRewritten is a text whose wording is a rewrite.
+	RewriteRewritten = "rewritten"
+	// RewriteFailed is a person's Rewrite that failed or was not applied; the text is as it was.
+	RewriteFailed = "failed"
+)
+
+// TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
+// written or failed: its state (RewriteRewriting, RewriteRewritten,
+// RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
+// failed, the wording before it (Original, in the kind's fields), and why a failed one failed. A
+// rewritten ask's comes from its ask.edited, and a run that goes on or failed from its
+// ask_rewrites row. Set on reads only, never on an event payload; absent where no rewrite touched
+// the text.
+type TextRewrite struct {
+	State    string      `json:"state"`
+	By       string      `json:"by"`
+	At       time.Time   `json:"at"`
+	Original TextWording `json:"original"`
+	Reason   string      `json:"reason,omitempty"`
+}
+
+// TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
+// ask's question (Body), options and choice, and any other kind's body.
+type TextWording struct {
+	Title    string      `json:"title,omitempty"`
+	Body     string      `json:"body"`
+	Options  []AskOption `json:"options,omitempty"`
+	Multiple bool        `json:"multiple,omitempty"`
+}
+
+// AskRewriteEventPayload is the payload of ask.rewriting and ask.rewrite_failed: the ask (ID)
+// and its owner, its rewrite as a read now carries it (Rewrite), and its scope, as every ask.*
+// event names it (ScopeArtifactID). Both events are quiet (events.Quiet): they reach no session
+// as a card, and an open page follows the rewrite on them.
+type AskRewriteEventPayload struct {
+	ID         string      `json:"id"`
+	IssueKey   *string     `json:"issue_key"`
+	ArtifactID *string     `json:"artifact_id"`
+	Rewrite    TextRewrite `json:"rewrite"`
 	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
