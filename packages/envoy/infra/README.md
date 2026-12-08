@@ -4702,11 +4702,15 @@ It publishes to:
 - the stream's `$JS.API.STREAM.INFO`, `CREATE` and `UPDATE`, its stored-message get
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, its durable consumer `listener-<m>`'s
   `$JS.API.CONSUMER.INFO` and `CREATE`, the durable's acknowledgements
-  `$JS.ACK.ENVOY_NOTIFICATIONS.listener-<m>.>`, and `$JS.API.INFO`. The stored-message get reads
-  one stored message at a time and can create, change or
-  delete nothing. `HostPermissions` and `DispatchPermissions` hold it through those same base
-  entries; `SessionPermissions` does not, so a session holding that set alone reads no stored
-  message itself and takes its own from the consumer its listener relays;
+  `$JS.ACK.ENVOY_NOTIFICATIONS.listener-<m>.>`, `$JS.API.INFO`, and `$JS.API.STREAM.NAMES`. The
+  stored-message get reads one stored message at a time and can create, change or delete nothing.
+  `$JS.API.STREAM.NAMES` is read from the meta leader after a stream-not-found answer to
+  `STREAM.INFO` on a bucket write or stored publish so a lagging assigned member is distinguished
+  from a deleted stream; if refused by a hub or callout predating the grant, the write falls back
+  to stop as gone and logs one WARN per client. `HostPermissions`, `DispatchPermissions` and
+  `EdgePermissions` hold both through those same base entries; `SessionPermissions` and
+  `DaemonPermissions` do not, so a session holding that set alone reads no stored message itself
+  and takes its own from the consumer its listener relays;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
   `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
   `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of

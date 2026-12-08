@@ -758,6 +758,10 @@ type Client struct {
 	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
 	// at the end of its own wait. It is atomic, apart from c.mu, since a send takes it with one load.
 	refusal atomic.Pointer[chan struct{}]
+	// streamNamesRefusalLogged records that this client has logged the server's refusal of
+	// $JS.API.STREAM.NAMES when classifying a write no stream took (streamAssigned), so one client
+	// logs a missing grant at most once.
+	streamNamesRefusalLogged atomic.Bool
 	// installing is the connection install ensures the stream on before it becomes Conn, whose
 	// refusals are recorded as Conn's are (recordPublishDenial); nil outside that ensure. c.mu
 	// guards it.
@@ -3792,11 +3796,16 @@ func unacknowledged(err error, mayHold bool) error {
 // capture subject, and ctx lasts (sentAgainWhileNoStream, streamWillNotTake), as a stream whose
 // leader has just taken the lead answers until the stream subscribes to its subjects. A stream
 // whose subjects do not capture subject, as a hub move's quiesce narrows a role's kept lane, cannot
-// take it, so it is sent once. A publish no stream took fails with that answer, which stored
-// nothing. Each send is one request (nats.RetryAttempts(0)), so every pause between two sends is
-// the bus loop's, which stops before a send once ctx has ended: nats.go's own loop sends again
-// with a ctx that ended in its pause and answers ctx's error (nats.go v1.55.0 js.go:598-618),
-// which would read below as a send that may have stored the message.
+// take it, so it is sent once. On a stream-not-found answer to STREAM.INFO, which a lagging member
+// holding the assignment can also give before building its local copy, streamWillNotTake reads the
+// meta leader's $JS.API.STREAM.NAMES filtered by subject within the same run's read limit, reading
+// the server's refusal as it arrives (refusedBy): if the stream is listed, the publish keeps being
+// sent again; if it is absent, or the names read is refused, unanswered, or errors, it falls back
+// to stop after one send. A publish no stream took fails with that answer, which stored nothing.
+// Each send is one request (nats.RetryAttempts(0)), so every pause between two sends is the bus
+// loop's, which stops before a send once ctx has ended: nats.go's own loop sends again with a ctx
+// that ended in its pause and answers ctx's error (nats.go v1.55.0 js.go:598-618), which would
+// read below as a send that may have stored the message.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
@@ -3854,9 +3863,20 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 		}
 	}
 	willNotTake := func(ctx context.Context) bool {
-		return streamWillNotTake(ctx, subject, func() (*nats.StreamInfo, error) {
-			return c.JS().StreamInfo(Stream)
-		})
+		return streamWillNotTake(ctx, subject, c,
+			func() (*nats.StreamInfo, error) {
+				return c.JS().StreamInfo(Stream)
+			},
+			func(readCtx context.Context) (bool, error) {
+				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+					name, err := c.JS().StreamNameBySubject(subject, nats.Context(readCtx))
+					if err != nil {
+						return false, err
+					}
+					return name == Stream, nil
+				})
+			},
+		)
 	}
 	// live is whether ctx was live as the last send was made, read just before it.
 	live := false

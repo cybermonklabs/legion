@@ -10,6 +10,7 @@
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-__MACHINE_ID__",
       "$JS.ACK.ENVOY_NOTIFICATIONS.listener-__MACHINE_ID__.>",
       "$JS.API.INFO",
+      "$JS.API.STREAM.NAMES",
       "$JS.API.STREAM.INFO.KV_envoy_interests",
       "$JS.API.STREAM.CREATE.KV_envoy_interests",
       "$JS.API.STREAM.UPDATE.KV_envoy_interests",

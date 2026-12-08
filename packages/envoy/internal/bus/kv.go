@@ -31,6 +31,10 @@ import (
 // taken the lead answers so until it serves: a legacy write (Put, PutString, Create, Update,
 // Delete, Purge) for up to the handle's noStreamWait, and a write under its caller's context
 // (CreateWithin, UpdateWithin, PutWithin, DeleteWithin) within that and its caller's context too.
+// On a stream-not-found answer to the bucket's STREAM.INFO, which a lagging member holding the
+// assignment can also give before building its local copy, the meta leader's $JS.API.STREAM.NAMES
+// tells an applied recreation from a deletion, falling back to stop if refused or unanswered
+// (streamGone).
 //
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's

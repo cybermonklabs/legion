@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"time"
 
@@ -35,15 +36,19 @@ import (
 //
 // A stream that is gone answers the same, and so does a stream whose subjects do not capture the
 // write's subject, as a hub move's quiesce narrows a role's kept lane: sending again cannot be
-// taken by either. So after each such answer the stream is read once (willNotTake), and when the
-// read is answered that the stream is not there, or, on the stored path, with the stream's
-// configuration whose subjects do not capture the publish's subject (streamWillNotTake), the
-// send's answer is returned at once: a write to a deleted stream, or a publish to a subject the
-// stream does not capture, is sent once. During a leader's first moments the stream's configured
-// subjects capture the subject, so the write is sent again. A read that finds the stream
-// capturing the subject, or draws no answer, says nothing against sending again. A bucket write
-// reads only whether its stream is gone (streamGone), since a bucket's stream captures every
-// key's subject.
+// taken by either. So after each such answer the stream is read once (willNotTake). When the
+// read is answered with the stream's configuration whose subjects do not capture the publish's
+// subject (streamWillNotTake), the send's answer is returned at once: a publish to a subject the
+// stream does not capture is sent once. When the info read is answered "stream not found"
+// (streamNotFound), a lagging preferred member that holds an applied assignment can answer the
+// same before building its local copy, so the bus reads the meta leader's $JS.API.STREAM.NAMES
+// filtered by subject within the same run's read limit (streamAssigned): if the stream is listed,
+// the write keeps being sent again; if the stream is not listed, or the names read is refused,
+// draws no answer, or fails with any error, the write stops at once as gone. During a leader's
+// first moments the stream's configured subjects capture the subject, so the write is sent again.
+// A stream info read that finds the stream capturing the subject, or draws no answer, says nothing
+// against sending again. A bucket write reads only whether its stream is gone (streamGone), since
+// a bucket's stream captures every key's subject.
 //
 // Between two sends it waits noStreamPause, which grows with each send, so the writes of every
 // client a recovering cluster has made wait do not all come back at once. No send again starts
@@ -105,38 +110,95 @@ func noStreamPause(sent int, draw func(n int64) int64) time.Duration {
 	return promptRedialWait(sent, draw)
 }
 
-// streamGone reports whether read, one read of a stream, made within ctx and its run's read limit
-// (limitedRead), is answered that the stream is not there (streamNotFound): the one answer that
-// says a bucket write no stream took will not be taken by sending it again
-// (sentAgainWhileNoStream). It is the bucket writes' reading (sentAgainOn): a bucket's stream
-// captures every key's subject ($KV.<bucket>.>), so a bucket stream that is there takes the write
-// once its leader serves. The stored path reads the stream's subjects too (streamWillNotTake).
-func streamGone(ctx context.Context, read func() error) bool {
-	_, _, answered, err := limitedRead(ctx, readLimitOf(ctx), func() (struct{}, error) { return struct{}{}, read() })
-	return answered && streamNotFound(err)
+// streamGone reports whether read, one read of a bucket stream's info, made within ctx and its
+// run's read limit (limitedRead), says a bucket write no stream took will not be taken by sending
+// it again (sentAgainWhileNoStream). A member that has the stream's assignment but has not built
+// its local copy yet can answer STREAM.INFO with "stream not found" (streamNotFound), so on that
+// answer listed reads the meta leader's $JS.API.STREAM.NAMES filtered by the bucket's subject
+// within the same run's read limit (streamAssigned): if the stream is listed, the write keeps
+// being sent again; if it is absent, or the names read is refused, unanswered, or fails with any
+// error, it falls back to stop. An info read that succeeds, draws no answer, or fails with any
+// other error never calls listed and says nothing against sending again. It is the bucket writes'
+// reading (sentAgainOn): a bucket's stream captures every key's subject ($KV.<bucket>.>), so a
+// bucket stream that is there takes the write once its leader serves. The stored path reads the
+// stream's subjects too (streamWillNotTake).
+func streamGone(ctx context.Context, owner *Client, read func() error, listed func(context.Context) (bool, error)) bool {
+	limit := readLimitOf(ctx)
+	_, _, answered, err := limitedRead(ctx, limit, func() (struct{}, error) { return struct{}{}, read() })
+	if !answered || !streamNotFound(err) {
+		return false
+	}
+	return !streamAssigned(ctx, limit, owner, listed)
 }
 
 // streamWillNotTake reports whether read, one read of the notification stream's info, made within
 // ctx and its run's read limit (limitedRead), says a publish to subject that no stream took will
-// not be taken by sending it again (sentAgainWhileNoStream): the read is answered that the stream
-// is not there (streamNotFound), as streamGone reads it, or with the stream's configuration, none
-// of whose subjects captures subject (subjectsCapture). It is the stored path's reading
+// not be taken by sending it again (sentAgainWhileNoStream): the read is answered with the
+// stream's configuration, none of whose subjects captures subject (subjectsCapture), or with
+// "stream not found" (streamNotFound) and the meta leader's $JS.API.STREAM.NAMES read (listed,
+// streamAssigned) does not list the stream. A lagging member that has the assignment but has not
+// built its local copy yet can answer STREAM.INFO with "stream not found", so listed tells an
+// applied recreation from a deletion; a refusal, silence, or any error on listed falls back to
+// stop. A narrowed-subject answer never reaches listed. It is the stored path's reading
 // (sendStored). During a stream leader's first moments, which the loop sends again for, the
 // stream's configured subjects capture the subject; during a narrowing, as a hub move's quiesce
-// narrows a role's kept lane, they do not, and the publish is sent once. A read that draws no
-// answer, or that is answered with any other error, says nothing against sending again. The
+// narrows a role's kept lane, they do not, and the publish is sent once. An info read that draws
+// no answer, or that is answered with any other error, says nothing against sending again. The
 // subjects it reads answer this one question: the deployed subjects the client holds
 // (Client.deployedSubjects, DeployedStreamCaptures) stay as they were, so the publish still fails
 // with its own send's answer, nats.ErrNoStreamResponse.
-func streamWillNotTake(ctx context.Context, subject string, read func() (*nats.StreamInfo, error)) bool {
-	info, _, answered, err := limitedRead(ctx, readLimitOf(ctx), read)
+func streamWillNotTake(ctx context.Context, subject string, owner *Client, read func() (*nats.StreamInfo, error), listed func(context.Context) (bool, error)) bool {
+	limit := readLimitOf(ctx)
+	info, _, answered, err := limitedRead(ctx, limit, read)
 	if !answered {
 		return false
 	}
 	if err != nil {
-		return streamNotFound(err)
+		if !streamNotFound(err) {
+			return false
+		}
+		return !streamAssigned(ctx, limit, owner, listed)
 	}
 	return !subjectsCapture(info.Config.Subjects, subject)
+}
+
+// streamAssigned reports whether listed, one read of the meta leader's $JS.API.STREAM.NAMES
+// filtered by subject, made within ctx and limit (limitedRead), lists the stream: true means the
+// meta leader holds an applied assignment and the member that answered STREAM.INFO with not found
+// lags behind it, so the write keeps being sent again; false means the stream is absent
+// (deleted), or the read was refused, drew no answer within limit, or failed with any error,
+// falling back to stop as gone. A server refusal (ErrPublishDenied) is logged once per owner at
+// WARN; a nil owner logs nothing.
+func streamAssigned(ctx context.Context, limit *readLimit, owner *Client, listed func(context.Context) (bool, error)) bool {
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	found, _, answered, err := limitedRead(ctx, limit, func() (bool, error) {
+		return listed(readCtx)
+	})
+	if !answered {
+		return false
+	}
+	if err != nil {
+		if errors.Is(err, ErrPublishDenied) {
+			owner.logStreamNamesRefusal(err)
+		}
+		return false
+	}
+	return found
+}
+
+// logStreamNamesRefusal logs, once per owning client, that the server refused $JS.API.STREAM.NAMES
+// so a write no stream took was classified gone without the meta leader's assignment read. A nil
+// client logs nothing.
+func (c *Client) logStreamNamesRefusal(err error) {
+	if c == nil || !c.streamNamesRefusalLogged.CompareAndSwap(false, true) {
+		return
+	}
+	c.log().Warn("envoy nats STREAM.NAMES refused; write classified gone without meta leader assignment read",
+		slog.String("name", c.name),
+		slog.String("subject", jsAPI("STREAM.NAMES")),
+		slog.String("error", err.Error()),
+	)
 }
 
 // streamNotFound reports whether err is a read's answer that the stream is not there, from

@@ -56,8 +56,11 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 // PutString, Create, Update, Delete, Purge), sent again while the server answers that no stream
 // took it (sentAgainWhileNoStream): for up to kv's noStreamLimit from the first send
 // (RequestTimeout, the JetStream wait every production handle is opened with), no send again
-// starting within noStreamMargin of that span's end. The span is armed only once the first send
-// draws that answer, so a write the stream takes arms none. The legacy handle's calls take no
+// starting within noStreamMargin of that span's end. After a no-stream answer, kv's bucket stream
+// is read and, on a stream-not-found answer, checked against the meta leader's STREAM.NAMES so a
+// lagging assigned member does not stop the write while a deletion or a refused or unanswered
+// names read falls back to stop (sentAgainOn, streamGone). The span is armed only once the first
+// send draws that answer, so a write the stream takes arms none. The legacy handle's calls take no
 // context, so the send in flight when the span ends runs out its own wait, nats.go's own sends
 // again included, and such a write costs at most about two RequestTimeouts. The refusal of the
 // key's subject is read around the whole of it: a write whose last send the server left unanswered
@@ -124,7 +127,11 @@ func (kv KeyValue) noStreamDeadline(caller context.Context) time.Time {
 
 // sentAgainOn is sentAgainWhileNoStream within span for a write whose first send answered value
 // and err, "no response from stream": that answer is the loop's first, each later one is send's,
-// and kv's bucket stream is read after each such answer (streamGone).
+// and kv's bucket stream is read after each such answer (streamGone). On a stream-not-found
+// answer, which a lagging member holding the assignment can also give before building its local
+// copy, it reads $JS.API.STREAM.NAMES filtered by $KV.<bucket>.> from the meta leader within the
+// same run's read limit, reading the server's refusal as it arrives (refusedOn): listed keeps
+// sending again, and absent, refused, unanswered or any error falls back to stop.
 func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, send func() (T, error)) (T, error) {
 	first := true
 	replay := func() (T, error) {
@@ -135,10 +142,32 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 		return send()
 	}
 	gone := func(ctx context.Context) bool {
-		return kv.streams != nil && streamGone(ctx, func() error {
-			_, err := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
-			return err
-		})
+		if kv.streams == nil {
+			return false
+		}
+		stream := "KV_" + kv.Bucket()
+		subject := "$KV." + kv.Bucket() + ".>"
+		return streamGone(ctx, kv.owner,
+			func() error {
+				_, err := kv.streams.Stream(ctx, stream)
+				return err
+			},
+			func(readCtx context.Context) (bool, error) {
+				return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+					lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
+					found := false
+					for name := range lister.Name() {
+						if name == stream {
+							found = true
+						}
+					}
+					if err := lister.Err(); err != nil {
+						return false, err
+					}
+					return found, nil
+				})
+			},
+		)
 	}
 	return sentAgainWhileNoStream(span, replay, gone)
 }

@@ -184,17 +184,20 @@ It refuses:
 rules type every NATS component takes, whatever its cloud, and `nkey` is named as
 `aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.
 
-`ListenerPermissions`, and through it `ListenerHostPermissions`, `HostPermissions` and
-`DispatchPermissions`, holds the notification stream's stored-message get,
-`$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`: a read-only read of one stored message at a time.
-It can create, change or delete nothing. `SessionPermissions` does not hold it, so no session
-reads the stream's stored messages itself; each takes its own from the consumer its listener
-relays. The same sets hold, for each key-value bucket
-they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info
-and create: a start, and the program's keeper every 30 seconds after, raises a bucket with fewer
-copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a
-replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1 (the
-hub's own listener sets none), and at 1 neither sends a raise.
+`ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
+stored-message get, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (a read-only read of one stored
+message at a time; it can create, change or delete nothing), and `$JS.API.STREAM.NAMES` (read from
+the meta leader after a stream-not-found answer to `STREAM.INFO` on a bucket write or stored
+publish so a lagging assigned member is distinguished from a deleted stream). `SessionPermissions`
+and `DaemonPermissions` hold neither, so no session reads the stream's stored messages itself; each
+takes its own from the consumer its listener relays. The same sets (except `EdgePermissions`) hold,
+for each key-value bucket they open, the update of the bucket's stream,
+`$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info and create: a start, and the program's keeper
+every 30 seconds after, raises a bucket with fewer copies than `ENVOY_NATS_REPLICAS` with that
+update. This hub is one server, which refuses a replica count above 1, so the programs that use it
+run with `ENVOY_NATS_REPLICAS` unset or 1 (the hub's own listener sets none), and at 1 neither
+sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
@@ -913,6 +916,13 @@ while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `Daemon
 nothing of it; that changes the rendered users of every hub with a `listener` or a
 `listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with neither keeps its VM.
+The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that subject to
+`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`HostPermissions`, `DispatchPermissions` and `EdgePermissions`, while `SessionPermissions` and
+`DaemonPermissions` gain nothing of it; that changes the rendered users of every hub with a
+`listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
+hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
+clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -695,5 +696,165 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	}
 	if after.State.Msgs != before.State.Msgs {
 		t.Fatalf("the stream holds %d messages after the publish, %d before: the publish was sent again and stored", after.State.Msgs, before.State.Msgs)
+	}
+}
+
+// listenerWithoutStreamNames starts a server whose one granted user holds the listener grant
+// without $JS.API.STREAM.NAMES (a hub or callout predating that grant) and returns the server and
+// that user's nkey seed.
+func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
+	t.Helper()
+	grant := testnats.ListenerGrant(t, "box-a")
+	before := len(grant.Publish.Allow)
+	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
+		return subject == jsAPI("STREAM.NAMES")
+	})
+	if len(grant.Publish.Allow) != before-1 {
+		t.Fatalf("the listener grant fixture holds no %s to remove", jsAPI("STREAM.NAMES"))
+	}
+	seed, public := testnats.User(t)
+	return testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant}), seed
+}
+
+// streamNamesRefusalWarnings counts the WARN records in logs that report a $JS.API.STREAM.NAMES
+// refusal classifying a write gone without the meta leader's assignment read.
+func streamNamesRefusalWarnings(t *testing.T, logs *capturedLogs) int {
+	t.Helper()
+	count := 0
+	for _, record := range logs.records(t) {
+		level, _ := record["level"].(string)
+		subject, _ := record["subject"].(string)
+		msg, _ := record["msg"].(string)
+		if level == "WARN" && subject == jsAPI("STREAM.NAMES") && strings.Contains(msg, "classified gone") {
+			count++
+		}
+	}
+	return count
+}
+
+// A bucket write to a deleted stream by a client whose grant lacks $JS.API.STREAM.NAMES falls back
+// to stopping as gone: each write is sent once and fails with nats.ErrNoStreamResponse, and the
+// client logs one WARN naming the refused subject across two such writes.
+func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce(t *testing.T) {
+	t.Parallel()
+	server, seed := listenerWithoutStreamNames(t)
+	admin, err := testnats.ConnectSeed(t, server.AdminURL, "")
+	if err != nil {
+		t.Fatalf("connect admin: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open admin JetStream: %v", err)
+	}
+	if _, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: InterestBucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create bucket %s: %v", InterestBucket, err)
+	}
+
+	logs := captureLogs()
+	client, err := Connect([]string{server.URL()}, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))
+	if err != nil {
+		t.Fatalf("connect granted client: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	opened, err := OpenKeyValue(rowWait(t), client.Conn, client.JS(), InterestBucket)
+	if err != nil {
+		t.Fatalf("open bucket %s: %v", InterestBucket, err)
+	}
+	var writeSends atomic.Int32
+	counted := &countedLegacy{KeyValue: opened.Legacy(), conn: client.Conn}
+	counted.put = func(_ int32, key string, value []byte) (uint64, error) {
+		if writeSends.Add(1) >= 2 {
+			return 0, errors.New("sent again after STREAM.NAMES refused")
+		}
+		return counted.KeyValue.Put(key, value)
+	}
+	kv := NewKeyValue(counted, opened.WatchHandle(), opened.Streams())
+	kv.noStreamWait = noStreamRowWait
+
+	if err := adminJS.DeleteStream("KV_" + InterestBucket); err != nil {
+		t.Fatalf("delete bucket stream: %v", err)
+	}
+
+	writeSends.Store(0)
+	if _, err := kv.Put("key-1", []byte("value-1")); !errors.Is(err, nats.ErrNoStreamResponse) || writeSends.Load() != 1 {
+		t.Fatalf("want one send and nats.ErrNoStreamResponse with STREAM.NAMES refused: first write = %v after %d sends", err, writeSends.Load())
+	}
+	writeSends.Store(0)
+	if _, err := kv.Put("key-2", []byte("value-2")); !errors.Is(err, nats.ErrNoStreamResponse) || writeSends.Load() != 1 {
+		t.Fatalf("want one send and nats.ErrNoStreamResponse with STREAM.NAMES refused: second write = %v after %d sends", err, writeSends.Load())
+	}
+	if got := streamNamesRefusalWarnings(t, logs); got != 1 {
+		t.Fatalf("want the refusal logged once: got %d WARN records for %s in:\n%s", got, jsAPI("STREAM.NAMES"), logs.String())
+	}
+}
+
+// A stored publish to a deleted notification stream by a client whose grant lacks
+// $JS.API.STREAM.NAMES falls back to stopping as gone: one send, nothing stored, and one WARN line
+// logged across two such publishes on one client.
+func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testing.T) {
+	t.Parallel()
+	server, seed := listenerWithoutStreamNames(t)
+	admin, err := testnats.ConnectSeed(t, server.AdminURL, "")
+	if err != nil {
+		t.Fatalf("connect admin: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open admin JetStream: %v", err)
+	}
+
+	logs := captureLogs()
+	client, err := ConnectOwningStream([]string{server.URL()},
+		WithEnvironment(testnats.SeedOnly(seed)),
+		WithLogger(logs.logger),
+		WithReplicas(1),
+		WithKeepInterval(time.Hour),
+		WithStreamSubjectsRefresh(time.Hour),
+	)
+	if err != nil {
+		t.Fatalf("connect granted client owning stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
+	client.mu.Lock()
+	client.js = counted
+	client.mu.Unlock()
+
+	if err := adminJS.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete notification stream: %v", err)
+	}
+
+	ctx1, end1 := context.WithCancel(rowWait(t))
+	defer end1()
+	counted.after = func(n int, _ error) {
+		if n >= 2 {
+			end1()
+		}
+	}
+	_, err = client.PublishStoredAck(ctx1, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) || !slices.Equal(counted.messages(), []uint64{1}) {
+		t.Fatalf("want one stored send with STREAM.NAMES refused: first publish err=%v messages=%v", err, counted.messages())
+	}
+
+	ctx2, end2 := context.WithCancel(rowWait(t))
+	defer end2()
+	counted.after = func(n int, _ error) {
+		if n >= 3 {
+			end2()
+		}
+	}
+	_, err = client.PublishStoredAck(ctx2, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) || !slices.Equal(counted.messages(), []uint64{1, 1}) {
+		t.Fatalf("want one stored send with STREAM.NAMES refused: second publish err=%v messages=%v", err, counted.messages())
+	}
+	if _, infoErr := adminJS.StreamInfo(Stream); !errors.Is(infoErr, nats.ErrStreamNotFound) {
+		t.Fatalf("want one stored send with STREAM.NAMES refused: stream info after publish = %v, want nats.ErrStreamNotFound", infoErr)
+	}
+	if got := streamNamesRefusalWarnings(t, logs); got != 1 {
+		t.Fatalf("want the refusal logged once: got %d WARN records for %s in:\n%s", got, jsAPI("STREAM.NAMES"), logs.String())
 	}
 }
