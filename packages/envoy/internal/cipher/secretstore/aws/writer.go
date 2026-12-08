@@ -343,8 +343,7 @@ func (b *writer) untag(ctx context.Context, id string, keys []string) error {
 	return awsOutcome(err, &attempts)
 }
 
-// awsOutcome answers nil and a definite refusal as they are, and any other error as an open
-// outcome. Every write outside create, which says its own outcome, goes through it.
+// Every write outside create, which says its own outcome, goes through awsOutcome.
 func awsOutcome(err error, attempts *awsAttempts) error {
 	if err == nil || attempts.definiteRefusal(err) {
 		return err

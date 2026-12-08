@@ -54,7 +54,7 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 				useStdin(t, c.stdin)
 			}
 			stdout, stderr, code := runSecretOn(t, stores, c.form, "API_KEY")
-			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next)
+			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next, "AWS Secrets Manager account "+testAccount+" in us-east-1")
 			out := describe(t, local, "API_KEY")
 			got := stored{deleted: out.DeletedDate != nil, value: c.want.value}
 			if !got.deleted {
@@ -89,7 +89,7 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 				useStdin(t, c.stdin)
 			}
 			stdout, stderr, code := runSecretOn(t, stores, c.form, "API_KEY")
-			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next)
+			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next, "GCP Secret Manager project "+testGCPProject)
 			fake.Mu.Lock()
 			entry := fake.Secrets[id]
 			got := stored{value: string(entry.Value()), deleted: entry.Secret.GetExpireTime() != nil}
@@ -104,14 +104,14 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 	}
 }
 
-// assertOpenOutcome requires exit 1, an open outcome, the form's next step and the broker's
-// answer, with no success line and no judgement of what the store holds.
-func assertOpenOutcome(t *testing.T, form, stdout, stderr string, code int, success, next string) {
+// assertOpenOutcome requires exit 1, an open outcome, the store location it looked in, the form's
+// next step and the broker's answer, with no success line and no judgement of what the store holds.
+func assertOpenOutcome(t *testing.T, form, stdout, stderr string, code int, success, next, location string) {
 	t.Helper()
 	if code != 1 {
 		t.Fatalf("%s whose answer was lost: exit %d stderr %q; want 1", form, code, stderr)
 	}
-	for _, said := range []string{openOutcome, next} {
+	for _, said := range []string{openOutcome, "; looked in " + location + ". ", next} {
 		if !strings.Contains(stderr, said) {
 			t.Fatalf("%s whose answer was lost: stderr %q does not say %q", form, stderr, said)
 		}

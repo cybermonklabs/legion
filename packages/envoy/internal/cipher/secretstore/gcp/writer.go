@@ -644,7 +644,6 @@ func (b *writer) RerunPrefix() string {
 	return prefix
 }
 
-// Set adds a version and marks an error that is no definite refusal as an open outcome.
 // Create calls addVersion itself, because it says its own outcome.
 func (b *writer) Set(ctx context.Context, id, value string) error {
 	return gcpOutcome(b.addVersion(ctx, id, value))
@@ -710,8 +709,7 @@ func (b *writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 }
 
 // updateAnnotations sends held's annotations, as change leaves a copy of them, with held's etag.
-// FAILED_PRECONDITION is the etag refusing it (secretstore.ErrTagsChanged); every other error is
-// answered as every write's is (gcpOutcome).
+// FAILED_PRECONDITION is the etag refusing it (secretstore.ErrTagsChanged).
 func (b *writer) updateAnnotations(ctx context.Context, id string, held secretstore.HeldTags, change func(map[string]string)) error {
 	annotations := maps.Clone(held.Tags)
 	if annotations == nil {

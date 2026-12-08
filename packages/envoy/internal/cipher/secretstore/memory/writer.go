@@ -21,8 +21,6 @@ import (
 
 var ErrDenied = errors.New("the memory store refused the call")
 
-var errAnswerLost = errors.New("the answer to a call the memory store applied was lost")
-
 const readPermission = "read access to the memory secrets file"
 
 // Writer is the memory store's writer: the Store it opened over the memory secrets file, which it
@@ -137,7 +135,7 @@ func (w *Writer) didApply(call string) {
 }
 
 func lostAnswer(call string) error {
-	return secretstore.Failure{Call: call, Words: "the memory store applied the call and its answer was lost", Err: errAnswerLost}
+	return secretstore.Failure{Call: call, Words: "the memory store applied the call and its answer was lost"}
 }
 
 // edit changes the file under its lock: it reads the secrets, calls change with them, and, when

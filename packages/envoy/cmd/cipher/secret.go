@@ -846,9 +846,7 @@ func secretFailIn(stderr io.Writer, form string, s *secretSession, err error) in
 	return secretFail(stderr, form, fmt.Errorf("%w; looked in %s", s.refusedAs(err), s.storeName()))
 }
 
-// failWrite ends set, delete and restore after a failed store write: an open outcome goes to
-// failOpen; every other error keeps secretFailIn's refusal handling. valueWrite is true for set.
-// These are plain functions so cipher-refgen can follow their exit codes.
+// failWrite and failOpen are plain functions so cipher-refgen can follow their exit codes.
 func failWrite(s *secretSession, stdout, stderr io.Writer, form, name string, err error, valueWrite bool) int {
 	if secretstore.Unknown(err) {
 		return failOpen(s, stdout, stderr, form, name, err, valueWrite)

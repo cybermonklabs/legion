@@ -197,7 +197,6 @@ type Writer interface {
 	SignIn
 	Failures
 	PrepareCreate(id string, tags map[string]string) Create
-	// Set stores a new value. An error that is no definite refusal is OutcomeUnknown.
 	Set(ctx context.Context, id, value string) error
 	CurrentTags(ctx context.Context, id string) (HeldTags, error)
 	// SetTags writes tags, keeping every other tag, against held; check reads the tags back where
@@ -205,11 +204,10 @@ type Writer interface {
 	SetTags(ctx context.Context, id string, held HeldTags, tags map[string]string, check TagCheck) error
 	RemoveTags(ctx context.Context, id string, held HeldTags, keys []string, check TagCheck) error
 	// Delete schedules the secret for deletion and answers when the store removes it for good,
-	// the zero time where it keeps it archived with no end. An error that is no definite refusal
-	// is OutcomeUnknown.
+	// the zero time where it keeps it archived with no end.
 	Delete(ctx context.Context, id string) (time.Time, error)
 	// Restore brings a deleted secret back, or answers an error wrapping ErrNoRestore and leaves
-	// it deleted. An error from a restore call that is no definite refusal is OutcomeUnknown.
+	// it deleted.
 	Restore(ctx context.Context, id string) error
 	Close() error
 }
