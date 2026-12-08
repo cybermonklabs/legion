@@ -2056,6 +2056,9 @@ approved or queued then, and the ci-ok-report step posts the failing ci-ok as so
 fails at the front of the queue. A failure names the priority pull request, its title and the
 files, and the remedy: wait for it to merge, then merge main and resolve the conflict.
 
+The job reads only `priority-conflicts.sh`, the `gh-read.sh` it sources, the `merge-group-entries.sh` it runs on a merge group for the group's pull requests, the `edited-migrations-base.sh` that one runs for main's commit under the group and its fetch helper ([the commit a change is measured against](#the-commit-a-change-is-measured-against)), and the `ci-ok-report` action.
+The `.github` cone is therefore the whole checkout it needs.
+
 What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
 is a standard runner of a public repository and bills nothing. Its timeout is 10 minutes; it
 fetches only when a priority pull request other than the event's own is approved or queued, and
@@ -4862,6 +4865,10 @@ header). The deployment's own list is checked on each pull request's head and te
 `private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
+
+`pr-title-check.sh` checks the text of every pull request the run tests, including the entries ahead of a merge group's own.
+`merge-group-entries.sh` lists them with the base script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes job's base step is bounded.
+The step fails when any fails.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 
