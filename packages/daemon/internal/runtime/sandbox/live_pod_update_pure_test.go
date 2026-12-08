@@ -23,7 +23,7 @@ func podUpdateFleetRunIssue(project string) string { return runIssue(project + "
 // belowTheFloor is the contract the update-round checks write as the maker of a running pod
 // (contractAnnotation): one below every floor a daemon of this release can hold, since the first
 // floor stands for every daemon before the record (api.DaemonAPIFirstFloor). A pod recorded so
-// gives the floor kind (floorDrift), which breaks, and so is what a round is opened on: the Sandbox
+// gives the floor kind (Contracts.Below), which breaks, and so is what a round is opened on: the Sandbox
 // keeps the pod it has and every process in it keeps running, and the only thing that has moved
 // is the record of the daemon that made it. A move of the operator's configuration (the disk, the
 // image, a volume) drains, and opens no round at all.

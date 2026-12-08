@@ -3061,9 +3061,9 @@ export function legionPlanRatingLoneField(
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
  * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its
- * issue stands in `merging` or is held from it, and a `commit`, `handoffId` and `handoffVersion`
- * in it, which a plugin of the release before sends, are taken and ignored. The daemon takes each
- * from the retro's own agent while that retro is open
+ * issue stands in `merging` or `verifying` or is held from either, and a `commit`, `handoffId`
+ * and `handoffVersion` in it, which a plugin of the release before sends, are taken and ignored.
+ * The daemon takes each from the retro's own agent while that retro is open
  * (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), and answers a completion of a `done` issue that
  * names no check with `checkOpenedAt` from a session working no retro after its close
  * `CHECK_LOOK_NOT_SERVED`. */
@@ -3287,8 +3287,9 @@ export const LegionEscalateRequest = z.strictObject({
 });
 
 /** `api.SignOffRequest`, the owning architect's acceptance of an issue in `accepting`, which moves
- * its task to its next step, or to `retro` where the acceptance is the task's last step; the
- * daemon refuses it in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
+ * its task to its next step. Final acceptance moves a new run to `merging`, with the retro beside
+ * it, and a run that started before the retro moved beside the merge to `retro`. The daemon
+ * refuses sign-off in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
  * contract 219 the daemon judges it again when it applies it, and refuses it, changing nothing,
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended

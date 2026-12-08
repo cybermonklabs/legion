@@ -113,11 +113,12 @@ var runtimeOwned = func() map[string]bool {
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
 	}
-	for _, entry := range slices.Concat(GitConfigEnv(), gitConfigEnvFor(claim.RoleReviewer)) {
+	for _, entry := range slices.Concat(GitConfigEnv(), gitConfigEnvFor(true)) {
 		owned[entry.Name] = true
 	}
 	owned["LEGION_DEFAULT_BRANCH"] = true
 	owned[workspace.ReviewHeadEnv] = true
+	owned[workspace.ReviewCloneEnv] = true
 	return owned
 }()
 
@@ -295,9 +296,10 @@ type launch struct {
 	agentRoles map[claim.Agent]claim.Role
 	// Launcher working directory: the issue workspace, or TreeRoot for the controller.
 	workspace string
-	// LEGION_WORKSPACE: the issue workspace, but the reviewer's own clone for the reviewer and
-	// empty for the controller.
+	// LEGION_WORKSPACE: the issue workspace, or a review role's own isolated clone, and empty for
+	// the controller.
 	roleWorkspace string
+	reviewClone   bool
 	secrets       map[string]string
 	// Delivered to the agent as a file in the start command's Files, never as an argv string.
 	prompt   string
@@ -571,7 +573,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH, reviewClone: r.reviewClone(spec.Role)}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}
@@ -1360,7 +1362,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PATH", podPath(legionDir))
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
-	env = append(env, gitConfigEnvFor(spec.Role)...)
+	env = append(env, gitConfigEnvFor(l.reviewClone)...)
 	// The check is not in the image: the daemon pushes it to the pod's launcher, which installs it
 	// once for the pod before any role starts, so what is named here is the installed copy. The
 	// path is the installer's own constant, so the path a role is told and the path the install
@@ -1481,13 +1483,14 @@ func GitConfigEnv() []corev1.EnvVar {
 	return env
 }
 
-// The reviewer keeps gitConfigPairs and reads workspace.ReviewGitConfig after them, which git
-// takes since it reads them last: the fsmonitor off, the hooks at /dev/null and no automatic
-// maintenance in its own clone, which neither the shared clone's configuration nor provisioning's
-// pins reach. `legion gh` hands the git gh runs only a caller's pairs that are one of either list,
-// so that git, which runs in the reviewer's clone, reads both too.
-func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
-	if role != claim.RoleReviewer {
+// Each review role in its own clone, the reviewer among them, keeps gitConfigPairs and reads
+// workspace.ReviewGitConfig after them, which git takes since it reads them last: the fsmonitor
+// off, the hooks at /dev/null and no automatic maintenance in its own clone, which neither the
+// shared clone's configuration nor provisioning's pins reach. `legion gh` hands the git gh runs
+// only a caller's pairs that are one of either list, so that git, which runs in the role's clone,
+// reads both too.
+func gitConfigEnvFor(reviewClone bool) []corev1.EnvVar {
+	if !reviewClone {
 		return GitConfigEnv()
 	}
 	var env []corev1.EnvVar

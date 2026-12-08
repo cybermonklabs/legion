@@ -469,8 +469,11 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 		// of the step only where it stands at the step's place with the step's role: a later version
 		// of the plan in force can put another step at a place where an earlier step already ran.
 		// A run names no agent key, so a step `role:key` is matched by its role, which this release
-		// names at most once in a task. Its state is a word of contracts' PLANNED_STEP_STATES, which
-		// PlannedStep.State's enum tag holds (TestTheStepRouteNamesContractsWords).
+		// names at most once in a task. A word that joins steps that run together
+		// (`tester+reviewer`, workflowstore.JoinedSteps) is each of its steps, each at a place of
+		// its own and named by its own word, as the runs of those steps are placed. Its state is a
+		// word of contracts' PLANNED_STEP_STATES, which PlannedStep.State's enum tag holds
+		// (TestTheStepRouteNamesContractsWords).
 		type stepOf struct {
 			task string
 			step int
@@ -484,14 +487,17 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 		}
 		for _, task := range plan.Tasks {
 			tasks[task.ID] = len(read.Tasks)
-			planned := model.StepTask{Task: task.ID, Planned: make([]model.PlannedStep, len(task.Steps)), Steps: []model.StepRecord{}}
-			for index, name := range task.Steps {
-				role, _, _ := strings.Cut(name, ":")
-				state := contracts.PlannedStepNotStarted
-				if result, ran := newest[stepOf{task.ID, index + 1, role}]; ran {
-					state = cmp.Or(result, contracts.PlannedStepRunning)
+			planned := model.StepTask{Task: task.ID, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			for _, word := range task.Steps {
+				for _, name := range workflowstore.JoinedSteps(word) {
+					place := len(planned.Planned) + 1
+					role, _, _ := strings.Cut(name, ":")
+					state := contracts.PlannedStepNotStarted
+					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
+						state = cmp.Or(result, contracts.PlannedStepRunning)
+					}
+					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
 				}
-				planned.Planned[index] = model.PlannedStep{Step: index + 1, Name: name, State: state}
 			}
 			if task.Needs != nil {
 				needs := append([]string{}, (*task.Needs)...)

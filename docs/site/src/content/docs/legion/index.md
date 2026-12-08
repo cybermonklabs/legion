@@ -10,10 +10,10 @@ Legion is a team of coding agents that works the issues you hand it. You write a
 [Dispatch](/legion/dispatch/), label it `legion` and set it to `todo`. When a slot is free, the Legion
 daemon admits it and starts an **architect**, an agent that owns the issue from start to finish. The
 architect turns your issue into a spec and asks you the questions only you can answer. Once you
-approve the spec, the daemon runs **phase workers** one after another, the steps the architect's
-plan for the issue picks, or the project's default steps where it gave none or where an experiment
-drew the issue into a group that runs them. Unless your project sets others, the default steps are
-a planner, an implementer, a tester, a reviewer and the architect's own acceptance. The implementer
+approve the spec, the daemon runs **phase workers** in the order the architect's plan picks,
+with joined steps running together, or uses the project's default steps where it gave none or an
+experiment drew the issue into a group that runs them. Unless your project sets others, the default steps are
+a planner, an implementer, a tester and a reviewer that work together, and the architect's own acceptance. The implementer
 writes the change and opens a pull request, and a merger follows every plan. Each agent is an
 [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) session, or a Claude Code one for a phase
 worker your deployment puts there, and under Kubernetes every agent of an issue runs in that
@@ -33,7 +33,7 @@ starts the next change of the same issue. Every step leaves a record you can rea
 questions and each phase's handoff in Dispatch, and the code and the reviews on GitHub.
 
 The diagram follows the default steps: a plan can leave steps out and name the rest in another
-order, with the implementer before each step that reads its pull request.
+order, with the implementer before each step that reads its pull request, and the tester and the reviewer start together on the implementer's head.
 
 ```mermaid
 flowchart LR
@@ -44,13 +44,14 @@ flowchart LR
   subgraph pods["Phase workers, all in the issue's one Kubernetes pod"]
     planner --> implementer
     implementer --> tester
-    tester --> reviewer
+    implementer --> reviewer
     merger
     retro["retro<br/>(the implementer, beside the merge)"]
     tester -. fails .-> implementer
     reviewer -. changes requested .-> implementer
   end
-  reviewer --> accepting["The architect<br/>accepts the change"]
+  tester --> accepting["The architect<br/>accepts the change"]
+  reviewer --> accepting
   accepting --> merger
   accepting --> retro
   accepting -. sends back .-> implementer

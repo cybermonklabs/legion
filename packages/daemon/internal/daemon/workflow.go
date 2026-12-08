@@ -1647,29 +1647,14 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	return admission
 }
 
-// engineWorkspaceDir is the directory the runtime cfg names starts an issue's role process in,
-// which every task the engine composes names (workflow.Config.WorkspaceDir) and every send of a
-// worker's task names again (workingCopy): for every role but the reviewer, each runtime's own
-// function that places the workspace, sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir
-// under the state directory under tmux; for the reviewer, its own clone of the issue
-// (workspace.ReviewLocation) under the root each runtime keeps it under, sandbox.TreeRoot on the
-// issue's volume and the state directory on the daemon's host, since the reviewer works there and
-// no other role does. It is asked for the issue key, the repository it is handed and the role: at
-// a composing the repository the issue's record holds and the phase's worker
-// (workflow.WorkingCopy), and at a send the one the claim's process works
-// (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
-// claim's role. A task on a branch of its own asks it for the name of its working copy,
-// <KEY>.<part>, in place of the key: every role, the reviewer included, gets that name's directory
-// beside the issue's workspace, in the same directory of workspaces (workspace.Location), because
-// the reviewer's adoption of a task's branch takes that task's working copy in the issue's clone
-// and nothing is built on the reviewer's own clone. A record that holds no repository, or one that
-// does not parse, is not asked of the runtime: no launch of it reaches the runtime
-// (specs.workerSpawnSpec refuses it), so its task names the branch alone. The runtime answers the
-// zero Repository as its launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`,
-// and the Sandbox runtime refuses it (workspace.Location). A repository the runtime refuses names
-// no directory, and the task names the branch alone.
+// engineWorkspaceDir names the runtime's actual checkout for a role, both at task composition
+// and at send time. Writers use the issue or task working copy. An adoption-exempt review role
+// always uses its role-private clone of the root issue, including when the task names a branch
+// of its own: the branch identity stays in the task, and the launch checks out that task PR's head.
+// A missing or refused repository leaves the task naming its branch alone.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	root := cfg.StateDir
+	reviewsInOwnClone := cfg.Deployment().ReviewsInOwnClone
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
@@ -1678,9 +1663,12 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	}
 	return func(key string, repo ghrepo.Repository, role claim.Role) string {
 		dir, err := place(repo, key)
-		_, part, ok := claim.BranchTask(claim.IssueBranch(key))
-		if err == nil && role == claim.RoleReviewer && !repo.IsZero() && (!ok || part == "") {
-			dir, err = workspace.ReviewLocation(root, repo, key)
+		if err == nil && reviewsInOwnClone(role) && !repo.IsZero() {
+			issue, ok := claim.BranchIssue(claim.IssueBranch(key))
+			if !ok {
+				issue = key
+			}
+			dir, err = workspace.ReviewLocation(root, repo, issue, role)
 		}
 		if err != nil {
 			return ""
@@ -1809,6 +1797,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
 // path rewrites it.
 //
+// The phase is compared, and for a task of the tester or the reviewer the claim's own step too,
+// read by the claim's agent (record.TaskHolds): the steps of a join stand at the phase of its
+// first step, `testing` for tester+reviewer, so the issue stays in it while a step that has
+// reported waits for the other.
+// A task queued for that step, one a provider error took back among them, holds no longer: the
+// ladder would hand its agent the work it has reported. A start that brings a claim back names
+// its phase and run alone (supervise's startHolds, a delivery with no id) and is judged by the
+// phase.
+//
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
 // issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
@@ -1849,7 +1846,11 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	if !record.PhaseHolds(issue, d.Phase, d.Generation) {
+	if d.ID == "" {
+		if !record.PhaseHolds(issue, d.Phase, d.Generation) {
+			return false, nil
+		}
+	} else if !record.TaskHolds(issue, c.Role, c.Token, d.Phase, d.Generation) {
 		return false, nil
 	}
 	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
@@ -2646,11 +2647,11 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 // one there to head, the head the launch gives the reviewer, at every reviewer launch
 // (outbox.ensureReviewClone), through the outbox, which orders it with every other provision of
 // the shared clone it is made from.
-func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error {
+func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, repo ghrepo.Repository, role claim.Role, defaultBranch, head string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("provision the review clone of %s: the workflow's outbox is not attached yet", issue)
 	}
-	return w.outbox.ensureReviewClone(ctx, issue, repo, defaultBranch, head)
+	return w.outbox.ensureReviewClone(ctx, issue, repo, role, defaultBranch, head)
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns

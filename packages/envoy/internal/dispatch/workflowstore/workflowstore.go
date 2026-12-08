@@ -242,8 +242,10 @@ type StepRead struct {
 }
 
 // PlanTask is one task of a plan: its id, a slug unique in the plan, and its steps in order, each
-// a role or `role:key` (`acceptance:owner`). It has the fields of model.PlanTask and of the plan
-// write's body, which the route converts between, so a field added to one alone fails the build.
+// word a role or `role:key` (`acceptance:owner`), or such steps joined by StepJoin, which run
+// together (`tester+reviewer`), and which every reader reads as its steps (JoinedSteps). It has
+// the fields of model.PlanTask and of the plan write's body, which the route converts between, so
+// a field added to one alone fails the build.
 type PlanTask struct {
 	ID    string   `json:"id"`
 	Steps []string `json:"steps"`

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -41,20 +42,23 @@ import (
 // supersede, a give-back of what the agent read), the daemon restarts, the claim store fails a
 // write and its repair, and a generation is cleared under the reviewer's claim, which is kept with
 // whatever it holds: a person sets the child back to todo (a re-entry, its next run brought back to
-// reviewing), or closes the root and sets it back to todo inside the linger (a re-admission of the
-// tree, whose architect registers its approved spec again).
+// its reviewer's step), or closes the root and sets it back to todo inside the linger (a re-admission
+// of the tree, whose architect registers its approved spec again).
 //
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
-// stops in testing while a person approves a version that changes the work, its tester takes the
-// phase task that tells it and completes in that turn, and the reviewer, a fresh agent of the run,
-// starts from the tester's record as every reader reads it, the tester's credit, not final while the
-// tester's turn runs, copied onto the reviewer's record and bound to the tester's confirmation
-// (record.Store.BaselineAgentTold); a person approves another version, and the reviewer's phase start
-// tells that one from there. A seed makes two: the first tester's turn ends in a provider error once
-// the reviewer has taken that news to its result, which gives the tester's credit back on the
-// tester's record and the reviewer's copy of it, so the reviewer is owed the tester's version again;
-// the second tester's turn runs on to the end of the drive, under whatever clear comes, so a credit
-// of a run that ended stands in the next. And the tree root's architect is handed the task of a new
+// stops at its tester's step while a person approves a version that changes the work, and its
+// tester takes the phase task that tells it and completes in that turn. On the release before's
+// default steps the reviewer, a fresh agent of the run, then starts from the tester's record as
+// every reader reads it, the tester's credit, not final while the tester's turn runs, copied onto
+// the reviewer's record and bound to the tester's confirmation (record.Store.BaselineAgentTold); on
+// this release's, whose join starts the reviewer beside the tester, the reviewer's record was
+// written before the tester's turn and holds none of its credit. A person then approves another
+// version, and the reviewer's phase start tells that one from there. A seed makes two: the first
+// tester's turn ends in a provider error once the reviewer has taken that news to its result, which
+// gives the tester's credit back on the tester's record and on any copy of it the reviewer's holds,
+// so a reviewer that took the tester's credit is owed the tester's version again; the second
+// tester's turn runs on to the end of the drive, under whatever clear comes, so a credit of a run
+// that ended stands in the next. And the tree root's architect is handed the task of a new
 // entry that names two decisions a person made while nobody could hear them and carries the
 // architect's news, and a newer decision replaces one of the two before the task is sent, so its
 // send narrows it to the decision that stays (supervise's currentRootTask, the daemon's rootTask)
@@ -116,39 +120,57 @@ import (
 // (design_news_credit_test.go) pins it.
 //
 // With no variable set it runs newsModelCISeed and newsModelReplacementSeed for 40 steps each, a few
-// seconds: a seed whose run reaches eighteen of the twenty kinds of step and that each of the
-// record's rules, put back wrong one at a time, fails (newsModelCISeed says how that was read), and a
-// seed that fails where a running turn's task is replaced by a step that cannot replace it
-// (newsModelReplacementSeed). LEGION_NEWS_MODEL_SEED runs one seed,
-// LEGION_NEWS_MODEL_RUNS runs seeds 1 to that many (1 runs seed 1 alone), LEGION_NEWS_MODEL_STEPS
-// sets the steps each drives, and LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each
-// left. A seed's steps are its own: every step waits for the machines before the next (wait), and
-// the machines' timers fire only when a step fires them.
+// seconds, on the release before's default steps (newNewsModel's joined false): a seed whose run
+// reaches eighteen of the twenty kinds of step and that each of the record's rules, put back wrong
+// one at a time, fails (newsModelCISeed says how that was read), and a seed that fails where a
+// running turn's task is replaced by a step that cannot replace it (newsModelReplacementSeed). It
+// also runs newsModelCISeed on this release's default steps, whose tester and reviewer start
+// together, so a hand-over's reviewer enters beside its tester and takes none of its credit, where
+// on the release before's it enters after the tester's turn and takes its standing credit.
+// LEGION_NEWS_MODEL_SEED runs one seed, LEGION_NEWS_MODEL_RUNS runs seeds 1 to that many (1 runs
+// seed 1 alone), each on both steps, LEGION_NEWS_MODEL_STEPS sets the steps each drives, and
+// LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each left. A seed's steps are its
+// own: every step waits for the machines before the next (wait), and the machines' timers fire only
+// when a step fires them.
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
-	seeds := []int64{newsModelCISeed, newsModelReplacementSeed}
+	type run struct {
+		seed   int64
+		joined bool
+	}
+	runs := []run{{newsModelCISeed, false}, {newsModelReplacementSeed, false}, {newsModelCISeed, true}}
+	var seeds []int64
 	if named := os.Getenv("LEGION_NEWS_MODEL_SEED"); named != "" {
 		seed, err := strconv.ParseInt(named, 10, 64)
 		if err != nil {
 			t.Fatalf("LEGION_NEWS_MODEL_SEED=%q is no seed: %v", named, err)
 		}
 		seeds = []int64{seed}
-	} else if runs := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); runs > 0 {
-		seeds = seeds[:0]
-		for seed := int64(1); seed <= int64(runs); seed++ {
+	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); count > 0 {
+		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
+		}
+	}
+	if seeds != nil {
+		runs = runs[:0]
+		for _, seed := range seeds {
+			runs = append(runs, run{seed, false}, run{seed, true})
 		}
 	}
 	var mu sync.Mutex
 	counts := map[string]int{}
 	var ambiguous newsModelAmbiguity
-	for _, seed := range seeds {
-		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-			m := newNewsModel(t, seed)
+	for _, each := range runs {
+		line := "steps-before"
+		if each.joined {
+			line = "joined"
+		}
+		t.Run(fmt.Sprintf("seed-%d-%s", each.seed, line), func(t *testing.T) {
+			m := newNewsModel(t, each.seed, each.joined)
 			m.drive(steps)
 			m.quiesce()
-			t.Logf("seed %d ran %d kinds of step: %v; %s", seed, len(m.kinds), m.ran, m.ambiguity)
+			t.Logf("seed %d on the %s steps ran %d kinds of step: %v; %s", each.seed, line, len(m.kinds), m.ran, m.ambiguity)
 			mu.Lock()
 			defer mu.Unlock()
 			for op, n := range m.ran {
@@ -157,7 +179,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			ambiguous.add(m.ambiguity)
 		})
 	}
-	t.Logf("%d seeds of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
+	t.Logf("%d runs of %d steps; steps run: %v; %s", len(runs), steps, counts, ambiguous)
 }
 
 // newsModelCISeed is the seed the model test runs where no variable names one. Its 40 steps reach
@@ -667,10 +689,14 @@ func (a newsModelAmbiguity) String() string {
 }
 
 // newsModel is one seed's run: the rig, the machines' clock, the two rows and their claims, and
-// what the model says of the gate and of each run.
+// what the model says of the gate and of each run. joined says the child walks this release's
+// default steps, whose tester and reviewer start together (`tester+reviewer`), and false the
+// release before's, `planner implementer tester reviewer acceptance:owner`, whose reviewer enters
+// after the tester's pass (newNewsModel).
 type newsModel struct {
 	t      *testing.T
 	seed   int64
+	joined bool
 	rng    *rand.Rand
 	r      *newsPathRig
 	claims *newsModelStore
@@ -783,10 +809,17 @@ func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 // own, at 4 (record.Store.BaselineAgentTold: no step of its task ran before it), and the tester has none.
 // The child's tester and the root's architect have no claim until a step starts one. The review
 // history names, for each version, the one below it: every version of a run is approved when it is
-// saved.
-func newNewsModel(t *testing.T, seed int64) *newsModel {
+// saved. Where joined is false, the engine's default steps are the release before's
+// (newsModelStepsBefore), so each run of the child that a re-entry starts walks the tester before
+// the reviewer, whose entry writes its record from the tester's after the tester's turn; where it is
+// true, they are this release's, whose join starts the tester and the reviewer together.
+func newNewsModel(t *testing.T, seed int64, joined bool) *newsModel {
 	t.Helper()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
+	var defaults []stepplan.Step
+	if !joined {
+		defaults = newsModelStepsBefore
+	}
+	r := newNewsPathRigOn(t, defaults, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
@@ -798,7 +831,7 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	child := newNewsModelRow("child's holder", pathChild, record.AudienceHolder, "", claim.Agent(claim.RoleReviewer),
 		claim.Agent(claim.RoleTester))
 	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect, "")
-	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
+	m := &newsModel{t: t, seed: seed, joined: joined, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
 		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{}}
 	m.reviewer = child.agent(t, "reviewer", claim.RoleReviewer)
 	m.tester = child.agent(t, "tester", claim.RoleTester)
@@ -823,6 +856,11 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	}
 	return m
 }
+
+// newsModelStepsBefore is the release before's default steps, the tester before the reviewer: the
+// steps of each run of the model's child where it walks no join (newNewsModel).
+var newsModelStepsBefore = []stepplan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"},
+	{Role: "acceptance", Key: "owner"}}
 
 // markOpenings reads the opening number each record of rows holds now, and takes the opening that
 // stands as one nothing owes it: a record an entry wrote, or a clear emptied, owes no opening.

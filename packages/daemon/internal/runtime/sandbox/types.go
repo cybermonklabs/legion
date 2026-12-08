@@ -275,6 +275,8 @@ type Options struct {
 	// (internal/daemon's sandboxRuntime, appauth.GitHubBundles). Nil is a deployment that
 	// defines no role.
 	DeploymentApps appauth.DeploymentApps
+	// ReviewClone selects the deployment's review roles. Nil selects the built-in reviewer only.
+	ReviewClone func(claim.Role) bool
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim
@@ -523,7 +525,7 @@ type Options struct {
 	LeakCheckSetting leakguard.Setting
 	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
 	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
-	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// carries the floor kind (Contracts.Below). checkSupervision refuses a runtime without
 	// them.
 	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it

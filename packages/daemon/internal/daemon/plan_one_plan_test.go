@@ -369,9 +369,10 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 // Issue C runs the project's default steps. Its planner writes plan.md with the block default and
 // three task blocks under it by parent. The three have needs and serves, and a comment is anchored
 // on t2. The plan review approves that version. While the implementer works, the owner gives a
-// version that changes only the text of default, and while the tester works a second one. Each
-// answer is 200 and names default, the one task, running at its step. The task keeps its state,
-// its place and its counts, and the daemon stores no other task and starts no other step. The
+// version that changes only the text of default, and while the tester and the reviewer work a
+// second one. Each answer is 200 and names default, the one task, running at its step. The task
+// keeps its state, its place and its counts, and the daemon stores no other task and starts no
+// other step. The
 // planner's part of plan.md reads as the planner left it: the same blocks, ids, texts, serves,
 // needs and tokens, the comment anchored, the approval of version 1, and one plan task for each
 // requirement. The planner then writes a version that changes t2, and the owner gives it. It
@@ -446,8 +447,9 @@ func (r *ownerStepsRig) ownersTextOverThePlannersBlocks() {
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	tester := r.worker(claim.RoleTester)
+	reviewer := r.worker(claim.RoleReviewer)
 	holdsOwnersText(t, "tester", takeText(tester), cOne, append([]string{defaultText}, elementTexts...)...)
-
+	holdsOwnersText(t, "reviewer", takeText(reviewer), cOne, append([]string{defaultText}, elementTexts...)...)
 	before = r.taskRow("default")
 	r.editPlan(doc, map[string]any{"op": "replace", "find": cOne, "with": cTwo}, 3)
 	r.takesOne(doc, 3, "default", stepAt(3, claim.RoleTester))
@@ -474,8 +476,12 @@ func (r *ownerStepsRig) ownersTextOverThePlannersBlocks() {
 	}
 	r.takesOne(doc, 4, "default", stepAt(3, claim.RoleTester))
 	r.standsAsItWas("version 4 given again", "default", before)
-	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "the criteria read pass", Verdict: "pass"}, phase.Reviewing)
-	holdsOwnersText(t, "reviewer", takeText(r.worker(claim.RoleReviewer)), cTwo, append([]string{cOne, defaultText}, elementTexts...)...)
+	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "the criteria read pass", Verdict: "pass"}, phase.Testing)
+	reviewer.endTurn()
+	r.approve(reviewer, r.number)
+	r.waitPhase(phase.Accepting)
+	r.accept()
+	holdsOwnersText(t, "retro", takeText(implementer), cTwo, append([]string{cOne, defaultText}, elementTexts...)...)
 }
 
 // ownersPlanOverThePlannersBlocks is issue D (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).

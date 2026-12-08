@@ -572,6 +572,16 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
+// IssuePodReviewClones answers whether the issue's Sandbox holds a live pod in which role, a review
+// role that works in its own clone, waits for that clone's capability: that pod's uid, the one
+// reason role waits by there (the Sandbox runtime's Contracts.ReviewRolesGap), and true. The pod's
+// record of its maker decides it, as that rule reads the record: a missing, an unreadable or a
+// lower record; the image the pod runs decides nothing. A runtime with no pods (tmux) does not
+// implement it.
+type IssuePodReviewClones interface {
+	PodLacksReviewClone(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
+}
+
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
 // ignore the merged heads of a workspace read (WorkspaceWork.MergedHeads), since the pod records a
 // maker below the first contract whose shim and launcher leave them out, or records none, and that

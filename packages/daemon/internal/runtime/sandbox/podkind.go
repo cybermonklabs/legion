@@ -287,8 +287,8 @@ func (r *Runtime) agentSlots(roles []claim.Role, agents map[claim.Agent]claim.Ro
 }
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
-// the workspace's place on the issue's disk (WorkspaceDir), and the reviewer's own clone of the
-// issue beside it (workspace.ReviewLocation), which the reviewer works in. It runs at every launch
+// the workspace's place on the issue's disk (WorkspaceDir), and a review role's own clone of the
+// issue beside it (workspace.ReviewLocation), visible only to that role. It runs at every launch
 // and expects nothing of that disk. The pod's own disk is created with the pod and deleted with
 // it (INFRA-80). A kept volume (keptVolume) outlives the pod, so a new pod of the issue finds on
 // it what the pods before it left. Only a new or replacement pod provisions its workspace
@@ -305,8 +305,8 @@ func (issuePod) prepare(l *launch) error {
 		return err
 	}
 	l.workspace, l.roleWorkspace = dir, dir
-	if spec.Role == claim.RoleReviewer {
-		if l.roleWorkspace, err = workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue); err != nil {
+	if l.reviewClone {
+		if l.roleWorkspace, err = workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue, spec.Role); err != nil {
 			return err
 		}
 	}
@@ -658,10 +658,10 @@ func roleHomesVolumes() []corev1.Volume {
 	return []corev1.Volume{{Name: roleHomesVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 }
 
-// agentEnv tells each agent its tree, issue and workspace (roleWorkspace: the reviewer's own clone
-// for the reviewer, with the head the daemon gives it, which its role-init checks that clone out
-// at, where the spec names one, and the default branch it checks it out at where the daemon gives
-// no head and origin no longer holds the issue's branch), the issue key it stamps into its commits
+// agentEnv tells each agent its tree, issue and workspace (roleWorkspace: a review role's own clone,
+// with the head the daemon gives it, which its role-init checks that clone out at, where the spec
+// names one, and the default branch it checks it out at where the daemon gives no head and origin
+// no longer holds the issue's branch), the issue key it stamps into its commits
 // where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that stamps
 // none), where its gh reads its credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
@@ -669,8 +669,8 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.spec.Role == claim.RoleReviewer {
-		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}}
+	if l.reviewClone {
+		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}, {Name: workspace.ReviewCloneEnv, Value: "1"}}
 		if l.spec.ReviewHead != "" {
 			review = append(review, corev1.EnvVar{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead})
 		}

@@ -282,7 +282,7 @@ func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duratio
 }
 
 // NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
-// process attributes: a reviewer's role-init provisions the reviewer's own clone with each git and
+// process attributes: a review role's role-init provisions that role's own clone with each git and
 // jj in the role's own unprivileged user namespace, as the role's shim runs (internal/launcher's
 // enterRoleUserNamespace), so no command that clone's configuration names runs with role-init's
 // power over the mounts that cover what no role may read.

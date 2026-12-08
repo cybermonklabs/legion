@@ -374,7 +374,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Worker: store.ForConcurrentWorker,
 	}
 	if opts.reviewerPods != nil {
-		s.reviewerPods = newReviewerPods(rt, sandboxContracts(), log)
+		s.reviewerPods = newReviewerPods(rt, sandboxContracts(), s.cfg.Deployment().ReviewsInOwnClone, log)
 		s.reviewerPods.pods = opts.reviewerPods(rt)
 		sup.deps.DeliveryWaits = s.reviewerPods.waits
 	}

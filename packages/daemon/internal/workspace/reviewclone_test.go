@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -61,7 +62,7 @@ func newReviewFixture(t *testing.T) reviewFixture {
 		t.Fatal(err)
 	}
 	f.setup.Run(root, f.git, "clone", "--quiet", "--branch", Bookmark(issue), f.origin, located.Clone)
-	review, err := ReviewLocation(state, repo, issue)
+	review, err := ReviewLocation(state, repo, issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +582,7 @@ func TestRemovingAReviewCloneRefusesASymlinkedLayout(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	repo := ghrepo.MustParse("acme/widgets")
-	dir, err := ReviewLocation(filepath.Join(root, "state"), repo, "ACME-4")
+	dir, err := ReviewLocation(filepath.Join(root, "state"), repo, "ACME-4", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,6 +597,10 @@ func TestRemovingAReviewCloneRefusesASymlinkedLayout(t *testing.T) {
 	err = RemoveReviewClone(dir)
 	if err == nil || !strings.Contains(err.Error(), "refusing workspace operation in "+dir) || !strings.Contains(err.Error(), filepath.Dir(dir)+" is a symlink") {
 		t.Fatalf("RemoveReviewClone through a linked layout = %v, want the layout's refusal naming the link before any step", err)
+	}
+	if _, err := ReviewClones(filepath.Join(root, "state"), repo, "ACME-4"); err == nil ||
+		!strings.Contains(err.Error(), filepath.Dir(dir)+" is a symlink") {
+		t.Fatalf("ReviewClones through a linked layout = %v, want the layout's refusal", err)
 	}
 	if body, err := os.ReadFile(filepath.Join(elsewhere, filepath.Base(dir), "kept.txt")); err != nil || string(body) != "kept\n" {
 		t.Fatalf("the directory the link names lost kept.txt (%q, %v)", body, err)
@@ -1683,7 +1688,7 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", head)
 	}
 
-	request, err := ReviewRequestFor(f.request.Dir, "ACME-4", "main", head)
+	request, err := ReviewRequestFor(f.request.Dir, "ACME-4", claim.RoleReviewer, "main", head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1717,11 +1722,11 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
-	review, err := ReviewLocation("/legion", repo, "ACME-3")
+	review, err := ReviewLocation("/legion", repo, "ACME-3", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20))
+	request, err := ReviewRequestFor(review, "ACME-3", claim.RoleReviewer, "main", strings.Repeat("ab", 20))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2330,18 +2335,24 @@ func TestAReviewClonesOriginFetchesTheDefaultBranchsRecordAlone(t *testing.T) {
 }
 
 // A review provision removes the temporary sibling a killed attempt left beside the clone, its
-// directory and reviewStagingSuffix, and never the review clone of a task beside it: the task whose
-// slug is review-x has its review clone at `<key>.review-x`, and what the task wrote there stays.
+// directory, reviewStagingSuffix and os.MkdirTemp's digits, and never the review clone of a task
+// beside it: the task whose slug is review-x has its review clone at `<key>.review-x`, the critic's
+// clone of the task whose slug is review is `<key>.review_critic`, and what each task wrote there
+// stays.
 func TestAReviewProvisionRemovesItsStagingSiblingAndKeepsATasksReviewClone(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
-	task := f.request.Dir + ".review-x"
-	writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
-	staging := f.request.Dir + ".review_killed"
+	tasks := []string{f.request.Dir + ".review-x", f.request.Dir + ".review_critic"}
+	for _, task := range tasks {
+		writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
+	}
+	staging := f.request.Dir + ".review_4242"
 	writeFiles(t, staging, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
 	f.provision(t, f.request)
-	if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
-		t.Errorf("the review clone of the task review-x at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+	for _, task := range tasks {
+		if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
+			t.Errorf("the task's review clone at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+		}
 	}
 	if _, err := os.Lstat(staging); !os.IsNotExist(err) {
 		t.Errorf("the temporary clone a killed attempt left at %s is still there: %v", staging, err)
@@ -2369,6 +2380,40 @@ func TestAReviewProvisionRemovesAnOldStagingSiblingOfDigitsAndKeepsATasksReviewC
 	}
 	if _, err := os.Lstat(old); !os.IsNotExist(err) {
 		t.Errorf("the temporary clone an earlier release left at %s is still there: %v", old, err)
+	}
+}
+
+// A provision of a review clone works in the clone and in the temporary siblings makeReviewClone
+// makes it in, so a pod's role-init shows each of its commands those alone (ReviewProvisionDirs):
+// the clone where it stands, and each sibling named its name, reviewStagingSuffix and digits. It
+// names neither another review role's clone nor that clone's temporary sibling, nor a task's review
+// clone or its temporary sibling, nor a sibling whose suffix goes on with anything but digits, nor
+// the clone of an issue whose key begins with this one's. A parent that is not there is refused,
+// naming the clone.
+func TestAReviewProvisionWorksInItsCloneAndItsOwnTemporarySiblingsAlone(t *testing.T) {
+	t.Parallel()
+	parent := filepath.Join(t.TempDir(), "reviews", "acme", "widgets")
+	clone := filepath.Join(parent, "acme-3")
+	if dirs, err := ReviewProvisionDirs(clone); err == nil || !strings.Contains(err.Error(), clone) {
+		t.Errorf("ReviewProvisionDirs with no parent = %v, %v, want an error naming %s", dirs, err, clone)
+	}
+	for _, name := range []string{
+		"acme-3.review_12", "acme-3.review_345", "acme-3.review_x", "acme-3.review_", "acme-3.review_12a",
+		"acme-3_critic", "acme-3_critic.review_12", "acme-3.part", "acme-3.part.review_12", "acme-30.review_12",
+	} {
+		if err := os.MkdirAll(filepath.Join(parent, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staging := []string{clone + ".review_12", clone + ".review_345"}
+	if dirs, err := ReviewProvisionDirs(clone); err != nil || !slices.Equal(dirs, staging) {
+		t.Errorf("ReviewProvisionDirs before the clone stands = %v, %v, want its temporary siblings %v alone", dirs, err, staging)
+	}
+	if err := os.MkdirAll(clone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if dirs, err := ReviewProvisionDirs(clone); err != nil || !slices.Equal(dirs, append([]string{clone}, staging...)) {
+		t.Errorf("ReviewProvisionDirs = %v, %v, want the clone and its temporary siblings %v alone", dirs, err, staging)
 	}
 }
 
@@ -2465,7 +2510,7 @@ func TestIssueWorkspaceIsTheWorkspaceOfAReviewClonesIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := ReviewLocation("/legion", repo, "ACME-3")
+	review, err := ReviewLocation("/legion", repo, "ACME-3", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2480,5 +2525,168 @@ func TestIssueWorkspaceIsTheWorkspaceOfAReviewClonesIssue(t *testing.T) {
 		if got := IssueWorkspace(dir); got != want {
 			t.Errorf("IssueWorkspace(%q) = %q, want %q", dir, got, want)
 		}
+	}
+}
+
+func TestEachReviewRoleHasADistinctValidatedClone(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("acme/widgets")
+	state := t.TempDir()
+	shared, err := Location(state, repo, "ACME-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		dir, err := ReviewLocation(state, repo, "ACME-3", role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[dir] || dir == shared.Dir || IssueWorkspace(dir) != shared.Dir {
+			t.Fatalf("clone of %s = %s, inverted to %s, want its own clone of %s", role, dir, IssueWorkspace(dir), shared.Dir)
+		}
+		seen[dir] = true
+		request, err := ReviewRequestFor(dir, "ACME-3", role, "main", strings.Repeat("a", 40))
+		if err != nil || request.Dir != dir || request.Clone != shared.Clone {
+			t.Fatalf("request for %s = %+v, %v", role, request, err)
+		}
+		if role != "critic" {
+			if _, err := ReviewRequestFor(dir, "ACME-3", "critic", "main", ""); err == nil {
+				t.Fatalf("critic accepted the clone of %s", role)
+			}
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := filepath.Join(ReviewRoot(state), "acme", "widgets", "acme-3")
+	for _, bad := range []string{base + "_", base + "_Bad", base + "_reviewer"} {
+		if got := IssueWorkspace(bad); got != bad {
+			t.Errorf("IssueWorkspace(%s) = %s, want the unrecognized path unchanged", bad, got)
+		}
+	}
+	for _, role := range []claim.Role{"../critic", "Bad", "controller", "sub-owner"} {
+		if _, err := ReviewLocation(state, repo, "ACME-3", role); err == nil {
+			t.Errorf("ReviewLocation accepted invalid role %q", role)
+		}
+	}
+	for _, other := range []string{base + ".review_12", base + ".part", filepath.Join(filepath.Dir(base), "acme-30_critic")} {
+		if err := os.MkdirAll(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clones, err := ReviewClones(state, repo, "ACME-3")
+	if err != nil || len(clones) != len(seen) {
+		t.Fatalf("ReviewClones = %v, %v, want the three role clones", clones, err)
+	}
+	for _, dir := range clones {
+		if !seen[dir] {
+			t.Errorf("ReviewClones included unrelated directory %s", dir)
+		}
+	}
+}
+
+func TestReviewRolesReadTheTaskHeadOutsideTheWritersCheckout(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	taskHead := f.commit(t, "task pull request head\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	shared, err := Location(stateDirOf(f.request.Dir), f.request.Repo, f.request.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writerTask, err := TaskDir(shared.Dir, claim.TaskBranch(f.request.Issue, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(writerTask, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(writerTask, "notes.txt"), []byte("unpublished tester change\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var clones []string
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		request := f.request
+		request.Dir, err = ReviewLocation(stateDirOf(f.request.Dir), f.request.Repo, f.request.Issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Head = taskHead
+		f.provision(t, request)
+		if head := f.setup.Run(request.Dir, f.git, "rev-parse", "HEAD"); head != taskHead {
+			t.Fatalf("%s's clone stands at %s, want task PR head %s", role, head, taskHead)
+		}
+		body, err := os.ReadFile(filepath.Join(request.Dir, "notes.txt"))
+		if err != nil || string(body) != "task pull request head\n" || request.Dir == writerTask {
+			t.Fatalf("%s read %q at %s, %v, want the task head outside writer checkout %s", role, body, request.Dir, err, writerTask)
+		}
+		clones = append(clones, request.Dir)
+	}
+	if clones[0] == clones[1] || clones[1] == clones[2] || clones[0] == clones[2] {
+		t.Fatalf("review roles share checkout paths %v", clones)
+	}
+}
+
+func TestReviewCloneCleanupFinishesInterruptedRemovals(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			state := t.TempDir()
+			repo := ghrepo.MustParse("acme/widgets")
+			base, err := ReviewLocation(state, repo, "ACME-3", claim.RoleReviewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, err := ReviewLocation(state, repo, "ACME-3", role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Only the rename survived the interrupted removal.
+			writeFiles(t, removingPath(dir), map[string]string{"unfinished.txt": "remove\n"})
+			kept := []string{base + "_reviewer.removing", base + "_Bad.removing", base + "_.removing",
+				base + ".review-12", base + ".part", base + ".removing.removing",
+				filepath.Join(filepath.Dir(base), "acme-30_critic.removing")}
+			for _, path := range kept {
+				writeFiles(t, path, map[string]string{"kept.txt": "keep\n"})
+			}
+			want := []string{base}
+			if dir != base {
+				want = append(want, dir)
+			}
+			clones, err := ReviewClones(state, repo, "ACME-3")
+			if err != nil || !slices.Equal(clones, want) {
+				t.Fatalf("removing-only ReviewClones = %v, %v, want %v", clones, err, want)
+			}
+			// A retry can see both the clone and its old staging sibling. Remove each path once.
+			writeFiles(t, dir, map[string]string{"fresh.txt": "remove\n"})
+			clones, err = ReviewClones(state, repo, "ACME-3")
+			if err != nil || !slices.Equal(clones, want) {
+				t.Fatalf("clone plus removal ReviewClones = %v, %v, want %v without duplicates", clones, err, want)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			for _, clone := range clones {
+				if err := RemoveReviewClone(clone); err != nil {
+					t.Fatalf("retry cleanup of %s: %v", clone, err)
+				}
+			}
+			for _, gone := range []string{dir, removingPath(dir)} {
+				if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+					t.Errorf("interrupted clone %s remains: %v", gone, err)
+				}
+			}
+			for _, path := range kept {
+				if body, err := os.ReadFile(filepath.Join(path, "kept.txt")); err != nil || string(body) != "keep\n" {
+					t.Errorf("unrelated or malformed sibling %s changed: %q, %v", path, body, err)
+				}
+			}
+			clones, err = ReviewClones(state, repo, "ACME-3")
+			if err != nil || !slices.Equal(clones, []string{base}) {
+				t.Fatalf("completed cleanup selection = %v, %v, want unconditional built-in cleanup", clones, err)
+			}
+		})
 	}
 }

@@ -1,33 +1,21 @@
 package supervise
 
-import (
-	"context"
+import "context"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-)
-
-// A reviewer works in a clone of its own, which the launch that starts its process makes or
-// brings to the head the launch's spec gives it (runtime.SpawnSpec.ReviewHead): the daemon's host
-// does it on tmux (internal/daemon's specs.ensureReviewClone), and the reviewer's role-init does it
-// in a pod (internal/launcher's roleWorkspace). Nothing moves that clone while the process
-// runs, and a reviewer outlives the round its process was launched for: the next round, and a
-// merge forward's hold or landed message, reach the same process. So the daemon hands a reviewer
-// nothing at a head its process was not launched at. Where the head the record holds for the
-// issue's pull request now (Deps.ReviewHead) is not the head the reviewer's launch gave it, the
-// process is replaced, on the same session, by a launch that reads the record's head
-// (ReviewHeadMoved, relaunchAtReviewHead), and what was held for it goes to the process that
-// launch starts, once it is ready. That launch refuses to start the reviewer where its clone
-// cannot stand at the head (workspace.ProvisionReviewClone).
+// The built-in reviewer and every deployment TypeReview role work in role-private clones.
+// Each launch provisions its clone at the task PR head in runtime.SpawnSpec.ReviewHead.
+// Tmux uses daemon.specs.ensureReviewClone. Pod role-init uses launcher.roleWorkspace.
+// Nothing moves the clone while that process runs.
 //
-// The relaunch goes through the launch path every replacement takes (replaceProcess): it is paced
-// as every launch is (reserveWake), a held suspension ends it in a suspension, and the process it
-// lets go records what that ended (endReviewHead), which the next process is told.
+// Review processes can outlive a round. A later task or held message must not reach a clone at
+// an earlier head. The machine compares Deps.ReviewHead with its persisted ReviewLaunchHead
+// and ReviewLaunchGeneration, then relaunches on the same session when they differ.
+// The launch must provision the current task head or refuse to start.
 //
-// Where the clone stands is the claim's own record of its launch (Claim.ReviewLaunchHead and
-// ReviewLaunchGeneration), which the store keeps, so a daemon that restarts and re-adopts a live
-// reviewer whose head has not moved hands it its next task in the process it found running. Only a
-// row that records no head for the process the claim records — one a release before this one
-// launched — sends that reviewer's next task to a launch at the record's head.
+// Relaunch uses replaceProcess and ordinary wake pacing. A suspension still holds it.
+// The ended process records endReviewHead, which the next process is told.
+// An in-flight turn can finish before replacement. Legacy processes without current launch
+// evidence still protect the shared checkout from writer adoption (ClaimUsesSharedWorkspace).
 
 // reviewAt is a head the record held, at a generation of the claim's, as reviewRaisedFor keeps the
 // one a relaunch was raised for; known is false while none was raised.
@@ -37,32 +25,24 @@ type reviewAt struct {
 	known      bool
 }
 
-// launchedAt is whether the launch that started the process the claim records gave the reviewer
-// head (Claim.ReviewLaunchHead): its record names the claim's own generation, which no launch
-// before this release's wrote.
+// launchedAt checks whether current-generation launch evidence places this review role at head.
 func (m *Machine) launchedAt(head string) bool {
 	return m.claim.ReviewLaunchGeneration != 0 && m.claim.ReviewLaunchGeneration == m.claim.Generation &&
 		m.claim.ReviewLaunchHead == head
 }
 
-// reviewHeadHolds is whether the reviewer's process works at the head the record holds now, which
-// every send to a reviewer asks (sendPending) and so does every message the daemon holds for one
-// (ReviewHeadHolds). It holds for every role but the reviewer, for a daemon that reads no head
-// (Deps.ReviewHead nil) and for an issue whose record holds none. Where it does not hold, a ready
-// or idle reviewer's relaunch at the record's head is raised (raiseReviewRelaunch); a reviewer in
-// a turn is left to it, and the next send after the turn asks again. A relaunch is raised once
-// for each head the record holds: where the launch it made still gave the reviewer another head
-// (the spec builder gave none, which it does for an issue whose repository it cannot read), a
-// second would do the same, so the task is refused instead, unsent, with one error line, until
-// the record holds another head. A launch that gave the reviewer some other head read a record that
-// had moved on, and lifts that refusal (spawnSpec), so the head it was raised for raises a relaunch
-// again when the record holds it again. An error is the record's read, and holds nothing. The
-// caller holds mu.
+// reviewHeadHolds gates tasks and held messages for every isolated review role.
+// Roles without private clones, a nil head callback and an empty recorded head pass unchanged.
+// Otherwise the process needs current-generation launch evidence at the recorded task head.
+// A ready or idle process raises a relaunch. An in-flight turn may finish, but receives no delivery.
+// A relaunch is raised once per head. If it still receives no head, delivery remains refused until
+// the record changes. A launch given another nonempty head read a moved record and clears that
+// refusal (spawnSpec). A read error prevents delivery. The caller holds mu.
 func (m *Machine) reviewHeadHolds(ctx context.Context) (bool, error) {
-	if m.claim.Role != claim.RoleReviewer || m.deps.ReviewHead == nil {
+	if !RoleReviewsInOwnClone(m.deps.RoleCommits, m.claim.Role) || m.deps.ReviewHead == nil {
 		return true, nil
 	}
-	head, err := m.deps.ReviewHead(ctx, m.claim.Issue)
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
 	if err != nil {
 		return false, err
 	}
@@ -111,10 +91,10 @@ func (m *Machine) raiseReviewRelaunch(head string) {
 // on its session (replaceProcess), and the launch that replaces it builds its spec again, reading
 // the record's head. It decides nothing where the claim has moved past that launch, where a launch
 // is already waiting to replace the process (launchWaits), which reads the record's head itself,
-// and where the launch since gave the reviewer that head.
+// and where the launch since gave this review role that head.
 func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 	moved := ev.(ReviewHeadMoved)
-	if moved.Generation != m.claim.Generation || m.claim.Role != claim.RoleReviewer || m.launchWaits() ||
+	if moved.Generation != m.claim.Generation || !RoleReviewsInOwnClone(m.deps.RoleCommits, m.claim.Role) || m.launchWaits() ||
 		m.launchedAt(moved.Head) {
 		return nil
 	}
@@ -122,13 +102,10 @@ func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 	return err
 }
 
-// ReviewHeadHolds is reviewHeadHolds for a message the daemon holds for a reviewer outside its
-// tasks (internal/daemon's deliverHeld: a merge forward's hold or landed message): such a message
-// reaches the reviewer's session through Envoy, not through a send of this machine, and is
-// published only while this holds. A reviewer that is not ready, idle or in a turn holds nothing:
-// a process still launching is waited for, and the launch reads the record's head itself. It takes
-// the lock only when the lock is free, and answers ErrMachineBusy otherwise, as PublishUpdateAsk
-// does, so the outbox never waits on a launch in flight.
+// ReviewHeadHolds applies reviewHeadHolds to an isolated review role's held Envoy message
+// (daemon.deliverHeld), rather than a task sent through this machine.
+// A review process must be ready, idle or working. An unfinished launch waits.
+// TryLock returns ErrMachineBusy rather than making the outbox wait on a launch decision.
 func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 	if !m.mu.TryLock() {
 		return false, ErrMachineBusy
@@ -139,5 +116,5 @@ func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 	case StateReady, StateIdle, StateWorking:
 		return m.reviewHeadHolds(ctx)
 	}
-	return m.claim.Role != claim.RoleReviewer, nil
+	return !RoleReviewsInOwnClone(m.deps.RoleCommits, m.claim.Role), nil
 }

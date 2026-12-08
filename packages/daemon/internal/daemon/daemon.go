@@ -1633,15 +1633,13 @@ type plan struct {
 	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
-	// the one there to the head of the issue's pull request, at every reviewer launch
-	// (workflowRuntime.ensureReviewClone); nil without a workflow.
-	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
-	// reviewHead is the head of an issue's pull request the store records, which a reviewer's
-	// launch is given to review (workflowRuntime.reviewHead, specs.reviewHead), and which every
-	// send to a live reviewer, and every message held for one, is held to (supervise's
-	// Deps.ReviewHead); nil without a workflow.
-	reviewHead func(ctx context.Context, issue string) (string, error)
+	// ensureReviewClone provisions each isolated review role's private host clone at its task
+	// PR head on every launch (workflowRuntime.ensureReviewClone). Nil means no workflow.
+	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, role claim.Role, defaultBranch, head string) error
+	// reviewHead reads an isolated review claim's current task PR head. Launches, task sends
+	// and held messages use this same head (workflowRuntime.reviewHead, supervise.Deps.ReviewHead).
+	// Nil means no workflow.
+	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
 	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
 	// launch's addressing names; nil without a workflow.
@@ -2322,6 +2320,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
+		ReviewClone:             cfg.Deployment().ReviewsInOwnClone,
 		DaemonURL:               cfg.DaemonURL,
 		EnvoyURL:                cfg.EnvoyURL,
 		NatsURLs:                cfg.NatsURLs,
@@ -2595,11 +2594,10 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
-	// reviewerPods is the reviewer floor rule (reviewer_pod.go): whether a reviewer's issue pod is
-	// below the contract floor, the pods a reviewer waits on that the sweep opens a round over at
-	// once, the hold on a reviewer's task and held messages in such a pod (Deps.DeliveryWaits,
-	// outbox.deliverHeld), and the stale-plugin lane's term that leaves such a reviewer to that
-	// pod's round. Nil holds nothing, as a runtime that runs no issue pods does.
+	// reviewerPods holds isolated review roles' tasks and messages in incompatible issue pods.
+	// It checks the contract floor and the separate custom-role clone capability.
+	// It records waits for the update-round sweep and excludes those claims from stale-plugin
+	// relaunches. Nil holds nothing, as under a runtime without issue pods.
 	reviewerPods *reviewerPods
 }
 
@@ -2789,6 +2787,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project)),
 		Identity:                  adoptIdentity(p.identity, p.repository),
+		RoleCommits:               cfg.Deployment().CommitsInPhase,
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
@@ -2891,9 +2890,10 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	mergedHeads func(ctx context.Context, issue string) ([]string, error)) specs {
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
-		roleOf:          cfg.RoleOf,
-		rolePromptFiles: cfg.RolePromptFiles,
-		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		roleOf:            cfg.RoleOf,
+		rolePromptFiles:   cfg.RolePromptFiles,
+		reviewsInOwnClone: cfg.Deployment().ReviewsInOwnClone,
+		identity:          p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
@@ -2917,7 +2917,7 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewerPods: newReviewerPods(rt, sandboxContracts(), log),
+		reviewerPods: newReviewerPods(rt, sandboxContracts(), cfg.Deployment().ReviewsInOwnClone, log),
 	}
 }
 

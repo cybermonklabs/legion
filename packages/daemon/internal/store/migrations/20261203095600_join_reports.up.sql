@@ -1,0 +1,50 @@
+-- 20261203095600_join_reports.up.sql — what a task keeps of the reports of the steps that run
+-- together at its place.
+--
+-- The steps a plan joins with `+` (plan_steps.together, `tester+reviewer` on the default steps)
+-- start together on one head when the task reaches the join's first step, and the task moves once,
+-- when each of them has reported there (the workflow's join). The reports themselves are each
+-- role's phases row (the tester's verdict, commit and handoff record; the reviewer's decision at its
+-- head), and the task keeps two things beside them:
+--
+--   - plan_tasks.join_reported, the place of each step of the join at the task's place whose
+--     report the join has taken, so the step is no running step any longer (pods.RunningColumn);
+--     '{}' for a task whose join has taken no report, and for a task at no join.
+--   - plan_tasks.join_return_to, the earliest step that a failed report of the join named as the
+--     one its task returns to (a tester's returnTo), kept until the last report comes, when the one
+--     return goes there; 0 where no report named one, with the check that it names no step below 1
+--     (plan_tasks_join_return_to_check).
+--
+-- A move and a stop of the task clear both (record's MoveTask and StopTask), a carry that carries
+-- its run copies them (CarryPlan), and every row this migration finds reads '{}' and 0: no release
+-- before this one ran steps together. It changes no outbox kind.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned, through psql
+-- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows of every project that shares
+-- the database. It drops the two columns, with the check, and deletes this migration's row. Each
+-- statement runs again with no error, where the columns are gone and where plan_tasks itself is
+-- gone (the way back of 20261117034837 drops it), so it runs in each project's session of a
+-- rollback past that migration too.
+--
+-- The release before names each column of plan_tasks in every statement it runs and names neither
+-- of these, so it boots and writes its tasks with the columns in place, each at its default, and
+-- boots after the transaction too. It walks the steps of a join one after the other, so a task
+-- that stood at a join at the rollback stands under it at the join's first step alone, the tester
+-- on the default steps: where the join had taken the tester's report, that report moved nothing
+-- and no tester runs. An architect moves a task back from accepting alone, so its move is refused
+-- there, and the agent of that first step moves the task (request_backward_move) once an operator
+-- starts it again (legion claims stop, then legion claims retry, of its claim). With the columns
+-- dropped and the row deleted, store.apply runs this file again at the roll forward, which adds the
+-- columns again, with no report taken.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists join_return_to;
+-- alter table if exists plan_tasks drop column if exists join_reported;
+-- delete from schema_version where version = 20261203095600;
+-- commit;
+alter table plan_tasks
+  add column join_reported integer[] not null default '{}',
+  add column join_return_to integer not null default 0,
+  add constraint plan_tasks_join_return_to_check check (join_return_to >= 0);

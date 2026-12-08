@@ -445,13 +445,15 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // and the children that merged (ReturnFromChildren, start). So the testing task the return builds
 // for a held testing that the implementer's completion raised opens with the held task, since both
 // are built over the implementer's handoff. The release of a hold (retryPhase) holds the task the
-// same way, built on the issue it has put back in the held phase. The notice it sends carries what
-// the one it replaces (noticeFor) would have carried, with ended, the role whose step the move
-// ends. It tells no role that its phase ended: each move it holds is the completion or the move
-// back of the role it leaves, or the daemon's own move on a review it read, which leaves the
-// reviewer that has just made that review.
+// same way, built on the issue it has put back in the held phase. For the move of a join, reports
+// being its steps' phases rows, the held task tells the report of each of them (moveReport). The
+// notice it sends carries what the one it replaces (noticeFor) would have carried, with ended, the
+// role whose step the move ends. It tells no role that its phase ended: each move it holds is the
+// completion or the move back of the role it leaves, or the daemon's own move on a review it read,
+// which leaves the reviewer that has just made that review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
 	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
+	reports []record.PhaseRow,
 ) error {
 	issue := s.issue
 	if err := e.nameMoveEnd(ctx, s.walk, issue, trigger, placeNamed(place, to), handoff); err != nil {
@@ -469,7 +471,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	// The wait is written on the copy as the move found it, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: to, Task: task(moved.issue, at, handoff, pr, reason),
+	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: to, Task: taskReported(moved.issue, at, moveReport(moved.issue, handoff, reports, pr), reason),
 		Cause: heldCause(trigger, issue.Phase, replaced, reason), Open: open,
 		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }
@@ -918,9 +920,16 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		}
 		// The return's start tells the task its wait held as written, as a move back out of
 		// awaiting_children; where the step's agent does a step of another task, the step waits for
-		// it and keeps that task and that mark (Engine.start).
-		if err := e.start(ctx, tx, c.back, c.role, record.WaitedStart{StartTask: c.work, StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true,
-			Readmission: c.held.Readmission}); err != nil {
+		// it and keeps that task and that mark (Engine.start). A return to a join tells its first
+		// step that task, and each step that runs together with it a task of its own, composed from
+		// the report and the reason the return gives beside it (returnTask). Every step it starts
+		// names the re-admission the held start kept (record.ChildrenWait.Readmission).
+		begun := record.WaitedStart{StartTask: c.work, StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true,
+			Readmission: c.held.Readmission}
+		if c.back.walk.joins() {
+			begun.StartReport, begun.StartReason = c.report, c.reason
+		}
+		if err := e.start(ctx, tx, c.back, c.role, begun); err != nil {
 			return err
 		}
 	}
@@ -949,16 +958,18 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // childrenBack is one start the return out of awaiting_children sends (ReturnFromChildren): back,
 // the scope of the task it is of, and held, the wait that start was held on (waitingStarts); then,
 // once the task is taken back (goBack), back moved where the return takes it, the role the return
-// starts there and the task it gives that role, whether it starts a worker at all (starts),
-// whether the pull request of the task merged during the wait, and whether the return moved the
-// task instead onto a step whose role the engine's deployment no longer defines (stopped), at the
-// place lost, for which the return sends nothing. The return stops that task at lost after its
-// one write of the issue.
+// starts there and the task it gives that role, with the report and the reason that task was, or
+// would be, composed from (returnTask), whether it starts a worker at all (starts), whether the
+// pull request of the task merged during the wait, and whether the return moved the task instead
+// onto a step whose role the engine's deployment no longer defines (stopped), at the place lost,
+// for which the return sends nothing. The return stops that task at lost after its one write of
+// the issue.
 type childrenBack struct {
 	back                    TaskScope
 	held                    record.ChildrenWait
 	role                    claim.Role
 	work                    string
+	report, reason          string
 	lost                    record.TaskPlace
 	starts, merged, stopped bool
 }
@@ -1061,7 +1072,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 		if err != nil {
 			return err
 		}
-		if work, err = e.returnTask(ctx, tx, held, back.issue, back.walk, at, pr, rebuilt); err != nil {
+		if work, c.report, c.reason, err = e.returnTask(ctx, tx, held, back.issue, back.walk, at, pr, rebuilt); err != nil {
 			return err
 		}
 	}
@@ -1080,24 +1091,32 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 // children of held that merged during the wait (mergedChildren).
 // at is the standing of the work in the phase back stands in (standingPart), which a task built
 // here carries as every start's task does, and w the walk of back's run, which the implementer's
-// row is read on (phaseRowOn).
+// row is read on (phaseRowOn). It answers the task with the report and the reason a task of this
+// return is composed from (startReport over the implementer's row and pr): what a rebuilt task
+// holds, and, for a task that goes back as it was held, that it goes back to the start it held and
+// what that start was for. A step that runs together with the step the return starts is told a
+// task of its own from them (ReturnFromChildren, Engine.start).
 func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, w Walk, at Standing, pr *record.PullRequest,
 	rebuilt bool,
-) (string, error) {
+) (work, report, reason string, err error) {
 	merged, err := e.mergedChildren(ctx, tx, back.Key, held.Children)
 	if err != nil {
-		return "", err
-	}
-	if !rebuilt {
-		work := held.Task
-		if merged != "" {
-			work += " " + merged + "."
-		}
-		return work, nil
+		return "", "", "", err
 	}
 	implementer, err := e.phaseRowOn(ctx, tx, back, w, claim.RoleImplementer)
 	if err != nil {
-		return "", err
+		return "", "", "", err
+	}
+	report = startReport(back, implementer, pr)
+	if !rebuilt {
+		work = held.Task
+		reason = fmt.Sprintf("%s goes back from awaiting_children now that no Dispatch child of it is open, to the start of %s it held. The held start was for this: %s",
+			back.Key, held.Start, held.Reason)
+		if merged != "" {
+			work += " " + merged + "."
+			reason += ". " + merged
+		}
+		return work, report, reason, nil
 	}
 	instead := fmt.Sprintf("%s, the start it held", back.Phase)
 	if held.Start != back.Phase {
@@ -1107,12 +1126,12 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 	if back.Phase != phase.Testing {
 		ran = "ran"
 	}
-	reason := fmt.Sprintf("%s goes back from awaiting_children now that no Dispatch child of it is open, and starts %s, since no round before the wait %s on a base that carries its children's merges. The held start of %s was for this: %s",
+	reason = fmt.Sprintf("%s goes back from awaiting_children now that no Dispatch child of it is open, and starts %s, since no round before the wait %s on a base that carries its children's merges. The held start of %s was for this: %s",
 		back.Key, instead, ran, held.Start, held.Reason)
 	if merged != "" {
 		reason += ". " + merged
 	}
-	return task(back, at, implementer, pr, reason), nil
+	return taskReported(back, at, report, reason), report, reason, nil
 }
 
 // mergedChildren names each of children, the children a wait of parent was on

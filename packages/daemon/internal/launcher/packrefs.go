@@ -15,8 +15,9 @@ import (
 // The git of the sweep's pack (gitpack.go), in namespaces of its own. The launcher is the roles
 // container's PID 1, which sees every role's private, state and agent-secrets directories, the
 // pod's shared config home, the container's own temporary directories and the volume's reviews
-// directory (where the reviewer's own clone sits, which every role but the reviewer covers), while
-// every role can write the clone git reads. A symlink a role puts where git reads a file
+// directory (where each review role's own clone sits, which every role's namespace covers, a review
+// role's with only its own clone bound back under that cover), while every role can write the
+// clone git reads. A symlink a role puts where git reads a file
 // (objects/info/alternates among them) has git read the file the link names, and git prints part
 // of what it reads in its errors, which the pack's line carries into the container's log, which
 // every role reads. So git runs where a path a role planted in the clone reaches no file the role

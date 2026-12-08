@@ -2473,6 +2473,12 @@ type PlanDocument struct {
 // release before decodes strictly (DisallowUnknownFields), so the way back in docs/kubernetes.md,
 // "Rolling back the release that records each task's needs", takes `needs` off each queued row
 // before that release boots.
+//
+// Each step is its own word (plan.Words), so the two steps of a join (`tester+reviewer`) are two
+// words: a Dispatch of the release before the one that joins steps refuses a word with `+` (400
+// PLAN_INPUT, which ends the row, so that run's plan would never reach it), and a Dispatch of that
+// release takes either form, so neither the daemon nor Dispatch need deploy first. A later release
+// writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
 	ID    string    `json:"id"`
 	Steps []string  `json:"steps"`

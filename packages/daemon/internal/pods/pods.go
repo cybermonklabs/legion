@@ -266,17 +266,21 @@ func StepRoleSQL(key, generation string) string {
 		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
 }
 
-// RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
+// RunningRow is one step of an issue's plan rows as the read of its steps gives it (RunningColumn,
 // StoppedColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld), the place it
-// stands at (record.TaskPlace's Kind and Position), and one plan step of the task: the step at the
-// place for a step, and for a retro and a merge the task's last step of the type implementation,
-// which runs its retro. That step's agent works a step and a retro. A merge is the merger's own,
-// which no plan step names, and its row carries the step for the one read of a merge as the retro:
-// a parent held for its children before both, which stands at its retro on every line
-// (record.RunningOf). Role, Key, Agent and At are that step's role, agent key, agent name and place
-// (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where the task has no
-// such step: a retro or a merge of a task with no step of the type implementation. It holds the
-// rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
+// stands at (record.TaskPlace's Kind and Position), and a plan step of the task: the step at the
+// place for a step, each step the plan joins to it (record.PlanStep.Together) whose report the join
+// has not taken (plan_tasks.join_reported), each in a row of its own, and for a retro and a merge
+// the task's last step of the type implementation, which runs its retro. That step's agent works a
+// step and a retro. A merge is the merger's own, which no plan step names, and its row carries the
+// step for the one read of a merge as the retro: a parent held for its children before both, which
+// stands at its retro on every line (record.RunningOf). Role, Key, Agent and At are that step's
+// role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and Position),
+// each empty or zero where the task has no such step: a retro or a merge of a task with no step of
+// the type implementation. Lead is the role of the step at the task's place, the first step of a
+// join, whose phase each step of the join stands at; Role itself for a step joined to none, and
+// empty for a retro and a merge. It holds the rows as the store keeps them and decides nothing:
+// record.RunningOf reads the steps from them.
 type RunningRow struct {
 	Task     string `json:"task"`
 	Held     bool   `json:"held"`
@@ -286,6 +290,7 @@ type RunningRow struct {
 	Key      string `json:"key"`
 	Agent    string `json:"agent"`
 	At       int    `json:"at"`
+	Lead     string `json:"lead"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -294,11 +299,14 @@ type RunningRow struct {
 // issue's pod (store.readIdleView, PodKeepOf): the store and record
 // import neither each other, and both import this package. It is NULL where the run has no plan
 // rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
-// for each task of the run in the state running or held whose step's start was delivered
-// (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro or at its
-// merge, in task id order: a held task stands at its place as the running task of a held issue
+// for each step of each task of the run in the state running or held whose step's start was
+// delivered (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro
+// or at its merge, in task id order and then in place order: at a step, the step at the task's
+// place and each step the plan joins to it, those whose report the join has taken left out
+// (plan_tasks.join_reported). A held task stands at its place as the running task of a held issue
 // does, and its row says it is held. A step that waits for its agent is in no row, and neither is
-// a task at no act, waiting, stopped, done or left. DecodeRunning reads it.
+// a task at no act, waiting, stopped, done or left, or a task whose every step at its place has
+// reported. DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
 }
@@ -318,16 +326,25 @@ func AgentWaitersColumn(key, generation string) string {
 }
 
 // stepsColumn is the read RunningColumn, StoppedColumn and AgentWaitersColumn make, of the tasks
-// the SQL condition which names, over their alias t, in the SQL order order names.
+// the SQL condition which names, over their alias t, in the SQL order order names and then by the
+// place of each step. A step joins the step at the task's place where every step after that place
+// up to it runs together with the step before it (plan_steps.together), and the step of a retro and
+// of a merge is the task's last of the type implementation.
 func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
-		`'at', coalesce(a.position, 0)) order by ` + order + `) ` +
+		`'at', coalesce(a.position, 0), 'lead', case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l ` +
+		`where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end) ` +
+		`order by ` + order + `, a.position) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
-		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation') ` +
-		`order by s.position desc limit 1) a on true ` +
+		`and (t.running_kind = 'step' and s.position >= t.position and not s.position = any(t.join_reported) ` +
+		`and not exists (select 1 from plan_steps g where g.issue = t.issue and g.generation = t.generation and g.task = t.task ` +
+		`and g.position > t.position and g.position <= s.position and not g.together) ` +
+		`or t.running_kind in ('retro', 'merge') and s.type = 'implementation' ` +
+		`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task ` +
+		`and r.type = 'implementation' and r.position > s.position))) a on true ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which + ` ` +
 		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
 }

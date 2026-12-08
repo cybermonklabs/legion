@@ -160,7 +160,8 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 // merged into main, whose retro task names the root architect's. Both merge in testing, after the
 // implementer's move on, which no merge into another issue's branch lets the issue make
 // (record.LetsImplementationMove), and walk on from there to the retro by the moves walkTo makes
-// (retroRig.walkTo, which starts its walk at implementing).
+// (retroRig.walkTo, which starts its walk at implementing and moves a join of the default steps,
+// the tester and the reviewer, as one).
 func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNamesNoRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -184,13 +185,7 @@ func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNames
 				t.Fatalf("the grandchild's pull request after its merge into %s = %s, merged into another issue's branch %t; want merged, %t",
 					tc.base, got.State, got.MergedIntoIssueBase, tc.stacked)
 			}
-			for _, step := range []struct {
-				to      phase.Phase
-				trigger TriggerKind
-			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {phase.Retro, TriggerSignOff}} {
-				move(t, r.pool, r.engine, "LEGION-210", step.trigger, record.TaskPlace{}, record.PhaseRow{})
-				issueStandsIn(t, r.pool, "LEGION-210", step.to)
-			}
+			r.walkTo(t, "LEGION-210", phase.Retro)
 
 			retro := phaseStartsOf(superviseRowsOf(t, r.pool, "LEGION-210", "start"), phase.Retro)
 			if len(retro) != 1 {

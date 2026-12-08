@@ -455,10 +455,46 @@ func (r *stepRecordsRig) implement() {
 // testCompletion is the tester's completion of a round it passes.
 var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
 
-// test is one round of the tester, which passes.
+// test is one round of the tester, which passes. On a walk whose steps run the tester and the
+// reviewer together (runsTogether), the default steps of an issue admitted on this release, the
+// pass moves nothing until the review is in, so the issue stays in testing; on a walk that keeps
+// the tester before the reviewer, a run with no plan rows or on the default steps of the release
+// before, the pass moves it to reviewing.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	next := phase.Reviewing
+	if r.runsTogether() {
+		next = phase.Testing
+	}
+	r.work(claim.RoleTester, "test", testCompletion, next)
+}
+
+// runsTogether is runsTogetherOf the walk's issue.
+func (r *stepRecordsRig) runsTogether() bool {
+	r.t.Helper()
+	return r.runsTogetherOf(r.key)
+}
+
+// runsTogetherOf says whether the stored steps of issue, an issue of the run, join a step to the
+// one before it (plan_steps.together): the tester and the reviewer of this release's default
+// steps. A store rolled back below the mark, or below the plan's tables, holds no join: each step's
+// row is read as a whole, so a store without the column answers false, and so does one without the
+// table.
+func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
+	r.t.Helper()
+	ctx := context.Background()
+	var stored, joined bool
+	if err := r.st.Pool().QueryRow(ctx, `select to_regclass('plan_steps') is not null`).Scan(&stored); err != nil {
+		r.t.Fatalf("read whether the store holds the steps of a plan: %v", err)
+	}
+	if !stored {
+		return false
+	}
+	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from plan_steps s where s.issue = $1 and to_jsonb(s)->>'together' = 'true')`,
+		issue).Scan(&joined); err != nil {
+		r.t.Fatalf("read whether the steps of %s run together: %v", issue, err)
+	}
+	return joined
 }
 
 // retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).

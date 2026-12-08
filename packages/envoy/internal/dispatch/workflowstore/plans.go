@@ -22,6 +22,19 @@ import (
 // (roleForm), since every run of the step is a record of that role.
 var stepKeyForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
+// StepJoin is what a plan's step word writes between the words of two steps of one task that run
+// together, as the Legion daemon's plan grammar writes it (`tester+reviewer`, plan.JoinMark in
+// packages/daemon/internal/plan): the word names each of those steps, one role at each place.
+const StepJoin = "+"
+
+// JoinedSteps is the steps one step word of a plan names: the word cut at each StepJoin into the
+// words of the steps it joins, each `role` or `role:key`, and the word alone where it joins none.
+// Every reader of a plan's step words reads each word through it, so a joined word reads as its
+// steps.
+func JoinedSteps(word string) []string {
+	return strings.Split(word, StepJoin)
+}
+
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
 // planFact is the one fact of a plan that a later version replaces whole: its source, its
@@ -177,13 +190,15 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		if len(task.Steps) == 0 {
 			return "", nil, refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step", task.ID)
 		}
-		for _, step := range task.Steps {
-			role, key, keyed := strings.Cut(step, ":")
-			if !roleForm.MatchString(role) {
-				return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, step, role, roleRule)
-			}
-			if keyed && !stepKeyForm.MatchString(key) {
-				return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, step, key)
+		for _, word := range task.Steps {
+			for _, step := range JoinedSteps(word) {
+				role, key, keyed := strings.Cut(step, ":")
+				if !roleForm.MatchString(role) {
+					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, word, role, roleRule)
+				}
+				if keyed && !stepKeyForm.MatchString(key) {
+					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, word, key)
+				}
 			}
 		}
 	}

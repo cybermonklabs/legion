@@ -815,10 +815,10 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 }
 
 // holdPhases wires the supervisor to the issue record the way daemon.go wires
-// workflowRuntime.phaseHolds in production, with the predicate that function answers with
-// (record.PhaseHolds): a task carries the phase and the run it was queued for, and one the issue
-// has left is dropped rather than sent. The harness wires none of its own, so every delivery
-// holds until a test asks for this.
+// workflowRuntime.phaseHolds in production: record.PhaseHolds for a start with no delivery id, and
+// record.TaskHolds for a delivery with an id, so a task of a phase or run the issue has left, or
+// of a joined step that has reported, is dropped rather than sent. The harness wires none of its
+// own, so every delivery holds until a test asks for this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps
 // by value into each machine it makes (supervise.NewMachine), so a machine made before this call
@@ -834,7 +834,10 @@ func holdPhases(h *harness) {
 		}); err != nil {
 			return false, err
 		}
-		return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+		if d.ID == "" {
+			return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+		}
+		return record.TaskHolds(issue, c.Role, c.Token, d.Phase, d.Generation), nil
 	}
 }
 

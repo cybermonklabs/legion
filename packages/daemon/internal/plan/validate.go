@@ -110,6 +110,7 @@ const (
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
+	joinRole
 	noTaskBlock
 	numberedRole
 	missingParent
@@ -119,6 +120,7 @@ const (
 	outsideIssueNeed
 	undefinedRole
 	longKey
+	joinKey
 	needsItself
 	causes // how many kinds there are
 )
@@ -138,6 +140,7 @@ var causeWords = [causes]string{
 	noImplementer:          "tasks with no step implementer",
 	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
 	implementationAfter:    "steps of the type implementation after the step implementer",
+	joinRole:               "joins of a step of a role but the tester and the reviewer",
 	noTaskBlock:            "plans with no task block",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	missingParent:          "task blocks whose parent no typed block of the version holds",
@@ -147,6 +150,7 @@ var causeWords = [causes]string{
 	outsideIssueNeed:       "needs that name another issue",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
+	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 }
 
@@ -215,13 +219,15 @@ func (r *reasons) refusals() []Refusal {
 // then each `needs` word that is a reference into another issue (Task.OutsideIssue), naming that
 // issue, each in the block's order, as FromBlocks fills them, then, in step order, each step whose
 // key is longer than MostKeyBytes and each step that names a role neither d nor the plan's own role
-// blocks define, refused once for each role at the first step that names it; then one cycle of each
-// set of tasks that need each other (cycles), named by its first task in id order with the chain
-// from that task. It refuses no plan for a step the plan lacks. A role block's name is judged here
-// although Supported refuses every role block in this release, so that no release takes such a
-// name. The other refusals of a plan no release carries out need an attribute or a block that
-// Supported refuses in this release, so the release that lifts that refusal adds them here. Its
-// reasons are bounded as reasons bounds each kind.
+// blocks define, refused once for each role at the first step that names it, then each key that two
+// or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks that need
+// each other (cycles), named by its first task in id order with the chain from that task. It
+// refuses no plan for a step the plan lacks. A role block's name is judged here although Supported
+// refuses every role block in this release, so that no release takes such a name, and so is a key
+// of a join, although Supported refuses every join that holds acceptance. The other refusals of a
+// plan no release carries out need an attribute or a block that Supported refuses in this release,
+// so the release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds
+// each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -291,6 +297,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 				return fmt.Sprintf("step %d of task %s names the role %s, which neither the deployment nor the plan defines.", i+1, task.ID, quoted(step.Role))
 			})
 		}
+		joinKeyReasons(task, &found)
 	}
 	sets := cycles(p.Tasks)
 	for _, cycle := range sets {
@@ -299,6 +306,32 @@ func Validate(p Plan, d Deployment) []Refusal {
 		})
 	}
 	return found.refusals()
+}
+
+// joinKeyReasons adds to found each key that two or more steps of one join of t name, the joins in
+// step order and the keys of each in the order of the step that names one a second time: the steps
+// of one key are one agent (AgentOf), and an agent does one step at a time, so no release runs
+// such steps together. A key that one step of the join names, and a step outside it names too,
+// is no cause here: the two steps run one after the other.
+func joinKeyReasons(t Task, found *reasons) {
+	for _, j := range joins(t.Steps) {
+		named := map[string]int{}
+		var twice []string // each key that two steps of the join name, once
+		for _, step := range j.steps {
+			if step.Key == "" {
+				continue
+			}
+			if named[step.Key]++; named[step.Key] == 2 {
+				twice = append(twice, step.Key)
+			}
+		}
+		for _, key := range twice {
+			found.add(joinKey, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, and %d of them name the key %s: the steps of one key are one agent, which does one step at a time.",
+					t.ID, quoted(j.word()), named[key], quoted(key))
+			})
+		}
+	}
 }
 
 // numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
@@ -534,17 +567,18 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // for each task, `needs`, `owner`, a task that is a part of another (Places), the key owner on a
 // role but acceptance, acceptance with a key but owner or with none, a role named at two steps,
 // no implementer, each step of a role that reads the implementer's pull request with no
-// implementer step before it, and each step after the implementer's whose role d gives the type
-// implementation, since Legion's retro is done by the implementer. Any other key is taken: it
-// names the agent of its steps (AgentOf). Its steps stand in any other order: the planner at any
-// place, the tester, the reviewer and the acceptance in any order after the implementer, a role
-// of the deployment of the type implementation before the implementer, and a role of the
-// deployment of another type at any place. A task that names no steps runs the project's default
-// steps, which the configuration loader holds to these same checks, so none of its step causes
-// apply. Its reasons are bounded as reasons bounds each kind. The role each write of an issue
-// records of its task's step (pods.StepRoleSQL) reads a run's one task, so a release that takes
-// more than one changes that read too; the read of an issue's running steps (pods.RunningColumn)
-// reads each of its tasks.
+// implementer step before it, each step after the implementer's whose role d gives the type
+// implementation, since Legion's retro is done by the implementer, and each join of steps
+// (Step.Together) that holds a step of a role but the tester and the reviewer (runsTogether). Any
+// other key is taken: it names the agent of its steps (AgentOf). Its steps stand in any other
+// order: the planner at any place, the tester, the reviewer and the acceptance in any order after
+// the implementer, the tester and the reviewer joined in either order, a role of the deployment of
+// the type implementation before the implementer, and a role of the deployment of another type at
+// any place. A task that names no steps runs the project's default steps, which the configuration
+// loader holds to these same checks, so none of its step causes apply. Its reasons are bounded as
+// reasons bounds each kind. The role each write of an issue records of its task's step
+// (pods.StepRoleSQL) reads a run's one task, so a release that takes more than one changes that
+// read too; the read of an issue's running steps (pods.RunningColumn) reads each of its tasks.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
@@ -605,9 +639,12 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
 // step order; each role named at two steps, at its first two; no implementer; each step of a role
 // that reads a pull request with no implementer step before it, in step order, named by its word
-// as the plan writes it; and each step after the implementer's whose role d gives the type
-// implementation, in step order. The owner does the accepting step in this release, so a key on
-// it but owner would name an agent Legion does not run it in.
+// as the plan writes it; each step after the implementer's whose role d gives the type
+// implementation, in step order; and each join that holds a step of a role runsTogether does not
+// hold, in step order, named by its word as the plan writes it. The owner does the accepting step
+// in this release, so a key on it but owner would name an agent Legion does not run it in. A join
+// of the tester and the reviewer is held to the step causes as each of its steps is: its steps
+// after the implementer's, each role once, and the key owner on acceptance alone.
 func stepReasons(t Task, d Deployment, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
@@ -662,4 +699,28 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 			})
 		}
 	}
+	for _, j := range joins(t.Steps) {
+		if slices.ContainsFunc(j.steps, func(step Step) bool { return !runsTogether[step.Role] }) {
+			found.yet(joinRole, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs together the steps of the tester and the reviewer alone.",
+					t.ID, quoted(j.word()), j.at, j.last())
+			})
+		}
+	}
+}
+
+// runsTogether is each role whose steps this release runs together with another step (Step.Together):
+// the tester and the reviewer, which each read the head of the implementer's pull request and
+// report on it, so the two read one head and the task returns once for both. A join of the
+// implementer, the planner or acceptance, or of a role the deployment defines, waits for a later
+// release that says what such steps read and what their return is.
+var runsTogether = map[string]bool{"tester": true, "reviewer": true}
+
+// RolesThatRunTogether is each role runsTogether holds, sorted: the roles whose steps this release
+// runs together with another step, so the starts of a join are exactly the starts of two of them
+// at one phase of one task, which the write of a start leaves side by side (record's
+// EnqueueStart). The answer is a fresh slice, so a caller that changes it leaves the next caller's
+// answer whole.
+func RolesThatRunTogether() []string {
+	return slices.Sorted(maps.Keys(runsTogether))
 }

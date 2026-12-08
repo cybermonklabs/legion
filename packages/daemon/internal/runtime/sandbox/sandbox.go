@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -101,6 +102,7 @@ type Runtime struct {
 	// of one process keep their own.
 	issueRoles      []claim.Role
 	deploymentApps  appauth.DeploymentApps
+	ownsReviewClone func(claim.Role) bool
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -186,7 +188,7 @@ type Runtime struct {
 	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by mainEnvironment.
 	gitHubSessionRESTBudget int
 	// contracts is Options.Contracts: the contract each pod this runtime makes records, and the
-	// floor and first floor a pod's record is read against (floorDrift).
+	// floor and first floor a pod's record is read against (Contracts.Below).
 	contracts Contracts
 	// volumeTrim is Options.VolumeTrim: the cache trimmer settings an issue pod's launcher is
 	// handed on the answer to its hello (LauncherResolver), nil for a deployment that runs none.
@@ -553,6 +555,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
+		ownsReviewClone: opts.ReviewClone,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -958,7 +961,7 @@ func terminal(p *corev1.Pod) bool {
 // another image keeps working, however old, until its idle release (the image is drift that
 // drains, runtime.DriftImage), and a launch into it keeps it (relaunch); a release whose daemon
 // can no longer serve such a pod raises the floor, and the round that the floor kind opens
-// replaces it (floorDrift). The controller's pod, which no round covers, is replaced by the next
+// replaces it (Contracts.Below). The controller's pod, which no round covers, is replaced by the next
 // launch into it, an installing one included (roundCovers, podImageDrift), and the repository
 // cache's own pod, which holds no worker, by its next sweep (reconcileCachePod). ReconcileOrphans
 // warns of each one it finds. A nil pod holds no drift: it is replaced for being absent.
@@ -1322,6 +1325,13 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	return started, nil
 }
 
+func (r *Runtime) reviewClone(role claim.Role) bool {
+	if r.ownsReviewClone != nil {
+		return r.ownsReviewClone(role)
+	}
+	return (plan.Deployment{}).ReviewsInOwnClone(role)
+}
+
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has the shim of the claim token names read whether the issue workspace every claim
@@ -1335,11 +1345,12 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // agent's claim on its step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
 // record.IssueWorkspaceCheck.Claim).
 //
-// The reviewer is the one role whose shim does not work in the issue workspace: its
-// LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
-// the other roles' working copy or local commits. A read through a claim that holds the reviewer's
-// role — the idle release's and a left pod's close in reviewing, whose phase worker it is, and a
-// pod round's through its process — is made by the launcher of the pod its process runs in, which
+// A review role (the reviewer, and each review role the deployment defines, r.reviewClone) is a
+// role whose shim does not work in the issue workspace: its LEGION_WORKSPACE is its own clone of
+// the issue (workspace.ReviewLocation), which holds none of the other roles' working copy or local
+// commits. A read through a claim that holds any role r.reviewClone selects — the idle release's
+// and a left pod's close in reviewing, whose phase worker the reviewer is, and a pod round's
+// through its process — is made by the launcher of the pod that claim's process runs in, which
 // reads the issue workspace (launcherWorkspaceWork) with the same heads, and the answer names that
 // pod.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
@@ -1347,7 +1358,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	if held.Role == claim.RoleReviewer {
+	if r.reviewClone(held.Role) {
 		return r.launcherWorkspaceWork(ctx, issue, held.Locator.Sandbox.PodUID, false, mergedHeads)
 	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
@@ -1500,7 +1511,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // and current values, as ReconcileOrphans says, so a pod holding several is named once for each,
 // at every orphan sweep. Each warning says what ends that drift for the pod's kind (podKindOf): an
 // issue pod keeps its image and its leak check until its idle release, unless the floor rises
-// above it (floorDrift), and is replaced for its account by the update round that kind opens; the
+// above it (Contracts.Below), and is replaced for its account by the update round that kind opens; the
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
 // kind takes; the sweep names it instead. A same-named pod u does not own is an earlier Sandbox's,

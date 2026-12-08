@@ -119,10 +119,7 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 				Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 			tester := phaseStartTask(t, pool, claim.RoleTester, phase.Testing)
 			assertViewSentence(t, "the tester's task", tester, tc.view)
-
-			complete("test", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleTester)), Verdict: "pass",
-				HandoffRecord: "test-1", HandoffVersion: 1})
-			reviewer := phaseStartTask(t, pool, claim.RoleReviewer, phase.Reviewing)
+			reviewer := phaseStartTask(t, pool, claim.RoleReviewer, phase.Testing)
 			assertViewSentence(t, "the reviewer's task", reviewer, tc.view)
 			if !strings.Contains(reviewer, "Pull request: #42.") {
 				t.Fatalf("the reviewer's task = %q, want it to name the pull request as well", reviewer)

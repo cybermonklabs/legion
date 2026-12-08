@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch's plan record (`PUT /api/v1/issues/{key}/plans/{id}` and its `/api/v2` route) takes a step word that joins two or more steps of one task with `+`, as `tester+reviewer`, each step a role or `role:key` checked as before. The steps read, the Legion facts and the metrics read such a word as its steps, each at a place of its own with its own role. A Legion daemon of this release still writes each step by its own word, so either one deploys first; a later daemon writes the joined word once every Dispatch it writes to takes it.
+time: 2026-12-03T06:26:44Z
+custom:
+    Issue: INFRA-6539

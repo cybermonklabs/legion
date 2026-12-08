@@ -3009,6 +3009,12 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // A completion at admitted is answered so too, whichever role sends it: no step runs there
 // (record.RunningOf), so no role works it, the architect, whose own phase it is, among them.
 //
+// At a join, whose steps run together at the phase of its first step, each step of it that has
+// not reported is a running step of its own role at that phase (record.RunningStep), so the
+// reviewer of tester+reviewer works testing while the join runs, and its completion there is
+// judged by its own row's entry as the tester's is by the tester's. The record its phase ends with
+// is then that of the phase its own role runs as (phase.Of).
+//
 // An entry above the row's is refused with the entry below it (unraisedEntry), though the record
 // should never produce it: the transition raises the row's entry in the transaction that composes
 // that entry's task, so no delivery can carry an entry the row does not already name, and a row's
@@ -3025,8 +3031,9 @@ func EntryFence(issue record.Issue, role claim.Role, entry, current int64, moved
 	if entry > current {
 		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, p, current, entry)}
 	}
-	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
-	_, _, recordBacked := phase.Handoff(p)
+	// The role works p, so the record its step ends with, if any, is this role's (phase.Handoff of
+	// the phase the role's completion is of, phase.Of: p itself outside a join).
+	_, _, recordBacked := phase.Handoff(phase.Of(role, p))
 	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
 		return StaleEntry(issue.Key, role, p, current, entry, pending, clause)
 	}

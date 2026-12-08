@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -271,7 +272,7 @@ func newTaskPod(t *testing.T) *taskPod {
 // withReviewClone makes a reviewer's own clone at workspace.ReviewLocation for the pod's issue.
 func (pod *taskPod) withReviewClone(t *testing.T) string {
 	t.Helper()
-	review, err := workspace.ReviewLocation(pod.state, ghrepo.MustParse("acme/widgets"), "INFRA-1")
+	review, err := workspace.ReviewLocation(pod.state, ghrepo.MustParse("acme/widgets"), "INFRA-1", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}

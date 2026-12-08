@@ -116,6 +116,35 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 	}
 }
 
+func TestAJoinedTechnicalReviewRequestsTheConflictingHeadsMerge(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := joinRoot(t)
+	implementerPasses(t, pool, engine, root.Key, conflictHead, "implement-1")
+	rules := &record.BaseRules{Required: []string{"ci"}}
+	confirmsConflict(t, pool, rules)
+	if got := mergeForwardMessages(t, pool); len(got) != 0 {
+		t.Fatalf("the active joined review got %+v, want no merge request before the technical handoff", got)
+	}
+	var reads []string
+	engine.cfg.ReadMergeState = func(key string) { reads = append(reads, key) }
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key,
+		Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "technical review finished, required pull_request CI cannot run",
+		Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
+	if !slices.Equal(reads, []string{root.Key}) || capNotices(t, pool, "review-stuck") != 0 {
+		t.Fatalf("the joined technical handoff queued reads %v and %d stuck notices, want one read and no notice", reads, capNotices(t, pool, "review-stuck"))
+	}
+	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
+	pr := recordedPR(t, pool, root.Key)
+	ask := pr.MergeForward
+	if ask == nil || ask.Asked() != claim.RoleImplementer || ask.Head != conflictHead ||
+		ask.Phase != phase.Testing || ask.Why != record.ConflictCheckNotGreen {
+		t.Fatalf("after the joined technical review, merge request = %+v, want the implementer asked at testing for the missing check", ask)
+	}
+	if got := issuePhase(t, pool); got != phase.Testing {
+		t.Fatalf("phase after requesting the merge = %s, want testing without approval", got)
+	}
+}
+
 func TestTesterFailureAtARecordedConflictCountsAsWorkBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -461,12 +461,12 @@ type PodUpdateOpen struct {
 //
 // Another agent reads it, so it follows ASD-STE100: one instruction per sentence, active voice,
 // and no word that has a second reading.
-func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time) string {
+func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time, commits func(claim.Role) bool) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
 	push := "1. Push every commit that you want to keep to this issue's branch."
 	made := " Then commit and push what it made."
 	after := "If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again"
-	if createsNoCommit(role) {
+	if createsNoCommit(role, commits) {
 		push = "1. You create no commit, so you push nothing."
 		made = ""
 		after = "If a subagent or a background job finishes after you answer, call `ready_for_update` again"
@@ -521,8 +521,8 @@ The daemon starts your process again on the new pod, in this same session. %[4]s
 // push of it. The merger is not one: it makes and pushes the merge of the base forward in merging
 // (roles/merger.md, workflow's mergeForward), and a merge commit it has not pushed when the pod is
 // replaced is lost with the pod.
-func createsNoCommit(role claim.Role) bool {
-	return role == claim.RoleReviewer
+func createsNoCommit(role claim.Role, commits func(claim.Role) bool) bool {
+	return RoleReviewsInOwnClone(commits, role)
 }
 
 // PodUpdateEnded is the update round over for this claim: every update_* field goes, the task the

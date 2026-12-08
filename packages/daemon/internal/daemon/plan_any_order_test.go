@@ -67,6 +67,31 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Logf("%s walked `implementer reviewer tester` to done; control: %v", walked, err)
 }
 
+func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 3, config.Project{})
+	for i, tc := range []struct {
+		name  string
+		steps []string
+		fail  int
+	}{
+		{"joined defaults with a tester failure", ownerStepsDefault, 2},
+		{"joined defaults with reviewer changes", ownerStepsDefault, 3},
+		{"reviewer first with reviewer changes", []string{"planner", "implementer", "reviewer", "tester", "acceptance:owner"}, 2},
+	} {
+		r.on(r.issues[i].key)
+		t.Logf("%s: %s", r.key, tc.name)
+		if tc.steps[2] == "reviewer" {
+			r.givePlan("planner", "implementer", "reviewer+tester", "acceptance:owner")
+		}
+		r.openGate(phase.Planning)
+		answers := []stepAnswer{answerPass, answerPass, answerPass, answerPass}
+		answers[tc.fail] = answerFail
+		r.walkSteps(tc.steps, answers...)
+		r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
+	}
+}
+
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
 // verdict returned to it: the claim that implemented the task takes it in the session it
 // registered, with no launch after its first, and its task names the tester's handoff record and

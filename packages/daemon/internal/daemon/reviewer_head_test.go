@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -35,7 +36,7 @@ func (p *pullRequestHead) set(head string) {
 	p.head = head
 }
 
-func (p *pullRequestHead) read(context.Context, string) (string, error) {
+func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.head, nil
@@ -74,7 +75,7 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
 		reviewHead:      recorded.read,
-		ensureReviewClone: func(_ context.Context, _ string, _ ghrepo.Repository, _, at string) error {
+		ensureReviewClone: func(_ context.Context, _ string, _ ghrepo.Repository, _ claim.Role, _, at string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			clones = append(clones, at)
@@ -156,14 +157,17 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 
 // headSpecs builds every launch as outboxSpecs does, giving a reviewer the head its record holds
 // at that build, as the daemon's own spec builder does (specs.reviewHead).
-type headSpecs struct{ recorded *pullRequestHead }
+type headSpecs struct {
+	recorded *pullRequestHead
+	commits  func(claim.Role) bool
+}
 
 func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	spec, err := outboxSpecs{}.SpawnSpec(ctx, c)
-	if err != nil || c.Role != claim.RoleReviewer {
+	if err != nil || !supervise.RoleReviewsInOwnClone(s.commits, c.Role) {
 		return spec, err
 	}
-	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue)
+	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Role, c.Token)
 	return spec, err
 }
 
@@ -176,29 +180,58 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 // (supervise.Claim.ReviewLaunchHead), so it is started again too.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
+	testHeldReviewMessageAtHead(t, claim.RoleReviewer)
+}
+
+func TestHeldLandedMessagesWaitForCustomReviewCloneHeads(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			testHeldReviewMessageAtHead(t, role)
+		})
+	}
+}
+
+func testHeldReviewMessageAtHead(t *testing.T, role claim.Role) {
+	t.Helper()
+	at := phase.Reviewing
+	if role != claim.RoleReviewer {
+		at = phase.Step
+	}
 	publisher := &holderPublisher{}
-	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
+	runner, sup, _ := runnerIn(t, at, "in_progress", publisher, quietLogger())
 	recorded := &pullRequestHead{head: "sha-2"}
+	if role != claim.RoleReviewer {
+		deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+		deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
+		sup.deps.RoleCommits = deployment.CommitsInPhase
+	}
 	sup.deps.ReviewHead = recorded.read
-	sup.deps.Specs = headSpecs{recorded: recorded}
+	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}
 	rt := sup.deps.Runtime.(*fake.Runtime)
 	conns := sup.deps.Conns.(*fake.Conns)
 
 	ctx := context.Background()
-	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	token := mustClaimToken(t, "LEGION-208", role)
 	live := liveClaim(1, token, sup.deps.PluginContract)
-	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", claim.RoleReviewer, supervise.StateIdle
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", role, supervise.StateIdle
+	if role != claim.RoleReviewer {
+		// Custom roles already have private clones, but those processes still stand at the old head.
+		// The built-in control retains the earlier-release process with no launch evidence.
+		live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
+	}
 	machine, _, err := sup.Create(ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the re-adopted reviewer's claim: %v", err)
 	}
 	conns.Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-		Base: "main", Phase: phase.Reviewing, PullRequest: 86}
+	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+		Base: "main", Phase: at, PullRequest: 86}
 	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
-	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
-	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the merge-forward landed message of LEGION-208",
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
+	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered"}
 	attempt := func() error {

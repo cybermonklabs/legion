@@ -10,12 +10,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -54,11 +61,11 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewHead: func(_ context.Context, issue string) (string, error) {
+		reviewHead: func(_ context.Context, issue string, _ claim.Role, _ claim.Token) (string, error) {
 			headsRead = append(headsRead, issue)
 			return head, refuseHead
 		},
-		ensureReviewClone: func(_ context.Context, issue string, repo ghrepo.Repository, defaultBranch, at string) error {
+		ensureReviewClone: func(_ context.Context, issue string, repo ghrepo.Repository, _ claim.Role, defaultBranch, at string) error {
 			ensured = append(ensured, "review clone "+issue+" "+repo.String()+"@"+defaultBranch+" at "+at)
 			return refuse
 		},
@@ -150,6 +157,29 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 			t.Errorf("a pod reviewer's spec carries %s, which the Sandbox runtime sets itself", name)
 		}
 	}
+	s.hostWorkspaces = true
+	cfg := config.Config{Roles: []config.Role{
+		{Name: "security-reviewer", Type: planwords.TypeReview},
+		{Name: "critic", Type: planwords.TypeReview},
+	}}
+	s.roleOf, s.reviewsInOwnClone = cfg.RoleOf, cfg.Deployment().ReviewsInOwnClone
+	s.deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		ensured, headsRead = nil, nil
+		var cloned claim.Role
+		s.ensureReviewClone = func(_ context.Context, _ string, _ ghrepo.Repository, own claim.Role, _, at string) error {
+			cloned = own
+			if at != head {
+				t.Errorf("%s's clone was provisioned at %s, want %s", own, at, head)
+			}
+			return nil
+		}
+		spec, err := launch(role)
+		if err != nil || cloned != role || spec.ReviewHead != head || !slices.Equal(headsRead, []string{"S1-2"}) ||
+			spec.Env["GIT_CONFIG_GLOBAL"] != "/dev/null" || !strings.HasPrefix(spec.Env["PATH"], bin+":") {
+			t.Fatalf("%s's spec = %+v, clone role %s, heads %v, error %v", role, spec, cloned, headsRead, err)
+		}
+	}
 }
 
 // A reviewer's head is the head of its issue's pull request as the store records it at the
@@ -159,11 +189,113 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := readRuntime(pool, "", quietLogger())
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
+	reviewer := mustClaimToken(t, "CAPTURE-1", claim.RoleReviewer)
+	if head, err := w.reviewHead(context.Background(), "CAPTURE-1", claim.RoleReviewer, reviewer); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
+	if head, err := w.reviewHead(context.Background(), "CAPTURE-1", claim.RoleReviewer, reviewer); err != nil || head != "code" {
 		t.Fatalf("the head of CAPTURE-1 = %q, %v; want its pull request's recorded head code", head, err)
 	}
+}
+
+func TestAReviewCloneUsesItsRolesTaskPullRequestHead(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "b",
+		openOn(86, "legion/CAPTURE-1", "issue-head"),
+		openOn(87, "legion/CAPTURE-1.b", "task-head"))
+	w := readRuntime(pool, "", quietLogger())
+	records := record.NewStore()
+	ctx := context.Background()
+	reviewClaim := func(role claim.Role, agent claim.Agent) supervise.Claim {
+		t.Helper()
+		token, err := claim.AgentToken("capture", "CAPTURE-1", agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return supervise.Claim{Token: token, Project: "capture", Tree: "CAPTURE-1", Issue: "CAPTURE-1", Role: role}
+	}
+	setReviewStep := func(role claim.Role, agent claim.Agent) {
+		t.Helper()
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update plan_steps set role = $1, agent = $2
+				where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position = 2`, string(role), string(agent))
+			if err != nil {
+				return err
+			}
+			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: role,
+				Claim: reviewClaim(role, agent).Token, StepTask: "b", StepPlace: 2, Entry: 1})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		agent := claim.Agent(role)
+		if role == claim.RoleReviewer {
+			agent = "reviewer-2"
+		}
+		setReviewStep(role, agent)
+		if got, err := w.reviewHead(ctx, "CAPTURE-1", role, reviewClaim(role, agent).Token); err != nil || got != "task-head" {
+			t.Fatalf("%s's review launch reads %q, %v, want its task PR's head, not issue-head", role, got, err)
+		}
+	}
+	reviewer := reviewClaim(claim.RoleReviewer, "reviewer")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			Claim: reviewer.Token, StepTask: "a", StepPlace: 2, Entry: 2})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.reviewHead(ctx, "CAPTURE-1", "critic", reviewClaim("critic", "critic").Token); err != nil || got != "task-head" {
+		t.Fatalf("another role's newer row changed critic's head to %q, %v", got, err)
+	}
+	if got, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, reviewer.Token); err != nil || got != "issue-head" {
+		t.Fatalf("the reviewer's new task reads %q, %v, want issue-head", got, err)
+	}
+
+	// Two claims of the same role keep their own heads, even when another agent's phases row
+	// is newer. Read the launch's ReviewHead, which the pod uses to provision its clone.
+	setReviewStep(claim.RoleReviewer, "reviewer-2")
+	second := reviewClaim(claim.RoleReviewer, "reviewer-2")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			Claim: second.Token, StepTask: "b", StepPlace: 2, Entry: 3})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
+	builder := specs{
+		project: "capture", prompts: composer, appOwners: noAppOwners, reviewHead: w.reviewHead,
+		roleOf: cfg.RoleOf, reviewsInOwnClone: cfg.Deployment().ReviewsInOwnClone,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
+		},
+	}
+	launchHead := func(c supervise.Claim, want string) {
+		t.Helper()
+		spec, err := builder.SpawnSpec(ctx, c)
+		if err != nil || spec.ReviewHead != want {
+			t.Fatalf("%s's launch head = %q, %v; want %q from its own running step", c.Token, spec.ReviewHead, err, want)
+		}
+	}
+	launchHead(reviewer, "issue-head")
+	launchHead(second, "task-head")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.MoveTask(ctx, tx, "CAPTURE-1", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launchHead(reviewer, "")
+	launchHead(second, "task-head")
+	wrongRole := second
+	wrongRole.Role = "critic"
+	launchHead(wrongRole, "")
 }

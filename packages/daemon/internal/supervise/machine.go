@@ -698,17 +698,15 @@ type Claim struct {
 	// forget clears it with the session (forgetStored). No other code writes it. The store keeps it
 	// in claims.agent_resume_generation.
 	AgentResumeGeneration uint64
-	// ReviewLaunchHead is the head a reviewer's launch gave it (runtime.SpawnSpec.ReviewHead, ""
-	// for a launch given none), and ReviewLaunchGeneration that launch's generation: where the
-	// clone the reviewer's process works in stands, since the launch makes or moves that clone and
-	// nothing moves it while the process runs. spawnSpec sets both for a reviewer, and they reach
-	// the store with the write that records the process the launch started (launchNow), so a
-	// daemon that restarts and re-adopts a live reviewer knows where its clone stands
-	// (reviewHeadHolds). A generation other than the claim's own — 0 on a row whose columns hold
-	// null, as a release before this one leaves them, which the store reads as "" and 0 — says
-	// nothing of the process the claim records, whose next task waits for a launch at the record's
-	// head. Every other role leaves both empty. The store keeps them in the nullable
-	// claims.review_launch_head and claims.review_launch_generation.
+	// ReviewLaunchHead is the task PR head an isolated review role's launch received, or ""
+	// when none was supplied. ReviewLaunchGeneration identifies that launch.
+	// spawnSpec sets both. The process-start write persists them (launchNow).
+	// A matching nonzero generation proves this process uses the private-clone launch path.
+	// Zero or another generation proves nothing about the current process. A live legacy process
+	// therefore still protects the shared checkout from writer adoption (ClaimUsesSharedWorkspace).
+	// Its next task waits for a launch at the recorded task head (reviewHeadHolds).
+	// Non-review roles leave both empty. The nullable store columns are claims.review_launch_head
+	// and claims.review_launch_generation, read as "" and 0 when absent.
 	ReviewLaunchHead       string
 	ReviewLaunchGeneration uint64
 	// UpdateRound is the update round this claim is in, and "" when none is open: the round's
@@ -1354,6 +1352,11 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
+	// RoleCommits selects phase-task adoption using plan.Deployment.CommitsInPhase.
+	// Review roles adopt nothing. Their current private-clone processes hold no writer adoption.
+	// Legacy processes without current launch evidence still protect the shared checkout
+	// (ClaimUsesSharedWorkspace). Nil uses the built-in deployment policy.
+	RoleCommits func(claim.Role) bool
 	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
 	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
 	// so the adoption a phase task makes of its working copy is not a private act: one run while
@@ -1364,23 +1367,19 @@ type Deps struct {
 	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
-	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
-	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
-	// an issue pod at or above the contract floor, so a task for a reviewer whose process runs in
-	// a pod below the floor waits for the pod that replaces it (internal/daemon's reviewerPods,
-	// whose wait names the pod and its update round). The task stays pending and charged nothing,
-	// and the next decision asks again (sendPending). A message the daemon holds for a reviewer
-	// waits on it too (internal/daemon's deliverHeld). nil holds no delivery back.
+	// DeliveryWaits holds a pending task for an external daemon reason not recorded on the claim.
+	// All isolated review roles need clone-capable pods. The built-in reviewer requires the
+	// contract floor. Custom review roles also require the separate ReviewRoles capability.
+	// An incompatible pod holds new tasks and held messages until its update round replaces it
+	// (internal/daemon.reviewerPods, deliverHeld). No delivery is charged for this wait.
+	// The next send decision checks again. Nil holds nothing.
 	DeliveryWaits func(c Claim) error
-	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
-	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
-	// task is for. A reviewer works only in a clone of its own made at the head its launch's spec
-	// gave it (runtime.SpawnSpec.ReviewHead), which nothing moves while its process runs, so a
-	// reviewer's task, and a message the daemon holds for it (ReviewHeadHolds), goes only to a
-	// process launched at the head this answers, and a process launched at another is replaced
-	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
-	// nil asks nothing and holds nothing back.
-	ReviewHead func(ctx context.Context, issue string) (string, error)
+	// ReviewHead reads the current task PR head for an isolated review claim, or "" for none
+	// (internal/daemon.workflowRuntime.reviewHead). It applies to built-in and custom review roles.
+	// A process without matching launch/head evidence is replaced on its session before delivery.
+	// An in-flight turn may finish, but receives no new task or held message at the wrong head.
+	// Nil asks nothing and holds nothing.
+	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
@@ -5290,7 +5289,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
 	// reads, since a send reads it only of the process the claim records (reviewHeadHolds).
-	if m.claim.Role == claim.RoleReviewer {
+	if RoleReviewsInOwnClone(m.deps.RoleCommits, m.claim.Role) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
 		// a record that had moved on from that head, and says nothing of it: the refusal of a second

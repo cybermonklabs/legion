@@ -1319,7 +1319,7 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The daemon drops every notice it could
   not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
-  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
+  the default steps, the tester's pass and the reviewer's approval), so the catch-up's reason names each issue of the tree
   waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
   else would wake the architect for it:
 
@@ -1406,7 +1406,7 @@ That is why the daemon clears a worker's report when it launches the worker agai
 
 The issue stands in `accepting`, and its architect writes nothing on it.
 The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
-The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
+The move into `accepting` tells it the step once, beside the `phase-finished` of each step before it (on the default steps, the tester's and the reviewer's), and so does a parent's return from `awaiting_children` to its acceptance.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
@@ -1982,8 +1982,9 @@ These arrive as messages on the Dispatch issue:
   failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
   holds the merge under the base branch's own required checks.
 - **A review round that no review decides.** Legion's reviewer must approve the head or request
-  changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
-  for the decision. Only the review App or an account with write access to the repository decides a
+  changes. A plain comment leaves the round open in its standing phase: `testing` on the default
+  tester+reviewer join, or `reviewing` (status `needs_review`) on sequential or reviewer-first steps.
+  The architect asks the reviewer for the decision. Only the review App or an account with write access decides a
   round, so an approval or request for changes from anyone else leaves it undecided too. A review
   from the review App decides a round only when it comes from the reviewer's own session: the
   daemon reads the review's Legion footer
@@ -2003,7 +2004,7 @@ These arrive as messages on the Dispatch issue:
   `gh pr view <n> --json headRefOid`. A person's review decides by its webhook on the `commit_id`
   that event carried; read from GitHub's list, where that id has moved, it decides nothing, logged
   as `workflow: a review decides nothing: a person's review read from the list`. A person's
-  approval leaves the issue in `needs_review` until the reviewer completes its round, since an
+  approval leaves the round open in that standing phase until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends
   the round on the person's approval. A completion at another head, or at none, leaves the round

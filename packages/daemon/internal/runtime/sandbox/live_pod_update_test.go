@@ -391,10 +391,10 @@ func (r *liveRig) patchContract(name, contract string) error {
 }
 
 // belowTheFloorReason is the one reason the runtime under test gives a pod recorded at
-// belowTheFloor (floorDrift), read from the runtime itself, and an error where its floor reads
+// belowTheFloor (Contracts.Below), read from the runtime itself, and an error where its floor reads
 // that record as at or above it, which no daemon of this release does.
 func (r *liveRig) belowTheFloorReason() (string, error) {
-	reason, below := r.rt.floorDrift(map[string]string{contractAnnotation: belowTheFloorRecord})
+	reason, below := r.rt.contracts.Below(PodContract{Recorded: belowTheFloorRecord, Present: true})
 	if !below {
 		return "", fmt.Errorf("the runtime reads a pod made at contract %d as at or above its floor %d", belowTheFloor, r.rt.contracts.Floor)
 	}

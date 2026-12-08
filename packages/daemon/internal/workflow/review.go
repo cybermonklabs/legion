@@ -359,7 +359,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	issue, w := &s.issue, s.walk
 	var reviewer record.PhaseRow
-	if issue.Phase == phase.Reviewing {
+	if issue.ReviewOpen() {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
@@ -395,7 +395,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	if issue.Phase != phase.Reviewing {
+	if !issue.ReviewOpen() {
 		return intake.Result{}, nil
 	}
 	if fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded {
@@ -1155,14 +1155,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// The decision belongs to the review round, not to the pull request's head: the round must
 	// still know, when the reviewer completes, what the review decided, on which head, and what
 	// it said for the next round's implementer. The round is open while the issue stands in
-	// reviewing, a hold from reviewing counted as standing there (record.StandsIn, the one shape
-	// every question about where an issue stands is written over), since the retry puts it back
+	// reviewing, or at a join whose review step runs (record.Issue.ReviewStands, tester+reviewer
+	// at testing), a hold from either counted as standing there, since the retry puts it back
 	// there with the reviewer's work kept. A review outside the round decides nothing and counts
 	// no round. An approval is judged against the head it names when the review ends
 	// (classify.ApprovalStands). Every review that gets here decides the round, and the only
 	// review-App review that does is the reviewer's own (RefusesRound), so a review the review App
 	// did not submit is a person's, whose approval waits for the reviewer's completion (reviewRound).
-	if !record.StandsIn(*issue, phase.Reviewing) {
+	if !issue.ReviewStands() {
 		return intake.Result{}, nil
 	}
 	reviewer.Decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp}
@@ -1487,7 +1487,7 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 // approval is of other code than the head's (stuckApprovedOtherCode). An approval of a head that
 // code is on its way from keeps the round open, and classify.CodeOnItsWay says when that is.
 func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record.PullRequest) round {
-	if issue.Phase != phase.Reviewing {
+	if !issue.ReviewOpen() {
 		return round{}
 	}
 	completed := row.Completed()
@@ -1640,13 +1640,23 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, before round, by string, reviewerAnswered bool) (bool, error) {
 	issue := s.issue
 	r := e.reviewRound(issue, row, pr)
+	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
+	// review step's report, which moves the task once each step of the join has reported
+	// (reportJoined).
+	joined := s.walk.joinedPlace(claim.RoleReviewer)
 	switch r.outcome {
 	case roundRejected:
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
+		if joined > 0 {
+			return true, e.reportJoined(ctx, tx, s, joined, 0, pr)
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pr, row.Decision.Body)
 	case roundApproved:
+		if joined > 0 {
+			return true, e.reportJoined(ctx, tx, s, joined, 0, pr)
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
 	case roundStuck:
 		if r.cause == stuckMergeState {

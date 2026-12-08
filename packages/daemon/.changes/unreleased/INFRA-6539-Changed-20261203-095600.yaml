@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The steps a plan joins with `+` now run together. On the default steps, `planner implementer tester+reviewer acceptance:owner`, the implementer's pass starts the tester and the reviewer on one head, and the issue stands in testing while they run, each of them a running step with its own role. The task moves once, when both have reported: on to the owner's acceptance when the tester passed and the reviewer approved the pull request's head, and otherwise back once, to the earliest step the reports name (a tester's `returnTo`, else the implementer's step), with a task that carries both reports (`Tester's verdict:`, `Reviewer's verdict:` and the review's `Reason:`). The return counts one review round where the review requested changes and none where only the tester failed, and its move is counted as `testing-implementing`, the pair of the phase the issue stands in. A pass of one head and an approval of another start the step whose report is of the older head again.
+  A run whose stored steps hold no join walks as before, the tester and then the reviewer: a run that started on the release before's default steps, and a plan that names `tester reviewer`.
+  Migration `20261203095600_join_reports` adds `plan_tasks.join_reported` and `plan_tasks.join_return_to`; its way back is in `docs/kubernetes.md` ("Rolling back the release whose owner's plan picks the steps"), run before the way back of `20261203062644_plan_step_together`, and its entry is in `docs/rollbacks/`.
+time: 2026-12-03T09:56:00Z
+custom:
+    Issue: INFRA-6539

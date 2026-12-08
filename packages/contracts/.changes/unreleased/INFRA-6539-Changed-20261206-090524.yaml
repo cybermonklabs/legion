@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A new run's final acceptance moves its task to merging with the retro beside it; an old run
+  keeps retro before merging. The retro's completion can arrive during merging or verifying,
+  or after close, with the backward-readable request and response shapes of contract entry
+  20261201105125 (retro-beside-merge).
+  Contract entry 20261206090929 (joined-step-reports) records joined tester/reviewer completions
+  and joins in default_steps. Each step reports independently at the join's standing phase,
+  and the task waits for both reports at the current head before advancing or returning once.
+  Stored plans preserve old runs' order, and Dispatch plan records still name one word per step.
+  The review-round cap also prompts each implementation, testing and review agent to agree on
+  the findings still open. No request or response field changes.
+  The same entry records LEGION_REVIEW_CLONE=1 and a targeted pod capability for deployment
+  review roles' isolated checkouts. It keeps the built-in reviewer path and the general API floor.
+  Task branches keep their identity but use the review role's private clone at that task PR's head.
+time: 2026-12-06T09:05:24Z
+custom:
+  Issue: INFRA-6539

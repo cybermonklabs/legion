@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -322,7 +323,7 @@ func TestAReviewersResumeIsToldWhetherItsIssuesWorkspaceWasRecreated(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := workspace.ReviewLocation(state, repo, "ACME-1")
+	review, err := workspace.ReviewLocation(state, repo, "ACME-1", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}

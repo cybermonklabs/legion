@@ -1,0 +1,488 @@
+package workflow
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// The steps a plan joins with `+` (record.PlanStep.Together: `tester+reviewer`, the default
+// steps' third word) run together. A join stands at the place of its first step and at the phase
+// that step runs as, tester+reviewer at testing, and its steps start there together, on the head
+// the move into it names (Engine.start). Each of them that has not reported is a running step of
+// the issue at that phase with its own role (pods.RunningColumn, record.RunningOf). Each report is
+// kept where its role keeps it, on its phases row: the tester's completion, its verdict, its commit
+// and its handoff record, and the reviewer's review, its decision at the head it read. The task
+// keeps which of them the join has taken and the earliest step a failed one named
+// (record.PlanTask.JoinReported, JoinReturnTo). When each step has reported, the join moves once
+// (settleJoin): on to the step after it where each passed on one head, the pull request's, or back,
+// once, to the earliest step the reports name, carrying every report.
+
+// joinAt is the place of each step that stands at place on w's task: the step at place and each
+// step after it that the plan joins to it (record.PlanStep.Together), in place order. It is place
+// alone where none is joined to it, and none where place holds no step of the task (its retro, its
+// merge, no act) or the run has no plan rows, which joins nothing. A move into the phase of a later
+// step of a join stands at that step's own place, where it runs alone.
+func (w Walk) joinAt(place record.TaskPlace) []int {
+	if !w.Stored || place.Kind != record.PlaceStep || place.Position < 1 || place.Position > len(w.Steps) {
+		return nil
+	}
+	at := []int{place.Position}
+	for next := place.Position + 1; next <= len(w.Steps) && w.Steps[next-1].Together; next++ {
+		at = append(at, next)
+	}
+	return at
+}
+
+// joins says whether w's task stands at the first step of a join, where its steps run together.
+func (w Walk) joins() bool {
+	return w.Stored && w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 &&
+		w.Place.Position < len(w.Steps) && w.Steps[w.Place.Position].Together
+}
+
+// joinedPlace is the place of the step of the join w's task stands at whose phase role works, 0
+// where the task stands at no join or the join holds no step of role.
+func (w Walk) joinedPlace(role claim.Role) int {
+	if !w.joins() {
+		return 0
+	}
+	for _, at := range w.joinAt(w.Place) {
+		if phase.RoleFor(w.steps()[at-1]) == role {
+			return at
+		}
+	}
+	return 0
+}
+
+// agentsAt is the agent of each step at the place of w's task (Walk.stepAt, and each step of the
+// join there, joinAt), in place order, leaving out a step whose agent has no name of the plan's: a
+// step of the key owner, a merge and a run with no plan rows.
+func (w Walk) agentsAt() []claim.Agent {
+	var agents []claim.Agent
+	if places := w.joinAt(w.Place); len(places) > 1 {
+		for _, at := range places {
+			if agent := w.Steps[at-1].AgentName(); agent != "" {
+				agents = append(agents, agent)
+			}
+		}
+		return agents
+	}
+	if step, ok := w.stepAt(w.Place); ok && step.AgentName() != "" {
+		agents = append(agents, step.AgentName())
+	}
+	return agents
+}
+
+// joinedTable is StoredTableOf(line) for a task on steps, by place: row for row StoredTableOf's
+// where steps join none. For each join, the rows of the triggers of its steps (stepRows) are rows
+// of the phase and the place of its first step too, where the join stands, beside the rows of each
+// step's own phase and place, where a move into a later step of it runs that step alone; and each
+// pass out of a step of the join moves to the step after its last (done at that last step where the
+// join ends a line with no retro), while each fail returns as stepRows and StoredTableOf say. The
+// report of one step of a join moves nothing by itself: the join moves once each of its steps has
+// reported (settleJoin), on the trigger of what they came to.
+func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
+	rows := StoredTableOf(line)
+	for first := 1; first <= len(steps); first++ {
+		last := first
+		for last < len(steps) && steps[last].Together {
+			last++
+		}
+		if last > first {
+			rows = joinRows(rows, line, first, last)
+		}
+		first = last
+	}
+	return rows
+}
+
+// joinRows is rows, the table of line, with the join of the steps at places first to last moved as
+// joinedTable says.
+func joinRows(rows []Row, line []phase.Phase, first, last int) []Row {
+	lead, leadPlace := line[first-1], placeAt(line, first-1)
+	to, toPlace, effects := phase.Done, placeAt(line, last-1), []EffectKind{EffectNotice}
+	if last < len(line) {
+		to, toPlace, effects = line[last], placeAt(line, last), effectsInto(line[last])
+	}
+	out := make([]Row, 0, len(rows)+(last-first+1)*2)
+	var leads []Row
+	for _, row := range rows {
+		at := row.FromPlace
+		if at.Kind == record.PlaceStep && at.Position >= first && at.Position <= last && stepTrigger(row.Trigger) {
+			if !returnsWork(row.Trigger) {
+				row.To, row.ToPlace, row.Effects = to, toPlace, effects
+			}
+			if at.Position != first {
+				moved := row
+				moved.From, moved.FromPlace = lead, leadPlace
+				leads = append(leads, moved)
+			}
+		}
+		out = append(out, row)
+	}
+	return append(out, leads...)
+}
+
+// stepTrigger says whether trigger is a step's own report (stepRows): every trigger but the
+// gate's opening, the merge and a backward move.
+func stepTrigger(trigger TriggerKind) bool {
+	return trigger != TriggerGateOpened && trigger != TriggerPullRequestMerged && trigger != TriggerBackward
+}
+
+// stepView is the copy of s that a later step of the join s's task stands at, the step at place,
+// is started and recorded on (Engine.start): it stands at that step's own place and at the phase
+// that step's role runs as, so its entry, its task and its step record, which each read where the
+// walk's task stands (Walk.placeIn), are that step's own, and it keeps the phase the issue stands
+// in (TaskScope.join), which its start names, so the outbox's fence holds it while the join runs
+// (record.PhaseHolds). The task's row stays at the join's first step: the view writes no move.
+func (s TaskScope) stepView(place int) TaskScope {
+	view := s
+	view.join = s.issue.Phase
+	view.issue.Phase = s.walk.steps()[place-1]
+	view.walk.Place = record.TaskPlace{Kind: record.PlaceStep, Position: place}
+	return view
+}
+
+// of is the scope a task of role's step on s's task is composed on: s itself, and, where s's copy
+// stands at a join and role works a later step of it, that step's view (stepView), so the resume
+// task of the reviewer of tester+reviewer names the reviewer's step and its phase, and a start
+// built on it still names the phase the issue stands in. A reader that weighs a worker against the
+// phase its starts name reads s itself.
+func (s TaskScope) of(role claim.Role) TaskScope {
+	if s.join != "" || s.issue.Phase != s.walk.placePhase() {
+		return s
+	}
+	if at := s.walk.joinedPlace(role); at > s.walk.Place.Position {
+		return s.stepView(at)
+	}
+	return s
+}
+
+// stepsToStart is the scope each step at the place of s's task starts on: s alone where the task
+// stands at no join, and at a join each step of it whose report the join has not taken
+// (record.PlanTask.JoinReported), the first on s and each later one on its view (stepView).
+func (s TaskScope) stepsToStart() []TaskScope {
+	w := s.walk
+	if !w.joins() {
+		return []TaskScope{s}
+	}
+	row, _ := s.plan.TaskOf(w.Task)
+	var starts []TaskScope
+	for _, at := range w.joinAt(w.Place) {
+		switch {
+		case slices.Contains(row.JoinReported, at):
+		case at == w.Place.Position:
+			starts = append(starts, s)
+		default:
+			starts = append(starts, s.stepView(at))
+		}
+	}
+	return starts
+}
+
+// joinedStep is one step of a join as it reported: its place, its role and its role's phases row,
+// and told, the commit the task of its run named as the head it reads (workFrom: the handoff
+// commit of the step the work came from).
+type joinedStep struct {
+	place int
+	role  claim.Role
+	row   record.PhaseRow
+	told  string
+}
+
+// passed says whether the step's report is a pass: the tester's verdict pass, the reviewer's
+// approval.
+func (j joinedStep) passed() bool {
+	if j.role == claim.RoleReviewer {
+		return j.row.Decision != nil && j.row.Decision.State == "approved"
+	}
+	return j.row.Verdict == "pass"
+}
+
+// head is the commit the step's report is of: the head the reviewer's decision read, and the
+// commit every other role's completion reported, or, for a completion that named none (a handoff
+// record whose body names no readable head), the commit its task named (told).
+func (j joinedStep) head() string {
+	if j.role == claim.RoleReviewer {
+		if j.row.Decision == nil {
+			return ""
+		}
+		return j.row.Decision.Head
+	}
+	return cmp.Or(j.row.HandoffCommit, j.told)
+}
+
+// workFrom is the step of w's task whose work the steps standing at from read: the first step
+// before from's place whose recorded type is implementation, the step a failed step returns the
+// work to when its report names none (returnTarget), whose completion reported the commit the
+// start of the step at from named (`Handoff commit:`). ok is false where no step before it has
+// that type.
+func (w Walk) workFrom(from phase.Phase) (record.PlanStep, bool) {
+	at, _ := w.PlaceOf(from)
+	back, ok := w.returnTarget(at)
+	if !ok {
+		return record.PlanStep{}, false
+	}
+	return w.Steps[back.Position-1], true
+}
+
+// reportJoined takes the report of the step at place, a step of the join s's task stands at, as
+// the join's (record.Store.ReportJoinedStep), with returnTo, the step a failed tester's report
+// named as the one its task returns to (0 for none), and settles the join on the record as that
+// write leaves it (settleJoin). The tester's completion of its verdict reports its step, and the
+// end of the reviewer's round, an approval or a request for changes, reports the reviewer's
+// (settleReview).
+func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place, returnTo int, pr *record.PullRequest) error {
+	issue, w := s.issue, s.walk
+	if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, place, returnTo); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a step of a join reported", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
+		"place", placeWords(record.TaskPlace{Kind: record.PlaceStep, Position: place}), "returnTo", returnTo)
+	reported, err := e.scopeAgain(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	return e.settleJoin(ctx, tx, reported, pr)
+}
+
+// settleJoin moves s's task, which stands at a join, once each step of the join has reported
+// (record.PlanTask.JoinReported), and does nothing before that. Each report is read from its
+// role's phases row (joinedStep).
+//
+//   - A step failed on the current head: the task returns once, to the earliest step the failed reports name: a
+//     tester's returnTo (record.PlanTask.JoinReturnTo), else the step returnTarget reads, the first
+//     of the type implementation before the join. Its trigger is a review's request for changes
+//     where the review failed, which counts one review round (recordRound), and the tester's fail
+//     where only the tester failed, which counts none. The task of the step it returns to carries
+//     every report of the join, each step's Handoff line, its verdict and the review's reason.
+//   - Each step passed on one head, the pull request's: the task moves on to the step after the
+//     join, the owner's acceptance on the default steps, whose task names that head with every
+//     report of the join.
+//   - A report is of another head: each stale step starts again on the pull request's head,
+//     and the join waits for its report before returning or advancing.
+//
+// Each step of the join ends its run with its own report (nameJoinEnds), passed or failed, the
+// failed ones returning to the step the task returns to.
+func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	issue, w := s.issue, s.walk
+	if !w.joins() {
+		return nil
+	}
+	task, ok := s.plan.TaskOf(w.Task)
+	if !ok {
+		return fmt.Errorf("settle the join of task %s of %s: its plan holds no such task", w.Task, issue.Key)
+	}
+	places := w.joinAt(w.Place)
+	for _, at := range places {
+		if !slices.Contains(task.JoinReported, at) {
+			return nil
+		}
+	}
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	// A completion that names no commit is of the head its task named: the commit the step the
+	// work came from reported (workFrom), the implementer's handoff commit on the default steps.
+	told := ""
+	if from, ok := w.workFrom(issue.Phase); ok {
+		told = record.PhaseRowOf(rows, claim.Role(from.Role)).HandoffCommit
+	}
+	steps := make([]joinedStep, len(places))
+	var failed []joinedStep
+	review := -1
+	for i, at := range places {
+		role := phase.RoleFor(w.steps()[at-1])
+		row := record.PhaseRowOf(rows, role)
+		row.Issue, row.Role = issue.Key, role
+		steps[i] = joinedStep{place: at, role: role, row: row, told: told}
+		if role == claim.RoleReviewer {
+			review = i
+		}
+		if !steps[i].passed() {
+			failed = append(failed, steps[i])
+		}
+	}
+	reports := make([]record.PhaseRow, len(steps))
+	for i, step := range steps {
+		reports[i] = step.row
+	}
+	var stale []joinedStep
+	for _, step := range steps {
+		if pr != nil && step.head() != pr.HeadSHA {
+			stale = append(stale, step)
+		}
+	}
+	if len(stale) > 0 {
+		return e.startJoinedAgain(ctx, tx, s, steps, stale, task.JoinReturnTo, pr)
+	}
+	if len(failed) > 0 {
+		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
+	}
+	trigger, handoff := TriggerTesterPassed, steps[0].row
+	if review >= 0 {
+		trigger, handoff = TriggerReviewApproved, steps[review].row
+	}
+	if err := e.nameJoinEnds(ctx, s, steps, 0); err != nil {
+		return err
+	}
+	return e.transitionReporting(ctx, tx, s, trigger, record.TaskPlace{}, handoff, pr, "", reports)
+}
+
+// returnJoin is settleJoin's return of s's task for the failed steps of the join steps, kept being
+// the earliest step a failed tester's report named (record.PlanTask.JoinReturnTo) and review the
+// index of the review among steps, -1 for none: one move back to the earliest step the failed
+// reports name, as settleJoin says, carrying reports.
+func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, failed []joinedStep, kept, review int,
+	reports []record.PhaseRow, pr *record.PullRequest) error {
+	w := s.walk
+	target := 0
+	if back, ok := w.returnTarget(w.Place); ok {
+		target = back.Position
+	}
+	earliest := 0
+	for _, step := range failed {
+		named := target
+		if step.role == claim.RoleTester && kept > 0 {
+			named = kept
+		}
+		if named > 0 && (earliest == 0 || named < earliest) {
+			earliest = named
+		}
+	}
+	trigger, handoff, reason := TriggerTesterFailed, failed[0].row, ""
+	if review >= 0 && !steps[review].passed() {
+		trigger, handoff = TriggerReviewRejected, steps[review].row
+		if steps[review].row.Decision != nil {
+			reason = steps[review].row.Decision.Body
+		}
+	}
+	var to record.TaskPlace
+	if earliest > 0 {
+		to = record.TaskPlace{Kind: record.PlaceStep, Position: earliest}
+	}
+	if err := e.nameJoinEnds(ctx, s, steps, earliest); err != nil {
+		return err
+	}
+	return e.transitionReporting(ctx, tx, s, trigger, to, handoff, pr, reason, reports)
+}
+
+// startJoinedAgain starts again each step of stale, steps of the join s's task stands at whose
+// reports are of another head than pr's, steps being every step of the join. Their reports are
+// taken back (record.Store.RetractJoinedReport) with kept, the return target a failed tester's
+// report named, kept where the tester's report is of the current head and cleared where it is
+// stale. Their handoffs are cleared (clearHandoff), and each starts on pr's head, told why.
+func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, steps, stale []joinedStep, kept int, pr *record.PullRequest) error {
+	issue, w := s.issue, s.walk
+	said := make([]string, len(steps))
+	for i, step := range steps {
+		said[i] = fmt.Sprintf("step %d (%s) on %s", step.place, step.role, step.head())
+	}
+	for _, step := range stale {
+		if step.role == claim.RoleTester {
+			kept = 0
+		}
+	}
+	for _, step := range stale {
+		if err := e.store.RetractJoinedReport(ctx, tx, issue.Key, issue.Generation, w.Task, step.place, kept); err != nil {
+			return err
+		}
+		if _, err := e.clearHandoff(ctx, tx, issue, w, step.role); err != nil {
+			return err
+		}
+	}
+	again, err := e.scopeAgain(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("the steps that run together reported on different heads: %s, and the pull request's head is %s, so each step whose report is of another head runs again on %s; a report counts for the head its handoff record names",
+		strings.Join(said, ", "), pr.HeadSHA, pr.HeadSHA)
+	e.logOnCommit(ctx, "workflow: the steps of a join reported on more than one head", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
+		"reports", strings.Join(said, ", "), "head", pr.HeadSHA)
+	return e.start(ctx, tx, again, again.walk.endingRole(again.issue.Phase),
+		record.WaitedStart{StartReport: startReport(again.issue, record.PhaseRow{}, pr), StartReason: reason})
+}
+
+// nameJoinEnds names the end of the run of each step of the join s's task stands at, steps, by its
+// own report, before the move that ends them: passed for a pass, and failed, returning to the step
+// at place returnTo where it is above 0, for a fail, each with its role's handoff record. The move's
+// own naming of its ends (nameMoveEnd) then leaves them as they are.
+func (e *Engine) nameJoinEnds(ctx context.Context, s TaskScope, steps []joinedStep, returnTo int) error {
+	stood := standingSteps(s.walk, s.issue)
+	for _, step := range steps {
+		end := StepEnd{Result: ResultPassed, Report: step.row.HandoffRecord}
+		if !step.passed() {
+			end.Result = ResultFailed
+			if returnTo > 0 {
+				end.ReturnedTo = new(returnTo)
+			}
+		}
+		at := slices.IndexFunc(stood, func(one standing) bool { return one.place.Place == step.place })
+		if at < 0 {
+			continue
+		}
+		if err := e.nameEnd(ctx, s.issue, stood[at], end); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// joinedStartReport is what the start after a join tells between where the work stands and its
+// reason (startReport's place): the report of each step of the join in place order, reports being
+// their roles' phases rows (handoffReport: its Handoff line, its commit and the tester's verdict),
+// each review with its verdict and the head it read (reviewerVerdictLabel), then the task's pull
+// request pr as startReport tells it.
+func joinedStartReport(issue record.Issue, reports []record.PhaseRow, pr *record.PullRequest) string {
+	var text strings.Builder
+	for _, row := range reports {
+		text.WriteString(handoffReport(issue, row))
+		if row.Role == claim.RoleReviewer && row.Decision != nil && row.Decision.State != "" {
+			fmt.Fprintf(&text, " %s: %s at head %s.", reviewerVerdictLabel, row.Decision.State, row.Decision.Head)
+		}
+	}
+	return text.String() + startReport(issue, record.PhaseRow{}, pr)
+}
+
+// moveReport is what the start a move of issue raises tells between where the work stands and its
+// reason: the report of handoff alone (startReport), and, for the move of a join, reports being
+// its steps' phases rows, the report of each of them (joinedStartReport).
+func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.PhaseRow, pr *record.PullRequest) string {
+	if reports == nil {
+		return startReport(issue, handoff, pr)
+	}
+	return joinedStartReport(issue, reports, pr)
+}
+
+// endNotices is what a move of w's task out of from tells the architect of the step it ends: one,
+// the notice of that step's end (noticeFor), and, for the move of a join that tells one, reports
+// being its steps' phases rows in place order, a phase-finished for each step of the join in its
+// place, with that step's role, the phase its role runs as, its worker's summary and, from the
+// tester, its verdict. noticeFor tells a phase-finished or nothing, so the kind of each is that
+// constant, which the walk of the senders of a person's decision reads
+// (TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord).
+func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.PhaseRow) []record.Notice {
+	if reports == nil || one.Kind == "" {
+		return []record.Notice{one}
+	}
+	place, _ := w.PlaceOf(from)
+	places := w.joinAt(place)
+	notices := make([]record.Notice, len(reports))
+	for i, row := range reports {
+		ran := from
+		if i < len(places) {
+			ran = w.steps()[places[i]-1]
+		}
+		notices[i] = record.Notice{Kind: "phase-finished", Role: row.Role, Phase: ran, Summary: row.Summary, Verdict: row.Verdict}
+	}
+	return notices
+}

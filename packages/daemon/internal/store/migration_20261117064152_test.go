@@ -207,11 +207,12 @@ func (s rollBackStore) recordID(place string) string {
 // (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert names it, and no newer-key index answers it.
-// The following list is the schema's higher-stamp inventory, not a way-back execution sequence.
-// This fixture omits those ways back; the operator runs release claims, pod-resume claim and
-// step suspension first, before production check of each merge, claim launch failure times,
-// release holds, claim start, cap prompt and the older releases. Sixteen higher-stamped migrations
-// are recorded here too, in stamp order:
+// This fixture omits those ways back. The operator runs join reports, then plan step together,
+// then release claims, pod-resume claim and step suspension, before production check of each merge,
+// claim launch failure times, release holds, claim start, cap prompt and the older releases.
+// The following is a stamp-order schema inventory, not a way-back execution sequence.
+// Seventeen migrations stand above phase_step_key by stamp:
+// 20261203095600_join_reports,
 // 20261203110224_claim_session_agent, 20261203131223_step_suspension_and_delivery_agent,
 // 20261203182604_pod_resume_claim, 20261203182606_release_suspends_claims, 20261204000100_task_held,
 // 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,
@@ -230,7 +231,10 @@ func (s rollBackStore) recordID(place string) string {
 // version row. The tree run's writes step_run_witness back as 20261117004117_step_starts wrote it,
 // and the rest of what it writes back no test here reads; left out, the witness the step records'
 // way back keeps and the one the roll forward reads are both the tree run's step_run_witness,
-// since the roll forward applies only the two migrations these ways back re-arm. The other nine
+// since the roll forward applies only the two migrations these ways back re-arm.
+// The omitted 20261203062644_plan_step_together stands below phase_step_key by stamp.
+// Its way back drops plan_steps.together, which no test here reads.
+// The other ten higher-stamped migrations
 // touch only plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases,
 // queued supervise starts and claim_agent_from_steps, which 20261203110224_claim_session_agent
 // creates over step_starts and plan_steps and whose way back drops it. None of rollBackStore's

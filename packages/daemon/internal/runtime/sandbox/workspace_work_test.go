@@ -4,9 +4,12 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -124,6 +127,47 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 	}
 	if reads := shared.WorkspaceWorkReads(); len(reads) != 1 {
 		t.Fatalf("control: the tester's shim was asked %+v, want one read", reads)
+	}
+}
+
+// A deployment review role that works in its own clone, as the built-in reviewer does, is read
+// through the launcher of the pod its process runs in, which reads the issue workspace and is sent
+// the merged heads the read is given; its own clean clone's shim is asked nothing.
+func TestAReadThroughCustomReviewRolesFindsUnpushedSharedWork(t *testing.T) {
+	t.Parallel()
+	sharedHead, cloneHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	heads := []string{strings.Repeat("b", 40)}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			deployment.Roles[string(role)] = plan.RoleDef{Name: string(role), Type: plan.TypeReview}
+			g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: sharedHead, Changed: true}),
+				withOptions(func(o *Options) {
+					o.ReviewClone = deployment.ReviewsInOwnClone
+					o.DeploymentApps = appauth.DeploymentApps{role: appauth.Review}
+				}), withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+			token, err := claim.NewToken(testProject, testTree, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loc := g.spawn(testSpec(t, token, role, testTree))
+			g.store.mu.Lock()
+			g.store.claims = []supervise.Claim{{Token: token, Project: testProject, Tree: testTree, Issue: testTree, Role: role, Locator: &loc}}
+			g.store.mu.Unlock()
+			clone := fake.NewConn()
+			clone.SetWorkspaceWork(runtime.WorkspaceWork{Head: cloneHead})
+			g.conns.Register(token, clone)
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, token, heads)
+			if err != nil || !work.HoldsWork() || !work.Changed || work.Head != sharedHead || work.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("%s's workspace read = %+v, %v, want the writer's unpushed work in pod %s", role, work, err, loc.Sandbox.PodUID)
+			}
+			if got := clone.WorkspaceWorkReads(); len(got) != 0 {
+				t.Fatalf("%s's clean review clone was read instead: %+v", role, got)
+			}
+			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
+				t.Fatalf("%s's pod's launcher was sent %+v, want one read that carries the merged heads %q", role, sent, heads)
+			}
+		})
 	}
 }
 

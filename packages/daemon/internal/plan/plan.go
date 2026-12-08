@@ -38,11 +38,20 @@ const (
 	TypeReview         Type = "review"
 )
 
-// Step is one step of a task: the role whose agent does it, and the key of that agent, which is
-// empty for a fresh agent.
-type Step struct{ Role, Key string }
+// Step is one step of a task: the role whose agent does it, the key of that agent, which is
+// empty for a fresh agent, and whether it runs together with the step before it.
+type Step struct {
+	Role, Key string
+	// Together says that the step runs together with the step at the place before it, which a
+	// plan writes as JoinMark between the two steps' words (`tester+reviewer`): true for each step
+	// of a join but its first, false for every other step, the first step of a task among them.
+	// Each step of a join keeps its own place, its own role and its own phase (Line), and the join
+	// stands at the phase of its first step.
+	Together bool
+}
 
-// String is the step as a plan writes it: `role`, or `role:key`.
+// String is the step's own word as a plan writes it: `role`, or `role:key`, never the JoinMark
+// that joins it to the step before it (Written gives the plan's words with it).
 func (s Step) String() string {
 	if s.Key == "" {
 		return s.Role
@@ -220,6 +229,27 @@ func (d Deployment) Defines(role string) bool {
 	return defined
 }
 
+// CommitsInPhase reports whether a claim of role commits to the issue's shared working copy in its
+// phase. A step whose role is of type review — the reviewer, and any review role the deployment
+// defines — commits nothing in its phase, so its phase task adopts no working copy. Its current
+// private-clone launch holds no other claim's adoption. A legacy process without that launch
+// evidence still protects the shared checkout. Every other shared-checkout role commits in its
+// phase. The project controller works no checkout and commits nothing.
+func (d Deployment) CommitsInPhase(role claim.Role) bool {
+	if role == claim.RoleController {
+		return false
+	}
+	if def, ok := d.Roles[string(role)]; ok {
+		return def.Type != TypeReview
+	}
+	return role != claim.RoleReviewer
+}
+
+// ReviewsInOwnClone selects review workers, never the owning architect or project controller.
+func (d Deployment) ReviewsInOwnClone(role claim.Role) bool {
+	return role != claim.RoleArchitect && role != claim.RoleController && !d.CommitsInPhase(role)
+}
+
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the
 // whole plan, and the reason as the owner reads it.
 type Refusal struct{ Task, Reason string }
@@ -280,20 +310,42 @@ func RunsAs(role string) phase.Phase {
 // nameWord is the grammar of a role and of a key.
 var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-// ParseSteps reads the words of a `steps` attribute: each word is `role` or `role:key`, a
-// role and a key each matching [a-z][a-z0-9-]*, with white space between two words. Text of no
-// word is no step. The key `owner` is reserved for the owner of the task: the grammar takes it,
-// and Supported says which keys this release carries out. The grammar bounds no length: Validate
-// refuses a key longer than MostKeyBytes, the most an agent's name holds.
+// JoinMark is what a plan writes between the words of two steps that run together
+// (Step.Together), with no white space around it: `tester+reviewer`.
+const JoinMark = "+"
+
+// StepWords is word, one word of a plan's `steps` or one entry of a project's `default_steps`,
+// cut into the words of the steps it names: at each JoinMark, so `tester+reviewer` is tester and
+// reviewer, the second of which runs together with the first, and a word with no JoinMark is its
+// one step. It is the one cut of a join, which ParseSteps and the configuration loader both read;
+// it checks no word, since each reader holds each step's word to a grammar of its own.
+func StepWords(word string) []string {
+	return strings.Split(word, JoinMark)
+}
+
+// ParseSteps reads the words of a `steps` attribute: each word is one step, `role` or `role:key`,
+// or two or more steps joined by JoinMark (StepWords), with no white space around it, which run
+// together (Step.Together); a role and a key each match [a-z][a-z0-9-]*, with white space between
+// two words. Text of no word is no step. The key `owner` is reserved for the owner of the task:
+// the grammar takes it, and Supported says which keys, and which joins, this release carries out.
+// The grammar bounds no length: Validate refuses a key longer than MostKeyBytes, the most an
+// agent's name holds. A word with a JoinMark that does not stand between two steps (`tester+`,
+// `+reviewer`, `tester++reviewer`) is refused, as a word outside the grammar of a step is.
 func ParseSteps(text string) ([]Step, error) {
 	words := strings.Fields(text)
-	steps := make([]Step, 0, len(words))
+	steps := make([]Step, 0, len(words)+strings.Count(text, JoinMark))
 	for _, word := range words {
-		role, key, keyed := strings.Cut(word, ":")
-		if !nameWord.MatchString(role) || keyed && !nameWord.MatchString(key) {
+		for at, part := range StepWords(word) {
+			role, key, keyed := strings.Cut(part, ":")
+			if nameWord.MatchString(role) && (!keyed || nameWord.MatchString(key)) {
+				steps = append(steps, Step{Role: role, Key: key, Together: at > 0})
+				continue
+			}
+			if strings.Contains(word, JoinMark) {
+				return nil, fmt.Errorf("the steps %q are no steps joined by %s: each is a role or a role:key, where each matches [a-z][a-z0-9-]*", quoted(word), JoinMark)
+			}
 			return nil, fmt.Errorf("the step %q is neither a role nor a role:key, where each matches [a-z][a-z0-9-]*", quoted(word))
 		}
-		steps = append(steps, Step{Role: role, Key: key})
 	}
 	return steps, nil
 }
@@ -323,9 +375,11 @@ func (p Plan) WriterOf(task string) Giver {
 
 // Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, so
 // step for a role the deployment defines, then Legion's own retro and merge where the task
-// merges, which no plan names. The work of an issue merges once, at the end of the one task no
-// task needs (Sinks), so that task alone has a retro and a merge, and a task another task needs is
-// done at its last step.
+// merges, which no plan names. Each step of a join has its phase too, so `tester+reviewer` is
+// testing then reviewing on the line, and no phase stands for the join: it stands at the phase of
+// its first step. The work of an issue merges once, at the end of the one task no task needs
+// (Sinks), so that task alone has a retro and a merge, and a task another task needs is done at
+// its last step.
 func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
@@ -342,6 +396,8 @@ func Line(steps []Step, merges bool) []phase.Phase {
 // since a task moves back from a phase of its line to any phase before it (workflow's
 // backwardRows). The set is read off those two checks, over every order of every choice of
 // Legion's five roles, so a later release whose checks take another line moves the set with them.
+// A join is no other line: the steps of one walk the phases they walk unjoined (Line), so the
+// joins Supported takes add no pair, and the set reads the steps unjoined.
 // In this release it holds 28 of the 57 pairs of phase.MovePairs, each a pair of two different
 // phases of today's line. Of the other 29, 14 are a move back of no line: each step phase to retro
 // or to merging, and retro to merging, since the retro and the merge end every line that holds

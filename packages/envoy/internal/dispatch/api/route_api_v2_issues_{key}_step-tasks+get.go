@@ -15,7 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"whether a step of them ran or not, with needs and planned as GET /api/v1/issues/{key}/steps describes " +
 			"them: needs the ids of the tasks of that plan the task needs ([] for a task that needs none, and null " +
 			"where the plan's node recorded none), and planned each step the plan gives it, its " +
-			"place from 1, its role or role:key, and where it stands among the records of the plan's own run of the " +
+			"place from 1, its role or role:key (each step of a word that joins steps with + at a place of its own), " +
+			"and where it stands among the records of the plan's own run of the " +
 			"issue (its generation) - not started where none of them is a run of it, running while its newest run " +
 			"there has no end, and that run's result once it has one. Then each other task with a run, in the order " +
 			"of its first run, with null needs and no planned. Each task's runs come in the order they ran, each " +

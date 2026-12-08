@@ -451,11 +451,12 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 
 // defaultStepsLine is `legion config check`'s line for one project's `default_steps`: the steps
 // the project runs by default (config.Project.RunsByDefault, today's line up to the owner's
-// acceptance for a project that names none), as the file would write the list (plan.Words), and
-// what they decide.
+// acceptance, with the tester and the reviewer run together, for a project that names none), as
+// the file would write the list (plan.Written, `tester+reviewer` for two steps that run
+// together), and what they decide.
 func defaultStepsLine(key string, project config.Project) string {
 	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
-		key, strings.Join(plan.Words(project.RunsByDefault()), ", "))
+		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
 }
 
 // watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:

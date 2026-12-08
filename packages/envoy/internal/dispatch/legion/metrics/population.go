@@ -851,7 +851,9 @@ func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []stri
 // readPlans reads each version of the plan of each run of the issues (workflowstore.IssuesPlans), oldest first:
 // what the fallback timeline reads the order of a task's steps from (Issue.phaseLine), with the
 // count of the tuples of each issue's plan nodes that the same statement read (Issue.PlanTuples).
-// A plan whose tasks are not exactly one keeps no steps, which reads as the default steps.
+// A plan whose tasks are not exactly one keeps no steps, which reads as the default steps. A word
+// that joins steps that run together (`tester+reviewer`, workflowstore.JoinedSteps) is each of its
+// steps, each with its own role, as the run's records place them.
 func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []string) error {
 	plans, err := workflowstore.IssuesPlans(ctx, pool, keys)
 	if err != nil {
@@ -866,9 +868,11 @@ func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []str
 		for _, made := range held.Versions {
 			var steps []string
 			if len(made.Plan.Tasks) == 1 {
-				for _, step := range made.Plan.Tasks[0].Steps {
-					role, _, _ := strings.Cut(step, ":")
-					steps = append(steps, role)
+				for _, word := range made.Plan.Tasks[0].Steps {
+					for _, step := range workflowstore.JoinedSteps(word) {
+						role, _, _ := strings.Cut(step, ":")
+						steps = append(steps, role)
+					}
 				}
 			}
 			issue.Plans = append(issue.Plans, RunPlan{Made: made.Made, Steps: steps})

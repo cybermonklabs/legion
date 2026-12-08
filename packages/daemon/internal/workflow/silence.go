@@ -216,7 +216,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 			return err
 		}
 	} else {
-		resume, err := e.ResumeTask(ctx, tx, s)
+		resume, err := e.ResumeTask(ctx, tx, s.of(fact.Role))
 		if err != nil {
 			return err
 		}

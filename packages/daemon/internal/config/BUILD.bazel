@@ -101,6 +101,7 @@ go_test(
         "stalldefaults_test.go",
         "stalled_tree_notice_hours_test.go",
         "state_dir_line_break_test.go",
+        "steps_together_test.go",
         "test_postgres_disk_test.go",
         "tmux_test.go",
         "token_refusals_test.go",

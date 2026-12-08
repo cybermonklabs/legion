@@ -5,9 +5,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -85,7 +88,7 @@ func TestAPodReviewerIsToldItsOwnCloneAndGit(t *testing.T) {
 	for _, entry := range r.mainEnvironment(launchOf(t, r, reviewer)) {
 		env[entry.Name] = entry.Value
 	}
-	review, err := workspace.ReviewLocation(TreeRoot, reviewer.Repository, reviewer.Issue)
+	review, err := workspace.ReviewLocation(TreeRoot, reviewer.Repository, reviewer.Issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +96,7 @@ func TestAPodReviewerIsToldItsOwnCloneAndGit(t *testing.T) {
 	want := map[string]string{
 		"LEGION_WORKSPACE": review, "LEGION_DEFAULT_BRANCH": "release/v7", workspace.ReviewHeadEnv: head,
 		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs)),
+		workspace.ReviewCloneEnv: "1",
 	}
 	for i, pair := range pairs {
 		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]
@@ -125,13 +129,13 @@ func TestAPodReviewerIsToldItsOwnCloneAndGit(t *testing.T) {
 	if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(gitConfigPairs)) {
 		t.Errorf("the tester's GIT_CONFIG_COUNT = %q, want the %d pairs every role's git reads", env["GIT_CONFIG_COUNT"], len(gitConfigPairs))
 	}
-	for _, name := range []string{"LEGION_DEFAULT_BRANCH", workspace.ReviewHeadEnv, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
+	for _, name := range []string{"LEGION_DEFAULT_BRANCH", workspace.ReviewHeadEnv, workspace.ReviewCloneEnv, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
 		if value, told := env[name]; told {
 			t.Errorf("the tester is told %s=%q, which is the reviewer's alone", name, value)
 		}
 	}
 
-	for _, name := range []string{"LEGION_DEFAULT_BRANCH", workspace.ReviewHeadEnv, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_KEY_" + strconv.Itoa(len(pairs)-1)} {
+	for _, name := range []string{"LEGION_DEFAULT_BRANCH", workspace.ReviewHeadEnv, workspace.ReviewCloneEnv, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_KEY_" + strconv.Itoa(len(pairs)-1)} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
@@ -167,5 +171,117 @@ func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	start := lastStart(t, g, otherToken)
 	if got := startEnv(start)[workspace.ReviewHeadEnv]; start.Generation != 2 || got != moved {
 		t.Fatalf("the reviewer's generation %d was told %s=%q, want generation 2 told %s", start.Generation, workspace.ReviewHeadEnv, got, moved)
+	}
+}
+
+func TestDeploymentReviewRolesReceiveDistinctCloneEnvironments(t *testing.T) {
+	t.Parallel()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	for _, role := range []string{"security-reviewer", "critic"} {
+		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
+	}
+	options := goldenOptions()
+	options.ReviewClone = deployment.ReviewsInOwnClone
+	options.DeploymentApps = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
+	r, err := configure(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic", claim.RoleTester, claim.RoleImplementer} {
+		token, err := claim.NewToken(testProject, testTree, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := testSpec(t, token, role, testTree)
+		spec.ReviewHead, spec.DefaultBranch = strings.Repeat("a", 40), "main"
+		env := map[string]string{}
+		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
+			env[entry.Name] = entry.Value
+		}
+		if deployment.ReviewsInOwnClone(role) {
+			want, err := workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if env["LEGION_WORKSPACE"] != want || seen[want] || env[workspace.ReviewCloneEnv] != "1" ||
+				env[workspace.ReviewHeadEnv] != spec.ReviewHead || env["GIT_CONFIG_GLOBAL"] != "/dev/null" || env["GIT_CONFIG_NOSYSTEM"] != "1" {
+				t.Fatalf("%s's clone environment = %v, want isolated %s", role, env, want)
+			}
+			seen[want] = true
+		} else {
+			shared, err := WorkspaceDir(spec.Repository, spec.Issue)
+			if err != nil || env["LEGION_WORKSPACE"] != shared {
+				t.Fatalf("%s's workspace = %s, %v, want %s", role, env["LEGION_WORKSPACE"], err, shared)
+			}
+			for _, name := range []string{workspace.ReviewCloneEnv, workspace.ReviewHeadEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
+				if _, present := env[name]; present {
+					t.Errorf("%s received review-only %s", role, name)
+				}
+			}
+		}
+	}
+}
+
+func TestCustomReviewStartsWaitForTheCloneCapabilityOnly(t *testing.T) {
+	t.Parallel()
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
+			deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
+			options := func(o *Options) {
+				o.Contracts, o.ReviewClone = contracts, deployment.ReviewsInOwnClone
+				o.DeploymentApps = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, o)
+			}
+			g := newRig(t, nil, withOptions(options))
+			loc := g.spawn(workerSpec(t))
+			r := restartedOver(t, g, loc, options)
+			holdContract(t, g, r, loc.Sandbox.Name, "240")
+			token, err := claim.NewToken(testProject, testTree, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.launcher(token)
+			spec := testSpec(t, token, role, testTree)
+			l := launchOf(t, r, spec)
+			s, err := r.storedSandbox(loc.Sandbox.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s == nil {
+				t.Fatal("the fixture has no stored Sandbox")
+			}
+			_, err = r.Spawn(g.ctx, spec)
+			var wait *runtime.AwaitingPodRound
+			if !errors.As(err, &wait) || !strings.Contains(err.Error(), "clone capability 245, and its pod was made at contract 240") {
+				t.Fatalf("%s start at contract 240 = %v, want a targeted capability wait naming the pod's contract", role, err)
+			}
+			pod, gap, lacks := r.PodLacksReviewClone(testTree, role)
+			if !lacks || pod != loc.Sandbox.PodUID || gap.Kind != runtime.DriftRoles || !strings.Contains(err.Error(), gap.Text) {
+				t.Fatalf("targeted read = %s, %+v, %t, want the old pod %s and the launch's reason", pod, gap, lacks, loc.Sandbox.PodUID)
+			}
+			drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{role})
+			if err != nil || !drift.OpensRound() || !slices.Contains(drift, gap) {
+				t.Fatalf("the waiting review start's drift = %+v, %v, want a round-opening role capability reason %+v", drift, err, gap)
+			}
+			for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
+				control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
+				if err := r.reviewerAwaitsFloor(control, s, g.pod(loc.Sandbox.Name)); err != nil {
+					t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
+				}
+			}
+			r.contracts.ReviewRoles = 240
+			if err := r.reviewerAwaitsFloor(l, s, g.pod(loc.Sandbox.Name)); err != nil {
+				t.Fatalf("%s at the clone capability waited: %v", role, err)
+			}
+			started, err := r.Spawn(g.ctx, spec)
+			if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("%s at the capability did not start in the kept pod: %+v, %v", role, started, err)
+			}
+		})
 	}
 }

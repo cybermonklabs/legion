@@ -14,19 +14,20 @@ func defaultStepsFile(acme string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {}\n  ACME: "+acme+"\n", 1)
 }
 
-// todaysSteps is today's line up to the owner's acceptance, as a plan writes it.
+// todaysSteps is the default steps of this release as a plan writes them: today's line up to the
+// owner's acceptance, with the tester and the reviewer run together.
 func todaysSteps(t *testing.T) []plan.Step {
 	t.Helper()
-	steps, err := plan.ParseSteps("planner implementer tester reviewer acceptance:owner")
+	steps, err := plan.ParseSteps("planner implementer tester+reviewer acceptance:owner")
 	if err != nil {
 		t.Fatalf("ParseSteps: %v", err)
 	}
 	return steps
 }
 
-// A project that names no `default_steps` runs today's line up to the owner's acceptance,
-// and so does a Project the loader never read, such as one a test builds, since the unset field
-// resolves to that line rather than to no step.
+// A project that names no `default_steps` runs today's line up to the owner's acceptance, the
+// tester and the reviewer joined, and so does a Project the loader never read, such as one a test
+// builds, since the unset field resolves to those steps rather than to no step.
 func TestDefaultStepsDefaultToTodaysLine(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{}")), noEnv)
 	if err != nil {
@@ -120,11 +121,11 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		{name: "a key on acceptance but owner", value: "[implementer, acceptance:r]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the key r." + yet},
 		{name: "a word outside the grammar", value: "[implementer, Reviewer]",
-			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, each " + roleGrammarWords},
+			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, or such steps joined by +, each " + roleGrammarWords},
 		{name: "a key outside the grammar", value: "[implementer, acceptance:Owner]",
-			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, each " + roleGrammarWords},
+			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, or such steps joined by +, each " + roleGrammarWords},
 		{name: "two steps in one entry", value: `["implementer reviewer"]`,
-			refusal: "projects.ACME.default_steps entry 1 is outside the role grammar: an entry is one step, a role or role:key, each " + roleGrammarWords},
+			refusal: "projects.ACME.default_steps entry 1 is outside the role grammar: an entry is one step, a role or role:key, or such steps joined by +, each " + roleGrammarWords},
 		{name: "a word, not a list", value: "implementer",
 			refusal: "projects.ACME.default_steps must be an array of non-empty strings"},
 	} {

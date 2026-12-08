@@ -1479,11 +1479,13 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer works in no issue workspace. At every reviewer launch the daemon makes, or brings to
-the head, a clone of the issue's repository that is the reviewer's own, at
-`<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
-(`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). A new one starts empty
-(`git init`), with origin the issue's shared clone over that clone's `file://` URL and the upload-pack
+The reviewer and each deployment role of type `review` work in their own clones, not the issue workspace.
+At every launch the daemon makes or refreshes that role's clone at its current task PR's recorded head.
+The reviewer's path stays `<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`.
+A custom review role uses `<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>_<role>`.
+The role's pane starts there (`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`).
+Each provision uses a temporary jj home and an empty jj configuration, never a role's configuration.
+A new clone starts empty (`git init`), with origin the issue's shared clone over that clone's `file://` URL and the upload-pack
 `git -c uploadpack.allowFilter=true -c pack.window=0 -c pack.threads=1 -c "uploadpack.packObjectsHook=f() { \"\$@\" --no-reuse-object; }; f" upload-pack`
 recorded as the clone's own `remote.origin.uploadpack` and named on the command line of every
 fetch from the shared clone, and with one fetch refspec, the default branch's record at origin
@@ -1561,7 +1563,7 @@ recorded an operation and before it updated the working copy leaves that working
 jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
 it, as where @ was moved to a commit whose files the clone lacks, which jj never fetches, the clone
 is made again beside it, with a log line, and replaces it once whole.
-The head is the head of the issue's pull request that the daemon records; a head the shared
+The head is the recorded head of the role's current task PR, including a task branch; a head the shared
 clone lacks is fetched from GitHub alone straight into a clone made for it, with the implement
 App's read token, and never through the shared clone's configuration, and so is each parent of
 it that the shared clone lacks too, until the commits from GitHub meet the shared clone's
@@ -1583,20 +1585,24 @@ configuration, runs with `core.fsmonitor` off, `core.hooksPath=/dev/null`, `gc.a
 repository of its own, which neither the shared clone's configuration nor the provision's settings
 reach, and each fetch the reviewer's git runs, a first read of a tree or blob among them, would
 otherwise start `git maintenance run --auto`, whose `git gc --auto` repacks the whole clone and
-takes its ref locks while jj exports refs. The clone goes with the issue's workspace when that is
-removed.
+takes its ref locks while jj exports refs.
+Every review clone goes with the issue's workspace only after all its claims retire.
+Cleanup also finishes validated `.removing` siblings left by an interrupted removal.
+Other issues' clones and malformed siblings remain untouched.
 
-A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
-the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it
-reads the pull request's head again. Where that head is not the one the pane's launch was given,
-the pane is started again on its session first (`supervise.ReviewHeadMoved`), and that launch
-brings the clone to the head as above. The claim's row keeps the head each launch was given
-(`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
-in the pane it found while the head has not moved; only a pane an earlier release launched, whose
-row records no head, is started again at its next task. The task or message goes to the new pane
-once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
-reviewer another head is not raised a second time for that head: the task waits, with one error
-line, until the record holds another head.
+Every isolated review role can outlive its round, and nothing moves its clone while its process runs.
+Before a task or held merge-forward message is delivered, the daemon reads that role's current task PR head again.
+A process launched at another head is restarted on its session first (`supervise.ReviewHeadMoved`).
+That launch brings the clone to the recorded head before delivery.
+The claim stores both `claims.review_launch_head` and `claims.review_launch_generation`.
+An unchanged head and matching nonzero launch generation let a restarted daemon reuse that private-clone process.
+When a task PR head is recorded, delivery also requires matching launch-generation evidence.
+A process without it waits for a current-head launch before receiving another task or held message.
+An in-flight legacy turn may finish.
+Its turn, send and background work still hold writer adoption of the shared checkout until current-generation launch evidence proves isolation.
+Review roles themselves adopt no shared working copy.
+A relaunch that still receives no head is not repeated for that head.
+The delivery waits, with one error line, until the record holds another head.
 
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because

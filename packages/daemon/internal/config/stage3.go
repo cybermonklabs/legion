@@ -138,9 +138,12 @@ func projectField(key string, project Project) string {
 }
 
 // defaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// today's line up to the owner's acceptance. With the retro and the merge Legion runs after
-// them, that is today's seven phases. It is the one definition of the default steps.
-var defaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+// the planner, the implementer, the tester and reviewer joined with `+` (plan.Step.Together),
+// and the owner's acceptance. The join stands in testing. Each worker's task names its own step's
+// phase. A new run merges next, with the retro beside the merge and no retro phase.
+// This is the one definition of the default steps. A run with no plan rows walks the five steps
+// of the release before instead, the tester before the reviewer (the workflow's todaysSteps).
+var defaultStepWords = []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}
 
 // unsetDefaultSteps is defaultStepWords read as steps, once.
 var unsetDefaultSteps = func() []plan.Step {
@@ -153,10 +156,10 @@ var unsetDefaultSteps = func() []plan.Step {
 
 // RunsByDefault is the project's default steps: the steps a task whose plan block names neither
 // steps nor a sub-owner runs, and the steps of the one task `default` of an issue whose owner
-// gives no plan or whose experiment's group takes none. They are `default_steps`, or today's line
-// up to the owner's acceptance for a project that names none, and for a Project the loader never
-// read, so a configuration built without the field runs today's line rather than no step. The
-// answer is the caller's own.
+// gives no plan or whose experiment's group takes none. They are `default_steps`, or
+// defaultStepWords for a project that names none, and for a Project the loader never read, so a
+// configuration built without the field runs the default steps rather than no step. The answer
+// is the caller's own.
 func (p Project) RunsByDefault() []plan.Step {
 	if p.DefaultSteps != nil {
 		return slices.Clone(p.DefaultSteps)
@@ -393,19 +396,21 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
-// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
-// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
-// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
-// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
-// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
-// a plan of the one task `default` with those steps passes against Legion's own roles
-// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
-// that is no list of non-empty strings, or that names no step, is refused naming the key
-// (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
-// one whose role or key is no word of the role grammar, is refused by its place alone, with the
-// grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming the key, then every
-// reason plan.Refusals gives, joined.
+// plan's grammar, a role or role:key, or two or more such steps joined by `+` (plan.StepWords),
+// which run together (plan.Step.Together). An entry is split at white space as plan.ParseSteps
+// splits a plan's steps (strings.Fields), so white space around a step is no part of it
+// (`"implementer "` is the step implementer), and a `+` with white space beside it is no join. The
+// entry is read here and never handed to plan.ParseSteps, whose own refusal quotes the word: a
+// token pasted where a step goes is no word of the grammar. A step whose role and key fit the role
+// grammar (roleWordShape) fits the plan's word for each (plan's nameWord), so the entry is the
+// steps it names. The loader then holds the list to the checks a plan of the one task `default`
+// with those steps passes against Legion's own roles (plan.Refusals), so the steps a task with
+// none runs are steps this release carries out, a join among them. A list that is no list of
+// non-empty strings, or that names no step, is refused naming the key (readStrings, then the empty
+// list); an entry of white space alone, one of more than one word, or one with a role or key that
+// is no word of the role grammar, a `+` that joins no two steps among them, is refused by its
+// place alone, with the grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming
+// the key, then every reason plan.Refusals gives, joined.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -418,13 +423,15 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	for index, word := range words {
 		fields := strings.Fields(word)
 		if len(fields) != 1 {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+			return nil, roleEntryAt(key, index, defaultStepEntry)
 		}
-		role, stepKey, keyed := strings.Cut(fields[0], ":")
-		if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+		for at, part := range plan.StepWords(fields[0]) {
+			role, stepKey, keyed := strings.Cut(part, ":")
+			if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
+				return nil, roleEntryAt(key, index, defaultStepEntry)
+			}
+			steps = append(steps, plan.Step{Role: role, Key: stepKey, Together: at > 0})
 		}
-		steps = append(steps, plan.Step{Role: role, Key: stepKey})
 	}
 	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
 	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
@@ -437,6 +444,10 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	}
 	return steps, nil
 }
+
+// defaultStepEntry is what an entry of `default_steps` is, as the refusal of one outside the role
+// grammar says it (roleEntryAt).
+const defaultStepEntry = "an entry is one step, a role or role:key, or such steps joined by +, each"
 
 // readSlackChannels is a project's `slack_channels`: Slack channel ids, each named once. An empty
 // list is no channel, as an absent key is. An entry that is no channel id is named as written only

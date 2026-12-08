@@ -111,6 +111,27 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	return stepAt(w, issue, standingIn(record.PlacedAt(issue)))
 }
 
+// standingSteps is each step issue stands in on w: the step standingStep finds, and where w's task
+// stands at a join (Walk.joinAt), each later step of the join at its own place, at the phase its
+// own role runs as, in place order. Each runs a run of its own while the task stands at the join,
+// opened by its start and ended by the move out of the join (nameMoveEnd, nameJoinEnds), so the end
+// rule holds none of them over while the task stands there (runOverByStanding).
+func standingSteps(w Walk, issue record.Issue) []standing {
+	first, ok := standingStep(w, issue)
+	if !ok {
+		return nil
+	}
+	steps := []standing{first}
+	if places := w.joinAt(record.TaskPlace{Kind: first.place.Kind, Position: first.place.Place}); len(places) > 1 {
+		for _, at := range places[1:] {
+			if step, ok := stepAt(w, issue, placeNamed(record.TaskPlace{Kind: record.PlaceStep, Position: at}, w.steps()[at-1])); ok {
+				steps = append(steps, step)
+			}
+		}
+	}
+	return steps
+}
+
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
 // task whose copy stands where issue stands, as store holds it in tx (standingScopeOn, as LineOf
 // reads it, then standingStep): the role that works the step the issue stands at
@@ -705,23 +726,21 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 	var runs []record.IssueStepRun
 	read := false
 	for _, s := range scopes {
-		step, ok := standingStep(s.walk, s.issue)
-		if !ok {
-			continue
-		}
-		if !read {
-			if runs, err = e.store.StepRuns(ctx, tx, []string{issue.Key}); err != nil {
+		for _, step := range standingSteps(s.walk, s.issue) {
+			if !read {
+				if runs, err = e.store.StepRuns(ctx, tx, []string{issue.Key}); err != nil {
+					return err
+				}
+				read = true
+			}
+			if slices.ContainsFunc(runs, func(run record.IssueStepRun) bool {
+				return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
+			}) {
+				continue
+			}
+			if err := e.startNamedStep(ctx, tx, s, step); err != nil {
 				return err
 			}
-			read = true
-		}
-		if slices.ContainsFunc(runs, func(run record.IssueStepRun) bool {
-			return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
-		}) {
-			continue
-		}
-		if err := e.startNamedStep(ctx, tx, s, step); err != nil {
-			return err
 		}
 	}
 	return nil

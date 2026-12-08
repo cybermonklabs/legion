@@ -27,7 +27,9 @@ var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
 
 // ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
 // owner gives it at version: every field of each of its rows is written, so a round trip that
-// drops a column is a round trip this test can fail for.
+// drops a column is a round trip this test can fail for. The reviewer's step runs together with
+// the implementer's (Together), a join plan.Supported refuses, which the record stores as it
+// stores any step: it judges no plan.
 func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
 	tasks := []PlanTask{{
@@ -37,7 +39,7 @@ func ownersPlan(issue string, generation uint64, version int, givenBy claim.Toke
 	}}
 	steps := []PlanStep{
 		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
-		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review", Together: true},
 	}
 	return v, tasks, steps
 }

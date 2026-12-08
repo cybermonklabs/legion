@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+  A joined review's technical handoff can request a merge forward when a conflicting head has
+  no required check result, including when tester+reviewer stands in testing. Active review and
+  testing without a joined reviewer still defer the conflict.
+  A join checks both reports against the current pull request head before returning or advancing.
+  It reruns only stale steps, keeps current reports, and discards a stale tester's return target.
+  Every deployment review role uses its own validated clone. The built-in reviewer keeps its
+  path. Custom roles use _<role> siblings. A Kubernetes review role sees only its own
+  persistent clone. Mount covers hide peer clones and their Git configuration from direct
+  access by provisioning commands and the role's shim. Clones persist on the issue volume
+  across starts. Every role in the pod shares TMPDIR and the caches.
+  A failed setup removes temporary covers before staging cleanup.
+  Provisioning and cleanup share the decimal staging-sibling rule and preserve custom-role clones.
+  Review-role waits share one capability reason that names the pod's recorded contract.
+  Role-init recognizes review clones by their LEGION_WORKSPACE paths.
+  It validates them against the step's role, LEGION_ROLE.
+  The runtime-owned LEGION_REVIEW_CLONE=1 signal selects safe Git in pods.
+  Contract entry 20261206090929 (joined-step-reports) gates custom review-role starts, tasks
+  and held messages on old pods through their normal update round. It does not raise the
+  general API floor.
+  Held messages also wait for the role's current task PR head.
+  Live legacy review processes still protect the shared checkout from writer adoption until
+  current-generation launch evidence proves isolation, including while background jobs run.
+  Workspace reads use the shared-workspace launcher path. Clone cleanup waits for every claim
+  of the issue to retire and finishes validated .removing siblings after interrupted cleanup.
+  Rollback, slot, retro, review-round and status instructions now describe the stored run and
+  planned steps rather than assuming sequential defaults.
+time: 2026-12-06T09:05:24Z
+custom:
+  Issue: INFRA-6539

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -93,12 +92,16 @@ type Walk struct {
 }
 
 // todaysSteps is the steps of the task default of a run with no plan rows, which walks today's
-// line, phase.Order: the default steps of a project that names none (config.Project.RunsByDefault),
-// never the configured project's, so such a run walks today's line whatever `default_steps` says,
-// and its places, and the ids of its records, stay where the release before put them. Each takes
-// the type of its role among Legion's own (record.BuiltinDeployment), whatever the deployment
-// defines. They are read once.
-var todaysSteps = planSteps(record.BuiltinDeployment, "", 0, defaultTask, config.Project{}.RunsByDefault())
+// line, phase.Order: the five steps of the release before this one's default steps, the tester
+// before the reviewer, written here rather than read from config.Project.RunsByDefault, whose
+// steps join the tester and the reviewer from this release on, and never the configured
+// project's, so such a run walks today's line as it walked it whatever the default steps and
+// `default_steps` say, and its places, and the ids of its records, stay where the release before
+// put them. Each takes the type of its role among Legion's own (record.BuiltinDeployment),
+// whatever the deployment defines. They are read once.
+var todaysSteps = planSteps(record.BuiltinDeployment, "", 0, defaultTask, []plan.Step{
+	{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"},
+})
 
 // todaysWalk is the walk of a run with no plan rows: the task default walking todaysSteps on
 // today's line, phase.Order, which merges, with Stored false.
@@ -665,12 +668,13 @@ func returnStep(issue record.Issue, w Walk, from stepSite, n int) (record.TaskPl
 }
 
 // table is the table of w's line: Table for a run with no plan rows, which is TableOf(phase.Order)
-// built once, and the table of the task's line with its places otherwise (StoredTableOf).
+// built once, and the table of the task's line with its places otherwise (StoredTableOf), with
+// each join of its steps moving as one (joinedTable).
 func (w Walk) table() []Row {
 	if !w.Stored {
 		return Table
 	}
-	return StoredTableOf(w.Line)
+	return joinedTable(w.Line, w.Steps)
 }
 
 // placeOfRole is the place of the step of w's task whose role is role, ok false where none is: a

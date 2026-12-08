@@ -304,9 +304,10 @@ func (m *newsModel) do(name string) {
 		// memory keeps the retirement either way and takes the newer task only once the store has
 		// it, so a failed write leaves the claim holding no task; check marks the give-back where
 		// the claim holds this task, or none.
+		child := readIssue(m.t, m.r.pool, pathChild)
 		m.superseding = fmt.Sprintf("model:%d", m.step)
 		m.handle(rev, supervise.RequestDeliver{Claim: rev.token, ID: m.superseding, Task: "Review the change again.",
-			Phase: phase.Reviewing, Generation: readIssue(m.t, m.r.pool, pathChild).Generation})
+			Phase: child.Phase, Generation: child.Generation})
 	case "reenter", "readmit":
 		m.entryStarts = true
 		if m.handoverClearDue() {
@@ -498,9 +499,14 @@ func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 // version too (record.Store.BaselineAgentTold): no credit of the run stands yet. Dispatch shows the
 // child's own status before the todo, as the daemon's status write makes it: a todo that only
 // repeats what Dispatch last showed moves nothing. The run's phases are then completed by their
-// roles until the child stands in until, so the tester's entry wrote the tester's record, and the
-// reviewer's the reviewer's where until is reviewing.
-func (m *newsModel) reenterChild(until phase.Phase) {
+// roles until holder is the child's first open step (record.Issue.FirstOpenStep), which holds its
+// phase for news. On the release before's default steps (newsModel.joined false) that is the
+// tester in testing or the reviewer in reviewing, so the tester's entry wrote the tester's record,
+// and the reviewer's the reviewer's where holder is the reviewer. On this release's, it is the
+// tester at testing's join before it reports, or the reviewer once the tester has reported; the
+// join starts the tester and the reviewer together, so the tester's entry wrote the tester's
+// record and the reviewer's entry the reviewer's, either way.
+func (m *newsModel) reenterChild(holder claim.Role) {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
 	m.observe()
@@ -515,27 +521,30 @@ func (m *newsModel) reenterChild(until phase.Phase) {
 		if child.Phase == phase.Admitted {
 			m.fail("%s stands at admitted after its re-entry under an open gate, want its first phase started", pathChild)
 		}
-		if child.Phase == until {
+		if step, ok := child.FirstOpenStep(); ok && step.Role == holder {
 			break
 		}
 		m.r.complete(pathChild)
 	}
-	if child := readIssue(m.t, m.r.pool, pathChild); child.Phase != until || child.Generation != m.childGen {
-		m.fail("%s stands in %s at generation %d after its next run's phases were completed, want %s at generation %d",
-			pathChild, child.Phase, child.Generation, until, m.childGen)
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if step, ok := child.FirstOpenStep(); !ok || step.Role != holder || child.Generation != m.childGen {
+		m.fail("%s stands in %s (running %+v) at generation %d after its next run's phases were completed, want %s holding it at generation %d",
+			pathChild, child.Phase, child.Running, child.Generation, holder, m.childGen)
 	}
 	m.entered(claim.Agent(claim.RoleTester), m.latest)
-	if until == phase.Reviewing {
+	if m.joined || holder == claim.RoleReviewer {
 		m.entered(claim.Agent(claim.RoleReviewer), m.latest)
 	}
 }
 
-// reenter is a re-entry of the child (reenterChild) whose next run is brought back to reviewing,
-// and the outbox runs the reviewer's start of the phase where the claim can take it
-// (startReviewer). The run began under an open gate: no opening is owed to it.
+// reenter is a re-entry of the child (reenterChild) whose next run is brought to the reviewer's
+// step (reviewing on the release before's default steps; on this release's, the tester's pass
+// taken on the join, leaving the reviewer the one running step in testing), and the outbox runs
+// the reviewer's start of the phase where the claim can take it (startReviewer). The run began
+// under an open gate: no opening is owed to it.
 func (m *newsModel) reenter() {
 	m.t.Helper()
-	m.reenterChild(phase.Reviewing)
+	m.reenterChild(claim.RoleReviewer)
 	m.startReviewer()
 	m.markOpenings(m.child)
 }
@@ -549,21 +558,28 @@ func (m *newsModel) startReviewer() {
 	m.reviewer.machine.Wait()
 }
 
-// handover is a re-entry of the child (reenterChild) whose next run stops in testing, where a
-// person approves a version that changes the work, the reconcile records what changed, and the
-// tester's phase start hands its tester the phase task, which tells that version on the tester's
-// record. The tester starts the turn of that task, which confirms it, and completes its phase in that
-// turn, which moves the child into reviewing; its turn goes on, so its credit stands and is not
-// final. The reviewer is a fresh agent of the run: its entry writes its record from the tester's as
-// every reader reads it then, its stored versions and opening with that standing credit copied and
-// bound to the tester's confirmation (record.Store.BaselineAgentTold), so the tester's give-back of it
-// later lowers both records, and its fold makes it final on both. A person then approves another
-// version, the reconcile records what changed, and the reviewer's phase start tells the reviewer
-// that version from the one its record took from the tester's.
+// handover is a re-entry of the child (reenterChild) whose next run stops at its tester's step,
+// where a person approves a version that changes the work, the reconcile records what changed, and
+// the tester's phase start hands its tester the phase task, which tells that version on the
+// tester's record. The tester starts the turn of that task, which confirms it, and completes its
+// step in that turn; its turn goes on, so its credit stands and is not final.
+//
+// On the release before's default steps (newsModel.joined false) the run stops in testing and the
+// tester's pass moves the child into reviewing. The reviewer is a fresh agent of the run: its entry
+// writes its record from the tester's as every reader reads it then, its stored versions and
+// opening with that standing credit copied and bound to the tester's confirmation
+// (record.Store.BaselineAgentTold), so the tester's give-back of it later lowers both records, and
+// its fold makes it final on both. On this release's the run stops in testing at the
+// tester+reviewer join before either reports, and the tester's pass leaves the child in testing
+// with the reviewer its one running step. The reviewer's entry was raised with the tester's at the
+// start of the join, before the tester's turn, so its record holds none of the tester's credit.
+//
+// Either way, a person then approves another version, the reconcile records what changed, and
+// the reviewer's phase start tells the reviewer that version from the one its record holds.
 func (m *newsModel) handover() {
 	m.t.Helper()
 	m.handovers++
-	m.reenterChild(phase.Testing)
+	m.reenterChild(claim.RoleTester)
 	m.markOpenings(m.child)
 	m.approve(false)
 	m.reconcile()
@@ -594,10 +610,31 @@ func (m *newsModel) handover() {
 	m.handle(tester, supervise.StreamTurnStart{Claim: tester.token})
 	tester.turn, tester.next = tester.next, ""
 	m.r.complete(pathChild)
-	if child := readIssue(m.t, m.r.pool, pathChild); child.Phase != phase.Reviewing {
-		m.fail("%s stands in %s after its tester completed, want reviewing", pathChild, child.Phase)
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if m.joined {
+		if child.Phase != phase.Testing || child.RunsAt(phase.Testing, claim.RoleTester) || !child.RunsAt(phase.Testing, claim.RoleReviewer) {
+			m.fail("%s stands in %s (running %+v) after its tester completed, want testing with the reviewer alone running", pathChild, child.Phase, child.Running)
+		}
+		m.drain()
+	} else {
+		if child.Phase != phase.Reviewing {
+			m.fail("%s stands in %s after its tester completed, want reviewing", pathChild, child.Phase)
+		}
+		m.drain()
+		m.reviewerTakesTheTesters()
 	}
-	m.drain()
+	m.approve(false)
+	m.reconcile()
+	m.startReviewer()
+	m.reviewed = false
+}
+
+// reviewerTakesTheTesters is the reviewer's entry after its tester's pass on the release before's
+// default steps (handover): its record is written from the tester's as every reader reads it then,
+// with the credits the tester's keeps waiting, and each standing credit of a confirmed delivery
+// copied and bound to that confirmation (record.Store.BaselineAgentTold).
+func (m *newsModel) reviewerTakesTheTesters() {
+	m.t.Helper()
 	_, stored := m.storedClaims()
 	took := m.child.record(claim.Agent(claim.RoleTester))
 	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
@@ -621,10 +658,6 @@ func (m *newsModel) handover() {
 	if len(in.credits) == 0 {
 		fresh.inherited = nil
 	}
-	m.approve(false)
-	m.reconcile()
-	m.startReviewer()
-	m.reviewed = false
 }
 
 // readmit is a person closing the root and setting it back to todo inside the linger, before any

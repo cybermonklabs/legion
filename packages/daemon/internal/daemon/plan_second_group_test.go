@@ -96,14 +96,16 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	tester := r.worker(claim.RoleTester)
 	holdsText(t, "tester", takeText(tester), now, was)
-	r.finish(tester, "test", testCompletion, phase.Reviewing)
+	// The reviewer starts with the tester on the same head and takes its task while the tester's
+	// turn runs: a review role commits nothing in its phase, so its task takes no working-copy
+	// adoption and waits for no other claim's turn.
 	task := takeText(r.worker(claim.RoleReviewer))
 	holdsText(t, "reviewer", task, now, was)
-	if steps := " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then"; !strings.Contains(task, "Task: default. Step 4 of 5: reviewer.") ||
+	if steps := " Steps: 1 planner, 2 implementer, 3 tester + 4 reviewer, 5 acceptance:owner then"; !strings.Contains(task, "Task: default. Step 4 of 5: reviewer.") ||
 		!strings.Contains(task, steps) {
 		t.Fatalf("the reviewer's start task = %q, want step 4 of the task default on the project's default steps", task)
 	}
-
+	r.finish(tester, "test", testCompletion, phase.Testing)
 	r.editPlan(document, map[string]any{"op": "retype", "block": "default", "type": "plan_task",
 		"attributes": map[string]any{"steps": "implementer reviewer"}}, 2)
 	status, body := r.registerPlan(document, 2)
