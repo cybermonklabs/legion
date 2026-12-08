@@ -295,11 +295,6 @@ func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	return err
 }
 
-// awaitBucketApplied is awaitApplied for a bucket a start has just created: read, a read of it,
-// taken again while the member answering reports the bucket missing (missing). Once ctx ends its
-// error says "the member had not applied the bucket when the wait ended". Its first miss is
-// logged to logger with the bucket's name (awaitApplied), as bindListenerDurable logs its first
-// refusal, so a start that waited says which bucket it waited for.
 func awaitBucketApplied[T any](ctx context.Context, logger *slog.Logger, bucket string, missing func(error) bool, read func() (T, error)) (T, error) {
 	return awaitApplied(ctx, logger, "the bucket", "envoy nats kv bucket not applied yet, waiting", slog.String("bucket", bucket), missing, read)
 }
@@ -312,10 +307,6 @@ func BucketMissing(err error) bool {
 	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) || streamNotFound(err)
 }
 
-// streamNotFound reports whether err is a read's answer that the stream is not there, from
-// nats.go's legacy JetStream (nats.ErrStreamNotFound) or its jetstream package
-// (jetstream.ErrStreamNotFound), for a bucket's stream (BucketMissing) and for the notification
-// stream (ensureStreamWithConfig).
 func streamNotFound(err error) bool {
 	return errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }

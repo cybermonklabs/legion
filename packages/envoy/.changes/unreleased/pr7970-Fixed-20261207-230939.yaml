@@ -7,4 +7,4 @@ body: |-
   The start keeps the stream's existing ID and logs the first missing-stream answer at WARN.
 time: 2026-12-07T23:09:39Z
 custom:
-    Issue: concurrent-stream-start
+    Issue: pr7970

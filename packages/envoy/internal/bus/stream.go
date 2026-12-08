@@ -1232,9 +1232,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// id, drawn once above. A server that applied the lost create reads the second send as an
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
-		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse, which
-		// this branch reads as such and follows with a read of that start's stream, taken again
-		// while the member answering has not applied that create yet (below).
+		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse.
 		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
