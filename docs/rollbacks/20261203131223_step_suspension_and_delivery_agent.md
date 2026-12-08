@@ -17,7 +17,7 @@ This release also writes a new key of a supervise start, `releaseResume`, the ma
 An earlier release refuses a queued row that carries it.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes `releaseResume` off each queued supervise row, drops both columns and deletes the migration's version row, so the roll-forward's `Migrate` adds the columns again at their defaults.
-Run `20261205150818_merge_forward_own` first, then `20261205150814_plan_roles`, then `20261203182606_release_suspends_claims`, then `20261203182604_pod_resume_claim`, then this way back, where the rollback runs them.
+Run `20261205150818_merge_forward_own` first, then `20261205150814_plan_roles`, then `20261207052802_status_write_ids`, then `20261203182606_release_suspends_claims`, then `20261203182604_pod_resume_claim`, then this way back, where the rollback runs them.
 Next run `20261207001429_production_check_of_each_merge`, `20261205212853_claim_launch_failure_times`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, then the older releases, in that order.
 The claim-session-agent way back follows those newer releases ([Rolling back the release that records the agent of a claim's session](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)).
 Newest means the newest to reach main, not the largest migration stamp.
