@@ -33,27 +33,22 @@ import (
 //     github.com/<owner>/<repo>/issues/<n> URL or a bare #N in the pull request's own repository,
 //     the first such citation in body order whose issue resolves to the pull request's repository;
 //  3. a key in its head branch name, whatever its case;
-//  4. a key in its title or body, title first;
-//  5. a key in its commit messages, in commit order.
+//  4. keys on the body's `Dispatch:` trailer lines, then on the commits' trailer lines;
+//  5. keys mentioned in the title or body, title first, then in commit messages in commit order.
 //
-// Sources 4 and 5 each read their `Dispatch:` trailer lines first (dispatchTrailer): a key on such
-// a line ranks above every key the same text only mentions, as a source of its own. In the body
-// any line can be a trailer; in a commit message only a line below its subject line can
-// (commitTrailerKeys), since a subject is the commit's title, so a commit titled
-// "dispatch: keep the rows" declares nothing and its subject's keys are mentions. A trailer is the
-// pull request's own statement of its issue, so where a trailer names an issue the walk stops
-// there, and a key the body or the commits only mention is never reached: a body whose trailer
-// names an issue of another repository is credited to nobody, not to an issue of this repository
-// its prose mentions, and a merge commit's prose does not outrank the last commit's trailer
-// (dispatch://INFRA-3992/ask/27e8000f-5a0b-417b-a855-f824dc7054c5). Trailer keys keep the order
-// they were read in, the commits' in commit order.
+// Each part of sources 4 and 5 is a rank of its own. A commit trailer is the pull request's own
+// statement of its issue; a mention in prose is not. In particular, quoted evidence in a body
+// must not outrank the commits' trailer. The body trailers still rank above the commit trailers.
+// In a body any line can be a trailer (dispatchTrailer); in a commit message only a line below
+// its subject can (commitTrailerKeys), since a subject is the commit's title. A commit titled
+// "dispatch: keep the rows" declares nothing and its subject's keys are mentions. Trailer keys
+// keep the order they were read in, the commits' in commit order. Where a trailer names an issue
+// the walk stops there, even when that issue resolves to another repository.
 //
-// The prototype's collector/attribution.py tried the title and the body first, and ranks 1 to 3
-// below them. R8 of INFRA-1522 moved them above: a branch name and a link are acts that name the
-// issue — someone branched for it, someone linked it — while a key in a title or a body is a
-// mention, which a pull request that reverts, follows or merely cites another issue's work
-// carries as readily as one that does that work. The commit messages stay last: they are the
-// weakest mention of all, and the only source that costs a GitHub call to read (attributeHead).
+// Links and a branch name are acts that name the issue: someone linked it or branched for it.
+// Mentions can as readily name work the pull request reverts, follows or quotes. Commit mentions
+// stay last, but commit trailers precede title and body mentions, so attributeHead reads commits
+// whenever only a mention or no source yet names an issue.
 //
 // The walk stops at the first source that names an issue because a later source is weaker
 // evidence about the same pull request, never evidence that the pull request belongs to another
@@ -103,6 +98,8 @@ import (
 // repository, or to none, no candidate, so the walk goes on to the branch and the trailers: under
 // 10 an edit that added a bare #N such an issue links moved a pull request to nobody. It is 12,
 // not 11, because cybermonklabs/legion#4230 numbers its own rule 11.
+// 14 is the rule of 12 with commit trailers above title and body mentions: quoted evidence in a
+// body must not outrank a commit's own statement of its issue.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits one — the reconcile reads an open or merged row
@@ -110,7 +107,7 @@ import (
 // merged row is written once more at most — so a change made without raising it leaves every
 // pull request judged before it by the rule of its day until its next event, and a merged one for
 // good.
-const AttributionRuleVersion = 12
+const AttributionRuleVersion = 14
 
 // attributionSource names the source a pull request's issue came from.
 type attributionSource string
@@ -122,6 +119,17 @@ const (
 	sourceBranch          attributionSource = "branch"
 	sourceCommitMessage   attributionSource = "commit_message"
 	sourceNone            attributionSource = "none"
+)
+
+// These ranks distinguish trailers from mentions even where they share an attributionSource.
+const (
+	rankExternalLink = iota
+	rankCitedIssue
+	rankBranch
+	rankBodyTrailer
+	rankCommitTrailer
+	rankTitleBodyMention
+	rankCommitMention
 )
 
 // AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
@@ -348,8 +356,8 @@ const attributionCandidateBound = 25
 // issue names, best first. The union below ranks every candidate of a source before any of the
 // next, in the file's order, and the statement answers the candidates of the best rank alone: that
 // rank is read with a window over the whole union (`min(u.rank) over ()`) before the bound, so
-// the bound keeps the first source's own candidates, and the rank stays inside the statement, since
-// every candidate it answers has the same one. The source is chosen here, once, so no reader of the
+// the bound keeps the first source's own candidates. Its rank and place are returned too, so a
+// head write can explain the deciding input. The source is chosen here, once, so no reader of the
 // answer can pick from a later source. Within the source the candidates keep the order the keys
 // were read in (n), and the issues one place names together — the issues whose link is the pull
 // request's URL, or those whose link is the GitHub issue one citation names — rank by key in byte
@@ -375,8 +383,8 @@ const attributionCandidateBound = 25
 // pull request's two arrays CitedKeys and CitedNs, so a citation of any other issue names nothing
 // and the walk goes on to the next source.
 func attributionCandidates(renames refs.Renames, c attributionColumns) string {
-	return `select s.key, s.source, s.n from (
-	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
+	return `select s.key, s.source, s.rank, s.n from (
+	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
 			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
 		union all
@@ -389,11 +397,11 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 		select t.key, '` + string(sourceTitleBody) + `', 3, t.n
 			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
 		union all
-		select t.key, '` + string(sourceTitleBody) + `', 4, t.n
-			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
-		union all
-		select m.key, '` + string(sourceCommitMessage) + `', 5, m.n
+		select m.key, '` + string(sourceCommitMessage) + `', 4, m.n
 			from unnest(` + c.CommitTrailerKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
+		union all
+		select t.key, '` + string(sourceTitleBody) + `', 5, t.n
+			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
 		union all
 		select m.key, '` + string(sourceCommitMessage) + `', 6, m.n
 			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
@@ -497,7 +505,7 @@ func attributionCandidatesQuery(renames refs.Renames) string {
 	return `with recursive ` + attributionCitedHeld(renames, attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(renames, attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, ` + attributionHeld(renames, attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionHeld(renames, attributionOneRepo) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -678,6 +686,8 @@ func (a *Attributor) canonical(repo string) string {
 type attributionCandidate struct {
 	key    string
 	source attributionSource
+	rank   int
+	n      int
 	held   bool
 }
 
@@ -696,7 +706,7 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db Querie
 	var candidates []attributionCandidate
 	for rows.Next() {
 		var candidate attributionCandidate
-		if err := rows.Scan(&candidate.key, &candidate.source, &candidate.held); err != nil {
+		if err := rows.Scan(&candidate.key, &candidate.source, &candidate.rank, &candidate.n, &candidate.held); err != nil {
 			return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 		}
 		candidates = append(candidates, candidate)

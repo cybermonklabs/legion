@@ -674,10 +674,8 @@ func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T)
 	title := foreign + ": the other repository's issue, and " + own + " (this one)"
 
 	fake := newFakeGitHub(t)
-	// The title names a candidate held to this repository, so neither path needs the commit
-	// messages, the fifth source and the only one GitHub is paged for; the handler answers an
-	// empty page for a path that asks anyway. How often they ask is no part of this test: what
-	// the row holds is.
+	// Both paths read the commit messages before accepting a title mention, since a commit
+	// trailer would outrank it. The empty page leaves the title's first held candidate in place.
 	fake.handle("GET /repos/acme/gadgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})

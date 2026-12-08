@@ -27,6 +27,7 @@ type attributionEvent struct {
 		From   *string `json:"from"`
 		To     *string `json:"to"`
 		Source string  `json:"source"`
+		Reason string  `json:"reason"`
 	}
 }
 
@@ -64,12 +65,20 @@ func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issu
 // attributedHeadRow is the head of an open pull request attributed to issue, complete, so the
 // write may replace what the row holds.
 func attributedHeadRow(number int, issue *string, source attributionSource) PullRequestHead {
-	return PullRequestHead{
+	head := PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
 		HeadRef: "legion/work", BaseRef: "main", State: "open", IssueKey: issue,
 		AttributionSource: string(source), AttributionComplete: true, Title: "feat: the work",
-		URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+		AttributionReason: noAttributionReason,
+		URL:               "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
 	}
+	if source == sourceBranch {
+		head.AttributionReason = "the head branch " + head.HeadRef
+	} else if issue != nil {
+		head.Title = *issue + ": the work"
+		head.AttributionReason = *issue + " mentioned in the title"
+	}
+	return head
 }
 
 // TestAnAttributionThatMovesIsRecordedOnBothIssues: a write that moves a pull request from one
@@ -118,6 +127,9 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 		if event.Payload.Source != string(sourceBranch) {
 			t.Errorf("the move's source = %q, want %q", event.Payload.Source, sourceBranch)
 		}
+		if event.Payload.Reason != "the head branch legion/work" {
+			t.Errorf("the move's reason = %q, want the deciding head branch", event.Payload.Reason)
+		}
 		if event.Payload.Repo != "acme/widgets" || event.Payload.Number != 170 {
 			t.Errorf("the move names %s#%d, want acme/widgets#170", event.Payload.Repo, event.Payload.Number)
 		}
@@ -130,6 +142,62 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	uncredited := attributionEvents(t, ctx, pool, reached)
 	if len(uncredited) != 2 || uncredited[1].Payload.To != nil {
 		t.Fatalf("%s carries %+v, want a second event leaving it credited to nobody", reached, uncredited)
+	}
+}
+
+// TestAnAttributionMoveRecordsTheDecidingInput reads the actual inputs through the complete head
+// refresh and checks the move's reason on both the issue left and the issue reached.
+func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	for i, tc := range []struct {
+		name, reason string
+		pull         firstSourcePull
+		want         string
+	}{
+		{"body trailer", `the body's trailer "dIsPaTcH:` + "\t" + issues.own + `"`,
+			firstSourcePull{body: "\t dIsPaTcH:\t" + issues.own + " \t\nDispatch: " + issues.other, branch: "topic"}, issues.own},
+		{"commit trailer", `the trailer "Dispatch: ` + issues.own + `" of commit 2 of 3`,
+			firstSourcePull{body: "Follows " + issues.bystander, branch: "topic",
+				commits: []string{"dispatch: " + issues.own, "Do the work\n\n Dispatch: " + issues.own + "\t", "Again\n\nDispatch: " + issues.own}}, issues.own},
+		{"branch", "the head branch legion/gdgt-48",
+			firstSourcePull{body: "Dispatch: " + issues.other, branch: "legion/gdgt-48"}, issues.own},
+		{"another repository", `the trailer "Dispatch: ` + issues.other + `" of commit 1 of 1, but ` + issues.other + " is not an issue of acme/gadgets",
+			firstSourcePull{body: "Works on " + issues.own + "\n> Evidence: " + issues.bystander, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + issues.other}}, ""},
+		{"no candidate", noAttributionReason,
+			firstSourcePull{branch: "topic", commits: []string{"Tidy"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: each row reads and writes the test's shared issues' event streams.
+			number := 1800 + i
+			head := PullRequestHead{
+				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: "topic", BaseRef: "main",
+				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+				AttributionReason: issues.bystander + " mentioned in the title", URL: firstSourceURL(number),
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatalf("seed the head: %v", err)
+			}
+			fake := newFakeGitHub(t)
+			pull := tc.pull
+			serveFirstSourcePull(t, fake, number, &pull)
+			if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), "acme/gadgets", number, time.Now()); err != nil {
+				t.Fatalf("refresh the head: %v", err)
+			}
+			owners := []string{issues.bystander}
+			if tc.want != "" {
+				owners = append(owners, tc.want)
+			}
+			for _, owner := range owners {
+				found := attributionEvents(t, ctx, pool, owner)
+				event := found[len(found)-1].Payload
+				if event.Number != number || event.Reason != tc.reason || creditedTo(event.From) != issues.bystander || creditedTo(event.To) != tc.want {
+					t.Errorf("%s's move = %+v, want #%d from %s to %q because %q", owner, event, number, issues.bystander, tc.want, tc.reason)
+				}
+			}
+		})
 	}
 }
 

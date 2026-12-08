@@ -863,10 +863,9 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 // *githubapp.RateLimitError, which stops reconcile's batch.
 //
 // read is the pull request's commit messages when the caller has already paged them — intake's
-// head write does, for a pull request its title, body and branch left unattributed — and nil
-// when it has not, which is reconcile's case and intake's commoner one; a non-nil read spares
-// this the same paginated call a second time. Its commit pages wait between their tries on waits,
-// the caller's clock (readGitHubPage).
+// head write does where no source above commit trailers names an issue — and nil when it has
+// not. A non-nil read spares this the same paginated call a second time. Its commit pages wait
+// between their tries on waits, the caller's clock (readGitHubPage).
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
 	messages := read
 	if messages == nil {

@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "distinct",
+    srcs = ["distinct.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "distinct_test",
+    srcs = ["distinct_test.go"],
+    embed = [":distinct"],
+)

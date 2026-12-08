@@ -63,10 +63,11 @@ type PullRequestHead struct {
 	State             string
 	IssueKey          *string
 	AttributionSource string
-	// AttributionComplete is whether IssueKey and AttributionSource come from a read of every
-	// source this pull request has, which is what decides whether the write may replace the
-	// attribution the row already holds. Only attributeHead can answer it, so the zero value is
-	// the careful one: a writer that does not set it deletes nobody's issue.
+	AttributionReason string
+	// AttributionComplete is whether IssueKey, AttributionSource and AttributionReason come from
+	// a read of every source that can decide this pull request, which is what lets the write
+	// replace the attribution the row holds. Only attributeHead can answer it; a writer that
+	// does not set it deletes nobody's issue.
 	AttributionComplete bool
 	Title               string
 	URL                 string
@@ -350,6 +351,8 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		overtaken = !sameText(again.issueKey, head.IssueKey) || again.source != head.AttributionSource
 		if overtaken {
 			head.AttributionComplete, head.IssueKey = false, left
+		} else {
+			head.AttributionReason = again.reason
 		}
 	}
 	applied, err := upsertHeadRow(ctx, tx, head)
@@ -420,8 +423,9 @@ var AttributionEventActor = model.Actor{Kind: "system", ID: "delivery-attributio
 
 // IssuePullRequestAttributionEventPayload is an issue.pull_request_attribution_changed event's
 // payload: the pull request (its repository, number and URL), the issue it left and the issue it
-// reached — either is null, never both — and the attribution source that decided the new issue
-// (attributionSource, "none" where the pull request is now credited to nobody).
+// reached — either is null, never both — the attribution source that decided the new issue
+// (attributionSource, "none" where the pull request is now credited to nobody), and the actual
+// deciding input as non-empty reason text.
 type IssuePullRequestAttributionEventPayload struct {
 	Repo   string  `json:"repo"`
 	Number int     `json:"number"`
@@ -429,6 +433,7 @@ type IssuePullRequestAttributionEventPayload struct {
 	From   *string `json:"from"`
 	To     *string `json:"to"`
 	Source string  `json:"source"`
+	Reason string  `json:"reason"`
 }
 
 // writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
@@ -448,7 +453,7 @@ func writeHeadAttributionAndLinkRead(
 		changes = make([]model.Event, 0, 2)
 		payload := IssuePullRequestAttributionEventPayload{
 			Repo: head.Repo, Number: head.Number, URL: head.URL,
-			From: left, To: head.IssueKey, Source: head.AttributionSource,
+			From: left, To: head.IssueKey, Source: head.AttributionSource, Reason: head.AttributionReason,
 		}
 		for _, issue := range []*string{left, head.IssueKey} {
 			if issue != nil {
@@ -1933,6 +1938,8 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 type headAttributionResult struct {
 	issueKey *string
 	source   string
+	reason   string
+	rank     int
 	named    bool
 	messages []string
 	ownHead  bool
@@ -1966,19 +1973,28 @@ type headAttributionResult struct {
 // A log line is written per call, not per attribution, to logger, the caller's: the fork's head
 // names the first candidate it refused, and a pull request that passed candidates of its first
 // source over names them and the issue it settled on, if any. attributeHead calls this a second
-// time, after reading the commit messages, only when the first call found no candidate at all,
-// so on that path a line names the candidates the commit messages added.
+// time after reading the commit messages when no source above commit trailers named an issue.
 func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, db Querier, facts attributionFacts, headRepo string) (headAttributionResult, error) {
 	attributed := headAttributionResult{
 		source:   string(sourceNone),
+		reason:   noAttributionReason,
 		ownHead:  headInOwnRepository(facts.Repo, headRepo),
 		complete: headRepo != "",
 	}
-	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, a.attributionInputsFrom(facts))
+	if !attributed.ownHead {
+		if headRepo == "" {
+			attributed.reason = "the head branch names no repository"
+		} else {
+			attributed.reason = "the head branch is in " + headRepo + ", not " + facts.Repo
+		}
+	}
+	inputs := a.attributionInputsFrom(facts)
+	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
 	if err != nil || len(candidates) == 0 {
 		return attributed, err
 	}
 	attributed.named = true
+	attributed.rank = candidates[0].rank
 	if !attributed.ownHead {
 		logger.Info("dispatch delivery: a pull request whose head is in another repository names an issue",
 			"repo", facts.Repo, "head_repo", headRepo, "issue", candidates[0].key, "source", string(candidates[0].source))
@@ -1990,7 +2006,10 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	passedOver := candidates
 	if i := firstHeldCandidate(candidates); i >= 0 {
 		attributed.issueKey, attributed.source = &candidates[i].key, string(candidates[i].source)
+		attributed.reason = candidates[i].reason(facts, inputs)
 		passedOver = candidates[:i]
+	} else {
+		attributed.reason = candidates[0].reason(facts, inputs) + ", but " + candidates[0].key + " is not an issue of " + facts.Repo
 	}
 	if len(passedOver) > 0 {
 		keys := make([]string, 0, len(passedOver))
@@ -2007,14 +2026,12 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	return attributed, nil
 }
 
-// attributeHead is headAttribution plus the one source the caller's facts cannot carry: the
-// commit messages, rank 5, which are read — one GitHub call, or one per page of 100 commits —
-// only when the title, body, branch and links name no issue at all, as every source after the
-// first is read only when the earlier ones name no issue (attribution.go). An issue of another
-// repository among those four ends the walk with nobody credited, and no commit message is a
-// reason to look past it. A pull request whose head is not this repository's is not read at all:
-// it attributes nobody whatever its commits say, which is headAttribution's own ownHead and not a
-// second test here.
+// attributeHead reads the commit messages when their trailers can still decide: no source above
+// commit trailers has named an issue, even when title or body prose already mentions one. The
+// read costs one GitHub call per page of 100 commits. Links, a cited issue, the branch or a body
+// trailer end the walk without that read, even when they credit nobody. A pull request whose
+// head is not this repository's is not read at all: it attributes nobody whatever its commits
+// say, which is headAttribution's own ownHead and not a second test here.
 //
 // A read the App refuses leaves the attribution weaker than it could be, so the answer is not
 // complete: the caller's write adds no issue, deletes none (UpsertPullRequestHead), and leaves
@@ -2031,7 +2048,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // tries on waits, the caller's clock (readGitHubPage).
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
-	if err != nil || attributed.named || !attributed.ownHead {
+	if err != nil || attributed.named && attributed.rank < rankCommitTrailer || !attributed.ownHead {
 		return attributed, err
 	}
 	owner, repo, err := refs.SplitGitHubRepo(facts.Repo)
@@ -2046,7 +2063,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		logger.Debug("dispatch delivery: a pull request head is attributed without its commit messages",
 			"repo", facts.Repo, "number", number, "error", readErr)
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", facts.Repo, number, readErr)
-		attributed.complete = false
+		attributed.issueKey, attributed.source, attributed.complete = nil, string(sourceNone), false
 		return attributed, nil
 	}
 	facts.CommitMessages = read
@@ -2065,7 +2082,7 @@ func headRow(repoFull string, payload pullRequestPayload, attributed headAttribu
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
 		BaseRef: payload.Base.Ref, State: PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil),
-		IssueKey: attributed.issueKey, AttributionSource: attributed.source,
+		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload.Title, URL: payload.HTMLURL,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
 		MergedAt: payload.MergedAt,
@@ -2092,11 +2109,10 @@ func mergeCommitOf(payload pullRequestPayload) string {
 	return *payload.MergeCommitSHA
 }
 
-// attributePayload attributes one pull request GitHub itself answered: the four facts its
-// payload carries, the head repository it names (headRepositoryOf) and, when those four name no
-// issue at all, its commit messages, read with the caller's installation token. The one place the
-// two GitHub readers below build an attribution from a payload, so a sixth source, or a sixth fact
-// a payload carries, is added in one. Its reads wait between their tries on waits.
+// attributePayload attributes one pull request GitHub answered: its payload's facts, the head
+// repository it names (headRepositoryOf) and, where no source above commit trailers names an
+// issue, its commit messages, read with the caller's installation token. Both GitHub readers
+// below build their attribution here. Its reads wait between their tries on waits.
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, token, repoFull string, payload pullRequestPayload) (headAttributionResult, error) {
 	return a.attributeHead(ctx, waits, slog.Default(), pool, client, func() (string, error) { return token, nil },
 		payloadFacts(repoFull, payload), headRepositoryOf(payload), payload.Number)
@@ -2565,7 +2581,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	return attributed.messages, upsertHeadUnderCanonicalName(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
-		IssueKey: attributed.issueKey, AttributionSource: attributed.source,
+		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
