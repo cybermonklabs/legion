@@ -3,11 +3,9 @@ package daemon
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,11 +20,11 @@ const scratchDispatchSpanKey = "daemon scratch dispatch"
 
 // A scratch Dispatch's first start is one span of the test process (packages/envoy/testdbcost):
 // kind migrate, key "daemon scratch dispatch", the database's name and process=child, named for
-// the test. It holds the child's boot, its migration of an empty database included: it starts at
-// or before the first output the child wrote and ends at or after the moment the readiness wait
-// saw GET /api/v1 answer 200, not at the line that says the server listens. A stop and a start
-// again on the same server record no second span. A first start whose child exits before it is
-// ready records its span as failed before it fails the test.
+// the test. It holds the child's boot, whether on a migrated clone or on an empty database whose
+// migrations the child applies: it starts at or before the first output the child wrote and ends
+// at or after the moment the readiness wait saw GET /api/v1 answer 200, not at the line that says
+// the server listens. A stop and a start again on the same server record no second span. A first
+// start whose child exits before it is ready records its span as failed before it fails the test.
 //
 // The first output's moment is the first write of the child's output that reached this process
 // (firstOutput), which is after the child wrote it.
@@ -68,10 +66,17 @@ func TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone(t *testing.T) {
 	t.Run("a first start that fails", func(t *testing.T) {
 		// An empty DATABASE_URL, set after the scratch server's own, is one Dispatch refuses at boot
 		// ("DATABASE_URL required"), so the child exits before it is ready.
-		d := newScratchDispatch(t, scratchDispatchOptions{env: []string{"DATABASE_URL="}})
-		var failure string
-		d.fatalf = func(format string, args ...any) {
-			failure = fmt.Sprintf(format, args...)
+		root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+		if err != nil {
+			t.Fatalf("resolve repository root: %v", err)
+		}
+		binary, database := scratchDispatchClone(t, root)
+		d := newScratchDispatch(t, root, binary, database, t.TempDir())
+		t.Cleanup(func() { d.stop() })
+		d.env = []string{"DATABASE_URL="}
+		var fatalCalled bool
+		d.fatalf = func(string, ...any) {
+			fatalCalled = true
 			runtime.Goexit()
 		}
 		done := make(chan struct{})
@@ -80,8 +85,12 @@ func TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone(t *testing.T) {
 			d.start()
 		}()
 		<-done
-		if !strings.Contains(failure, "scratch Dispatch exited before it was ready") {
-			t.Fatalf("the start failed with %q, want the child's exit before it was ready", failure)
+		if !fatalCalled {
+			t.Fatal("the failed start did not call its fatal seam")
+		}
+		if d.exited == nil || d.command != nil {
+			t.Fatalf("child started = %t, command retained = %t; want a started child with no retained command",
+				d.exited != nil, d.command != nil)
 		}
 		spans := scratchDispatchSpans(t, dir, d.database)
 		if len(spans) != 1 {

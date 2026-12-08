@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/testdbcost/setunset"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -46,7 +48,14 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				st.Close()
 			})
 			t.Run("scratch Dispatch boot and restart", func(t *testing.T) {
-				d := newScratchDispatch(t, scratchDispatchOptions{})
+				database := testdb.PlainDatabase(t, "dispatch_scratch_test")
+				root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+				if err != nil {
+					t.Fatalf("resolve repository root: %v", err)
+				}
+				binary := testbuild.EnvoyBinary(t, "./cmd/dispatch")
+				d := newScratchDispatch(t, root, binary, database, t.TempDir())
+				t.Cleanup(func() { d.stop() })
 				d.env = append(d.env, "DATABASE_URL="+setUnsetChildURL(t, d.database))
 				d.start()
 				setunset.Value(t, "scratchDispatch.start first: ready %t, running %t", !d.ready.IsZero(), d.command != nil)

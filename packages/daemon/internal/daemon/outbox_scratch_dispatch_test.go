@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -611,20 +610,26 @@ type scratchDispatch struct {
 	github string
 }
 
-// startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
-// Postgres (testdb.PlainDatabase: a child process reads it) and starts its Dispatch binary.
-func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
+// newScratchDispatch configures a server on the caller's database before its first start, so a
+// template build can migrate its empty database and a test of start can set fatalf first.
+// The caller owns the home directory and registers the server's stop before starting it.
+func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
 	t.Helper()
-	d := newScratchDispatch(t, options)
-	d.start()
-	return d
+	return &scratchDispatch{
+		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
+		token: scratchAgentToken, home: home, fatalf: t.Fatalf,
+	}
 }
 
-// newScratchDispatch is the server startScratchDispatchOn starts, before its first start, so that a
-// test of start itself can set what start reads (fatalf) first.
-func newScratchDispatch(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
+// startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
+// Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
+// binary. A server of this process's build (options.binary empty) gets a file copy of the database
+// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
+// archived checkout's binary migrates a schema of another build, so its server gets an empty
+// database (testdb.PlainDatabase) and migrates it at its first start.
+func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
-	database := testdb.PlainDatabase(t, "dispatch_scratch_test")
 	root := options.root
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -633,16 +638,14 @@ func newScratchDispatch(t *testing.T, options scratchDispatchOptions) *scratchDi
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	binary := options.binary
+	binary, database := options.binary, ""
 	if binary == "" {
-		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+		binary, database = scratchDispatchClone(t, root)
+	} else {
+		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
-	d := &scratchDispatch{
-		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, env: options.env, github: options.github, fatalf: t.Fatalf,
-	}
+	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
 	if d.github != "" {
 		d.env = append([]string{
 			"DISPATCH_GITHUB_API_BASE=" + d.github,
@@ -653,7 +656,8 @@ func newScratchDispatch(t *testing.T, options scratchDispatchOptions) *scratchDi
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
-	t.Cleanup(d.stop)
+	t.Cleanup(func() { d.stop() })
+	d.start()
 	return d
 }
 
@@ -662,15 +666,17 @@ func newScratchDispatch(t *testing.T, options scratchDispatchOptions) *scratchDi
 // same one again.
 //
 // The first start is one span of the test process (packages/envoy/testdbcost): kind migrate, key
-// "daemon scratch dispatch", the database's name and process=child. It holds the child's boot, its
-// migration of an empty database included, from just before the launch until the wait sees the
-// 200, and ends as failed before each failure of the test that follows the launch. It is in the
-// test process because the child's own migration is in no span: cmd/dispatch is a program, not a
-// test binary, and links no testdbcost. A restart migrates nothing and records none.
+// "daemon scratch dispatch", the database's name and process=child. It holds the child's boot,
+// whether on a migrated clone or on an empty database whose migrations the child applies, from
+// just before the launch until the wait sees the 200. It ends as failed before each failure of
+// the test that follows the launch. The child links no testdbcost, so its migrations record no
+// spans themselves; the dedicated key counts this span as scratch boot time, not ordinary
+// migration time. A restart records no second span.
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	// Readiness is a server process starting, and at the first start migrating a fresh database.
+	// Readiness is a server process starting, and at the first start on an empty database (the
+	// template's own boot, or an archived checkout's server: startScratchDispatchOn) migrating it.
 	// The wait's deadline is two minutes from here, or ten seconds before the test's deadline when
 	// that is sooner; when the wait fails, the test fails with the server's output.
 	deadline := time.Now().Add(2 * time.Minute)
@@ -869,35 +875,42 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 
 // stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
 // reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It returns at once when
-// d.command is nil: before a start set it, after a start whose server exited before it was ready,
-// and after a stop.
-func (d *scratchDispatch) stop() {
+// out of listening (ownPort), unless the socket is closed already (below). It answers whether it
+// reported no error, which the template's boot reads (scratchDispatchTemplate.build). It returns
+// true at once when d.command is nil: before a start set it, after a start whose server exited
+// before it was ready, and after a stop.
+func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
-		return
+		return true
 	}
 	command := d.command
 	d.command = nil
+	clean := true
 	_ = command.Process.Signal(os.Interrupt)
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+			clean = false
 		}
 	case <-time.After(10 * time.Second):
 		_ = command.Process.Kill()
 		<-d.exited
 		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
 	// this one, and both calls below answer EBADF, which they ignore.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)
+		clean = false
 	}
 	if err := syscall.Shutdown(fd, syscall.SHUT_RD); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("stop listening on scratch Dispatch's port %d: %v", d.port, err)
+		clean = false
 	}
+	return clean
 }
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
