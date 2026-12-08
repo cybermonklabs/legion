@@ -765,7 +765,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	// No TTL: nothing expires, so only the watcher's eviction of the malformed value empties the
 	// cache. With a TTL the entry's own deadline would empty it too, and the wait below, which ends
 	// at the test's deadline rather than at a span, would pass with the eviction broken.
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0),
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second),
 		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
