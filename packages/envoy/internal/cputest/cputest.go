@@ -24,9 +24,6 @@ import (
 	"time"
 )
 
-// The process clock (Process) and the thread clock (thread) are in process_unix.go and
-// process_windows.go, each of which holds both clocks for its platform.
-
 // OnThread runs op with the calling goroutine locked to its OS thread and returns the CPU time,
 // user and system, that thread spent while op ran (thread). It counts op's own goroutine alone.
 // Every other goroutine runs on other threads and is left out:

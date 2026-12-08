@@ -1,8 +1,5 @@
 //go:build unix
 
-// This file holds both of this package's clocks on unix, the process clock (Process) and the
-// thread clock (thread); process_windows.go holds both on Windows.
-
 package cputest
 
 import (
