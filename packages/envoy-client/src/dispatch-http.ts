@@ -141,6 +141,11 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import type {
+  DeliveryRankDecision,
+  DeliveryRankRequest,
+  DeliveryRankUnread,
+} from "@legion/contracts/dispatch-api";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
@@ -513,8 +518,8 @@ export class DispatchWriteLandedError extends Error {
 }
 
 /**
- * A call that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`)
- * whose repeat under its key Dispatch answered with a replayed 2xx reading
+ * A call that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`, `deliveryRank`,
+ * `dryRunResult`) whose repeat under its key Dispatch answered with a replayed 2xx reading
  * `IDEMPOTENCY_ANSWER_NOT_KEPT`: Dispatch kept no copy of the answer, and the call made nothing, so
  * there is nothing to read back and no landing. The client asks such a call once more under a new
  * key before it throws this (`#writingNothing`); this is what reaches the caller when that ask is
@@ -2192,6 +2197,18 @@ export class DispatchClient {
     return this.#writingNothing(
       ["api", "v1", "projects", project, "related"],
       WRITE_ROWS.related,
+      input
+    );
+  }
+
+  /** Read a project's delivery rank without storing anything, as the related-item POST does. */
+  async deliveryRank(
+    project: string,
+    input: DeliveryRankRequest
+  ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
+    return this.#writingNothing(
+      ["api", "v1", "projects", project, "delivery-rank"],
+      WRITE_ROWS.deliveryRank,
       input
     );
   }
@@ -4014,7 +4031,7 @@ export class DispatchClient {
 
   /**
    * A `POST` of JSON to a route that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`,
-   * `dryRunResult`), `row` its row of the write table, which stores nothing (`rowStores`). It is
+   * `deliveryRank`, `dryRunResult`), `row` its row of the write table, which stores nothing (`rowStores`). It is
    * sent as a write is, under a key of its own, so an attempt with no definitive answer is asked
    * again under that key (`#writeAnswer`). Such a repeat can come back as a replayed 2xx reading
    * `IDEMPOTENCY_ANSWER_NOT_KEPT`: an earlier attempt ran, and Dispatch kept no copy of its

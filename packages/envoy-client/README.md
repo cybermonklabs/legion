@@ -1862,6 +1862,36 @@ revoke it, and the file kept. Its tokens hold those scopes alone, never `approve
 credential enrolls no session and reads no secret. A new login replaces the one the file held, so
 a machine that keeps a machine login and a Dispatch sign-in names another file for one of them.
 
+`dispatch delivery-rank --project <KEY> --body-json <json>` reads the project's delivery rank
+through `POST /api/v1/projects/<KEY>/delivery-rank`.
+It writes no row and appends no event.
+It works with block-mode AskGate without a review or marker.
+The body requires `returned` and `starting`, each an array of strings.
+`holding` and `waiting` are optional arrays of strings.
+Dispatch checks key validity, duplicates, waiting membership and bounds.
+The command prints the complete answer as JSON, including `unread` and fields a later server adds.
+A Dispatch refusal prints its code and exits 1.
+Malformed JSON or an invalid body shape exits 2 before any request.
+
+From the checkout root, use the source entry before the worker image includes this command.
+Run it in the agent's existing Dispatch session, with the checkout's dependencies installed:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json '{"returned":["CORE-1"],"starting":["CORE-2"],"holding":[],"waiting":["CORE-2"]}'
+```
+
+Save that JSON object in `delivery-rank.json` to read it from a file:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json-file ./delivery-rank.json
+```
+
+`--body-json-file -` reads the same object from stdin.
+These are the existing object-operand flags, not the string-body flags of `dispatch api`.
+After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
+
 `dispatch api --path <route> [--method POST|PUT|PATCH|DELETE] [--body-file <file>|-]` sends one
 request of a route under `/api/v1` that no other command sends (`apiCommand`,
 `src/dispatch-commands/api.ts`), with the session's own credential as every Dispatch call presents

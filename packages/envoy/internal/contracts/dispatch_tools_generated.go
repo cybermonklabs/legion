@@ -507,6 +507,20 @@ var DispatchTools = []DispatchTool{
 		Example: json.RawMessage("{\"project\":\"CORE\",\"title\":\"Retry failed webhook deliveries\"}"),
 	},
 	{
+		Name:        "dispatch_delivery_rank",
+		Description: "Read a project's delivery rank from one snapshot and print the complete answer as JSON. Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. Dispatch checks the keys, duplicates, waiting membership and bounds. It answers a decision or unread with a reason, never a partial decision. This POST writes no row and appends no event. It needs no AskGate review or marker.",
+		Arguments: []ToolField{
+			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose delivery rank to read, such as CORE."},
+			{Name: "body", Kind: ToolFieldObject, Required: true, Description: "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin).", Fields: []ToolField{
+				{Name: "returned", Kind: ToolFieldArray, Required: true, Description: "Issue keys of work that returned, in line order.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
+				{Name: "starting", Kind: ToolFieldArray, Required: true, Description: "Issue keys of new starts.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
+				{Name: "holding", Kind: ToolFieldArray, Description: "Issue keys that already hold a slot.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
+				{Name: "waiting", Kind: ToolFieldArray, Description: "Keys in returned or starting that wait for a slot.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
+			}},
+		},
+		Example: json.RawMessage("{\"project\":\"CORE\",\"body\":{\"returned\":[\"CORE-1\"],\"starting\":[\"CORE-2\"],\"holding\":[],\"waiting\":[\"CORE-2\"]}}"),
+	},
+	{
 		Name:        "dispatch_issues",
 		Description: "List a project's issues for a roadmap or backlog pass: every issue in one project, each carrying its status, priority, parent, labels, open-ask count, progress (its spec's task-list items and its direct children, each done of total, as `tasks 3/7 · children 2/5`, each only when it has any), and route with whether it reaches anyone (a row's text names a route only when no live session holds it: nobody does, its holder is unresponsive, or that is unknown; `details` carry every route), so you can see backlog shape without opening every issue. Optionally filter by status, parent, label, priority, route status, or how recently it changed; priority takes one or more of 0-3 (P0-P3) and null for an issue that resolves no priority, so an owner's P0/P1 audit is priority [0, 1]. The priority a row prints and the filter matches is the one the issue resolves to: its own, else that of the nearest issue above it that has one, so a child with no priority of its own under a P0 issue is listed under 0 and its row reads P0 (from <KEY>), naming the issue it comes from. route_status \"no_holder\" lists every open issue whose route names a role nobody holds or a session that is not running, as of the server's copy of the listener's session list, at most 5 s old, whatever its priority. A restarting session is absent for minutes, so an issue is unowned only when a read ten minutes later agrees. Do not use it to search by keyword or phrase; dispatch search remains the keyword surface. Dispatch pages the list: limit sets the page size (default 50, max 250) and offset selects where it starts (default 0), and the answer names how many issues match, so repeat with the next offset to walk every matching issue. A walk is exact only while the list does not change: an issue that enters or leaves what the filters match, or whose status or rank changes, between two pages shifts rows across a page boundary, so one issue can come back twice and another never. all takes the whole filtered list in one read instead, for a caller that must not miss or repeat a row while other writers change the list, and especially for one whose own writes move issues out of what it filtered on. json prints the listing as one JSON object, for a program such as jq to read.",
 		Arguments: []ToolField{

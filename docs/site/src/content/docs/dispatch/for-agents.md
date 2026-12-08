@@ -192,6 +192,35 @@ EOF
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
 `--body-file -`.
 
+## Reading delivery rank
+
+`dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.
+Its JSON body requires `returned` and `starting`, each an array of strings.
+`holding` and `waiting` are optional arrays of strings.
+Dispatch checks key validity, duplicates, waiting membership and bounds.
+The command prints the complete JSON answer, including `unread` and fields a later server adds.
+It works with block-mode AskGate without a review or marker.
+A Dispatch refusal prints its code and exits 1.
+Malformed JSON or an invalid body shape exits 2 before any request.
+
+Before the worker image includes this command, run the source entry from the checkout root.
+Use the agent's existing Dispatch session and install the checkout's dependencies first.
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json '{"returned":["CORE-1"],"starting":["CORE-2"],"holding":[],"waiting":["CORE-2"]}'
+```
+
+Save the JSON object in `delivery-rank.json` to read it from a file:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json-file ./delivery-rank.json
+```
+
+`--body-json-file -` reads the same object from stdin.
+After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
+
 ## What AskGate reviews
 
 In an Oh My Pi session with the Envoy plugin, one model call reviews these writes of the main

@@ -175,7 +175,8 @@ const actor = InboundActorSchema;
  *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
  *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
  *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), and a result's dry run (`dryRunResult`, a validation-only preview,
+ *  is written), delivery rank (`deliveryRank`, `POST /api/v1/projects/{key}/delivery-rank`,
+ *  which writes no row and appends no event), and a result's dry run (`dryRunResult`, a validation-only preview,
  *  `POST /api/v1/issues/{key}/results/dry-run`: its handler, `dryRunCheckResult`, records nothing
  *  and appends no event). */
 const STORE_NOTHING = new WeakSet<z.ZodType>();
@@ -236,6 +237,8 @@ export const WRITE_ROWS = {
   markdownRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   fileRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   related: storesNothing(z.looseObject({ outcome: z.string() })),
+  /** The command prints the whole JSON object without reading or narrowing any member. */
+  deliveryRank: storesNothing(z.looseObject({})),
   /** `issueUpdateCommand` reads the key and the status on every path, and each other member only
    *  where the call wrote it, so those are optional. */
   updateIssue: updatedIssue,

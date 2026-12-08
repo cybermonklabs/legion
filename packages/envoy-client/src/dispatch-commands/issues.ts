@@ -12,6 +12,7 @@ import type {
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import type { DeliveryRankRequest } from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
@@ -623,6 +624,15 @@ export async function relatedCommand(context: CommandContext): Promise<DispatchT
     }).join("\n"),
     details: { project, suggestions },
   };
+}
+
+/** `dispatch delivery-rank`: a read-only POST whose complete answer stays JSON. */
+export async function deliveryRankCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client } = context;
+  const project = stringArg(args, "project");
+  // The contract checked the route's object shape before this command runs.
+  const answer = await client.deliveryRank(project, args.body as DeliveryRankRequest);
+  return { text: JSON.stringify(answer, null, 2), details: { project, answer } };
 }
 
 /** A Unicode format character (Cf), which `breaksRow` quotes. */
