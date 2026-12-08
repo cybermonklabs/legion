@@ -11,6 +11,7 @@ import {
   keptRewrite,
   OPTIONS,
   openSurface,
+  PICTURE_URL,
   pressMenuItem,
   QUESTION,
   REWRITTEN,
@@ -22,6 +23,7 @@ import {
   seedSurface,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { isPhone } from "./reading-pane";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -152,7 +154,7 @@ function questionSelector(surface: Surface, original: boolean): string {
  *  of its boxes. */
 function readCard(hand: Hand, question: string): Promise<Reading> {
   return hand.frame.evaluate(
-    (frame, { body, optional, options, parts, question }) => {
+    (frame, { body, optional, options, parts, picture, question }) => {
       const origin = frame.getBoundingClientRect();
       const boxOf = (rect: DOMRect): Box => ({
         height: rect.height,
@@ -217,6 +219,11 @@ function readCard(hand: Hand, question: string): Promise<Reading> {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
       const shown = one("question", question);
       if (shown !== undefined) {
+        // Require loaded pixels: pending or failed images can change the question's height.
+        const image = shown.querySelector<HTMLImageElement>(`img[src="${picture}"]`);
+        if (image === null || !image.complete || image.naturalWidth === 0) {
+          faults.push("the question's fixture image has not loaded successfully");
+        }
         // The words' own box, read from the text that holds them: the first text node under the
         // question whose words include them.
         const walker = document.createTreeWalker(shown, NodeFilter.SHOW_TEXT);
@@ -265,6 +272,7 @@ function readCard(hand: Hand, question: string): Promise<Reading> {
       optional: OPTIONAL_PARTS,
       options: OPTIONS.length,
       parts: PARTS,
+      picture: PICTURE_URL,
       question,
     }
   );
@@ -488,6 +496,13 @@ async function pressRewrite(
 
 /** Takes the badge on `surface` through every state it draws and holds it to the top row. */
 async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promise<void> {
+  await page.route(PICTURE_URL, (route) =>
+    route.fulfill({
+      body: Buffer.from(ONE_PIXEL_PNG, "base64"),
+      contentType: "image/png",
+      status: 200,
+    })
+  );
   await seedProject();
   const seeded = await seedSurface(surface);
   // Start exactly 42 minutes after this ask, so its relative label keeps the same width during

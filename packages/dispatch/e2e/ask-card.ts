@@ -56,7 +56,8 @@ export const QUESTION = "Should the flip audit run before the ledger moves?";
 export const REWRITTEN = "Run the flip audit first, or move the ledger first and audit after?";
 export const RUN_LINK = "https://ci.example.test/runs/7";
 export const REF_LINE = `Ref: dispatch://${PROJECT}-1`;
-export const PICTURE_LINE = "![Flip rate](https://ci.example.test/flip-rate.png)";
+export const PICTURE_URL = "https://ci.example.test/flip-rate.png";
+export const PICTURE_LINE = `![Flip rate](${PICTURE_URL})`;
 
 /** The finding's question around `question`: every line a rewrite keeps, and the question. */
 export function fixtureQuestion(question = QUESTION): string {
