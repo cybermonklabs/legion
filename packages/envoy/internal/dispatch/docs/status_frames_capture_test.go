@@ -12,8 +12,8 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,13 +66,6 @@ const (
 	// framePending: the capture stopped reading with the frame unanswered and the socket open.
 	framePending = "pending"
 )
-
-// owedEditHold is how long the row owed-status-at-the-end holds the store of its edit. It covers
-// the steps from the hold to the room's close of the socket, which take milliseconds; a hold that
-// ran out first would let the edit's answer go out before the close, and the row then fails on
-// that answer rather than write a trace that says the edit was unanswered. The room's close waits
-// for the held store, so the row takes this long.
-const owedEditHold = 10 * time.Second
 
 // statusFrameShape is one trace the capture writes: its name, which is its file's; what it
 // arranges, in a sentence the trace carries as a comment; whether it is the row statusFramesOwedEnv
@@ -155,16 +149,23 @@ var statusFrameShapes = []statusFrameShape{
 			// Every store before the edit's has landed, so the room's next durable append is the
 			// edit's own.
 			waitForLandedAppends(t, service, artifactID)
-			if err := service.HoldRoomPersistence(artifactID, owedEditHold); err != nil {
+			if err := service.HoldRoomPersistenceUntilReleased(artifactID); err != nil {
 				t.Fatalf("hold the room's appends: %v", err)
 			}
+			release := sync.OnceFunc(func() {
+				if err := service.ReleaseRoomPersistence(artifactID); err != nil {
+					t.Errorf("release the room's appends: %v", err)
+				}
+			})
+			testcleanup.Add(t, release)
 			socket.sendSync(ygsync.EncodeUpdate(typedParagraph(t, "An edit whose store the hold keeps.")))
-			waitFor(t, roomWait(t), "the room to take the edit and wait on its store", func() bool {
+			waitFor(t, 0, "the room to take the edit and wait on its store", func() bool {
 				return service.hasDurableAppend(artifactID)
 			})
 			closed := make(chan error, 1)
 			go func() { closed <- service.srv.CloseRoom(artifactID, true) }()
 			socket.readToTheEnd("the room's close of the socket")
+			release()
 			if err := testwait.Receive(t, "the room's close to return once the held store ends", closed); err != nil {
 				t.Fatalf("close the room: %v", err)
 			}

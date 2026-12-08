@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -329,7 +328,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	recorder := &roundTripRecorder{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
 	deps := testServiceDeps(traced)
-	deps.Settle = time.Hour
+	deps.Settle = stagedAhead
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	holdRoomsResident(t, service)

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -588,69 +589,42 @@ func inFlightDocumentSize(sendGrant, receiveGrant int) int {
 	return sendGrant + receiveGrant + 4*stateFrameBytes
 }
 
-// writeStalledAfter is how long a write to a page that reads nothing has to have run, without
-// returning, for the test to call the server's writer stalled on it: on loopback the kernel copies
-// a frame in microseconds while it has room, so a write this old is one it has no room for.
-const writeStalledAfter = 100 * time.Millisecond
-
-// documentStall is the server's writer stopped inside the document it owes a page that reads
-// nothing: write is the index, in the socket's record, of the write that has not returned, since
-// when it began, and took is how long after the dial the stall was seen.
-type documentStall struct {
-	write int
-	since time.Time
-	took  time.Duration
-}
-
-// revokedPageReadsAfter is how long the page of the test below goes on reading nothing once the
-// revoke is taken: a quarter of ygoCloseFrameTimeout, so a close that does not wait for the frame
-// in flight finds it stalled and cuts it, while three quarters of ygo's wait remain for the page to
-// take that frame once it reads.
-const revokedPageReadsAfter = ygoCloseFrameTimeout / 4
-
-// waitForAStalledDocumentWrite waits until the server's writer to socket has stopped inside the
-// room's answer to the page's sync step 1: at least one frame of the document out whole, not the
-// SyncStep2 that ends the answer, and a write that has run writeStalledAfter without returning.
-// Loading the room and writing the document to the page is the room's own work, which takes as
-// long as the loaded runner takes; no deadline of ygo's runs from the dial, since the page's sync
-// step 1 is the first read ygo's handshake deadline waits for.
-func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed time.Time) documentStall {
+// waitForAStalledDocumentWrite waits for a particular document frame to enter the recorder's
+// gate inside Write, while gorilla holds the socket's write lock. The gate, not a pending flag
+// or a TCP buffer's transient state, keeps that exact write in flight until the test releases it.
+func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket) int {
 	t.Helper()
-	var stall documentStall
-	testwait.Until(t, "the server's writer to stall inside the document it owes the page: this test needs a frame of the document in flight when the revoke arrives", func() (string, bool) {
-		writes, _, _ := socket.record()
-		last := len(writes) - 1
-		pending := last >= 0 && writes[last].returnedAt.IsZero() && time.Since(writes[last].startedAt) >= writeStalledAfter
-		read, err := readServerStream(streamOf(writes))
-		if pending && err == nil && read.documentFrames > 0 && !read.answered {
-			stall = documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
-			return "", true
+	return testwait.Until(t, "a document frame to reach the held socket write", func() (int, bool) {
+		writes, _, closed := socket.record()
+		if closed {
+			t.Fatal("the socket ended before its document write reached the gate")
 		}
-		return fmt.Sprintf("%v after the dial, %d writes, the last of them returned=%t, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v",
-			time.Since(dialed), len(writes), last >= 0 && !writes[last].returnedAt.IsZero(), read.documentFrames, read.answered, err), false
+		for i, write := range writes {
+			if write.held {
+				if write.returned {
+					t.Fatal("the held document write returned before the revoke")
+				}
+				before, err := readServerStream(streamOf(writes[:i]))
+				if err != nil || before.documentFrames == 0 || before.answered {
+					t.Fatalf("the held write follows %d document frames, answered=%t (%v), want a frame inside the document", before.documentFrames, before.answered, err)
+				}
+				return i, true
+			}
+		}
+		return len(writes), false
 	})
-	return stall
 }
 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
 // the connection between two of ygo's frames: it waits for the frame already going out and never
 // cuts into one (cmd/dispatch/README.md, "Two builds at once"). ygo sends a page the
-// document in frames of at most 64 KiB, so here the document is sized past what the server's send
-// buffer and the page's receive buffer hold together, and the page reads nothing until the
-// re-check has revoked its socket: the server's writer stops inside a frame of the document, and
-// the revoke arrives while that frame is going out. The page goes on reading nothing for a quarter
-// of ygo's one-second wait, so the revoke has that frame stalled in front of it, and then reads:
-// every frame whole, that one included, and the close with the admission-revoked code after them -
-// never a protocol error from a frame cut in half, and never the bare 1006 of a connection closed
-// without a frame. The socket's record shows the revoke did arrive while a frame was going out:
-// a write began before the revoke and returned after it.
-//
-// A write seen stalled is not stalled for good: the page's kernel goes on taking bytes the page
-// never reads, so that write can return a while later and the writer stall again on a later one.
-// A CI run saw it: the write seen stalled returned while the fleet's new process was being written
-// to the database, 618 ms before the revoke. So the database work is done before the stall is
-// waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
-// revoke is read off the record afterwards rather than taken to be the one seen stalled.
+// document in frames of at most 64 KiB. The document still exceeds the socket buffers, and the
+// page reads nothing before the revoke. A gate inside the socket's Write holds one particular
+// document frame after a preceding whole frame and before the final SyncStep2. Gorilla owns
+// its write lock throughout that hold. The test waits until the revoke's WriteControl is
+// waiting for that lock, without any later write or close reaching the socket, then releases
+// the document write and reads: every frame whole, the held one included, then the
+// admission-revoked close. No elapsed interval stands for either position.
 //
 // The row depends on both of ygo's deadlines on a socket, each of which ends that socket with no
 // close frame: the close's wait for the frame in flight, a second in production
@@ -686,8 +660,15 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 
 	// A page one version older represents everything this fleet creates, so its socket is
 	// admitted writable; it reads nothing, so the server's writer stops inside the document.
-	dialed := time.Now()
-	reader, _, serverConn := server.dialUnreadPage(t, artifactID, page(version-1, creatable), inFlightPageReceiveBuffer)
+	var letDocumentWriteReturn func()
+	reader, _, serverConn := server.dialUnreadPage(t, artifactID, page(version-1, creatable), inFlightPageReceiveBuffer, func(socket *serverSocket) {
+		release := make(chan struct{})
+		socket.mu.Lock()
+		socket.documentWriteRelease = release
+		socket.mu.Unlock()
+		letDocumentWriteReturn = sync.OnceFunc(func() { close(release) })
+		testcleanup.Add(t, letDocumentWriteReturn)
+	})
 
 	// A process of the build after this one, which creates up to version, what this page cannot
 	// represent, joins, and the re-check's read of the live fleet sees it. Both are database work,
@@ -698,18 +679,25 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the live fleet: %v", err)
 	}
-	stall := waitForAStalledDocumentWrite(t, serverConn, dialed)
+	inFlight := waitForAStalledDocumentWrite(t, serverConn)
 
 	// The re-check's own revoke (recheckSchemaAdmissions), taken here as the slow page's row below
 	// takes it: the page's socket is the only one open, so it is the one this fleet closes.
-	revokedAt := time.Now()
 	revoked := service.schemaAdmissions.revokeUnless(fleet)
 	if len(revoked) != 1 || revoked[0].key.room != artifactID {
 		t.Fatalf("the re-check revoked %d sockets, want the page's alone", len(revoked))
 	}
-	// The page reads nothing a while longer, so the frame stays stalled with the revoke waiting on
-	// it: a close that did not wait for it would cut it now.
-	time.Sleep(revokedPageReadsAfter)
+	// There is only one page here. Its context watcher must enter WriteControl while the
+	// document writer owns gorilla's lock, and no close may pass that held frame.
+	testwait.Until(t, "the revoke's close to wait behind the held document frame", func() (int, bool) {
+		writes, _, closed := serverConn.record()
+		if closed || len(writes) != inFlight+1 || writes[inFlight].returned {
+			t.Fatalf("the revoke passed the held document frame: closed=%t, writes=%d, held write returned=%t", closed, len(writes), writes[inFlight].returned)
+		}
+		waiting := goroutinesIn("github.com/gorilla/websocket.(*Conn).WriteControl", "provider/websocket.(*peer).closeForCause")
+		return waiting, waiting == 1
+	})
+	letDocumentWriteReturn()
 
 	// The page reads until the revoke's close, however long a loaded runner takes to deliver the
 	// frames queued before it: until the shared wait gives up (testwait.GiveUpAt), the one hang
@@ -723,8 +711,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		if err != nil {
 			var closed *gws.CloseError
 			if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
-				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits up to %v for and the page began taking %v after the revoke",
-					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode, ygoCloseFrameTimeout, revokedPageReadsAfter)
+				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d after the held frame went out",
+					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode)
 			}
 			break
 		}
@@ -733,14 +721,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		}
 	}
 	writes, _, _ := serverConn.record()
-	// The write in flight at the revoke, which began before it and returned after it. gorilla
-	// serialises every write to the socket, so at most one write spans the revoke.
-	inFlight := slices.IndexFunc(writes, func(write socketWrite) bool {
-		return write.startedAt.Before(revokedAt) && write.returnedAt.After(revokedAt)
-	})
-	if inFlight < 0 {
-		t.Fatalf("no write to the page's socket began before the revoke at %v and returned after it, though write %d of %d was seen stalled %v after the dial: the revoke came between two frames, and this test needs it to arrive while one is going out",
-			revokedAt, stall.write+1, len(writes), stall.took)
+	if inFlight >= len(writes) || !writes[inFlight].held || !writes[inFlight].returned {
+		t.Fatalf("write %d of %d did not complete after spanning the revoke", inFlight+1, len(writes))
 	}
 	before, err := readServerStream(streamOf(writes[:inFlight]))
 	if err != nil {
@@ -750,8 +732,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		t.Fatalf("the page read %d whole frames of the document before the close, want at least %d: the %d the server had written before the write in flight at the revoke and the one that write carries",
 			documentFrames, want, before.documentFrames)
 	}
-	t.Logf("the server's writer stalled %v after the dial and the revoke came %v after the write seen stalled began; the write in flight at the revoke is write %d of %d (the one seen stalled: %t), begun %v before the revoke, with %d frames of the document written whole before it; the page read %d frames of the document whole, then the admission-revoked close",
-		stall.took, revokedAt.Sub(stall.since), inFlight+1, len(writes), inFlight == stall.write, revokedAt.Sub(writes[inFlight].startedAt), before.documentFrames, documentFrames)
+	t.Logf("write %d of %d was held across the revoke, with %d whole document frames before it; the page read %d whole document frames, then the admission-revoked close",
+		inFlight+1, len(writes), before.documentFrames, documentFrames)
 }
 
 // ygoCloseFrameTimeout is how long ygo waits for a revoked socket's close frame to go out before
@@ -901,7 +883,7 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	// page's sync step 1, the last a SyncStep2), and the revoke is taken once that document is on
 	// the wire and unread, not after a fixed wait: a run that revoked before it would be revoking a
 	// socket the page was owed nothing on.
-	reader, pageConn, serverConn := server.dialUnreadPage(t, artifactID, slowQuery, slowPageReceiveBuffer)
+	reader, pageConn, serverConn := server.dialUnreadPage(t, artifactID, slowQuery, slowPageReceiveBuffer, nil)
 	waitForTheDocumentOnTheWire(t, serverConn)
 	// The slow page begins one more message before the revoke and finishes it only once the
 	// revoke's close frame is out, as a page on a slow link does with an edit it was part way
@@ -1055,7 +1037,7 @@ func waitForTheDocumentOnTheWire(t *testing.T, socket *serverSocket) {
 		writes, _, _ := socket.record()
 		read, err := readServerStream(streamOf(writes))
 		return fmt.Sprintf("%d writes, the last of them returned=%t, %d whole frames of the document carrying %d bytes, its closing SyncStep2 among them=%t, %d whole frames after that SyncStep2, reading the stream gave %v",
-				len(writes), len(writes) > 0 && !writes[len(writes)-1].returnedAt.IsZero(), read.documentFrames, read.documentBytes, read.answered, read.framesAfter, err),
+				len(writes), len(writes) > 0 && writes[len(writes)-1].returned, read.documentFrames, read.documentBytes, read.answered, read.framesAfter, err),
 			err == nil && read.answered && read.framesAfter > 0
 	})
 }
@@ -1163,9 +1145,9 @@ func TestOnlyARevokedCloseAttemptedBeforeTheEndIsTheRevokesEnd(t *testing.T) {
 	attempt := func(at int, frame []byte) []socketWrite {
 		writes := make([]socketWrite, at+1)
 		for i := range at {
-			writes[i] = socketWrite{asked: document, returnedAt: time.Unix(0, 0), bytes: document}
+			writes[i] = socketWrite{asked: document, returned: true, bytes: document}
 		}
-		writes[at] = socketWrite{asked: frame, returnedAt: time.Unix(0, 0)}
+		writes[at] = socketWrite{asked: frame, returned: true}
 		return writes
 	}
 	for _, c := range []struct {

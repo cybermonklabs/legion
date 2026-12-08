@@ -44,7 +44,7 @@ func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testi
 
 	restarted := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), restarted) })
-	restarted.compactionSweepTick(ctx, excerptLeases(t, database))
+	restarted.compactionSweepTickAt(ctx, excerptLeases(t, database), time.Date(2026, time.January, 1, 0, 30, 0, 0, time.UTC))
 
 	requireCompactedFrom(t, database, artifactID, rows, foldPoint, cursor)
 	if got := storedReading(t, NewPgVersioned(database), artifactID); got != reading {
@@ -60,7 +60,7 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
-	tick := sweepHourMidpoint(t, database)
+	tick := time.Date(2026, time.January, 1, 0, 30, 0, 0, time.UTC)
 	logs, logger := testLogger(slog.LevelInfo)
 	first := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), first) })
@@ -156,7 +156,7 @@ func TestTheCompactionSweepLeavesADocumentWhoseRowsAreYoungerThanTheAgeRule(t *t
 	young := storeAgedRows(t, database, 3, 5*time.Minute)
 	oldRows, youngRows := storedRows(t, database, old), storedRows(t, database, young)
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTickAt(ctx, excerptLeases(t, database), time.Date(2026, time.January, 1, 0, 30, 0, 0, time.UTC))
 
 	if got := storedRows(t, database, old); len(got) != 1 || got[0].version != oldRows[len(oldRows)-1].version {
 		t.Fatalf("the old document holds rows %v, want the head %d alone", rowVersions(got), oldRows[len(oldRows)-1].version)
@@ -291,7 +291,7 @@ func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) 
 	youngRows := storedRows(t, database, young)
 	requireOwed(t, database, "every document an append gave a second row", pruned, emptied, young)
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTickAt(ctx, excerptLeases(t, database), time.Date(2026, time.January, 1, 0, 30, 0, 0, time.UTC))
 
 	requireOwed(t, database, "the document whose young rows are not yet due", young)
 	requireRowsAsStored(t, database, young, youngRows)
@@ -338,7 +338,7 @@ func TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue(t *testing.T) {
 	due := storeAgedRows(t, database, 3, 20*time.Minute)
 	before := docUpdatesTuplesRead(t, database)
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTickAt(ctx, excerptLeases(t, database), time.Date(2026, time.January, 1, 0, 30, 0, 0, time.UTC))
 
 	if got := storedRows(t, database, due); len(got) != 1 {
 		t.Fatalf("the due document holds rows %v after the sweep, want it folded into one", rowVersions(got))
@@ -428,7 +428,7 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 		})
 	}
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTickAt(ctx, excerptLeases(t, database), time.Date(2026, time.January, 1, 0, 30, 0, 0, time.UTC))
 
 	if got := storedRows(t, database, free); len(got) != 1 {
 		t.Fatalf("the free document holds rows %v after the sweep, want it folded into one", rowVersions(got))
@@ -446,24 +446,6 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	if got := storedRows(t, database, busy); len(got) != 1 || got[0].version != busyRows[len(busyRows)-1].version {
 		t.Fatalf("the busy document holds rows %v, want the head %d alone", rowVersions(got), busyRows[len(busyRows)-1].version)
 	}
-}
-
-// sweepHourMidpoint picks a tick due in the middle of the database clock's aligned hour.
-// Both ticks use that same hour even if the database clock crosses a boundary during the test.
-func sweepHourMidpoint(t *testing.T, database *store.Store) time.Time {
-	t.Helper()
-	var now time.Time
-	if err := database.Pool.QueryRow(testwait.Context(t), `select now()`).Scan(&now); err != nil {
-		t.Fatalf("read the database clock for the sweep's hour: %v", err)
-	}
-	return now.Truncate(compactionSweepPeriod).Add(compactionSweepPeriod / 2)
-}
-
-// compactionSweepTick is one tick of the sweep, due now, as RunCompactionSweep's ticker makes one:
-// the pass, when this process takes the lease and no process has swept this hour. Its lease lines
-// go to the service's logger, as the ticker's do.
-func (s *Service) compactionSweepTick(ctx context.Context, leases duty.Leases) {
-	s.compactionSweepTickAt(ctx, leases, time.Now())
 }
 
 // compactionSweepTickAt runs the same tick, with a due time chosen by the caller.

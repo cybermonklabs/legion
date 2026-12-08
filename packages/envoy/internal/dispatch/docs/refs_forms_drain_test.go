@@ -634,21 +634,22 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 			held, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			go func() {
 				defer close(done)
-				duty.Exclusive(context.Background(), nil, holder, row.lease, time.Now(), BlockIndexReconcileInterval, func(context.Context) {
+				duty.Exclusive(context.Background(), nil, holder, row.lease, time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), BlockIndexReconcileInterval, func(context.Context) {
 					close(held)
 					<-release
 				})
 			}()
 			testcleanup.Add(t, func() {
 				close(release)
-				<-done
+				testwait.Receive(t, "the held "+row.lease+" pass to return", done)
 			})
 			testwait.Receive[struct{}](t, "the stand-in for the "+row.lease+" pass to take its lease", held)
 
 			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine) })
 
-			testwait.Eventually(t, "the duty to re-index the comment while "+row.lease+" is held", func() bool {
-				return citesIssue(t, database, "comment", comment, "CORE-2")
+			testwait.Until(t, "the duty to re-index the comment while "+row.lease+" is held", func() (bool, bool) {
+				indexed := citesIssue(t, database, "comment", comment, "CORE-2")
+				return indexed, indexed
 			})
 		})
 	}

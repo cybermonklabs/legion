@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,7 +51,10 @@ func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 		held = true
 		// A browser's edit: the worker's append of it waits on the lock this settlement holds.
 		editAsPeer(t, service, room, replaceRun("before", "before, edited"))
-		testwait.Eventually(t, "the worker's append to wait on the document's lock", func() bool { return waitingAdvisoryLocks(t, service.store) > 0 })
+		testwait.Until(t, "the worker's append to wait on the document's lock", func() (int, bool) {
+			waiting := waitingAdvisoryLocks(t, service.store)
+			return waiting, waiting > 0
+		})
 		fillPersistBuffer(live)
 	}
 	settleWithin(t, service, room, func() {
@@ -88,18 +92,18 @@ func TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp(t *testin
 			return
 		}
 		held = true
-		testwait.Eventually(t, "the worker to take the stamp's update", func() bool {
+		testwait.Until(t, "the worker to take the stamp's update", func() (bool, bool) {
 			state := service.lockExistingState(room)
 			if state == nil {
-				return false
+				return false, false
 			}
 			defer service.unlockState(room, state)
 			for _, class := range state.updateClasses {
 				if !class.durable {
-					return class.handed
+					return class.handed, class.handed
 				}
 			}
-			return false
+			return false, false
 		})
 		fillPersistBuffer(live)
 	}
@@ -132,25 +136,27 @@ func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) 
 	live := service.srv.GetDoc(room)
 	unlock := holdDocumentLock(t, service.store, room)
 	editAsBrowser(t, service, room, browser, "before, edited\n")
-	testwait.Eventually(t, "the worker's append to wait on the document's lock", func() bool { return waitingAdvisoryLocks(t, service.store) > 0 })
+	testwait.Until(t, "the worker's append to wait on the document's lock", func() (int, bool) {
+		waiting := waitingAdvisoryLocks(t, service.store)
+		return waiting, waiting > 0
+	})
 	queued := make(chan struct{})
+	testcleanup.Add(t, func() {
+		unlock()
+		testwait.Receive(t, "the commits past the buffer after unlocking", queued)
+	})
 	go func() {
 		defer close(queued)
 		fillPersistBuffer(live)
 		live.Transact(func(tx *crdt.Transaction) { tx.GetMap("backpressure").Set(tx, "queued", true) }, "peer")
 	}()
-	select {
-	case <-queued:
-	case <-time.After(roomWait(t)):
-		unlock()
-		testwait.Receive(t, "the commits past the buffer once the lock was released", queued)
-		t.Fatalf("the commits past the buffer did not return within %s: a commit into the room waited on its persistence worker", roomWait(t))
-	}
+	testwait.Receive(t, "the commits past the buffer without waiting on the persistence worker", queued)
 
 	applied, unsubscribe := sendAsBrowser(t, service, room, browser, "before, edited\n\nafter\n")
 	defer unsubscribe()
-	testwait.Eventually(t, "the browser's read loop to wait in ygo's awaitPersistence, or the room to apply the browser's edit", func() bool {
-		return readLoopWaitsOnPersistence() || isClosed(applied)
+	testwait.Until(t, "the browser's read loop to wait in ygo's awaitPersistence, or the room to apply the browser's edit", func() (bool, bool) {
+		waiting := readLoopWaitsOnPersistence()
+		return waiting, waiting || isClosed(applied)
 	})
 	if isClosed(applied) {
 		t.Fatal("the room applied the browser's edit while its updates queued past the persistence channel: storage lag no longer slows a browser")
@@ -182,16 +188,12 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// settleWithin settles room's current generation and fails the test if the settlement has not
-// returned within roomWait, naming the goroutine parked in ygo's persistence hand-off, the one a
-// commit that waits on the worker parks in. The settlement runs on the test's goroutine, because
-// it and the hooks it calls fail the test with t.Fatal, which ends only the goroutine it runs on. A
-// watchdog on a goroutine of its own reads the parked stack once roomWait has passed and calls
-// unwind, which breaks the cycle so the settlement returns and the test binary is not held by it.
-// The watchdog calls no t.Fatal, and settleWithin waits for it to end before it returns or fails.
+// settleWithin settles room's current generation on the test goroutine, since its hooks may
+// fail the test. A watchdog at the shared give-up captures the parked persistence hand-off and
+// calls unwind to break a deadlock. The watchdog calls no t.Fatal and is joined before return.
 func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 	t.Helper()
-	wait := roomWait(t)
+	ctx := testwait.Context(t)
 	settled := make(chan struct{})
 	watched := make(chan struct{})
 	// Written by the watchdog alone, and read only once it has ended (watched).
@@ -202,7 +204,7 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		select {
 		case <-settled:
 			return
-		case <-time.After(wait):
+		case <-ctx.Done():
 		}
 		fired = true
 		for _, stack := range goroutinetest.Traces() {
@@ -216,11 +218,11 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		// Deferred, so a settlement that fails the test still ends the watchdog before the test ends.
 		defer func() {
 			close(settled)
-			<-watched
+			testwait.Receive(t, "the settlement watchdog to return", watched)
 		}()
 		settleCurrentGeneration(t, service, room)
 	}()
 	if fired {
-		t.Fatalf("the settlement did not return within %s: a commit into the room waited on its persistence worker\n%s", wait, parked)
+		t.Fatalf("the settlement did not return before the shared give-up: a commit into the room waited on its persistence worker\n%s", parked)
 	}
 }

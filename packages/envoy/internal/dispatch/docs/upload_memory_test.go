@@ -34,17 +34,15 @@ func TestUploadsToARoomInUseKeepMemoryWithinTheBound(t *testing.T) {
 	// runtime.GC, in measureRoom) as what its room retains, which the heap of the tests beside it
 	// would add to.
 	const uploads = 200
-	agent, start := newLoadAgent(t)
+	agent := newLoadAgent(t)
 	for range 2 {
 		agent.uploadToken()
 	}
 	base := measureRoom(t, agent)
-	began := time.Now()
 	for range uploads {
 		agent.uploadToken()
 	}
-	elapsed := time.Since(began)
-	requireWithinRoomBound(t, base, measureRoom(t, agent), uploads, time.Since(start), elapsed)
+	requireWithinRoomBound(t, base, measureRoom(t, agent), uploads)
 }
 
 // An upload puts every open anchor back where it was, so the anchors open on a document add to
@@ -55,12 +53,11 @@ func TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound(t *testing.T) {
 	// runtime.GC, in measureRoom) as what its room retains, which the heap of the tests beside it
 	// would add to.
 	const bare, anchored, anchors = 50, 100, 100
-	agent, start := newLoadAgent(t)
+	agent := newLoadAgent(t)
 	for range 2 {
 		agent.uploadToken()
 	}
 	base := measureRoom(t, agent)
-	began := time.Now()
 	for range bare {
 		agent.uploadToken()
 	}
@@ -73,14 +70,13 @@ func TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound(t *testing.T) {
 	for range anchored {
 		agent.uploadToken()
 	}
-	elapsed := time.Since(began)
 	end := measureRoom(t, agent)
 	t.Logf("PERUPLOAD anchors=0 retained=%.0f B/upload stored=%.0f B/upload over %d uploads",
 		perWrite(unanchored.heap-base.heap, bare), perWrite(unanchored.stored-base.stored, bare), bare)
 	t.Logf("PERUPLOAD anchors=%d retained=%.0f B/upload stored=%.0f B/upload over %d uploads (%d anchored comments retained %d B, stored %d B)",
 		len(quotes), perWrite(end.heap-opened.heap, anchored), perWrite(end.stored-opened.stored, anchored), anchored,
 		len(quotes), opened.heap-unanchored.heap, opened.stored-unanchored.stored)
-	requireWithinRoomBound(t, base, end, bare+len(quotes)+anchored, time.Since(start), elapsed)
+	requireWithinRoomBound(t, base, end, bare+len(quotes)+anchored)
 }
 
 // A room only agents write takes the load harness's mix as the API makes it: anchored comments,
@@ -91,7 +87,7 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 	// runtime.GC, in measureRoom) as what its room retains, which the heap of the tests beside it
 	// would add to.
 	const writes = 400
-	agent, start := newLoadAgent(t)
+	agent := newLoadAgent(t)
 	for seed := range 4 {
 		agent.roots = append(agent.roots, agent.anchoredComment(agent.randomQuote(), fmt.Sprintf("Seed comment %d: %s", seed, crafted.SpecSentence(agent.r, 25))))
 	}
@@ -101,7 +97,6 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 		weight int
 	}{{"comment", 3}, {"anchored", 33}, {"reply", 35}, {"edit", 22}, {"upload", 7}}
 	counts := map[string]int{}
-	began := time.Now()
 	for range writes {
 		pick, x := "", agent.r.IntN(100)
 		for _, m := range mix {
@@ -129,9 +124,8 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 		}
 		counts[pick]++
 	}
-	elapsed := time.Since(began)
 	t.Logf("MIX %v", counts)
-	requireWithinRoomBound(t, base, measureRoom(t, agent), writes, time.Since(start), elapsed)
+	requireWithinRoomBound(t, base, measureRoom(t, agent), writes)
 }
 
 // loadAgent writes into one document as the load harness's agent session does through the API.
@@ -157,9 +151,8 @@ type loadThread struct {
 	replies      []MarkReply
 }
 
-func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
+func newLoadAgent(t *testing.T) *loadAgent {
 	t.Helper()
-	start := time.Now()
 	// The service runs on a fake clock that nothing moves, so the cold read's bound never ends a
 	// run a loaded machine runs slowly.
 	service, artifactID := newTestServiceOnClock(t, nil, clocktest.New(time.Now()))
@@ -173,7 +166,7 @@ func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	return &loadAgent{
 		t: t, service: service, artifactID: artifactID, actor: model.Actor{Kind: "session", ID: "ses-lg-0001"},
 		r: r, spec: spec, quotes: quotes, paragraphs: paragraphs,
-	}, start
+	}
 }
 
 func (a *loadAgent) newID() string {
@@ -341,13 +334,12 @@ func storedDocumentBytes(t *testing.T, service *Service, artifactID string) int6
 
 // requireWithinRoomBound requires what the room retained between base and end to be at most what
 // the store gained plus roomAllowance, and logs both with the bound and the bytes per write.
-func requireWithinRoomBound(t *testing.T, base, end roomMemory, writes int, total, elapsed time.Duration) {
+func requireWithinRoomBound(t *testing.T, base, end roomMemory, writes int) {
 	t.Helper()
 	retained, stored := end.heap-base.heap, end.stored-base.stored
 	bound := stored + roomAllowance
 	t.Logf("BOUND retained=%d stored=%d bound=%d (stored + %d) writes=%d", retained, stored, bound, roomAllowance, writes)
-	t.Logf("BOUND per write: retained=%.0f B stored=%.0f B; writes took %s, test %s",
-		perWrite(retained, writes), perWrite(stored, writes), elapsed.Round(time.Millisecond), total.Round(time.Millisecond))
+	t.Logf("BOUND per write: retained=%.0f B stored=%.0f B", perWrite(retained, writes), perWrite(stored, writes))
 	if retained > bound {
 		t.Errorf("BOUND exceeded: the room retained %d bytes over %d writes, %d more than the %d they stored plus %d", retained, writes, retained-bound, stored, roomAllowance)
 	}

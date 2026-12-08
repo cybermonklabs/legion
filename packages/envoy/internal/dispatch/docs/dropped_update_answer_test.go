@@ -2,7 +2,6 @@ package docs
 
 import (
 	"errors"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -53,36 +52,28 @@ func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 			r.requireDropped(t, "An edit made after the close.")
 		}},
 		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedAnswerRoom) {
-			// One keystroke the room takes while the close is within closeMargin and one it takes
-			// after the margin is out, both queued behind the room's held appends, as
-			// queueAKeystrokeEachSideOfTheClose arranges them for a browser's peer: the first
-			// one's batch runs through the second, stores the first and cuts the second
-			// (RoomFlush.cut), whose own call then has it refused.
+			// Both keystrokes stay queued until the test releases persistence. Their observations
+			// straddle the database's backdated close by at least an hour on each side.
 			const inTime, afterTheClose = "typed in time", "typed after the close"
-			if err := r.service.HoldRoomPersistence(r.artifactID, 3*closeMargin); err != nil {
+			if err := r.service.HoldRoomPersistenceUntilReleased(r.artifactID); err != nil {
 				t.Fatalf("hold the room's appends: %v", err)
 			}
-			writeIssueClosed(t, r.database, "DOC-1", true)
-			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, inTime))
-			waitPastCloseMargin(t, r.database, "DOC-1")
-			// Half a margin past the margin: the gate judges the second keystroke's age on this
-			// process's clock against the close on the database's, so the two need only run at
-			// about the same rate.
-			time.Sleep(closeMargin / 2)
-			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, afterTheClose))
-			var queued []*queuedClass
-			waitFor(t, roomWait(t), "both keystrokes to be queued on the room", func() bool {
-				state := r.service.lockExistingState(r.artifactID)
-				if state == nil {
-					return false
+			release := sync.OnceFunc(func() {
+				if err := r.service.ReleaseRoomPersistence(r.artifactID); err != nil {
+					t.Errorf("release the room's appends: %v", err)
 				}
-				defer r.service.unlockState(r.artifactID, state)
-				queued = slices.Clone(state.updateClasses)
-				return len(queued) == 2
 			})
+			testcleanup.Add(t, release)
+			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, inTime))
+			awaitQueuedClasses(t, r.service, r.artifactID, 1)
+			dateQueuedKeystrokeObservedBack(t, r.service, r.artifactID, 2*time.Hour)
+			writeIssueClosedAgo(t, r.database, "DOC-1", closeMargin+time.Hour)
+			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, afterTheClose))
+			queued := awaitQueuedClasses(t, r.service, r.artifactID, 2)
 			if through, _, _ := r.service.roomBatchThrough(r.artifactID, queued[0], false); through != queued[1].seq {
 				t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run the close cuts", through, queued[1].seq)
 			}
+			release()
 			// The room answers the two in the order they arrived, and the second's 0 comes once its
 			// own call has returned, after the first's batch has committed.
 			if flag := r.answer(t); flag != 1 {

@@ -579,29 +579,6 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	return recorded, unsubscribe
 }
 
-// roomWait bounds a wait on a document room's own work - sending a browser the document,
-// recording an edit, landing an append, finishing an eviction - which takes as long as the loaded
-// machine takes. It is the smaller of roomWaitCap and what the test binary's deadline leaves after
-// roomWaitMargin (testwait.Remaining), so a room that never finishes fails the test by name, and
-// leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
-// roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
-// the tests before used it up.
-func roomWait(t *testing.T) time.Duration {
-	t.Helper()
-	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
-}
-
-const (
-	// roomWaitCap is far above the longest run of a test that uses roomWait measured on the
-	// development machine (2.1 s, at load 17), so a loaded runner is not mistaken for a room that
-	// stopped.
-	roomWaitCap = 2 * time.Minute
-	// roomWaitMargin is what roomWait leaves of the test binary's deadline for the failed test's
-	// cleanups, which hold the document service's Shutdown, bounded by ShutdownDrainBudget (9 s):
-	// they took at most 85 ms after a wait that timed out, over every test that uses roomWait.
-	roomWaitMargin = 30 * time.Second
-)
-
 // connectedBrowsers is how many browsers the room has registered (state.connected).
 func connectedBrowsers(service *Service, artifactID string) int {
 	state := service.lockExistingState(artifactID)

@@ -227,8 +227,15 @@ func TestXidWindowRigJudgesAWriteThePollerNeverSaw(t *testing.T) {
 			// Blind for the whole operation: no poll is sent while the transaction is open, so
 			// nothing but its own statements says it held an xid. Measure stops the poller when the
 			// operation ends, so the blindness ends on that, bounded only by the test binary's
-			// deadline less roomWaitMargin.
-			tracer.BlindPoller(testwait.Remaining(t, roomWaitMargin))
+			// deadline less the shared wait's margin.
+			blind := time.Duration(1 << 60)
+			if end, bounded := testwait.GiveUpAt(t); bounded {
+				blind = time.Until(end)
+				if blind <= 0 {
+					t.Fatal("the shared wait's give-up passed before the poller could be blinded")
+				}
+			}
+			tracer.BlindPoller(blind)
 			report := tracer.Measure(t, database.Pool, func() {
 				runRigTransaction(t, database, probe.gap)
 			})

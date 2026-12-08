@@ -196,10 +196,10 @@ func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished
 	if _, err := database.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, documentChangedChannel, artifactID); err != nil {
 		t.Fatalf("announce another process's change: %v", err)
 	}
-	testwait.Eventually(t, "the notification to queue on the held lane", func() bool {
+	testwait.Until(t, "the notification to queue on the held lane", func() (int, bool) {
 		lane.mu.Lock()
 		defer lane.mu.Unlock()
-		return len(lane.queue) >= 1
+		return len(lane.queue), len(lane.queue) >= 1
 	})
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
@@ -480,7 +480,8 @@ func holdOwnWrite(t *testing.T, service *Service, database *store.Store, artifac
 // confirms its verdict.
 func awaitVerdictUnderLock(t *testing.T, database *store.Store, catchUp string) {
 	t.Helper()
-	testwait.Eventually(t, catchUp+" to confirm its verdict under the document's lock", func() bool {
-		return waitingAdvisoryLocks(t, database) > 0
+	testwait.Until(t, catchUp+" to confirm its verdict under the document's lock", func() (int, bool) {
+		waiting := waitingAdvisoryLocks(t, database)
+		return waiting, waiting > 0
 	})
 }

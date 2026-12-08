@@ -262,11 +262,11 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 		}},
 		{name: "room-failed-during-the-linger", arrange: func(t *testing.T) *verdictCall {
 			// The keystroke's call lingers for more of the room's updates before its batch, until
-			// roomAppendLinger after the room took the keystroke (roomBatchThrough): a minute from
-			// now here, so the linger lasts until the test ends it. The room fails meanwhile, and a
+			// roomAppendLinger after the room took the keystroke (roomBatchThrough): staged past
+			// every run here, so the linger lasts until the test ends it. The room fails meanwhile, and a
 			// room query's ask for the room's appends ends the linger (askRoomAppends).
 			c := newVerdictCall(t)
-			c.calls(c.keystroke(1, paragraphUpdate(), time.Now().Add(time.Minute)))
+			c.calls(c.keystroke(1, paragraphUpdate(), time.Now().Add(stagedAhead)))
 			c.holdEviction(t)
 			testcleanup.Add(t, func() { c.service.askRoomAppends(c.room)() })
 			c.meanwhile = func(t *testing.T, answered <-chan verdictAnswer) {
@@ -325,14 +325,13 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 		}},
 		{name: "own-class-in-the-cut", grows: 1, arrange: func(t *testing.T) *verdictCall {
 			// As TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSender: the
-			// room took keystroke A a minute ago and B now, its issue closed half a minute past
-			// closeMargin ago, and ygo hands B over first. B's call runs the batch of A and B, the
-			// gate admits A and cuts B (RoomFlush.cut), and the batch commits A.
+			// room took keystroke A before the close and B after its margin, and ygo hands B over
+			// first. Each side of the gate's rule is at least an hour wide.
+			// B's call runs the batch of A and B, admits A and cuts B (RoomFlush.cut).
 			c := newVerdictCall(t)
-			writeIssueClosedAgo(t, c.database, "DOC-1", closeMargin+30*time.Second)
-			now := time.Now()
-			inTime := c.keystroke(1, paragraphUpdate(), now.Add(-time.Minute))
-			c.calls(c.keystroke(2, paragraphUpdate(), now))
+			inTime := c.keystroke(1, paragraphUpdate(), time.Now().Add(-2*time.Hour))
+			writeIssueClosedAgo(t, c.database, "DOC-1", closeMargin+time.Hour)
+			c.calls(c.keystroke(2, paragraphUpdate(), time.Now()))
 			c.after = append(c.after, func(t *testing.T) {
 				if !inTime.stored.Load() {
 					t.Fatal("B's call did not store A, so its batch's run held nothing the gate cut B from")
@@ -496,7 +495,7 @@ func newVerdictCall(t *testing.T) *verdictCall {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOn(t, database)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "alice"})
 	testcleanup.Add(t, func() {
@@ -604,7 +603,7 @@ func (c *verdictCall) awaitRecovery(t *testing.T) {
 // test if the call returns first.
 func (c *verdictCall) awaitTaken(t *testing.T, answered <-chan verdictAnswer) {
 	t.Helper()
-	waitFor(t, roomWait(t), "the adapter's call to take its update's class", func() bool {
+	waitFor(t, 0, "the adapter's call to take its update's class", func() bool {
 		requireUnanswered(t, answered, "took its update's class")
 		c.record.mu.Lock()
 		defer c.record.mu.Unlock()
@@ -616,7 +615,7 @@ func (c *verdictCall) awaitTaken(t *testing.T, answered <-chan verdictAnswer) {
 // record's appendLinger (roomBatchThrough), and fails the test if the call returns first.
 func (c *verdictCall) awaitLinger(t *testing.T, answered <-chan verdictAnswer) {
 	t.Helper()
-	waitFor(t, roomWait(t), "the adapter's call to linger before its batch", func() bool {
+	waitFor(t, 0, "the adapter's call to linger before its batch", func() bool {
 		requireUnanswered(t, answered, "lingered before its batch")
 		c.record.mu.Lock()
 		defer c.record.mu.Unlock()

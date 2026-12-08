@@ -1153,7 +1153,7 @@ func blocksHoldingNoneOfTheEight(t *testing.T, what, markdown, id string) int {
 // (R10, storableVersionTree), though the document holds the state="resolved" a closed issue's
 // settlement wrote on that block while the release before served. alice's browser, connected to
 // the spec's room while DOC-1 is open, writes the block after DOC-1 closed in the database alone, a
-// minute ahead, so the store's close margin admits it (observedBeforeClose), and the closed
+// day ahead (stagedAhead), so the store's close margin admits it (observedBeforeClose), and the closed
 // issue's settlement saves it with no row, resolved for the release before's pages
 // (resolveUnindexedAskBlock). The fleet is then one build. alice types over the spec's title,
 // which the margin admits too, and bob comments on the closed issue: his comment's anchor pins a
@@ -1168,7 +1168,7 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	const retitled = "Spec, retitled once the fleet is one build"
 	issue := newRestoreIssue(t, clocktest.Held(), head)
 	alice := connectBrowser(t, newTestServer(t, issue.service).URL, issue.spec, "alice")
-	if _, err := issue.database.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
+	if _, err := issue.database.Pool.Exec(ctx, `update issues set closed_at = now() + make_interval(secs => $1) where key = 'DOC-1'`, stagedAhead.Seconds()); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
 	}
 	serveTwoBuilds(t, issue.database)
@@ -1184,7 +1184,7 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 		t.Fatalf("leave a fleet of one build: %v", err)
 	}
 	typeOver(t, alice, "Spec", retitled)
-	waitFor(t, roomWait(t), "the spec's room to take alice's keystroke", func() bool {
+	waitFor(t, 0, "the spec's room to take alice's keystroke", func() bool {
 		return strings.Contains(residentRoomMarkdown(t, issue.service, issue.spec), retitled)
 	})
 	waitForLandedAppends(t, issue.service, issue.spec)

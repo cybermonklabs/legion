@@ -220,9 +220,9 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		})
 	})
 
-	// Settlement reads the room only once every update it has seen is durable, so it runs beside a
-	// peer that pauses between keystrokes long enough for that, and only a settlement that read the
-	// room counts, overlapping when the peer's update reached the room between the settlement's
+	// Settlement reads the room without waiting for persistence. Its peer's pauses only pace
+	// the keystrokes. Only a settlement that read the room counts, overlapping when the peer's
+	// update reached the room between the settlement's
 	// lock and the end of its read (afterSettleLock, afterSettleRead). Its document leads with a
 	// longer run of rules, since the database work around its read leaves the walk a smaller share
 	// of each run. The peer deletes each paragraph it types, so settlement also meets a block its

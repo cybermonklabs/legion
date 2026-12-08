@@ -49,11 +49,6 @@ const (
 // stateMessageBytes).
 const stateFrameBytes = 64 << 10
 
-// answerDeadline bounds a read of one answer. It is long because the control pin these rows were
-// written against answers a chain of clients in seconds of processor time: a row that measures
-// that cost has to see it rather than time out inside it.
-const answerDeadline = 2 * time.Minute
-
 // roomFrame is one websocket frame a room sent, read far enough to say what it carries and
 // measured as it crossed the socket.
 type roomFrame struct {
@@ -112,7 +107,7 @@ func readToPong(t *testing.T, connection *gws.Conn, artifactID string) []roomFra
 
 	var frames []roomFrame
 	for {
-		if err := connection.SetReadDeadline(time.Now().Add(answerDeadline)); err != nil {
+		if err := connection.SetReadDeadline(socketDeadline(t)); err != nil {
 			t.Fatalf("set the read deadline on document %s's socket: %v", artifactID, err)
 		}
 		_, message, err := connection.ReadMessage()
@@ -420,11 +415,11 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 		if err := injector.Write(ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))); err != nil {
 			t.Fatalf("send the room its %d chained clients: %v", rung.clients, err)
 		}
-		waitFor(t, answerDeadline, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() bool {
+		waitFor(t, 0, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() bool {
 			room := service.srv.GetDoc(rung.room)
 			return room != nil && len(room.StateVector()) > rung.clients
 		})
-		waitFor(t, answerDeadline, "the room to have stored what the chain wrote", func() bool {
+		waitFor(t, 0, "the room to have stored what the chain wrote", func() bool {
 			return !service.hasPendingUpdates(rung.room) && !service.hasDurableAppend(rung.room)
 		})
 		connection, response, err := documentDialer(t).Dial(socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})

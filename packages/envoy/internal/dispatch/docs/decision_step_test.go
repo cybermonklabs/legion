@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // catchUpCommit is the commit the step of these tests serves. No process is registered, so
@@ -108,13 +110,14 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 // tick's count (Owed).
 //
 // Run ticks on an empty database until its catch-up's final pass is behind it and its ticks find
-// nothing to do. It is still running after many such ticks, and once a project stores a list of
-// gated steps that holds `decisions`, with the event its write appends, a later tick counts it.
+// nothing to do. It is still running after two such ticks, and once a project stores a list of
+// gated steps that holds `decisions`, with the event its write appends, the next tick counts it.
 func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	step := NewDecisionStep(database, catchUpCommit, nil)
-	step.interval = 20 * time.Millisecond
+	ticks := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	step.clock = ticks
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -123,29 +126,33 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the decisions step to stop after cancellation", stopped)
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for step.Owed() == nil {
-		if time.Now().After(deadline) {
-			t.Fatal("the step's first tick counted nothing within 10s")
+	// The first tick runs immediately. The next two find no work; the fourth must count
+	// the project stored after them. A stopped worker fails each arm wait at once.
+	for tick := range 4 {
+		if tick == 3 {
+			storeGatedProject(t, database, "GATE")
 		}
-		time.Sleep(5 * time.Millisecond)
+		if tick > 0 {
+			ticks.Advance(BlockIndexReconcileInterval)
+		}
+		due := ticks.Now().Add(BlockIndexReconcileInterval)
+		testwait.Until(t, "the decisions step to finish its tick and arm its next wait", func() ([]time.Time, bool) {
+			select {
+			case <-stopped:
+				t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
+			default:
+			}
+			armed := ticks.Armed()
+			return armed, len(armed) == 1 && armed[0].Equal(due)
+		})
+		if tick == 0 && step.Owed() == nil {
+			t.Fatal("the step's first tick counted nothing")
+		}
 	}
-	select {
-	case <-stopped:
-		t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
-	case <-time.After(50 * step.interval):
-	}
-	storeGatedProject(t, database, "GATE")
-	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if owed := step.Owed(); owed.GatedStepsLists == 1 && owed.Total == 1 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the step's ticks count %+v 10s after a list of gated steps holding decisions was stored, want gated_steps_lists 1 and total 1",
-				*step.Owed())
-		}
+	if owed := step.Owed(); owed.GatedStepsLists != 1 || owed.Total != 1 {
+		t.Fatalf("the step's next tick counts %+v after a list of gated steps holding decisions was stored, want gated_steps_lists 1 and total 1", *owed)
 	}
 }
 
@@ -289,8 +296,8 @@ func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 // lockObjectOwners), so phase 1 states them before the test's own transaction takes that row: a
 // tick would otherwise wait on it in phase 1, under the step's lock. A tick's pass of phase 3 then
 // queues behind the row. An ask of another issue then stands as the release before writes it, so
-// a second process's boot owes phase 1 and takes the step's lock. That boot answers within ten
-// seconds while the pass still waits, having marked the ask, and once the row is let go the pass
+// a second process's boot owes phase 1 and takes the step's lock. That boot answers
+// while the pass still waits, having marked the ask, and once the row is let go the pass
 // restores the issue's answered ask.
 func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	t.Parallel()
@@ -323,26 +330,18 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	}
 
 	booting := NewDecisionStep(issue.database, catchUpCommit, nil)
-	bootCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	started := time.Now()
-	if err := booting.Boot(bootCtx); err != nil {
-		t.Fatalf("a boot while a pass of phase 3 waits answered %v after %s, want it to wait for no part of that pass", err, time.Since(started))
+	if err := booting.Boot(testwait.Context(t)); err != nil {
+		t.Fatalf("a boot while a pass of phase 3 waits answered %v, want it to wait for no part of that pass", err)
 	}
-	t.Logf("the boot answered in %s while the pass of phase 3 waited on the issue", time.Since(started))
+	t.Log("the boot answered while the pass of phase 3 waited on the issue")
 	if !askMarked(t, issue.database, owedAsk) {
 		t.Fatal("the boot answered with the release before's ask unmarked, want its phase 1 to have marked it")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the issue go: %v", err)
 	}
-	select {
-	case err := <-ticked:
-		if err != nil {
-			t.Fatalf("the tick answered %v", err)
-		}
-	case <-time.After(60 * time.Second):
-		t.Fatal("the tick answered nothing 60s after the issue was let go")
+	if err := testwait.Receive(t, "the tick to return once the issue was let go", ticked); err != nil {
+		t.Fatalf("the tick answered %v", err)
 	}
 	if spec := issue.latest(issue.spec); !strings.Contains(spec, "#q-boot urgency=") {
 		t.Fatalf("the pass restored no ask once the issue was let go:\n%s", spec)
@@ -356,8 +355,8 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 // the boot waits for the lock, so every process has phase 1 behind it before it serves.
 //
 // A second connection takes the step's lock and keeps it, as a stalled tick would. With nothing
-// owed, a boot answers nil within ten seconds. An ask then stands as the release before writes it,
-// naming no node. A boot has not answered two seconds later, and waits behind the holder. Once the
+// owed, a boot answers nil. An ask then stands as the release before writes it,
+// naming no node. The next boot waits behind the holder without answering. Once the
 // lock is let go, the boot answers nil, the ask names its node, and phase 1 owes nothing.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
@@ -378,41 +377,39 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
 		t.Fatalf("phase 1 owes a row %t (%v) on an empty database, want nothing owed", owed, err)
 	}
-	bootCtx, cancelBoot := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelBoot()
-	started := time.Now()
-	if err := NewDecisionStep(database, catchUpCommit, nil).Boot(bootCtx); err != nil {
-		t.Fatalf("a boot with nothing owed answered %v after %s while another session held the step's lock, want nil: it waits for no lock", err, time.Since(started))
+	if err := NewDecisionStep(database, catchUpCommit, nil).Boot(testwait.Context(t)); err != nil {
+		t.Fatalf("a boot with nothing owed answered %v while another session held the step's lock, want nil: it waits for no lock", err)
 	}
-	t.Logf("the boot with nothing owed answered in %s while another session held the step's lock", time.Since(started))
+	t.Log("the boot with nothing owed answered while another session held the step's lock")
 
 	ask, issue := seedUnmarkedAsk(t, database, "OWED")
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed", owed, err)
 	}
-	owedCtx, cancelOwed := context.WithTimeout(ctx, time.Minute)
-	defer cancelOwed()
 	booted := make(chan error, 1)
+	owedCtx := testwait.Context(t)
 	go func() { booted <- NewDecisionStep(database, catchUpCommit, nil).Boot(owedCtx) }()
-	select {
-	case err := <-booted:
-		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
-	case <-time.After(2 * time.Second):
-	}
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+	waiting := testwait.Until(t, "the boot to wait behind the session holding the step's lock", func() (int, bool) {
+		select {
+		case err := <-booted:
+			t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
+		default:
+		}
+		count, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, count > 0
+	})
+	if waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
 	var released bool
 	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
-	select {
-	case err := <-booted:
-		if err != nil {
-			t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the boot answered nothing 30s after the step's lock was let go")
+	if err := testwait.Receive(t, "the boot to return once the step's lock was let go", booted); err != nil {
+		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
 	if !askMarked(t, database, ask) {
 		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)

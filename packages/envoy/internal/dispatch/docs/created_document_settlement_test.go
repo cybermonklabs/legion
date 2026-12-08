@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // createdDocuments is a document service on a database of its own, holding project DOC and its
@@ -121,7 +122,7 @@ func (f *createdDocuments) armed(room string) bool {
 // document's create leaves the row, which settleOwedNow then settles, warming its room.
 func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	f := newCreatedDocuments(t)
 	database, service := f.database, f.service
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -165,7 +166,10 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 		t.Errorf("the create of the document holding an ask block left its room's record held %t, unsettled %t; want an unsettled record", held, unsettled)
 	}
 
-	deadline := time.Now().Add(roomWait(t))
+	deadline, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		deadline = time.Unix(1<<62, 0)
+	}
 	if err := service.settleOwedNow(ctx, plain.ID, deadline); err != nil {
 		t.Errorf("settle the plain document now: %v", err)
 	}
@@ -196,9 +200,7 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 		t.Errorf("the load of the plain document's room armed its settlement (%t) or marked its record unsettled (%t)", armed, unsettled)
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if err := service.Shutdown(shutdownCtx); err != nil {
+	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shut the service down: %v", err)
 	}
 	if f.takes(plain.ID) != 0 || f.owed(t, plain.ID) {
@@ -366,7 +368,11 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 				test.meanwhile(t, document.ID)
 			}
 
-			if err := service.settleOwedNow(ctx, document.ID, time.Now().Add(roomWait(t))); err != nil {
+			deadline, bounded := testwait.GiveUpAt(t)
+			if !bounded {
+				deadline = time.Unix(1<<62, 0)
+			}
+			if err := service.settleOwedNow(testwait.Context(t), document.ID, deadline); err != nil {
 				t.Errorf("settle the document now: %v", err)
 			}
 			if f.takes(document.ID) != 1 || f.owed(t, document.ID) {

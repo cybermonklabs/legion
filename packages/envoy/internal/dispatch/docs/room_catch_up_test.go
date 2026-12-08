@@ -181,7 +181,6 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	}
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
 
-	started := time.Now()
 	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2,
 		model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes on the other process.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
@@ -192,7 +191,7 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	if err := browser.AwaitText(t, peerMarkdown, stored); err != nil {
 		t.Fatalf("the browser on task A never saw task B's write: %v", err)
 	}
-	t.Logf("task B's write reached the browser on task A %v after it began", time.Since(started).Round(time.Millisecond))
+	t.Log("task B's write reached the browser on task A")
 	select {
 	case <-browser.Ended:
 		t.Fatal("the browser's socket closed: the room was closed rather than caught up")

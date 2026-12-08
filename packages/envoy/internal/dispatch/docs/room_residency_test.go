@@ -1237,9 +1237,6 @@ func wedgedCommitTrial() (int, bool) {
 // case's own --- FAIL line before its hang guard.
 func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	t.Parallel()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
 	if _, wedged := wedgedCommitTrial(); wedged {
 		t.Skip("the child process runs the case, not this test")
 	}
@@ -1260,29 +1257,36 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	// startAlarm and stopAlarm), is killed where this test's own wait gives up, which fails this row
 	// by name (testwait.RunChild).
 	const wedgedCommitChildGuard = 5 * time.Minute
-	started := time.Now()
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], wedgedCommitChildGuard,
 		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$/^trial_0$", wedgedCommitEnv+"=0")
 	output := stdout + stderr
-	took := time.Since(started).Round(time.Millisecond)
 	if err == nil {
-		t.Fatalf("the case passed in %v with trial 0's commit wedged, so the wedge reached no trial:\n%s", took, output)
+		// The case's fixture (newRetiringRoomService) opens its database in the twenty-paragraph
+		// scope, before any trial starts, and skips that scope where the binary has no test
+		// database. A child that exited 0 with exactly that scope skipped, and no trial of it
+		// started, wedged no commit, so this row skips with it, as stacktest.Under mirrors its
+		// child's skip. Any other successful child passed with the wedge in place.
+		const scope = "TestAWriteSurvivesItsIssueClosingAsItPublishes/20_paragraphs"
+		if strings.Contains(stdout, "--- SKIP: "+scope+" (") && !strings.Contains(stdout, scope+"/trial_0") {
+			t.Skipf("the child skipped %s before its trials, so no commit wedged:\n%s", scope, output)
+		}
+		t.Fatalf("the case passed with trial 0's commit wedged, so the wedge reached no trial:\n%s", output)
 	}
 	// This row is the only run of the committing flag's early return in the release and of a
 	// close cancelled while it waits on the owner lock, so a race in either is reported here or
 	// nowhere: the child fails for its wedged commit either way, and the checks below, which ask
 	// only why it failed, would pass straight over the race.
 	if strings.Contains(output, "WARNING: DATA RACE") {
-		t.Fatalf("the child reported a data race in %v:\n%s", took, output)
+		t.Fatalf("the child reported a data race:\n%s", output)
 	}
 	if strings.Contains(output, "panic: test timed out") {
-		t.Fatalf("the case held its package's cleanup to the child's %v hang guard (%v) instead of reporting the wedged commit:\n%s", wedgedCommitChildGuard, took, output)
+		t.Fatalf("the case held its package's cleanup to the child's %v hang guard instead of reporting the wedged commit:\n%s", wedgedCommitChildGuard, output)
 	}
 	if !strings.Contains(output, "--- FAIL: TestAWriteSurvivesItsIssueClosingAsItPublishes") {
-		t.Fatalf("the child printed no --- FAIL line for the case in %v:\n%s", took, output)
+		t.Fatalf("the child printed no --- FAIL line for the case:\n%s", output)
 	}
 	if !strings.Contains(output, "never returned from its commit") {
-		t.Fatalf("the child failed in %v for something other than the wedged commit:\n%s", took, output)
+		t.Fatalf("the child failed for something other than the wedged commit:\n%s", output)
 	}
 }
 

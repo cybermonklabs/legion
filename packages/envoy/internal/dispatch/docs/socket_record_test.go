@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
@@ -162,7 +161,8 @@ func newRecordingServer(t *testing.T, service *Service) *recordingServer {
 // way. It returns the page's socket, which must be accepted and closes when the test ends, the
 // page's end of that connection, which counts what the page writes, and the server's end of it,
 // which records what the server writes to that page.
-func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query url.Values, receiveBuffer int) (*gws.Conn, *pageSocket, *serverSocket) {
+// beforeSync, when set, installs a socket gate after its close cleanup and before any sync input.
+func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query url.Values, receiveBuffer int, beforeSync func(*serverSocket)) (*gws.Conn, *pageSocket, *serverSocket) {
 	t.Helper()
 	// documentDialer bounds the handshake by the test binary's deadline; only the connection's
 	// receive buffer differs, and the page's end of it counts what the page writes.
@@ -183,6 +183,13 @@ func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query 
 		t.Fatalf("connect a page presenting %v with a receive buffer of %d bytes: response=%#v err=%v", query, receiveBuffer, response, err)
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
+	socket := s.accepted.find(connection.LocalAddr().String())
+	if socket == nil {
+		t.Fatalf("no accepted connection has the page's local address %s, so nothing records what the server writes to it", connection.LocalAddr())
+	}
+	if beforeSync != nil {
+		beforeSync(socket)
+	}
 	// ygo sends a joining peer the room's state only in answer to that peer's own sync step 1
 	// (sjawhar/ygo v1.55.1-sami.1, provider/websocket/server.go), so a page that asks for nothing
 	// is owed nothing and the writes below would never fill its buffer. The token follows it, as a
@@ -191,10 +198,6 @@ func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query 
 	// document (waitForTheDocumentOnTheWire).
 	sendSyncStep1(t, connection, artifactID)
 	sendToken(t, connection, artifactID, query.Get("schema_version"))
-	socket := s.accepted.find(connection.LocalAddr().String())
-	if socket == nil {
-		t.Fatalf("no accepted connection has the page's local address %s, so nothing records what the server writes to it", connection.LocalAddr())
-	}
 	return connection, pageEnd, socket
 }
 
@@ -251,14 +254,14 @@ func (l *recordingListener) find(remote string) *serverSocket {
 	return nil
 }
 
-// socketWrite is one Write to a server socket: when it began, the bytes it asked to send, when the
-// underlying connection's Write returned (zero while it has not), and the bytes it accepted - the
-// n it returned - which are the bytes that went on the wire, before any hold of that return.
+// socketWrite is one Write to a server socket: its requested bytes, whether it reached the
+// document-write gate, whether the underlying connection's Write returned, and the bytes it
+// accepted. The return is recorded before any optional hold of the revoked close's return.
 type socketWrite struct {
-	startedAt  time.Time
-	asked      []byte
-	returnedAt time.Time
-	bytes      []byte
+	asked    []byte
+	held     bool
+	returned bool
+	bytes    []byte
 }
 
 // serverSocket is the server's end of one accepted connection, recording every write, how many
@@ -274,6 +277,9 @@ type serverSocket struct {
 	closed              bool
 	closedAfter         int
 	revokedCloseRelease <-chan struct{}
+	// documentWriteRelease holds one document frame inside Write, while gorilla owns its write
+	// lock. It is installed before sync starts and consumed only after a whole document frame.
+	documentWriteRelease <-chan struct{}
 }
 
 func (s *serverSocket) Read(buffer []byte) (int, error) {
@@ -285,12 +291,38 @@ func (s *serverSocket) Read(buffer []byte) (int, error) {
 func (s *serverSocket) Write(payload []byte) (int, error) {
 	s.mu.Lock()
 	at := len(s.writes)
-	s.writes = append(s.writes, socketWrite{startedAt: time.Now(), asked: append([]byte(nil), payload...)})
+	write := socketWrite{asked: append([]byte(nil), payload...)}
+	var documentRelease <-chan struct{}
+	if s.documentWriteRelease != nil && len(payload) > 0 {
+		stream := streamOf(s.writes)
+		before, err := readServerStream(stream)
+		if head := bytes.Index(stream, []byte("\r\n\r\n")); err == nil && head >= 0 && before.documentFrames > 0 && !before.answered {
+			// Gorilla can send a frame's header and body in separate socket writes. Hold
+			// only once the preceding writes have put part of this frame on the wire.
+			for rest := stream[head+4:]; len(rest) > 0; {
+				frame, after, err := nextServerFrame(rest)
+				if err != nil {
+					break
+				}
+				if !frame.whole {
+					if frame.opcode == opcodeBinary {
+						write.held = true
+						documentRelease, s.documentWriteRelease = s.documentWriteRelease, nil
+					}
+					break
+				}
+				rest = after
+			}
+		}
+	}
+	s.writes = append(s.writes, write)
 	s.mu.Unlock()
+	if documentRelease != nil {
+		<-documentRelease
+	}
 	n, err := s.Conn.Write(payload)
-	returnedAt := time.Now()
 	s.mu.Lock()
-	s.writes[at].returnedAt = returnedAt
+	s.writes[at].returned = true
 	s.writes[at].bytes = append([]byte(nil), payload[:n]...)
 	release := s.revokedCloseRelease
 	s.mu.Unlock()

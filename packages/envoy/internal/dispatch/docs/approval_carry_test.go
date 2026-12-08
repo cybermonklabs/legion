@@ -767,7 +767,7 @@ func joined(t *testing.T, service *Service, op func(ctx context.Context, tx pgx.
 func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login string, selected []string) {
 	t.Helper()
 	person := model.Actor{Kind: "user", ID: login}
-	at := time.Now().UTC()
+	at := databaseClock(t, service.store)
 	change := asks.Answered(model.AskAnswer{User: login, Selected: selected, At: at})
 	change.Who, change.At = person, at
 	settleAskAs(t, service, artifactID, blockID, blockAskOn(t, service, artifactID, blockID).ID, person, change)
@@ -964,7 +964,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			// The release before serves beside this build while the ask opens, and its settlement
 			// writes the ask's state into the block, as this build's does for it.
 			serveTwoBuilds(t, service.store)
@@ -983,7 +983,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			// Bob answers while the release before still serves: the roll window writes his answer,
 			// its options among it, into the live block.
 			bob := model.Actor{Kind: "user", ID: "bob"}
-			at := time.Now().UTC()
+			at := databaseClock(t, service.store)
 			change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 			change.Who, change.At = bob, at
 			settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
@@ -1043,7 +1043,7 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, spec)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1061,7 +1061,7 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 		t.Fatalf("remove the release before's process: %v", err)
 	}
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	at := time.Now().UTC()
+	at := databaseClock(t, service.store)
 	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 	change.Who, change.At = bob, at
 	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
@@ -1160,7 +1160,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 	prose := strings.TrimSpace(strings.Repeat("word ", (pmdoc.MaxDocumentBytes-1000)/len("word ")))
 	words := strings.TrimSpace(strings.Repeat("words ", 4000/len("words ")))
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, prose+"\n\n"+ask)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1171,7 +1171,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	at := time.Now().UTC()
+	at := databaseClock(t, service.store)
 	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, Text: &words, At: at})
 	change.Who, change.At = bob, at
 	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
@@ -1215,7 +1215,7 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 	const spec = "Context\n\n::::decision{#d1}\nWe ship on Friday.\n\n" + reading + "::::\n\n" +
 		":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, spec)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1270,7 +1270,7 @@ const carrySpec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\
 func approvedBeforeOneBuild(t *testing.T, reason string) (*Service, string, int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, carrySpec)
 	settleCurrentGeneration(t, service, artifactID)
