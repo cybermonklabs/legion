@@ -863,6 +863,10 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await releaseFocus(page);
   await selectWords(openThread.locator(".dispatch-markdown").first(), "the cat waits on it.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
+  // Drop the control's selection and wait for its bar to go: the first read below can come before
+  // the bar reads the next selection, and it would take the control's bar for the decided thread's.
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await expect(bar(page)).toHaveCount(0);
 
   // A decided suggestion's thread takes no reply.
   const turn = page.locator(`[data-turn="comment:${suggestion.id}"]`);
