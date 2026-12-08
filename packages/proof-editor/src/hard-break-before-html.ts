@@ -24,7 +24,7 @@
  *
  * Inline HTML holding a line feed on the line a hard break node opens, whatever text or marks
  * stand before it there, has each later line judged after the line above it as written, as the Go
- * renderer judges it (`writeInlineHTML` in render_inline.go): without its leading whitespace, it
+ * renderer judges it (`writeInlineHTML` in render_html_line.go): without its leading whitespace, it
  * stays where it changes nothing, and goes four columns past the paragraph's content, four in all,
  * where it would change the paragraph. micromark keeps one of those spaces inside the HTML value,
  * which the next write counts toward the four, so repeated saves keep the bytes. A line no text
@@ -71,7 +71,7 @@ const PAST_ANY_BLOCK = "    ";
 // and the conditions on which goldmark's block parser (parser/html_block.go of
 // github.com/yuin/goldmark v1.8.6), which Go's reader keeps, opens one beyond them. The Go
 // renderer asks its reader instead, of the line as it writes it (`indentHTMLLine` in
-// packages/envoy/internal/dispatch/pmdoc/render_inline.go), so a condition missing here writes
+// packages/envoy/internal/dispatch/pmdoc/render_html_line.go), so a condition missing here writes
 // bytes other than Go's, which the tests hold the two to.
 /** Types 2 to 5: a comment, a processing instruction, a declaration, a CDATA section. */
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
@@ -181,7 +181,7 @@ interface TreeNode {
  *  a table cell, with no other line ending between the two in the tree: no line feed in a text
  *  (Milkdown writes a soft break as one), in code or in HTML, whatever remark writes for it. A
  *  heading and a table cell hold none. The Go renderer's `htmlOnBreakLines`
- *  (packages/envoy/internal/dispatch/pmdoc/render_inline.go) is the same definition over Go's
+ *  (packages/envoy/internal/dispatch/pmdoc/render_html_line.go) is the same definition over Go's
  *  tree; this one reads the editor's tree, where a mark is a parent of what it holds, in one walk. */
 function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
   const found = new Set<TreeNode>();
