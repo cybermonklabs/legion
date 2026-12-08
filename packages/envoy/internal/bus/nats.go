@@ -90,14 +90,16 @@ type connectOpts struct {
 	startCheck         func(*Client) error
 	closedHook         func()
 	closeSettleBound   time.Duration
-	// clock is WithClock's clock, dialClock WithDialClock's and rereadClock WithRereadClock's, each
-	// clock.Real once parseConnectOptions has run (rereadClock stays nil for it, rereadClk);
+	// clock is WithClock's clock, dialClock WithDialClock's, rereadClock WithRereadClock's and
+	// overlapClock WithStreamReadOverlapClock's, each clock.Real once parseConnectOptions has run
+	// (the last two stay nil for it, rereadClk and overlapClk);
 	// reconnectWait and requestWait are WithReconnectWait's and
 	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
 	// withConnectedVersion's read of the server's version, nil for natsversion.ConnectedVersion.
 	clock            clock.Clock
 	dialClock        clock.Clock
 	rereadClock      clock.Clock
+	overlapClock     clock.Clock
 	reconnectWait    time.Duration
 	requestWait      time.Duration
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
@@ -909,6 +911,10 @@ type Client struct {
 	// it runs from, are on (WithRereadClock; nil is the real clock, rereadClk). It is set before
 	// the client connects and never changed.
 	rereadClock clock.Clock
+	// overlapClock is the clock the overlap between two stream reads of the session consumers is
+	// armed on (WithStreamReadOverlapClock; nil is the real clock, overlapClk). It is set before
+	// the client connects and never changed.
+	overlapClock clock.Clock
 	// pullClock is the clock each session consumer pull of this client marks the server heard on
 	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
 	// is set before the client connects and never changed.
@@ -1182,6 +1188,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
 		rereadClock:                 opts.rereadClock,
+		overlapClock:                opts.overlapClock,
 		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1383,6 +1390,19 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // it, and no caller outside a test may.
 func WithRereadClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.rereadClock = c })
+}
+
+// WithStreamReadOverlapClock replaces the clock the overlap between two stream reads of a
+// SessionConsumers over this client (sessionStreamReadOverlap) is armed on, the process's
+// (clock.Real), with c: each read of the stream's state starts once the one before it has answered
+// or has been out the overlap on c. A test of a program that connects through this package hands
+// it a clocktest.Fake, which reports the overlap the reads arm (AwaitArmedAt), so the test moves
+// the clock past the overlap once a read stalls and sees the next one start, rather than time how
+// long that took. Only the overlap is on c: a read's own bound is the client's own clock
+// (WithClock). It is exported for those tests, as WithKeepClock is: no deployment sets it, and no
+// caller outside a test may.
+func WithStreamReadOverlapClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.overlapClock = c })
 }
 
 // ensureStream ensures the stream through js, for at, the caller that ensures it (streamEnsure),
@@ -3372,6 +3392,16 @@ func (c *Client) SubjectsRereadEnded() time.Time {
 // rereadClk is the clock the reread gap runs on (WithRereadClock): clock.Real for a client that
 // set none.
 func (c *Client) rereadClk() clock.Clock { return cmp.Or(c.rereadClock, clock.Real()) }
+
+// overlapClk is the clock the overlap between two stream reads is armed on
+// (WithStreamReadOverlapClock): clock.Real for a client that set none, and for a nil one, as
+// ownClock answers.
+func (c *Client) overlapClk() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.overlapClock, clock.Real())
+}
 
 // ReachesNoSession reports whether a topic a caller names would deliver to no session at all: a
 // notification topic that neither the deployed stream nor this build captures, which takes core
