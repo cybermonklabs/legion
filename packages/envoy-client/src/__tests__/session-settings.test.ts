@@ -21,7 +21,7 @@ setDefaultTimeout(HANG_GUARD_MS);
 
 // Each section resolves one `credential` object. What this file is about is which file and which
 // variable a section reads, so a resolution is compared with that credential flattened to the
-// bearer it presents, under the name the section used to carry it: `token`.
+// bearer it presents.
 
 /** Dispatch as these tests compare it. */
 type DispatchWithToken =
@@ -45,7 +45,6 @@ function withToken(
 
 const tempDir = temporaryDirectories("session-settings");
 
-/** `value` as one single-quoted shell word, each `'` in it closed, escaped and reopened. */
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -98,15 +97,15 @@ describe("sessionSettings", () => {
     const envoyStarted = path.join(home, "envoy-started");
     const dispatchToken = fixtureSecret("dsp");
     const listenerToken = fixtureSecret("listener");
-    const waitFor = (file: string) => `while [ ! -e '${file}' ]; do sleep 0.02; done`;
+    const waitFor = (file: string) => `while [ ! -e ${shellQuote(file)} ]; do sleep 0.02; done`;
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!touch '${dispatchStarted}'; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
+        token: `!touch ${shellQuote(dispatchStarted)}; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
       },
       envoy: {
         ...envoyOn,
-        token: `!touch '${envoyStarted}'; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
+        token: `!touch ${shellQuote(envoyStarted)}; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
       },
     });
     const settings = await sessionSettings(
@@ -521,6 +520,7 @@ describe("sessionDispatchSettings", () => {
     ).toMatchObject({
       token: keptToken,
     });
+    expect(existsSync(runs)).toBe(true);
     expect(
       withToken(
         (await sessionDispatchSettings(chosen, env, { cwd: tempDir(), commands: "kept" })).dispatch
