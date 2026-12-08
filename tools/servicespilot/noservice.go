@@ -112,9 +112,9 @@ func checkNoService(meas *measurement, where string) []string {
 	return nil
 }
 
-// decideNoService is a no-service member's outcome: it needs no service once each configuration it
-// ran in holds two results that checkNoService took as evidence; otherwise the pilot has not
-// measured it. It starts, measures and waits for nothing, so no bar applies.
+// decideNoService needs two results in each configuration selected with no-test-services.
+// Historical untagged configurations remain diagnostic, not additional proof requirements.
+// This result minimum is separate from the owned-start round minimum; no bar applies.
 func decideNoService(d decision, actions []*action) decision {
 	var short, unrelated []string
 	measured := false
@@ -126,8 +126,11 @@ func decideNoService(d decision, actions []*action) decision {
 			d.Status, d.Reason = "not measured", "no executed result in the runs read"+a.Key.suffix()
 			return d
 		}
-		measured = true
 		for _, c := range a.Configs {
+			if !c.NoServiceRequired {
+				continue
+			}
+			measured = true
 			n, inServiceJobs := 0, 0
 			for _, meas := range c.Results {
 				if meas.serviceJob {
@@ -140,7 +143,7 @@ func decideNoService(d decision, actions []*action) decision {
 					}
 				}
 			}
-			if n < minResults {
+			if n < minNoServiceResults {
 				line := fmt.Sprintf("%s%s has %s that ran tagged %s in a job with no service container on its GitHub surface and passed with a case run and no missing-service skip, of %d executed", c.Config, a.Key.suffix(), plural(n, "result"), noTestServices, len(c.Results))
 				if inServiceJobs > 0 {
 					line += fmt.Sprintf(" (%d more did so in a job whose workflow declares services or whose jobs API shows an %s step, or in no job the workflows and the jobs API name)", inServiceJobs, containersStep)
@@ -151,7 +154,7 @@ func decideNoService(d decision, actions []*action) decision {
 	}
 	switch {
 	case !measured:
-		d.Status, d.Reason = "not measured", "no executed result in the runs read"
+		d.Status, d.Reason = "not measured", "0 results that ran tagged "+noTestServices+": no selected configuration carries the tag"
 	case len(short) > 0:
 		d.Status, d.Reason = "not measured", strings.Join(short, "; ")
 	default:

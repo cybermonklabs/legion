@@ -27,6 +27,9 @@ func render(rec *record) string {
 	line("A configuration is the job's `--config` values other than `ci` (`plain` for none) and its runner's CPU.")
 	line("A target's configurations are each one a `bazel test` command of the runs selected it in, by its BEP (its `targetConfigured`, `targetCompleted`, `testSummary` or a `testResult`), whether or not an attempt of it ran there; a `bazel build` command selects no test.")
 	line("A median is over the results in one configuration: on the job's servers, or with its start, on its own servers.")
+	line("An owned configuration/shard needs starts from at least %d original CI rounds before either moves or waits can set a bar.", minOwnedRounds)
+	line("A round is the resolved original job's `(run_id, run_attempt)`, not a job ID, snapshot alias, Bazel invocation, run number or retry attempt.")
+	line("All distinct executed attempts stay in the median, failed retries included; missing original job identity supplies no qualifying round.")
 	line("Its start is, for Postgres, `initdb` + `healthy` + `template` (`start` is the part of `healthy` before the server first answers),")
 	line("for NATS the sum of `nats-start`, `nats-jetstream`, `nats-ready` and `nats-accounts`, each summed over its servers,")
 	line("and for each server its test started itself as a process (Postgres, NATS, PgBouncer or SeaweedFS), `process-start` + `process-ready`, paired by service and pid, with each `process-prepare`, from its `services-start.jsonl`.")
@@ -37,11 +40,13 @@ func render(rec *record) string {
 	line("A result's `services-start.jsonl` must hold the start of each server it is shown to have started: each `itest_service` that svcinit's `Starting` line in its `test.log` names, by the pid of svcinit's health check (its `initdb`, `start` and `healthy`, or its `process-start` and `process-ready`),")
 	line("and, for each test whose target declares `starts-process:<service>:<test>` and that passed in its `test.xml`, a `process-start` and `process-ready` of a `<service>` server that no `itest_service` started; the reader refuses a result that misses one, naming it.")
 	line("The limit is 60 s for `small` and 300 s for `medium` (a target that declares no size is `medium`), and the bar is half of it.")
-	line("A configuration with fewer than %d results with its start is not measured, and its target does not move.", minResults)
+	line("A configuration/shard with fewer than %d qualifying owned CI rounds is not measured: its target neither moves nor waits.", minOwnedRounds)
 	line("A member tagged `no-test-services` (the inventory's no-service class) needs no service: it starts and measures no server, takes no server URL and is in no ranking.")
-	line("The tag empties every server URL in its env and says nothing of its job, so it needs no service once each configuration has %d results that ran with the tag in a job whose workflow declares no `services:`", minResults)
+	line("The tag empties every server URL in its env and says nothing of its job, so it needs no service once each configuration selected with that tag has %d results that ran with it in a job whose workflow declares no `services:`", minNoServiceResults)
 	line("and whose jobs API shows no `Initialize containers` step (no service container was declared or started on the job's GitHub surface; the reader reads no job script),")
 	line("and passed with a case run, none skipped for want of a service or failed, and no line in its `services-start.jsonl`.")
+	line("Historical untagged configurations remain diagnostic; they neither establish the current required configurations nor supply no-service proof. Their startup lines or wrappers still contradict a no-service claim.")
+	line("Exit 0 means a diagnostic record was written and its kept file agrees, not that every target qualified. Check the deciding record separately for completeness.")
 	line("")
 
 	line("## Runs")
@@ -186,6 +191,25 @@ func render(rec *record) string {
 	}
 	line("")
 
+	line("## Qualifying owned CI rounds")
+	line("")
+	line("Original identities are `run_id@run_attempt` from the job whose timestamps resolved the invocation, not the snapshot aliases in Targets.")
+	line("The attempt count includes every owned executed Bazel TestResult; several attempts, invocations or jobs in one original round qualify only once.")
+	line("No-service proof uses its separate result minimum, not this owned-start round count.")
+	line("")
+	line("| target | shard | configuration | Bazel attempts with their start | qualifying CI rounds | original identities |")
+	line("| --- | --- | --- | --- | --- | --- |")
+	for _, a := range rec.Actions {
+		for _, c := range a.Configs {
+			var rounds []string
+			for _, round := range c.Rounds {
+				rounds = append(rounds, round.String())
+			}
+			line("| `%s` | %s | %s | %d | %d | %s |", a.Key.Label, a.Key.shard(), c.Config, len(c.Own), len(c.Rounds), dash(strings.Join(rounds, ", ")))
+		}
+	}
+	line("")
+
 	line("## Servers started as processes")
 	line("")
 	line("Each result whose `services-start.jsonl` holds a server started as a process, by its test or by svcinit for an `itest_service` other than Postgres (SeaweedFS), or such a server's preparation, apart from the phases of its `rules_itest` Postgres services and its embedded NATS servers.")
@@ -255,7 +279,7 @@ func render(rec *record) string {
 
 	line("## Postgres targets by median testAttemptDurationMillis")
 	line("")
-	line("Each Postgres test action is ranked by the median of all its executed testAttemptDurationMillis values in the runs read.")
+	line("Each Postgres client action is ranked by the median of all its executed testAttemptDurationMillis values in the runs read; no-service and approved image-subject exceptions are excluded.")
 	line("The configuration columns retain their separate medians. Decisions use those configuration medians, not the pooled ranking.")
 	line("")
 	line("| rank | target | shard | median (s) | in | each configuration: median (s) (results) |")
@@ -292,7 +316,7 @@ func render(rec *record) string {
 		line("")
 		line("## Artifacts that hold a target and that no job of the jobs API writes")
 		line("")
-		line("Their results count; their suite comes from the artifact's name, and no S counts them.")
+		line("Their results remain diagnostic and in the medians, but supply no qualifying owned CI round; their suite comes from the artifact's name, and no S counts them.")
 		line("")
 		for _, name := range rec.Unmapped {
 			line("- %s", name)

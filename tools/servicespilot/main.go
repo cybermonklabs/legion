@@ -5,8 +5,12 @@
 // not), it gives the action's executed results from the BEP of each run's bazel-bep-* artifacts,
 // the parts of its services' start from its
 // test.outputs/services-start.jsonl, its median with that start against half its size's limit, and
-// its suite's work path from the run's jobs API, and it decides whether the target moves or waits,
-// with the bar that keeps it. A target that a line of bazel/go/services-r10-exceptions.txt names is
+// its suite's work path from the run's jobs API, and decides whether the target moves or waits,
+// with the bar that keeps it. Owned starts from at least two original CI rounds are required for every
+// configuration/shard before either moves or waits can set a bar. Every distinct executed Bazel
+// attempt stays in the median, failed retries included. Round identities come only from the
+// original job after timestamp resolution, never the input aliases, job IDs or Bazel run numbers.
+// A target that a line of bazel/go/services-r10-exceptions.txt names is
 // excepted before any measurement: an image-subject test that keeps Docker in a no-sandbox target
 // of its own and takes no service URL from the job, by the approved test-isolation spec version the
 // line's hash names, so it owns no server and keeps none of the job's (R10's exceptions). Then it
@@ -37,10 +41,15 @@
 // attempt uploaded over an earlier one's are read under no job of the earlier attempt. The record
 // names each copy it reads no result from. A suite run in which a job of the suite failed, was
 // cancelled or had not ended reads no work path.
+// Two invocations or jobs in one original run attempt are still one round; a carried job keeps
+// its earlier run_id/run_attempt. Missing job identity supplies no qualifying owned round.
+// No-service proof instead keeps its separate two-result minimum in configurations selected with
+// no-test-services; untagged historical configurations remain diagnostic, not required proof.
 //
-// Exit codes: 0 the record written and the kept file agrees with it; 1 a measurement the reader
-// refuses or a malformed exceptions line (no record is written), or a kept file that disagrees
-// with the record (the record is written); 2 a usage error.
+// Exit codes: 0 a diagnostic record was written and the kept file agrees with it, NOT that every
+// member qualified; 1 a measurement the reader refuses or a malformed exceptions line (no record
+// is written), or kept disagreement (the record is written); 2 a usage error.
+// Check a deciding record separately for completeness; the CLI also writes incomplete records.
 package main
 
 import (

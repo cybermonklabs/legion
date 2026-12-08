@@ -1,0 +1,27 @@
+An actual CI result of a version harness that starts no server, from run 48025611261, attempt 1.
+Source head f37961b8833f1b4f926b1e36be8eba07d48753b6.
+Job 147343422571, envoy-go-checks / envoy-go-checks, on ubuntu-24.04: its jobs API steps hold no
+Initialize containers step, and its workflow declares no services.
+Artifact bazel-bep-envoy-go-checks-envoy-go-checks-1, id 16153158591,
+created and updated 2026-12-08T09:39:50Z,
+archive digest sha256:371e01b22905e7eaed3c1f81375e166a460f47188f6737357cc524f2ce157456.
+Invocation UUID 98413aba-76e3-4de5-9315-a991f107ba19.
+
+The existing reader's capture command forms (ARTIFACTS is its owned artifact directory):
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48025611261/attempts/1/jobs?per_page=100'
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48025611261/artifacts?per_page=100'
+  gh run download 48025611261 -R cybermonklabs/legion -p 'bazel-bep-*' -D "$ARTIFACTS"
+
+forced-order-offline/test.xml is the test.xml of //packages/envoy/scripts:forced_order_offline_v2_15_1_test
+in that artifact, byte for byte (SHA-256
+c8227122d5e314e7125d4a884dc342d8d41ba848eaa553ff98fc4be6eff7aaef): one case that ran and passed,
+`forced-order-offline.test.sh 2.15.1: 0 failed of 3`, three `-build-only` builds and no server.
+The artifact holds no test.outputs/services-start.jsonl for that target. The artifact's BEP
+(SHA-256 13dfb0d040518eaa698b2a0185b7ef8f42f36ecc34f12591846f78c397c8b996) gives the target
+targetKind sh_test rule, testSize MEDIUM, the one tag block-network, and a PASSED testResult of
+402681 ms under linux-sandbox; qualification_test.go writes those values into its BEP.
+
+Synthetic, and labelled so in qualification_test.go: the tag no-test-services (this run predates
+it), the run and job envelopes, and the second result, which repeats this capture in a second
+synthetic run because the class needs two results. No start is read or written for either.
+The original snapshot is partial; this file is parser input, never a deciding cohort.

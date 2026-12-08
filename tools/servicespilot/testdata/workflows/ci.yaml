@@ -1,6 +1,6 @@
 # Written by hand for tools/servicespilot's tests from .github/workflows/ci.yaml at b23ea834: the
-# jobs changes, daemon-go and envoy-go, each with the `needs` and `uses` it has there, and nothing
-# the reader does not read.
+# jobs changes, daemon-go and envoy-go, each with the `needs` and `uses` it has there, and
+# envoy-go-checks as ci.yaml has it at f37961b8, and nothing the reader does not read.
 name: CI
 
 jobs:
@@ -17,3 +17,7 @@ jobs:
   envoy-go:
     needs: changes
     uses: ./.github/workflows/ci-job-envoy-go.yaml
+
+  envoy-go-checks:
+    needs: changes
+    uses: ./.github/workflows/ci-job-envoy-go-checks.yaml

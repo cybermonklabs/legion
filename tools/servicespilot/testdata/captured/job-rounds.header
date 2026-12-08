@@ -1,0 +1,23 @@
+Real GitHub jobs identity field subsets, captured 2026-12-08T13:19:18Z.
+Parser fixtures only; not startup measurements for the deciding pilot.
+Run 48011662544, attempts 1 and 2, pull request 7783, event pull_request,
+workflow .github/workflows/ci.yaml, head 19019a2e7a39713883efdbd402af0be611b47c64.
+
+Original commands (both complete responses and their commands are retained in private evidence):
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48011662544/attempts/1/jobs?per_page=100' > attempt-1-jobs.json
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48011662544/attempts/2/jobs?per_page=100' > attempt-2-jobs.json
+  gh api repos/cybermonklabs/legion/actions/runs/48011662544 --jq '{id,name,event,head_sha,run_attempt,path,pull_requests:[.pull_requests[].number]}' > run.json
+
+Original SHA-256:
+  attempt-1-jobs.json b1b2358dbd9424ed514886e48930185aef720e16339e9b00112220d610353690
+  attempt-2-jobs.json b7757bc653289fa05f39bb58d0e38047cecd21592b309d760ffdf6687ba02d86
+  run.json fc35be3982cf8352b1d56b54bdda488eabe9d4d4049223ac26262f82cde8bf2e
+
+The public jobs files are explicitly field subsets, not the complete original responses:
+  {total_count, jobs: [.jobs[] | {id, run_id, run_attempt}]}
+All 22 original job identities in each response are retained without changing a value.
+Branch and runner details are omitted to keep private issue and machine names out of public files.
+run.json is the original safe metadata response, unchanged.
+These reads started or retried no CI work.
+Copied, aliased, missing-identity and carried-job variants in qualification_test.go are synthetic,
+not claims about jobs actually rerun in this capture.

@@ -17,6 +17,7 @@ import (
 // apiJob is one job of a run's jobs API.
 type apiJob struct {
 	ID          int64     `json:"id"`
+	RunID       int64     `json:"run_id"`
 	RunAttempt  int       `json:"run_attempt"`
 	HeadSHA     string    `json:"head_sha"`
 	Name        string    `json:"name"`
@@ -78,6 +79,15 @@ func (j apiJob) state() string {
 		return "still " + dash(j.Status)
 	}
 	return "ended " + dash(j.Conclusion)
+}
+
+// round is the original execution's identity from the resolved jobs API entry, never the
+// snapshot alias. Carried jobs keep their earlier run_attempt; incomplete entries supply none.
+func (j *apiJob) round() (runRef, bool) {
+	if j == nil || j.RunID <= 0 || j.RunAttempt <= 0 {
+		return runRef{}, false
+	}
+	return runRef{ID: j.RunID, Attempt: j.RunAttempt}, true
 }
 
 // holds is true when the moment ms (since the epoch) falls within the job's run. The jobs API gives

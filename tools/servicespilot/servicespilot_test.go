@@ -40,6 +40,7 @@ const (
 type fakeResult struct {
 	label          string
 	shard, shards  int // 0 reads as 1
+	attempt        int // Bazel's retry attempt; 0 reads as 1, never a GitHub round
 	seconds        float64
 	status         string // "" reads as PASSED
 	cachedLocally  bool
@@ -90,7 +91,9 @@ type fakeJob struct {
 	// containers gives it the Initialize containers step of a job that starts service containers.
 	containers bool
 	attempt    int // its run_attempt; 0 reads as its run's attempt, or 1
-	offset     int // the seconds after its run's start at which it starts
+	// missingIdentity omits the original run_id/run_attempt fields from this synthetic job.
+	missingIdentity bool
+	offset          int // the seconds after its run's start at which it starts
 	// status and conclusion are the jobs API's; "" reads as completed and success. A job whose
 	// status is in_progress has no conclusion and no completed_at.
 	status, conclusion string
@@ -205,6 +208,10 @@ func writeRun(t *testing.T, dir string, run fakeRun) {
 			"labels": []string{label},
 			"steps":  steps,
 		})
+		if job.missingIdentity {
+			delete(jobs[len(jobs)-1], "run_id")
+			delete(jobs[len(jobs)-1], "run_attempt")
+		}
 	}
 	writeFile(t, filepath.Join(runDir, "jobs.json"), []byte(jsonLine(t, map[string]any{"total_count": len(jobs), "jobs": jobs})))
 	for id, log := range run.logs {
@@ -286,12 +293,22 @@ func writeArtifact(t *testing.T, runDir string, began time.Time, a fakeArtifact)
 		}
 	}
 	for i, r := range a.results {
+		attempt := max(r.attempt, 1)
 		shard := max(r.shard, 1)
 		rel := strings.Replace(strings.TrimPrefix(r.label, "//"), ":", "/", 1)
 		if shards[r.label] > 1 {
 			rel = filepath.Join(rel, fmt.Sprintf("shard_%d_of_%d", shard, shards[r.label]))
 		}
 		uri := "file:///home/runner/.cache/bazel/_bazel_runner/0/execroot/_main/bazel-out/" + cpu + "-fastbuild/testlogs/" + rel
+		logRel, xmlRel := filepath.Join(rel, "test.log"), filepath.Join(rel, "test.xml")
+		if slices.ContainsFunc(a.results[i+1:], func(next fakeResult) bool {
+			return next.label == r.label && max(next.shard, 1) == shard && max(next.attempt, 1) > attempt
+		}) {
+			logRel = filepath.Join(rel, "test_attempts", fmt.Sprintf("attempt_%d.log", attempt))
+			xmlRel = filepath.Join(rel, "test_attempts", fmt.Sprintf("attempt_%d.xml", attempt))
+		}
+		logURI := strings.TrimSuffix(uri, rel) + filepath.ToSlash(logRel)
+		xmlURI := strings.TrimSuffix(uri, rel) + filepath.ToSlash(xmlRel)
 		status := r.status
 		if status == "" {
 			status = "PASSED"
@@ -301,7 +318,7 @@ func writeArtifact(t *testing.T, runDir string, began time.Time, a fakeArtifact)
 			execution["cachedRemotely"] = true
 		}
 		result := map[string]any{
-			"testActionOutput":            []map[string]any{{"name": "test.log", "uri": uri + "/test.log"}, {"name": "test.xml", "uri": uri + "/test.xml"}},
+			"testActionOutput":            []map[string]any{{"name": "test.log", "uri": logURI}, {"name": "test.xml", "uri": xmlURI}},
 			"testAttemptDurationMillis":   fmt.Sprint(int64(math.Round(r.seconds * 1000))),
 			"status":                      status,
 			"testAttemptStartMillisEpoch": fmt.Sprint(began.Add(time.Duration(i) * time.Second).UnixMilli()),
@@ -311,10 +328,9 @@ func writeArtifact(t *testing.T, runDir string, began time.Time, a fakeArtifact)
 			result["cachedLocally"] = true
 		}
 		bep.WriteString(jsonLine(t, map[string]any{
-			"id":         map[string]any{"testResult": map[string]any{"label": r.label, "run": 1, "shard": shard, "attempt": 1, "configuration": map[string]any{"id": "cfg"}}},
+			"id":         map[string]any{"testResult": map[string]any{"label": r.label, "run": 1, "shard": shard, "attempt": attempt, "configuration": map[string]any{"id": "cfg"}}},
 			"testResult": result,
 		}))
-		out := filepath.Join(dir, "testlogs", rel)
 		if r.timing != "" {
 			// A timing file named by its path under testdata, else one of the synthetic ones.
 			path := r.timing
@@ -333,10 +349,10 @@ func writeArtifact(t *testing.T, runDir string, began time.Time, a fakeArtifact)
 					kept = append(kept, line)
 				}
 			}
-			writeFile(t, filepath.Join(out, "test.outputs", "services-start.jsonl"), []byte(strings.Join(kept, "")))
+			writeFile(t, filepath.Join(dir, "testlogs", outputsDir(logRel), "services-start.jsonl"), []byte(strings.Join(kept, "")))
 		}
 		if r.xml != "" {
-			writeFile(t, filepath.Join(out, "test.xml"), []byte(readFile(t, r.xml)))
+			writeFile(t, filepath.Join(dir, "testlogs", xmlRel), []byte(readFile(t, r.xml)))
 		}
 		// A service_test's test.log holds svcinit's lines: the captured one of a target of
 		// //bazel/postgres:server alone, unless the result names its own.
@@ -345,7 +361,7 @@ func writeArtifact(t *testing.T, runDir string, began time.Time, a fakeArtifact)
 			log = svcinitLog
 		}
 		if log != "" {
-			writeFile(t, filepath.Join(out, "test.log"), []byte(readFile(t, log)))
+			writeFile(t, filepath.Join(dir, "testlogs", logRel), []byte(readFile(t, log)))
 		}
 	}
 	for _, label := range labels {
@@ -512,7 +528,7 @@ func TestTheCapturedRunNamesEveryTargetNotMeasured(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "services-kept.txt"), nil)
 	r := readArgs(t, dir, []string{"--runs", "47556742744", "--members", "testdata/captured/members.tsv",
-		"--kept", filepath.Join(dir, "services-kept.txt"), "--workflows", "testdata/workflows",
+		"--kept", filepath.Join(dir, "services-kept.txt"), "--exceptions", filepath.Join(dir, "absent-exceptions.txt"), "--workflows", "testdata/workflows",
 		"--dir", "testdata/captured", "--out", filepath.Join(dir, "services-pilot.md")})
 	r.wantCode(t, 0)
 	for _, label := range []string{bothTarget, pgTarget, "//packages/daemon/internal/dispatch:dispatch_test",
@@ -1370,7 +1386,7 @@ func TestAWrappedMembersLinesAreOneMemberWithEachClass(t *testing.T) {
 func withRace(run fakeRun, command string, unrun fakeUnrun) fakeRun {
 	run.jobs = append(run.jobs, fakeJob{id: run.id*10 + 2, name: "daemon-go / daemon-go-race (daemon 1)", seconds: 600})
 	run.artifacts = append(run.artifacts, fakeArtifact{name: "bazel-bep-daemon-go-race-daemon-1", configs: []string{"race"},
-		kinds: run.artifacts[0].kinds, command: command, unrun: []fakeUnrun{unrun}})
+		kinds: run.artifacts[0].kinds, tags: run.artifacts[0].tags, command: command, unrun: []fakeUnrun{unrun}})
 	return run
 }
 

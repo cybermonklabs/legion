@@ -15,6 +15,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/servicespilot",
     visibility = ["//visibility:private"],
+    deps = ["//tools/bazelci/bep"],
 )
 
 go_binary(
@@ -25,7 +26,13 @@ go_binary(
 
 go_test(
     name = "servicespilot_test",
-    srcs = ["servicespilot_test.go"],
-    data = glob(["testdata/**"]),
+    srcs = [
+        "bep_test.go",
+        "qualification_test.go",
+        "servicespilot_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//tools:bazelci_testdata",  # keep
+    ],
     embed = [":servicespilot_lib"],
 )

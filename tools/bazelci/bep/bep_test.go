@@ -274,3 +274,76 @@ func TestInvocationSetupAcceptsZeroAndLargestRepresentableMilliseconds(t *testin
 		}
 	}
 }
+
+func TestCapturedInvocationMetadata(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		shape string
+		start string
+	}{
+		{"flaky", "2026-12-05T22:24:28.067Z"},
+		{"sharded", "2026-12-05T22:24:25.287Z"},
+		{"remote-hit", "2026-12-05T22:24:12.395Z"},
+		{"action-cache-hit", "2026-12-05T22:24:38.257Z"},
+	} {
+		t.Run(row.shape, func(t *testing.T) {
+			s := readShape(t, row.shape)
+			want, err := time.Parse(time.RFC3339Nano, row.start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Started == nil || !s.Started.Start.Equal(want) {
+				t.Fatalf("BuildStarted %+v, want start %s", s.Started, row.start)
+			}
+			if len(s.OptionsParsed) != 1 || !slices.Contains(s.OptionsParsed[0].ExplicitCmdLine, "--local_test_jobs=1") ||
+				!slices.Contains(s.OptionsParsed[0].CmdLine, "--local_test_jobs=1") {
+				t.Fatalf("lost parsed options: %+v", s.OptionsParsed)
+			}
+			for _, r := range s.TestResults {
+				i := slices.IndexFunc(s.Configurations, func(c bep.Configuration) bool { return c.ID == r.ID.Configuration })
+				if i < 0 || s.Configurations[i].CPU != "k8" || s.Configurations[i].IsTool {
+					t.Errorf("result %+v has no target CPU metadata in %+v", r.ID, s.Configurations)
+				}
+			}
+		})
+	}
+}
+
+func TestInvocationMetadataKeepsTimestampFallbackAndToolConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, fields string
+		want         time.Time
+	}{
+		{"timestamp", `"startTime":"2026-12-05T22:24:28.067Z"`, time.Date(2026, 12, 5, 22, 24, 28, 67_000_000, time.UTC)},
+		{"millisecond string", `"startTimeMillis":"1796509468067"`, time.UnixMilli(1796509468067).UTC()},
+		{"millisecond number", `"startTimeMillis":1796509468067`, time.UnixMilli(1796509468067).UTC()},
+		{"missing time", `"command":"test"`, time.Time{}},
+		{"explicit zero milliseconds", `"startTimeMillis":"0","startTime":"2026-12-05T22:24:28.067Z"`, time.UnixMilli(0).UTC()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// Synthetic metadata, with Bazel's captured field shapes and no replacement decoder.
+			data := `{"id":{"started":{}},"started":{` + row.fields + `}}
+{"id":{"optionsParsed":{}},"optionsParsed":{"explicitCmdLine":["--config=ci","--config=race"],"cmdLine":["--config=ci","--local_test_jobs=3","--config=race"]}}
+{"id":{"configuration":{"id":"target"}},"configuration":{"cpu":"aarch64"}}
+{"id":{"configuration":{"id":"tool"}},"configuration":{"cpu":"k8","isTool":true}}
+`
+			s, err := bep.Read(strings.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !s.Started.Start.Equal(row.want) {
+				t.Errorf("start %v, want %v", s.Started.Start, row.want)
+			}
+			if len(s.OptionsParsed) != 1 || s.OptionsParsed[0].Event != 1 ||
+				!slices.Equal(s.OptionsParsed[0].ExplicitCmdLine, []string{"--config=ci", "--config=race"}) ||
+				!slices.Equal(s.OptionsParsed[0].CmdLine, []string{"--config=ci", "--local_test_jobs=3", "--config=race"}) {
+				t.Errorf("parsed options changed: %+v", s.OptionsParsed)
+			}
+			want := []bep.Configuration{{Event: 2, ID: "target", CPU: "aarch64"}, {Event: 3, ID: "tool", CPU: "k8", IsTool: true}}
+			if !slices.Equal(s.Configurations, want) {
+				t.Errorf("configurations %+v, want %+v", s.Configurations, want)
+			}
+		})
+	}
+}

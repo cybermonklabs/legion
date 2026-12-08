@@ -1,20 +1,15 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"os"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// The BEP file of one bazel test command (--build_event_json_file): one JSON object for each build
-// event, in proto3's JSON form, where an int64 is a string. The CI cache work's planned
-// tools/bazelci/bep is not in this tree, so the reader decodes the events it needs itself.
+// The pilot projects the shared newline-delimited BEP reader into its analysis model.
+// ReadFile needs only the captured BEP, not a collector manifest or compact execution log.
 
 // bepFile is what the reader takes from one BEP file.
 type bepFile struct {
@@ -51,187 +46,86 @@ type bepResult struct {
 	Log, XML              string // the file's path under testlogs/, "" when the event names none
 }
 
-type bepEvent struct {
-	ID struct {
-		Started    *struct{} `json:"started"`
-		TestResult *struct {
-			Label         string `json:"label"`
-			Run           int    `json:"run"`
-			Shard         int    `json:"shard"`
-			Attempt       int    `json:"attempt"`
-			Configuration struct {
-				ID string `json:"id"`
-			} `json:"configuration"`
-		} `json:"testResult"`
-		TestSummary *struct {
-			Label         string `json:"label"`
-			Configuration struct {
-				ID string `json:"id"`
-			} `json:"configuration"`
-		} `json:"testSummary"`
-		TargetConfigured *struct {
-			Label string `json:"label"`
-		} `json:"targetConfigured"`
-		TargetCompleted *struct {
-			Label         string `json:"label"`
-			Configuration struct {
-				ID string `json:"id"`
-			} `json:"configuration"`
-		} `json:"targetCompleted"`
-		Configuration *struct {
-			ID string `json:"id"`
-		} `json:"configuration"`
-		OptionsParsed *struct{} `json:"optionsParsed"`
-	} `json:"id"`
-	Started *struct {
-		Command         string      `json:"command"`
-		UUID            string      `json:"uuid"`
-		StartTimeMillis json.Number `json:"startTimeMillis"`
-		StartTime       string      `json:"startTime"`
-	} `json:"started"`
-	TestResult *struct {
-		TestActionOutput []struct {
-			Name string `json:"name"`
-			URI  string `json:"uri"`
-		} `json:"testActionOutput"`
-		Millis        json.Number `json:"testAttemptDurationMillis"`
-		StartMillis   json.Number `json:"testAttemptStartMillisEpoch"`
-		Status        string      `json:"status"`
-		CachedLocally bool        `json:"cachedLocally"`
-		ExecutionInfo struct {
-			Strategy       string `json:"strategy"`
-			CachedRemotely bool   `json:"cachedRemotely"`
-		} `json:"executionInfo"`
-	} `json:"testResult"`
-	TestSummary *struct {
-		ShardCount int `json:"shardCount"`
-	} `json:"testSummary"`
-	Configured *struct {
-		TargetKind string   `json:"targetKind"`
-		TestSize   string   `json:"testSize"`
-		Tag        []string `json:"tag"`
-	} `json:"configured"`
-	Configuration *struct {
-		CPU    string `json:"cpu"`
-		IsTool bool   `json:"isTool"`
-	} `json:"configuration"`
-	OptionsParsed *struct {
-		ExplicitCmdLine []string `json:"explicitCmdLine"`
-		CmdLine         []string `json:"cmdLine"`
-	} `json:"optionsParsed"`
-}
-
 // testCommands are the commands whose BEP selects the tests they run.
 var testCommands = []string{"test", "coverage"}
 
 func readBEP(path string) (*bepFile, error) {
-	f, err := os.Open(path)
+	stream, err := bep.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
 	b := &bepFile{Configs: "plain", CPU: map[string]string{}, Kind: map[string]string{}, Size: map[string]string{}, Tags: map[string][]string{}, Shards: map[string]int{}, Selected: map[string]string{}}
-	// selected gives each target the id of its configuration, "" while no event of it names one
-	// (a targetConfigured names none); targetCPUs are the CPUs of the configurations that are not
-	// the tools'.
-	selected := map[string]string{}
+	if started := stream.Started; started != nil {
+		b.Command, b.UUID = started.Command, started.UUID
+		if !started.Start.IsZero() {
+			b.StartMillis = started.Start.UnixMilli()
+		}
+	}
+	for _, options := range stream.OptionsParsed {
+		// The job's own --config values are explicit; .bazelrc's expansions are shared.
+		var configs []string
+		for _, arg := range options.ExplicitCmdLine {
+			if c, ok := strings.CutPrefix(arg, "--config="); ok && c != "ci" && !slices.Contains(configs, c) {
+				configs = append(configs, c)
+			}
+		}
+		if len(configs) > 0 {
+			slices.Sort(configs)
+			b.Configs = strings.Join(configs, "+")
+		}
+		for _, arg := range options.CmdLine {
+			if n, ok := strings.CutPrefix(arg, "--local_test_jobs="); ok {
+				_, _ = fmt.Sscan(n, &b.LocalTestJobs)
+			}
+		}
+	}
 	var targetCPUs []string
+	for _, config := range stream.Configurations {
+		b.CPU[config.ID] = cpuName(config.CPU)
+		if !config.IsTool {
+			addOnce(&targetCPUs, cpuName(config.CPU))
+		}
+	}
+	selected := map[string]string{}
 	selects := func(label, config string) {
 		label = normalizeLabel(label)
 		if selected[label] == "" {
 			selected[label] = config
 		}
 	}
-	dec := json.NewDecoder(bufio.NewReader(f))
-	for {
-		var e bepEvent
-		if err := dec.Decode(&e); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+	for _, target := range stream.Configured {
+		// Aborted analysis still selects the target even without a configured payload.
+		label := normalizeLabel(target.Label)
+		selects(label, "")
+		b.Kind[label], b.Size[label], b.Tags[label] = target.TargetKind, target.TestSize, target.Tags
+	}
+	for _, target := range stream.Completed {
+		selects(target.Label, target.Configuration)
+	}
+	for _, summary := range stream.TestSummaries {
+		selects(summary.Label, summary.Configuration)
+		b.Shards[normalizeLabel(summary.Label)] = int(summary.ShardCount)
+	}
+	for _, result := range stream.TestResults {
+		id := result.ID
+		selects(id.Label, id.Configuration)
+		r := bepResult{
+			Label: normalizeLabel(id.Label), Run: max(int(id.Run), 1), Shard: max(int(id.Shard), 1), Attempt: max(int(id.Attempt), 1),
+			ConfigID: id.Configuration, Status: result.Status, Millis: result.Duration.Milliseconds(),
+			CachedLocally: result.CachedLocally, Remote: result.ExecutionInfo.CachedRemotely, Strategy: result.ExecutionInfo.Strategy,
 		}
-		switch {
-		case e.ID.Started != nil && e.Started != nil:
-			b.Command, b.UUID = e.Started.Command, e.Started.UUID
-			switch {
-			case e.Started.StartTimeMillis != "":
-				if b.StartMillis, err = e.Started.StartTimeMillis.Int64(); err != nil {
-					return nil, fmt.Errorf("%s: startTimeMillis %q: %w", path, e.Started.StartTimeMillis, err)
-				}
-			case e.Started.StartTime != "":
-				start, err := time.Parse(time.RFC3339Nano, e.Started.StartTime)
-				if err != nil {
-					return nil, fmt.Errorf("%s: startTime %q: %w", path, e.Started.StartTime, err)
-				}
-				b.StartMillis = start.UnixMilli()
-			}
-		case e.ID.OptionsParsed != nil && e.OptionsParsed != nil:
-			// The job's own --config values are the explicit ones: the bazel-test action passes
-			// --config=ci and the unit's flags, and .bazelrc's expansion of them is the same for all.
-			var configs []string
-			for _, arg := range e.OptionsParsed.ExplicitCmdLine {
-				if c, ok := strings.CutPrefix(arg, "--config="); ok && c != "ci" && !slices.Contains(configs, c) {
-					configs = append(configs, c)
-				}
-			}
-			if len(configs) > 0 {
-				slices.Sort(configs)
-				b.Configs = strings.Join(configs, "+")
-			}
-			for _, arg := range e.OptionsParsed.CmdLine {
-				if n, ok := strings.CutPrefix(arg, "--local_test_jobs="); ok {
-					_, _ = fmt.Sscan(n, &b.LocalTestJobs)
-				}
-			}
-		case e.ID.Configuration != nil && e.Configuration != nil:
-			b.CPU[e.ID.Configuration.ID] = cpuName(e.Configuration.CPU)
-			if !e.Configuration.IsTool {
-				addOnce(&targetCPUs, cpuName(e.Configuration.CPU))
-			}
-		case e.ID.TargetConfigured != nil:
-			// An aborted payload (its analysis failed) selects the target all the same.
-			selects(e.ID.TargetConfigured.Label, "")
-			if e.Configured != nil {
-				label := normalizeLabel(e.ID.TargetConfigured.Label)
-				b.Kind[label] = e.Configured.TargetKind
-				b.Size[label] = e.Configured.TestSize
-				b.Tags[label] = e.Configured.Tag
-			}
-		case e.ID.TargetCompleted != nil:
-			selects(e.ID.TargetCompleted.Label, e.ID.TargetCompleted.Configuration.ID)
-		case e.ID.TestSummary != nil:
-			selects(e.ID.TestSummary.Label, e.ID.TestSummary.Configuration.ID)
-			if e.TestSummary != nil {
-				b.Shards[normalizeLabel(e.ID.TestSummary.Label)] = e.TestSummary.ShardCount
-			}
-		case e.ID.TestResult != nil && e.TestResult != nil:
-			id, t := e.ID.TestResult, e.TestResult
-			selects(id.Label, id.Configuration.ID)
-			r := bepResult{
-				Label: normalizeLabel(id.Label), Run: max(id.Run, 1), Shard: max(id.Shard, 1), Attempt: max(id.Attempt, 1),
-				ConfigID: id.Configuration.ID, Status: t.Status,
-				CachedLocally: t.CachedLocally, Remote: t.ExecutionInfo.CachedRemotely, Strategy: t.ExecutionInfo.Strategy,
-			}
-			if t.Millis != "" {
-				if r.Millis, err = t.Millis.Int64(); err != nil {
-					return nil, fmt.Errorf("%s: %s: testAttemptDurationMillis %q: %w", path, r.Label, t.Millis, err)
-				}
-			}
-			if t.StartMillis != "" {
-				if r.StartMillis, err = t.StartMillis.Int64(); err != nil {
-					return nil, fmt.Errorf("%s: %s: testAttemptStartMillisEpoch %q: %w", path, r.Label, t.StartMillis, err)
-				}
-			}
-			for _, out := range t.TestActionOutput {
-				switch out.Name {
-				case "test.log":
-					r.Log = testlogsPath(out.URI)
-				case "test.xml":
-					r.XML = testlogsPath(out.URI)
-				}
-			}
-			b.Results = append(b.Results, r)
+		if !result.Start.IsZero() {
+			r.StartMillis = result.Start.UnixMilli()
 		}
+		for _, out := range result.Outputs {
+			switch out.Name {
+			case "test.log":
+				r.Log = testlogsPath(out.URI)
+			case "test.xml":
+				r.XML = testlogsPath(out.URI)
+			}
+		}
+		b.Results = append(b.Results, r)
 	}
 	if !slices.Contains(testCommands, b.Command) {
 		return b, nil
@@ -241,7 +135,6 @@ func readBEP(path string) (*bepFile, error) {
 		case config != "":
 			b.Selected[label] = cpuOf(b, config)
 		case len(targetCPUs) == 1:
-			// No event of it names its configuration (its analysis failed): the file's one.
 			b.Selected[label] = targetCPUs[0]
 		default:
 			b.Selected[label] = "unknown-cpu"

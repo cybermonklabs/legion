@@ -12,11 +12,12 @@ import (
 
 // How the bars decide (the services plan's "How the bars decide", D1 and D2).
 const (
-	suiteBar        = 480.0 // seconds: a suite's work path with no cache
-	minResults      = 2     // executed results with the start, in each configuration
-	smallMargin     = 30.0  // seconds: half of small's limit, each Envoy target's margin (E4)
-	envoyPrefix     = "//packages/envoy/"
-	serviceTestKind = "service_test rule"
+	suiteBar            = 480.0 // seconds: a suite's work path with no cache
+	minOwnedRounds      = 2     // distinct original CI run_id/run_attempt pairs with owned starts
+	minNoServiceResults = 2     // the separate, unchanged no-service proof minimum
+	smallMargin         = 30.0  // seconds: half of small's limit, each Envoy target's margin (E4)
+	envoyPrefix         = "//packages/envoy/"
+	serviceTestKind     = "service_test rule"
 )
 
 // measurement is one executed result of a member.
@@ -91,15 +92,17 @@ func (k actionKey) suffix() string {
 
 // configLine is one test action in one configuration: a line of the record.
 type configLine struct {
-	Config   string
-	Results  []*measurement
-	OnJob    []float64 // seconds of the results on the job's servers
-	Own      []float64 // seconds of the results on the target's own servers
-	Starts   []startTimes
-	Retained []float64 // what the results that kept the job's Postgres started in their test (retained): NATS and processes
-	Suites   []string
-	Runs     []string // in the order the command line names them
-	Strategy []string
+	Config            string
+	Results           []*measurement
+	OnJob             []float64 // seconds of the results on the job's servers
+	Own               []float64 // seconds of the results on the target's own servers
+	Starts            []startTimes
+	Retained          []float64 // what the results that kept the job's Postgres started in their test (retained): NATS and processes
+	Suites            []string
+	Runs              []string // in the order the command line names them
+	Strategy          []string
+	Rounds            []runRef // original resolved job identities with owned starts, not Bazel attempts
+	NoServiceRequired bool     // a current selection carried no-test-services in this configuration
 }
 
 // action is one test action of a member (each shard is one, E1), with a line for each configuration.
@@ -327,7 +330,7 @@ func analyze(runs []*runData, members []member, wf *workflows, excepted exceptio
 	rec := &record{Runs: runs}
 	var all []*measurement
 	sizes := map[string]string{}
-	sel := selection{Configs: map[string][]string{}, Shards: map[string]int{}}
+	sel := selection{Configs: map[string][]string{}, Shards: map[string]int{}, NoServiceConfigs: map[string][]string{}}
 	read, evidence, problems, err := readings(runs, wf)
 	if err != nil {
 		return nil, err
@@ -346,9 +349,15 @@ func analyze(runs []*runData, members []member, wf *workflows, excepted exceptio
 			}
 			holdsMember = true
 			expected := sel.Configs[label]
-			addOnce(&expected, bep.Configs+"@"+bep.Selected[label])
+			config := bep.Configs + "@" + bep.Selected[label]
+			addOnce(&expected, config)
 			sel.Configs[label] = expected
 			sel.Shards[label] = max(sel.Shards[label], bep.Shards[label])
+			if slices.Contains(bep.Tags[label], noTestServices) {
+				current := sel.NoServiceConfigs[label]
+				addOnce(&current, config)
+				sel.NoServiceConfigs[label] = current
+			}
 			if size := strings.ToUpper(bep.Size[label]); size != "" {
 				sizes[label] = size
 			}
@@ -418,7 +427,7 @@ func analyze(runs []*runData, members []member, wf *workflows, excepted exceptio
 			sr.Added = added(sr, all, status)
 		}
 	}
-	rec.Ranking = rank(rec.Actions)
+	rec.Ranking = rank(rec.Actions, excepted)
 	rec.Skips, rec.SkipNotes = skips(rec.Actions)
 	return rec, nil
 }
@@ -602,8 +611,9 @@ func outputsDir(log string) string {
 // selection is what the runs' BEP files show of the members their test commands selected, whether
 // or not an attempt of one ran: the configurations each member was selected in, and its shard count.
 type selection struct {
-	Configs map[string][]string
-	Shards  map[string]int
+	Configs          map[string][]string
+	Shards           map[string]int
+	NoServiceConfigs map[string][]string // only selections tagged no-test-services
 }
 
 // group puts the results into test actions and their configurations. Each shard of a member has
@@ -643,6 +653,9 @@ func group(all []*measurement, sel selection, members []member, sizes map[string
 		if meas.own() {
 			c.Own = append(c.Own, meas.seconds)
 			c.Starts = append(c.Starts, *meas.start)
+			if round, ok := meas.art.Job.round(); ok && meas.res.ConfigID != "" && !strings.HasSuffix(meas.config, "@unknown-cpu") {
+				addOnce(&c.Rounds, round)
+			}
 		} else {
 			c.OnJob = append(c.OnJob, meas.seconds)
 		}
@@ -673,6 +686,10 @@ func group(all []*measurement, sel selection, members []member, sizes map[string
 		}
 		slices.SortFunc(a.Configs, func(x, y *configLine) int { return cmp.Compare(x.Config, y.Config) })
 		for _, c := range a.Configs {
+			c.NoServiceRequired = slices.Contains(sel.NoServiceConfigs[a.Key.Label], c.Config)
+			slices.SortFunc(c.Rounds, func(x, y runRef) int {
+				return cmp.Or(cmp.Compare(x.ID, y.ID), cmp.Compare(x.Attempt, y.Attempt))
+			})
 			slices.Sort(c.Suites)
 			slices.Sort(c.Strategy)
 		}
@@ -780,10 +797,10 @@ func suites(runs []*runData, all []*measurement, wf *workflows) ([]*suiteRun, []
 	return out, out2
 }
 
-// decide applies the bars to one member: each configuration needs two results with the start; a
-// median over half the limit in any configuration, or a suite the move takes over 480 s, is a
-// bar; a Postgres target with a bar waits, and a NATS target, or a target that starts its servers
-// itself, moves with it named (D2). A target that a line of the exceptions file names is excepted
+// decide applies the bars to one member: each configuration and shard needs owned starts from
+// two original CI rounds before a move or a wait can receive a bar. A median over half the limit,
+// or a suite the move takes over 480 s, is a bar. Postgres targets with a bar wait; NATS and
+// process-only targets move with it named (D2). An image-subject exception is decided
 // before any of that: it keeps Docker in a no-sandbox target of its own and takes no service URL
 // from the job, so it has no start to measure and no job's server to keep.
 func decide(m member, actions []*action, ruleOf map[string]*suiteRule, excepted exceptions) decision {
@@ -810,8 +827,12 @@ func decide(m member, actions []*action, ruleOf map[string]*suiteRule, excepted 
 	var short []string
 	for _, a := range mine {
 		for _, c := range a.Configs {
-			if len(c.Own) < minResults {
-				short = append(short, fmt.Sprintf("%s%s has %s with its start, of %d executed", c.Config, a.Key.suffix(), plural(len(c.Own), "result"), len(c.Results)))
+			if len(c.Rounds) < minOwnedRounds {
+				if len(c.Own) < minOwnedRounds {
+					short = append(short, fmt.Sprintf("%s%s has %s with its start, of %d executed", c.Config, a.Key.suffix(), plural(len(c.Own), "result"), len(c.Results)))
+				} else {
+					short = append(short, fmt.Sprintf("%s%s has %s with its start, of %d results with their start and %d executed: at least %d distinct original (run_id, run_attempt) pairs are required", c.Config, a.Key.suffix(), plural(len(c.Rounds), "qualifying CI round"), len(c.Own), len(c.Results), minOwnedRounds))
+				}
 			}
 			if slices.ContainsFunc(c.Results, func(meas *measurement) bool { return meas.own() && meas.art.Job == nil }) {
 				short = append(short, c.Config+a.Key.suffix()+": no job mapping for a measured start, so its suite cannot be checked")
@@ -963,9 +984,12 @@ func concurrency(run *runData, job *apiJob) int {
 // rank orders the Postgres test actions by the median of all their executed results in the runs
 // read. The half-limit decision remains per configuration. The ranking keeps those medians as
 // diagnostics, but does not substitute their maximum for the requested target median.
-func rank(actions []*action) []rankLine {
+func rank(actions []*action, excepted exceptions) []rankLine {
 	var lines []rankLine
 	for _, a := range actions {
+		if _, ok := excepted.Version[a.Key.Label]; ok {
+			continue
+		}
 		if !a.Member.postgres() || a.Member.noService() || len(a.Configs) == 0 {
 			continue
 		}

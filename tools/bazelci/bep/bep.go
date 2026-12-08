@@ -28,13 +28,15 @@ import (
 // Stream is what a build-event stream holds.
 type Stream struct {
 	// Events is the count of events read.
-	Events        int
-	Started       *Started
-	Configured    []Configured
-	Completed     []Completed
-	TestResults   []TestResult
-	TestSummaries []TestSummary
-	Finished      *Finished
+	Events         int
+	Started        *Started
+	OptionsParsed  []OptionsParsed
+	Configurations []Configuration
+	Configured     []Configured
+	Completed      []Completed
+	TestResults    []TestResult
+	TestSummaries  []TestSummary
+	Finished       *Finished
 	// ActionsStart is BuildMetrics.timingMetrics.actionsExecutionStartInMs: elapsed time
 	// from invocation start to first action, including any overlapping analysis.
 	// Nil means the stream does not measure it.
@@ -49,6 +51,24 @@ type Started struct {
 	UUID             string
 	Command          string
 	BuildToolVersion string
+	// Start is startTimeMillis, or startTime where the millisecond field is absent; zero
+	// when neither is present.
+	Start time.Time
+}
+
+// OptionsParsed keeps the invocation's explicit and expanded command-line options unchanged.
+type OptionsParsed struct {
+	Event           int
+	ExplicitCmdLine []string
+	CmdLine         []string
+}
+
+// Configuration is the id and CPU/tool metadata of a Configuration event.
+type Configuration struct {
+	Event  int
+	ID     string
+	CPU    string
+	IsTool bool
 }
 
 // Configured is TargetConfigured.
@@ -261,7 +281,9 @@ func (c *configurationJSON) id() string {
 
 type eventJSON struct {
 	ID struct {
-		Started          *struct{} `json:"started"`
+		Started          *struct{}          `json:"started"`
+		OptionsParsed    *struct{}          `json:"optionsParsed"`
+		Configuration    *configurationJSON `json:"configuration"`
 		TargetConfigured *struct {
 			Label  string `json:"label"`
 			Aspect string `json:"aspect"`
@@ -286,10 +308,20 @@ type eventJSON struct {
 		BuildMetrics  *struct{} `json:"buildMetrics"`
 	} `json:"id"`
 	Started *struct {
-		UUID             string `json:"uuid"`
-		Command          string `json:"command"`
-		BuildToolVersion string `json:"buildToolVersion"`
+		UUID             string     `json:"uuid"`
+		Command          string     `json:"command"`
+		BuildToolVersion string     `json:"buildToolVersion"`
+		StartTimeMillis  *int64Text `json:"startTimeMillis"`
+		StartTime        string     `json:"startTime"`
 	} `json:"started"`
+	OptionsParsed *struct {
+		ExplicitCmdLine []string `json:"explicitCmdLine"`
+		CmdLine         []string `json:"cmdLine"`
+	} `json:"optionsParsed"`
+	Configuration *struct {
+		CPU    string `json:"cpu"`
+		IsTool bool   `json:"isTool"`
+	} `json:"configuration"`
 	Configured *struct {
 		TargetKind string   `json:"targetKind"`
 		TestSize   string   `json:"testSize"`
@@ -397,6 +429,22 @@ func (s *Stream) event(line []byte) error {
 			return fmt.Errorf("a second BuildStarted, after event %d", s.Started.Event)
 		}
 		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
+		if p := e.Started; p.StartTimeMillis != nil {
+			s.Started.Start = time.UnixMilli(int64(*p.StartTimeMillis)).UTC()
+		} else if p.StartTime != "" {
+			var err error
+			if s.Started.Start, err = time.Parse(time.RFC3339Nano, p.StartTime); err != nil {
+				return fmt.Errorf("BuildStarted startTime: %w", err)
+			}
+		}
+	case id.OptionsParsed != nil:
+		if p := e.OptionsParsed; p != nil {
+			s.OptionsParsed = append(s.OptionsParsed, OptionsParsed{Event: n, ExplicitCmdLine: p.ExplicitCmdLine, CmdLine: p.CmdLine})
+		}
+	case id.Configuration != nil:
+		if p := e.Configuration; p != nil {
+			s.Configurations = append(s.Configurations, Configuration{Event: n, ID: id.Configuration.ID, CPU: p.CPU, IsTool: p.IsTool})
+		}
 	case id.TargetConfigured != nil:
 		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect}
 		if e.Configured != nil {

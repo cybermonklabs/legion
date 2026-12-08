@@ -1,0 +1,23 @@
+# Written by hand for tools/servicespilot's tests from .github/workflows/ci-job-envoy-go-checks.yaml
+# at f37961b8: its one job's id, runner and its step that runs .github/actions/bazel-test with its
+# job and unit, in the layout of the real file, and nothing the reader does not read. The job
+# declares no services.
+name: CI job envoy-go-checks
+
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+
+jobs:
+  envoy-go-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run the reached envoy script harnesses with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: envoy-go-checks
+          flags: --test_timeout=900

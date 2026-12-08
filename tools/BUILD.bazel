@@ -35,8 +35,8 @@ exports_files(
 )
 
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
-# //tools/bazelci's packages read beside their own directory (`../testdata` or
-# `../../testdata`), each named in the data of that test. The glob leaves out capture-ws and
+# //tools/bazelci's packages and servicespilot read beside their own directory (`../testdata`,
+# `../../testdata` or `../bazelci/testdata`), each named in the data of that test. The glob leaves out capture-ws and
 # capture-ext, the two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to
 # write those fixtures: .bazelrc's --deleted_packages makes their files plain files of this
 # package, and no test reads them.
@@ -50,7 +50,10 @@ filegroup(
             "bazelci/testdata/capture-ws/**",
         ],
     ),
-    visibility = ["//tools/bazelci:__subpackages__"],
+    visibility = [
+        "//tools/bazelci:__subpackages__",
+        "//tools/servicespilot:__pkg__",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

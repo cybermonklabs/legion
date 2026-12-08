@@ -406,8 +406,10 @@ func (m member) is(class string) bool { return slices.Contains(m.Classes, class)
 func (m member) postgres() bool { return m.is("postgres") }
 
 // natsLike is true for a target whose NATS server runs in its own process: a NATS member, or a
-// version-harness target, which embeds a server of another version.
-func (m member) natsLike() bool { return m.is("nats") || m.is("version-harness") }
+// version-harness target, which embeds a server of another version. A member of the no-service
+// class is neither, whatever classes its dependencies give it: its selected tests start no server,
+// so it owns no NATS start and is judged on the class's proof alone (noService).
+func (m member) natsLike() bool { return !m.noService() && (m.is("nats") || m.is("version-harness")) }
 
 // inside is true for a target that takes neither a Postgres nor a NATS server and starts its servers
 // itself from its runfiles, inside its test (the runfiles-binary class alone, such as tests3_test).

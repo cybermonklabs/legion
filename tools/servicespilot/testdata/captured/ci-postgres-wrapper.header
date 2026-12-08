@@ -1,0 +1,26 @@
+Actual CI service_test field/log subsets from run 48025611261, attempt 1.
+Source head f37961b8833f1b4f926b1e36be8eba07d48753b6.
+Job 147343422728, envoy-go-race / envoy-go-race (store 1).
+Artifact bazel-bep-envoy-go-race-store-1, id 16153407888,
+created and updated 2026-12-08T09:29:48Z,
+archive digest sha256:a8bf2e66e5fac8f52db00f3deff2b5cd88fb73cb5eaa92c4adb223acf9377278.
+Invocation UUID 803dd9de-d539-4d3b-afdd-4df09347b5c4.
+
+The existing reader's capture command forms (ARTIFACTS is its owned artifact directory):
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48025611261/attempts/1/jobs?per_page=100'
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48025611261/artifacts?per_page=100'
+  gh run download 48025611261 -R cybermonklabs/legion -p 'bazel-bep-*' -D "$ARTIFACTS"
+
+The original snapshot is partial; these files are parser input, never a complete deciding cohort.
+Original BEP SHA-256 ec93b44f9809c696ca4dfd59cde51139eb08391d5d237b443169eabaed552cea.
+Original test.log SHA-256 9df920871c1abceff5dbabbbb4ab177ea23cb2f1b8f117149144d20a2b076947.
+Original services-start.jsonl SHA-256 bd87affd453b0261f1f5e1b2ad695d16beb964ffd610b43ac7bf8d617ad191eb.
+
+bep.json retains events with ids started, optionsParsed, configuration, targetConfigured,
+targetCompleted, testResult and testSummary. The started payload keeps only uuid,
+startTimeMillis, buildToolVersion, command and startTime, omitting runner machine details.
+The options payload keeps explicitCmdLine and cmdLine. Other selected events keep every field.
+No retained value was changed. This is an explicitly trimmed field/event subset, not a full BEP.
+test.txt is original test.log lines 1-18: the svcinit startup/health check prefix.
+services-start.jsonl is the complete original timing file, unchanged.
+The command's 1800-second override does not change the declared MEDIUM pilot limit of 300 seconds.
