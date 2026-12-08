@@ -33,8 +33,11 @@ import (
 // literal rows, or an update of at most that many rows by their primary key, which costs the same
 // whatever the table holds and fires no event trigger, where each of the table's enabled triggers
 // is on reviewedTriggers or, on graph_tuples, the census proves that none of its three question
-// triggers runs for the writes (questionTupleTriggers). An earlier pending migration that can
-// create or alter an event trigger unseen voids it too, since such a statement can also change
+// triggers runs for the writes (questionTupleTriggers), which it proves only where each statement
+// of the migration is a write of literals or a timeout setting and no earlier pending migration
+// names graph_tuples but in such an insert, names another relation the migration names but in a
+// write of literals, or makes code (questionTriggersUnfired). An earlier pending migration that
+// can create or alter an event trigger unseen voids it too, since such a statement can also change
 // the table the census read. Sizes and lock holders are still reported, holders still refuse, and
 // no table above the limit is counted: an exact count that large during a deploy is load for
 // nothing.
@@ -142,9 +145,9 @@ type TableCensus struct {
 	// BoundedWrites is, for a table above the limit that the migration names, how many of the
 	// migration's statements touch it where every one of them is a bounded write of it, which
 	// admits the table (boundedWrites); 0 otherwise. Triggers are then the table's enabled
-	// triggers that run for those writes, each on reviewedTriggers, without the question triggers
-	// of graph_tuples the census proves run for none of them (questionTupleTriggers). The report
-	// names them.
+	// triggers that are on reviewedTriggers, whether or not those writes run them, without the
+	// question triggers of graph_tuples the census proves run for none of them
+	// (questionTupleTriggers). The report names them.
 	BoundedWrites int
 	Triggers      []string
 }
@@ -457,7 +460,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers}
+		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers, migration: migration.Name, earlier: report.Pending}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":
@@ -1422,7 +1425,7 @@ func (r *Report) Write(w io.Writer) {
 				if len(table.Triggers) > 0 {
 					triggers = strings.Join(table.Triggers, ", ")
 				}
-				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; enabled triggers, which run for each row those writes write: %s; locks held by other sessions: %s\n",
+				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; reviewed enabled triggers: %s; locks held by other sessions: %s\n",
 					name, touches, size, limit, statements, Thousands(BoundedWriteRows), Thousands(BoundedWriteRows), triggers, holders)
 			case table.Bytes > r.TableLimit:
 				size, limit := sizesAbove(table.Bytes, r.TableLimit)

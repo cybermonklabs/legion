@@ -558,7 +558,17 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // packages/envoy says so). A deployment meets each migration numbered above one of these over a
 // store where it is applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165024, 20261203165025}
+//
+// 20261203165026_question_revisions_project_access_triggers and
+// 20261203165027_question_revisions_projects_triggers, both first in legion-envoy-v35.138.2, and
+// 20261203183106_issue_role_holders_by_session, 20261203200310_pull_request_attribution_tried and
+// 20261204124951_events_issue_sessions, all three first in legion-envoy-v35.138.0, create functions
+// and triggers. The census reads no function's or trigger's body, so while any of those five is
+// pending it admits no later pending migration for bounded writes of graph_tuples beside its
+// question triggers (cmd/dispatch/README.md, "Pre-deploy census"). The release that holds
+// 20261205050631_graph_supertags_check_ci_repo_creatable follows legion-envoy-v35.138.2, which holds
+// all five, so a step ends at 20261204124951, the newest of them.
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165024, 20261203165025, 20261204124951}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
@@ -568,9 +578,11 @@ var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 2026120
 // cast, a schema, an extension or a role", and "Every other statement … takes the exemption from
 // every later migration"), or the admission for bounded writes of a table it touches with more than
 // bounded writes ("neither the migration nor an earlier pending one may hold a statement whose
-// effect the census cannot read"). So a census that read a type migration pending after one of
-// them would refuse that type migration at any size, and its release ships before the type
-// migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
+// effect the census cannot read"), or the proof that graph_tuples' question triggers cannot fire
+// while an earlier migration that creates functions or triggers is pending (same section). So a
+// census that read a type migration pending after one of them would refuse that type migration
+// above the table limit, and its release ships before the type migrations after it, as
+// 20261125125703_btree_gin says of itself ("ships in a release before the
 // index"). The next release's census meets the migrations after it once the runner has applied
 // it. One census over every migration pending after the backfill would read the migrations of
 // appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no

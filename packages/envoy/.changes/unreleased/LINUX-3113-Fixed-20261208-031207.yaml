@@ -5,16 +5,29 @@ body: |-
   `_deleted`), which are not on its reviewed list, where no row is a `copied_from` tuple to an ask:
   the census proves that none of the three runs for such an insert. So
   `20261203111020_graph_supertags_ask_waits_on_person`, whose one literal row is a
-  `waits_on_person` tuple, passes the census. Every other write beside those triggers is still
-  refused: an update or a delete of `graph_tuples`, an insert of a `copied_from` tuple to an ask,
-  an insert whose `kind` or `to_kind` is left out or is not a bare string constant, and any write
-  where a trigger's definition differs from the one `20261203165025` creates or another trigger off
-  the list stands on the table. Where the census tries that proof and it fails, the refusal says
-  why after the reviewed list's own words.
-  Beside those triggers the census reads every statement's parse tree for `graph_tuples`, in any
-  schema and spelling (`public . graph_tuples`, `public."graph_tuples"`), and refuses a statement
-  that names it unless it is one of the checked inserts.
-  An insert value that is not a literal is now refused naming its row and column.
+  `waits_on_person` tuple, passes the census. The proof holds only where the triggers are defined
+  as `20261203165025` creates them, `kind` and `to_kind` compare by deterministic collations, and
+  each insert names both in its column list as bare string constants, so an insert of a
+  `copied_from` tuple to an ask, an update and a delete of `graph_tuples` stay refused.
+  Since the census reads no function or trigger body, every statement of the migration must be
+  such an insert, an insert of literal rows into or an update setting literals of an ordinary
+  table the database already holds, calling no function outside `pg_catalog`, or a `set` or
+  `reset` of `lock_timeout` or `statement_timeout`; any other statement, a function, table,
+  trigger or view the migration creates, a `select`, a `drop`, a `call` or a `do` block among
+  them, is refused and named by its place. No earlier pending migration may name `graph_tuples`
+  but in such an insert, nor name any other relation the migration names but in an insert of
+  literal rows or an update setting literals that calls no function outside `pg_catalog`, nor
+  create or change a view, function, procedure, trigger, rule, event trigger or domain: the
+  refusal names that migration and its statement, so a default, a check or a trigger an earlier
+  migration gives a table the migration writes, or another table's foreign key
+  `on update cascade` to it, refuses the migration. The census reads each statement's parse tree for
+  `graph_tuples` in any schema and spelling (`public . graph_tuples`, `public."graph_tuples"`, the
+  names a `drop` gives), where its reader of touched tables, which is unchanged, reads only some
+  spellings. A delete of `graph_tuples` is refused naming the delete, which no proof covers,
+  rather than on its size alone.
+  An insert value that is not a literal is now refused naming its row and column. The report of a
+  table admitted for bounded writes now names its triggers as `reviewed enabled triggers`: the
+  reviewed triggers the table holds, whether or not the writes run them.
 time: 2026-12-08T03:12:07Z
 custom:
     Issue: LINUX-3113

@@ -63,12 +63,16 @@
 -- census admits no later migration for bounded writes of its table. Over a store where one of the
 -- four is pending, the census therefore refuses this migration where graph_nodes or graph_tuples is
 -- above its limit, so this migration's release note requires legion-envoy-v35.138.2, the first
--- release that holds 20261201081635 and all four, to be applied first. A store that release
--- migrated can still meet one migration pending beside this one that sorts below it:
--- 20261203111020_graph_supertags_ask_waits_on_person, first in legion-envoy-v35.142.0, a type
--- migration of bounded writes alone. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
--- takes the census over every migration pending after 20261203165025 together with this one, and
--- fails where the census refuses one. Over a store where 20261203165025 is applied, the census also
+-- release that holds 20261201081635 and all four, to be applied first. That release also holds
+-- 20261203165026, 20261203165027, 20261203183106, 20261203200310 and 20261204124951, which create
+-- functions and triggers. The census reads no function's or trigger's body, so while any of those
+-- five is pending before this migration it refuses this migration's insert into graph_tuples beside
+-- its question triggers. A store that release migrated can still meet one migration pending beside
+-- this one that sorts below it: 20261203111020_graph_supertags_ask_waits_on_person, first in
+-- legion-envoy-v35.142.0, a type migration of bounded writes alone.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema takes the census over every
+-- migration pending after 20261204124951 together with this one, and fails where the census refuses
+-- one. Over a store where 20261203165025 is applied, the census also
 -- reads the three triggers it creates on graph_tuples (graph_tuples_question_revisions_inserted,
 -- graph_tuples_question_revisions_changed and graph_tuples_question_revisions_deleted), which
 -- pgmigrate's reviewedTriggers does not hold. The census admits this migration's insert into

@@ -29,8 +29,12 @@ body: |-
     `20261202010918_pull_request_link_reads`, `20261203165024` or `20261203165025` is pending, the
     pre-deploy census refuses this release's type migration
     `20261205050631_graph_supertags_check_ci_repo_creatable` where `graph_nodes` or `graph_tuples`
-    is above 1 GiB; `legion-envoy-v35.138.2` holds all four. Over a store where `20261203165025` is
-    applied, the census admits that migration's insert into `graph_tuples` above 1 GiB by proving
+    is above 1 GiB; `legion-envoy-v35.138.2` holds all four. It also holds `20261203165026`,
+    `20261203165027`, `20261203183106`, `20261203200310` and `20261204124951`, which create
+    functions and triggers. The census reads no function's or trigger's body, so while any of those
+    five is pending before `20261205050631` it refuses that migration's insert into `graph_tuples`
+    beside its question triggers. Over a store where `20261203165025` is applied, the census admits
+    that migration's insert into `graph_tuples` above 1 GiB by proving
     that its literal rows cannot fire the three `graph_tuples_question_revisions_*` triggers.
 time: 2026-12-05T05:06:31Z
 custom:

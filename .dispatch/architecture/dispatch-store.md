@@ -80,6 +80,7 @@ It moves all eight block types to version 16 over what those two migrations left
 It leaves the attribute node `check/ci_repo` as `20261201193844` left it: version 16 creates `ci_repo`.
 It moves the `creatable_since` of the `plan_role` type node from 16 to 17, with a `creatable_since` tuple, and leaves its `since` as it was, by the same rule.
 It leaves the `decision` and `reading` type nodes, `decision`'s attribute nodes and `ask/shaped` at the `creatable_since` 15 that `20261201193844` left them at.
+`legion-envoy-v35.138.2` also holds `20261203165026`, `20261203165027`, `20261203183106`, `20261203200310` and `20261204124951`, which create functions and triggers; while any of them is pending before `20261205050631`, the census refuses its insert into `graph_tuples` beside the question triggers.
 
 It holds the keyword table of each past version of the searchable text, in three tables with no foreign key (`20261120021308_search_text_versions`, `20261202072449_search_text_versions_spec`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.

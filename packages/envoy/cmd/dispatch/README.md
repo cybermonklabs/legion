@@ -5557,26 +5557,38 @@ It refuses:
     A column with a default still counts, since an insert that leaves the column out runs its default for each row, and so does a key to a column outside the primary key, since an update may set such a column.
     The census reads the primary key in the catalog, so a migration that has no catalog reads still counts for every table its keys reference.
     An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
-    A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded; an admitted table's report prints the number of statements, the bound and the table's enabled triggers.
+    A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded; an admitted table's report prints the number of statements, the bound and the table's reviewed enabled triggers (`reviewed enabled triggers: …`), whether or not the writes run them.
     The list holds `graph_nodes`' five triggers: `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`), each running `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes, and `graph_nodes_question_revisions_inserted`, `graph_nodes_question_revisions_changed` and `graph_nodes_question_revisions_deleted` (migration `20261203165024`, running the function `20261203165018` creates), each running `graph_nodes_question_revisions` only for an `artifact`, `ask`, `comment` or `message` node inserted or deleted reserved for its author, changing its `visibility`, or changing its `made_by` while either side is reserved, which reads at most one row of the node's own thing for each side and bumps at most eight kept revisions, each bump reading and writing at most 17 rows and waiting on no lock.
     An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
-    A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone;
+    A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone, but for a delete of `graph_tuples` (below);
 
     - `graph_tuples` alone is admitted beside its three question-map triggers where the census proves that none runs for the migration's writes.
       The triggers are `graph_tuples_question_revisions_inserted`, `graph_tuples_question_revisions_changed` and `graph_tuples_question_revisions_deleted` (migration `20261203165025`), which are not on the list.
       Each trigger must be defined exactly as that migration creates it, as `pg_get_triggerdef` prints it in the census's transaction.
       The columns `kind` and `to_kind` must compare by deterministic collations.
-
-      The census reads every statement's parse tree for `graph_tuples`, in any schema and spelling.
-      A statement that names it is refused unless it is one of the inserts checked below.
-      Every statement that touches the table must be an `insert` that names `kind` and `to_kind` in its column list.
-      Every row must give each as a bare string constant.
-      No row may be a `copied_from` tuple to an `ask`.
       The report then names none of the three triggers.
-
-      Anything else is refused, including an `update` of the table, another trigger off the list or a `copied_from` row to an `ask`.
-      The refusal keeps the list's words followed by what the census cannot prove.
+      Otherwise the refusal keeps the list's words, followed by why the census cannot prove it.
       For example: `…, and the census cannot prove that none of them runs for the migration's writes of graph_tuples: row 1 of statement 1 is a copied_from tuple to an ask, which graph_tuples_question_revisions_inserted runs for`.
+
+    - The census reads no function's or trigger's body, so the proof reads every statement of the migration, and each must be one of these:
+      an `insert` into `graph_tuples` that names `kind` and `to_kind` in its column list and gives each as a bare string constant in every row, none of them a `copied_from` tuple to an `ask`;
+      an `insert` of literal rows into an ordinary table (`relkind` `r`) the database holds before the pending migrations apply, or an `update` of one that sets columns to literals;
+      or a `set` or `reset` of `lock_timeout` or `statement_timeout`.
+      Such an `insert` or `update` calls no function outside `pg_catalog`, and names no view, partitioned or foreign table, nor a table only a pending migration creates.
+      Anything else is refused, naming the statement by its place: an `update` of `graph_tuples`, a `create function`, `create table`, `create trigger` or `create view`, a `select`, a `drop`, a `call` and a `do` block among them.
+      A delete of `graph_tuples` is refused as `…, and delete is not one`, not on the size alone: `graph_tuples_question_revisions_deleted` runs for a delete by the rows it meets, so no delete takes this route, however few rows it names.
+
+    - The proof reads each statement's parse tree for `graph_tuples`, in any schema and spelling, the names a `drop` gives included.
+      A statement that names it in a spelling the census's reader of touched tables does not read as the table, such as `public . graph_tuples` or `public."graph_tuples"`, is refused, naming the statement and its spelling.
+      That reader matches names by their text for every admission, and it is unchanged here: reading every table's names from the parse tree is separate work.
+
+    - No earlier pending migration may name `graph_tuples`, in any spelling, but in such an `insert`.
+      Nor may it name any other relation the migration names but in an `insert` of literal rows or an `update` that sets columns to literals, calling no function outside `pg_catalog`.
+      Nor may it create, replace, alter, rename, move or enable a view, function, procedure, trigger, rule or event trigger, or alter a domain.
+      So a view over `graph_tuples` that the migration writes through, a rename of `kind` or `to_kind`, and a foreign key from the table `on update cascade` each refuse the migration, naming the earlier migration and its statement.
+      So do a default, a check or a trigger that an earlier migration gives a table the migration writes, and another table's foreign key `on update cascade` to it.
+      A `create policy`, an `alter domain` and a `create rule` take every bounded-write admission of the later migrations away, and the refusal names the earlier migration and what it does.
+      Code the catalog already holds before the pending migrations apply, a trigger, rule, default or policy of an ordinary table the migration writes, is not read, as for every bounded-write admission.
 
 - a session holding a lock on a touched table whose transaction has been open at least a minute (`pgmigrate.CensusLongTransaction`):
   the migration would give up on that lock during the rollout;
@@ -6037,8 +6049,10 @@ It moves `creatable_since` from 16 to 17 on `plan_role`, and leaves its `since` 
 It also sorts above `20261202010918_pull_request_link_reads`, whose `create sequence` takes the census's size exemptions from every later pending migration, as `20261129073743`'s does, and above `20261203165024_question_revisions_graph_nodes_triggers` and `20261203165025_question_revisions_graph_tuples_triggers`, whose triggers on `graph_nodes` and on `graph_tuples` the census reads as touching each with more than bounded writes.
 While either trigger migration is pending, the census admits no later migration for bounded writes of its table.
 This release therefore follows `legion-envoy-v35.138.2`, the first release that holds both trigger migrations, which holds `20261201081635`, `20261129073743` and `20261202010918` too.
-`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261203165025` applied first.
-The `graph_tuples` insert is admitted beside that migration's three question-map triggers under the non-firing proof described in "Pre-deploy census": each row gives `kind` as `version` or `creatable_since` and `to_kind` as `value`, so the insert trigger cannot fire.
+That release also holds `20261203165026`, `20261203165027`, `20261203183106`, `20261203200310` and `20261204124951`, which create functions and triggers.
+The census reads no function's or trigger's body, so while any of those five is pending before `20261205050631` it refuses that migration's insert into `graph_tuples` beside its question triggers.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261204124951` applied first.
+The `graph_tuples` insert is admitted beside `20261203165025`'s three question-map triggers under the non-firing proof described in "Pre-deploy census": each row gives `kind` as `version` or `creatable_since` and `to_kind` as `value`, so the insert trigger cannot fire.
 
 ### The view over the store
 
