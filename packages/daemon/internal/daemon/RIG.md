@@ -326,8 +326,8 @@ The release trace must show stopped launcher processes and absence of both pod a
 The check's saved identity and schedule must remain unchanged by every message.
 Two checks of one role come due together while that role holds the turn of the first look it is sent: the other look waits as the claim's stored task, neither prompted nor delivered, and a message in that turn changes neither look's ownership.
 The role process records worker-stream prompt arrivals independently of its serial turn handler, before it acknowledges them, along with the delivery whose turn was running at each read.
-The queued look must have no wire arrival before release and no arrival marked with another running turn, even if its send has not yet been acknowledged or persisted.
-Once the turn ends, each look's fresh id reaches the role in exactly one prompt after the ones it held before.
+The queued look must have no wire arrival before the held turn ends and no arrival marked with another running turn, even if its send has not yet been acknowledged or persisted.
+Once the held turn ends, each look's fresh id reaches the role in exactly one prompt after the ones it held before, and both confirmed turns must finish and retire their tasks before the competing-look stage returns.
 Every other named look, and each last look at its bound, must reach the role in one prompt counted from a baseline taken before its timer was brought due, under a nonempty id of its own.
 The schedule stage advances the workflow and supervision clocks, while the outbox still reads wall time.
 It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
@@ -336,7 +336,8 @@ The safety case keeps an active role's pod and an unpushed workspace until those
 In a done issue and a lingering tree, where only the open check makes the pod the release's, it also keeps the pod for the operator's or the controller's suspension of another role, until that holder resumes the role.
 The fence cases preserve independent holds, failed or retired claims, other roles and closed checks.
 A checker's wake queued while its claim was `released` and run after the claim failed or was stopped, a wake a pause held among them, leaves the claim's state, budgets, failed launches, session and last start as that end left them.
-A pod that is kept, or a teardown that relabels the claim instead, fails the process, pod or Sandbox assertion.
+An independent hold may keep the pod.
+A release that retains an otherwise idle checker pod, or relabels its claim without teardown, fails the process, pod or Sandbox assertion.
 A message that changes a check, or a scheduled look that is dropped, fails the saved-record or receiver assertion.
 The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
 

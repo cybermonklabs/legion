@@ -64,18 +64,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				checkerWaitOperator(t, rig, issue, "suspend")
 				checkerWaitState(t, rig, issue, supervise.StateSuspended, supervise.SuspendedByOperator)
 			case "controller":
-				status, body := rig.api.request(http.MethodPost, "/legion/v1/grants", map[string]any{}, true)
-				if status != http.StatusOK {
-					t.Fatalf("controller grant = %d %s", status, body)
-				}
-				var grant api.GrantResponse
-				if err := json.Unmarshal(body, &grant); err != nil {
-					t.Fatal(err)
-				}
-				status, body = rig.api.request(http.MethodPost, "/legion/v1/agents/suspend", api.ClaimRequest{GrantID: grant.GrantID, Issue: issue.key, Role: string(issue.role)}, false)
-				if status != http.StatusOK && status != http.StatusAccepted {
-					t.Fatalf("controller suspend = %d %s", status, body)
-				}
+				checkerWaitHolderAsks(t, rig, issue, supervise.SuspendedByController, "suspend")
 				checkerWaitState(t, rig, issue, supervise.StateSuspended, supervise.SuspendedByController)
 			case "failed":
 				checkerWaitOperator(t, rig, issue, "stop")
@@ -132,9 +121,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			if issue.name == "retro" || issue.name == "running-again" {
 				checkerWaitReceipt(t, rig, target, message, before.Session)
 			} else if issue.name == "paused" {
-				var held bool
-				if err := rig.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-					and payload->>'op' = 'start' and coalesce((payload->>'pause')::bigint, 0) > 0)`, issue.key).Scan(&held); err != nil || !held {
+				if held, err := checkerWaitPauseHeldStart(t.Context(), rig.pool, issue.key); err != nil || !held {
 					t.Fatalf("paused checker has no held wake: held=%t, error=%v", held, err)
 				}
 			} else {
@@ -159,8 +146,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				t.Fatalf("message changed a held check: %+v -> %+v", snapshot, after)
 			}
 			afterIssue := readIssue(t, rig.pool, issue.key)
-			if afterIssue.Phase != beforeIssue.Phase || afterIssue.Status != beforeIssue.Status || afterIssue.Generation != beforeIssue.Generation ||
-				!sameInstant(afterIssue.LingerUntil, beforeIssue.LingerUntil) {
+			if !checkerWaitSameLifecycle(afterIssue, beforeIssue) {
 				t.Fatalf("message changed the held issue's lifecycle: %+v -> %+v", beforeIssue, afterIssue)
 			}
 			if issue.name == "paused" {
@@ -397,10 +383,7 @@ func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIs
 	t.Helper()
 	checkerWaitOperator(t, r, issue, "stop")
 	checkerWaitState(t, r, issue, supervise.StateRetired, "")
-	heldStart := `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and coalesce((payload->>'pause')::bigint, 0) > 0)`
-	var held bool
-	if err := r.pool.QueryRow(t.Context(), heldStart, issue.key).Scan(&held); err != nil || !held {
+	if held, err := checkerWaitPauseHeldStart(t.Context(), r.pool, issue.key); err != nil || !held {
 		t.Fatalf("after the stop of %s the pause holds no wake of it: held=%t, error=%v", issue.key, held, err)
 	}
 	stopped := r.api.claim(r.token(issue))
@@ -411,8 +394,8 @@ func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIs
 		t.Fatalf("project resume = %d %s", status, body)
 	}
 	idleRigEventually(t, "the wake the pause held for "+issue.key+" to run", func() bool {
-		var waiting bool
-		if err := r.pool.QueryRow(t.Context(), heldStart, issue.key).Scan(&waiting); err != nil {
+		waiting, err := checkerWaitPauseHeldStart(t.Context(), r.pool, issue.key)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return !waiting
@@ -428,8 +411,7 @@ func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIs
 	if got := readCheckOpenedAt(t, r.pool, r.records, check); !reflect.DeepEqual(got, snapshot) {
 		t.Fatalf("the held wake changed the waiting check: %+v -> %+v", snapshot, got)
 	}
-	if got := readIssue(t, r.pool, issue.key); got.Phase != beforeIssue.Phase || got.Status != beforeIssue.Status ||
-		got.Generation != beforeIssue.Generation || !sameInstant(got.LingerUntil, beforeIssue.LingerUntil) {
+	if got := readIssue(t, r.pool, issue.key); !checkerWaitSameLifecycle(got, beforeIssue) {
 		t.Fatalf("the held wake changed the issue's lifecycle: %+v -> %+v", beforeIssue, got)
 	}
 }

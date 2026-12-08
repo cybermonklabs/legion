@@ -103,9 +103,9 @@ type idleRigAdoption struct {
 // whose plugin still has work on its way out does. Such a process does at its SIGTERM what a
 // session's plugin does there: it deletes its session record (DELETE /v1/sessions/<id>, as
 // envoy-client's transport does at its stop) and keeps its interest row, which the listener's
-// reaper ends 10 to 20 minutes later. It then tells the rig's service that it is stopping, and it
-// exits when the delay is over (idleRigRoleProcess.holdStop). With no delay the process ends at
-// once (idleRigRoleProcess.run).
+// reaper ends 10 to 20 minutes later. It then tells the rig's service that it is stopping, and
+// holdStop waits out the delay. run then closes and joins the stream reader and calls os.Exit
+// without the ordinary end hook. With no delay run returns through that hook.
 //
 // ExitsAsReleasedInProduction is a process that ends as a released Oh My Pi does in production:
 // it registers again every idleRigRegistrationRefresh while it runs and deletes nothing when it
@@ -338,7 +338,7 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 }
 
 // stopping records that a role process has begun a held stop: its session record is gone from the
-// listener, and the process runs on until its plan's delay is over (idleRigRoleProcess.holdStop).
+// listener, and holdStop waits out its plan's delay before run closes the reader and exits.
 func (a *idleRigAgents) stopping(w http.ResponseWriter, r *http.Request) {
 	var request struct{ Pod, Role string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -587,7 +587,24 @@ func (p *idleRigRoleProcess) run() error {
 	if err := p.dial(bootToken); err != nil {
 		return err
 	}
-	defer p.conn.Close()
+	// run owns the reader's context, connection and join, including the held stop's os.Exit path.
+	// Before serve starts there is no reader to join, but setup failures still close the socket.
+	reading, stopReading := context.WithCancel(context.Background())
+	var readDone chan struct{}
+	var end func()
+	closeReader := func() {
+		stopReading()
+		_ = p.conn.Close()
+		if readDone != nil {
+			<-readDone
+		}
+	}
+	defer func() {
+		closeReader()
+		if end != nil {
+			end()
+		}
+	}()
 	if err := p.openDelivery(); err != nil {
 		return err
 	}
@@ -636,23 +653,15 @@ func (p *idleRigRoleProcess) run() error {
 	// sets ExitsAsReleasedInProduction ends that way: it registers again while it runs, as the
 	// plugin's heartbeat does, and deletes nothing as it stops, so the daemon's clean stop is what
 	// makes its session gone.
-	end := p.unregister
+	end = p.unregister
 	if plan.ExitsAsReleasedInProduction {
 		go p.refreshRegistration(plan.Topics)
 		end = p.stopRefreshing
 	}
-	defer end()
 	stopping := make(chan os.Signal, 1)
 	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(stopping)
-	reading, stopReading := context.WithCancel(context.Background())
-	readDone := make(chan struct{})
-	closeReader := func() {
-		stopReading()
-		_ = p.conn.Close()
-		<-readDone
-	}
-	defer closeReader()
+	readDone = make(chan struct{})
 	served := make(chan error, 1)
 	go func() { served <- p.serve(reading, readDone) }()
 	select {
@@ -675,9 +684,9 @@ func (p *idleRigRoleProcess) run() error {
 // out does. The session record goes at once, as the plugin deletes it at its stop, and the
 // interest row stays for the listener's reaper to end. The rig's service is told once the record
 // is gone: from then on a message sent to the session is stored for a session with no record,
-// while the release that sent this SIGTERM still waits for the process to exit. The process keeps
-// answering the daemon's frames for the whole delay, whatever becomes of the worker stream, and
-// then exits with nothing else unregistered.
+// while the release that sent this SIGTERM still waits for the process to exit.
+// Frame handling continues during the delay while the worker stream remains open.
+// After the delay run closes and joins the reader, then calls os.Exit with nothing else unregistered.
 func (p *idleRigRoleProcess) holdStop(delay time.Duration) {
 	if err := p.delete(p.envoy + "/v1/sessions/" + p.session); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: delete the session record of %s: %v\n", p.session, err)
@@ -1000,8 +1009,8 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 // serve reads and records wire prompts independently of the serial frame handler. The queue
 // keeps reading even when a turn holds the handler, including past intervening control frames.
 // Neither recording a wire prompt nor queueing it acknowledges it or starts another turn.
+// run owns ctx and closes the connection and joins readDone when serving or the process ends.
 func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) error {
-	reading, stopReading := context.WithCancel(ctx)
 	var mu sync.Mutex
 	ready := sync.NewCond(&mu)
 	var frames []shimwire.Frame
@@ -1024,7 +1033,7 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 				p.turnMu.Lock()
 				turn := p.turn
 				p.turnMu.Unlock()
-				if err := p.postContext(reading, p.rig+"/agent/record", map[string]any{
+				if err := p.postContext(ctx, p.rig+"/agent/record", map[string]any{
 					"pod": p.pod, "role": p.role, "kind": "wire_prompt", "id": prompt.ID,
 					"delivery": prompt.DeliveryID, "text": prompt.Message, "duringTurn": turn,
 				}, nil); err != nil {
@@ -1039,11 +1048,6 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			ready.Signal()
 			mu.Unlock()
 		}
-	}()
-	defer func() {
-		stopReading()
-		_ = p.conn.Close()
-		<-readDone
 	}()
 	head := 0
 	for {

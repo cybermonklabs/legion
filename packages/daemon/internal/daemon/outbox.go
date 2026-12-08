@@ -3566,6 +3566,60 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
+// checkerWakeEnded is the terminal-state fence for a wake between checks' looks. Such a wake
+// never retries a failed or retired claim; a scheduled look still has its one-attempt retry.
+// Read it before any start work and again at the final state decision, since the claim can end
+// while the row runs.
+func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
+	return checkWaitStart(payload) && supervise.FailedOrRetired(state)
+}
+
+// finishCheckerWake ends a rejected wake's unfinished resume without inventing a first turn.
+// Supervise rows share the issue's lifecycle lease, but retries run by next_at, not row id
+// (record's outboxInOrder). A later accepted start can therefore precede this obsolete row.
+// Its LastStartRow protects the resume once that start is accepted. A replacement wake may also
+// still be queued: a pause closes before retaking its owed wake (projectPause.stopTx), and a new
+// run's wake need not share the obsolete start's generation (workflow's wakeReleased).
+// Lock the unique open resume while reading its newer queued wake, so a concurrent replacement
+// cannot pass between that read and CloseRoleOpenResumeTx. Another claim of the role is untouched.
+func (r *outbox) finishCheckerWake(ctx context.Context, row record.OutboxRow, issue string, token claim.Token,
+	machine *supervise.Machine, reason string) error {
+	if machine != nil && machine.Claim().LastStartRow > row.ID {
+		r.log.Info("outbox obsolete checker wake finished; a newer start keeps its resume",
+			"row", row.ID, "issue", issue, "claim", token, "reason", reason)
+		return nil
+	}
+	// A row naming no claim names its role's own agent (SuperviseRequest.ClaimOf). Its role
+	// therefore equals this token's slot; a re-roled or numbered agent must be named explicitly.
+	slot, _ := token.Slot()
+	var kept bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select exists (select 1 from outbox newer
+			where newer.issue = $2 and newer.kind = 'supervise' and newer.payload->>'op' = 'start' and newer.id > $4
+			and (coalesce(newer.payload->>'wakeKind', '') <> '' or newer.payload->>'releaseResume' = 'true')
+			and (newer.payload->>'claim' = $3 or (coalesce(newer.payload->>'claim', '') = '' and newer.payload->>'role' = $5)))
+			from pod_resumes resume where resume.project = $1 and resume.issue = $2 and resume.claim = $3
+			and resume.first_turn_at is null and resume.closed_at is null for update of resume`,
+			r.project, issue, string(token), row.ID, string(slot)).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the unfinished resume of rejected checker wake row %d: %w", row.ID, err)
+		}
+		if kept {
+			return nil
+		}
+		_, err = store.CloseRoleOpenResumeTx(ctx, tx, r.project, issue, token, r.now().UTC())
+		return err
+	}); err != nil {
+		return fmt.Errorf("finish rejected checker wake row %d of claim %s: %w", row.ID, token, err)
+	}
+	r.log.Info("outbox checker wake finished without acting", "row", row.ID, "issue", issue,
+		"claim", token, "reason", reason, "resumeKeptForNewerWake", kept)
+	return nil
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
@@ -3609,11 +3663,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
 	// generation and the phase. A checker's wake or a cancelled release's resume between looks
 	// (checkWaitStart) names the open check and no look: it is fenced on that check and its worker
-	// claim (workflow.CheckWakeOf), and brings back no claim that failed or was stopped after the
-	// wake was queued. So are the two starts of the retro Legion runs after a close
-	// (INFRA-5602): the start of the retro's agent (RetroRun), its task's or the wake of the agent
-	// the idle release released, is fenced on the run's open retro and its agent (retroHolds), and
-	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
+	// claim (workflow.CheckWakeOf), and on the claim's state (checkerWakeEnded).
+	// The two starts of the retro Legion runs after a close share record-based fencing, not that
+	// terminal-state rule: the start of the retro's agent (RetroRun), its task's or the wake of the
+	// agent the idle release released, is fenced on the run's open retro and its agent (retroHolds),
+	// and the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
 	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
 	// roleRow is the role's phases row, read once for the entry fence below; the design gate's
@@ -3631,12 +3685,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	}
+	var machine *supervise.Machine
+	var found bool
 	switch {
 	case payload.CheckLook > 0:
 		if check, err = r.checkLookHolds(ctx, row, payload, issue); err != nil || check == nil {
 			return err
 		}
 	case checkWaitStart(payload):
+		machine, found = r.supervisor.Machine(token)
 		var waiting *record.ProductionCheck
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -3646,19 +3703,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if waiting == nil || waiting.Role != payload.Role {
-			r.log.Info("outbox checker wake no longer serves an open check; finished without acting", "row", row.ID, "issue", issue.Key, "role", payload.Role)
-			return nil
+			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "no matching open check and role")
 		}
-		// The wake was queued for a released claim. One that failed, or that the operator or the
-		// controller stopped, before the row runs — a pause holds the row for as long as it
-		// stands — keeps the end it came to, and one no machine holds is no claim the wake was
-		// queued for. The row finishes here, before it records a start, provisions a workspace,
-		// creates a claim or retries one, so the stop stands and no budget a failure spent is
-		// given back.
-		if m, ok := r.supervisor.Machine(token); !ok || supervise.FailedOrRetired(m.Claim().State) {
-			r.log.Info("outbox checker wake of a claim that failed or was stopped after the wake was queued; finished without acting",
-				"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token)
-			return nil
+		if !found {
+			return r.finishCheckerWake(ctx, row, issue.Key, token, nil, "no supervising machine")
+		}
+		if checkerWakeEnded(payload, machine.Claim().State) {
+			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "claim failed or retired")
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -3725,7 +3776,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
-	machine, found := r.supervisor.Machine(token)
+	if !checkWaitStart(payload) {
+		machine, found = r.supervisor.Machine(token)
+	}
 	switch payload.Op {
 	case "start":
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
@@ -4094,6 +4147,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		found := machine.Claim()
 		state := found.State
+		if checkerWakeEnded(payload, state) {
+			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "claim failed or retired while the row ran")
+		}
 		// The sign-off mark goes on the claim here, before the state switch, whose decision may
 		// launch (markSignOff). A pause's start that carries the marked start's launch on is that
 		// start's merging work, whatever phase the pause's row names.
@@ -4160,14 +4216,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			readmission := readmissionOf(payload)
 			releasedHold = !found.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
 		case supervise.StateFailed:
-			// A checker's wake between looks retries no claim, with a whole budget or with a look's
-			// one attempt: the fence above finished one that had failed when the row began, and
-			// this finishes one that failed since.
-			if checkWaitStart(payload) {
-				r.log.Info("outbox checker wake of a claim that failed; finished without acting", "row", row.ID,
-					"issue", issue.Key, "role", payload.Role, "claim", token)
-				return nil
-			}
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
 			// with RequestRetry would reset that budget and launch forever. The failure's workflow
 			// fact and boot report name it. Other workflow starts retain their existing retry rule.
@@ -4192,13 +4240,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
 		case supervise.StateRetired:
-			// A checker's wake between looks relaunches no retired claim, as the fence above
-			// finishes one that was retired when the row began.
-			if checkWaitStart(payload) {
-				r.log.Info("outbox checker wake of a claim that was retired; finished without acting", "row", row.ID,
-					"issue", issue.Key, "role", payload.Role, "claim", token)
-				return nil
-			}
 			// A retired claim was closed with its issue (a child closed as done) or with its tree
 			// (whose linger also removed the workspace), its agent reported its own exit (a phase
 			// worker or a child's own architect, which supervise's exit retires), or an operator

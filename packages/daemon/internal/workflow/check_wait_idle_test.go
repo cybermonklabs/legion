@@ -26,7 +26,7 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 				base.Root.LingerUntil = &idleNow
 			}
 			for _, name := range []string{"idle", "active-look", "paused-active-look", "pause-held-active-look", "active-role", "paused", "operator-pause-hold",
-				"operator-holds-another-role", "controller-holds-another-role", "unreported", "background", "unpushed", "delivery"} {
+				"operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold", "unreported", "background", "unpushed", "delivery"} {
 				t.Run(name, func(t *testing.T) {
 					view := base
 					view.Claims = append([]pods.IdleClaim(nil), base.Claims...)
@@ -50,19 +50,19 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 						if at != "verifying" {
 							want = IdleHoldTreeNotLive
 						}
-					case "operator-holds-another-role", "controller-holds-another-role":
-						// Another role of the pod is under a suspension that holds. Only the open
-						// check keeps a done or lingering issue's pod the release's, so the pod
-						// keeps that suspension's hold, as LeftPodClose keeps a left pod; a
-						// verifying issue's pod is the workflow's, and its release reads no
-						// suspension.
+					case "operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold":
+						// Another role is under a suspension that holds. Only the open check
+						// keeps a done or lingering issue's pod eligible, unless a retro also
+						// uses it. A retro's pod, like a verifying issue's, uses the ordinary
+						// rule without the checker-only suspension hold.
 						by := supervise.SuspendedByOperator
 						if name == "controller-holds-another-role" {
 							by = supervise.SuspendedByController
 						}
 						view.Claims = append(view.Claims, pods.IdleClaim{Token: "legion-legion-legion-209-architect", Role: claim.RoleArchitect,
 							State: supervise.StateSuspended, SuspendedBy: by, UpdatedAt: idleNow.Add(-40 * time.Minute)})
-						if at != "verifying" {
+						view.RetroHolds = name == "retro-with-operator-hold"
+						if at != "verifying" && !view.RetroHolds {
 							want = IdleHoldUnownedSuspensionHolds
 						}
 					case "active-role":

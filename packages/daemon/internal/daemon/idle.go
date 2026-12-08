@@ -730,13 +730,13 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // past a linger's end or a look's bound is seeing a close that is stuck.
 //
 // The second rule's other three — IdleHoldUnownedClaimProcess, IdleHoldUnownedSuspensionHolds
-// and IdleHoldUnownedDelivery — are recorded for the same reason, and it is the sharpest one
-// here: each names a pod that stands, past the quiet period, with no live claim in it, and such
-// a pod holds its reservation (2 CPU and 8 GiB at the defaults) for as long as it stands. A
-// deployment that sees one of the three every tick is reading capacity held by something that is
-// not work. IdleHoldUnownedUnpushedWork is recorded too: its pod stands with no live claim
-// because its disk holds work origin does not hold, and the record is where an operator finds
-// the pod whose roles must come back to push it.
+// and IdleHoldUnownedDelivery — are recorded for the same reason: a pod with no live claim can
+// hold its reservation (2 CPU and 8 GiB at the defaults) for as long as it stands. The idle rule
+// also uses IdleHoldUnownedSuspensionHolds with a live checker claim when only its open check
+// makes the pod eligible for release. A deployment that sees one of these every tick is reading
+// capacity held by something that is not work. IdleHoldUnownedUnpushedWork is recorded too: its
+// pod stands with no live claim because its disk holds work origin does not hold, and the record
+// is where an operator finds the pod whose roles must come back to push it.
 //
 // A project's pause's three holds are recorded too (IdleHoldPaused, IdleHoldPauseHeld,
 // IdleHoldUnownedPauseHeld, decision 12 of dispatch://INFRA-3759): each is a pod release would

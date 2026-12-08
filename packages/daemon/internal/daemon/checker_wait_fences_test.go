@@ -87,7 +87,7 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 					t.Fatalf("a message bypassed %s: %+v -> %+v", name, before, after)
 				}
 			}
-			if got := readIssue(t, r.pool, root.Key); got.Phase != beforeIssue.Phase || got.Status != beforeIssue.Status || got.Generation != beforeIssue.Generation || !got.LingerUntil.Equal(*beforeIssue.LingerUntil) {
+			if got := readIssue(t, r.pool, root.Key); !checkerWaitSameLifecycle(got, beforeIssue) {
 				t.Fatalf("message changed the issue's lifecycle: %+v -> %+v", beforeIssue, got)
 			}
 			if name != "no-open-check" {
@@ -104,15 +104,14 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 	}
 }
 
-// A checker's wake is queued while its claim is released, and the claim can come to an end of its
-// own before the wake's row runs: the operator stops it, or a resume of it fails until its launch
-// budget is spent, while the row waits on its lane or while a project's pause holds it. The row
-// then finishes without acting. It records no start against the claim, provisions no workspace,
-// and resumes, relaunches or retries nothing, so the claim keeps the state, the budgets, the
-// failed launches and the session that end left it.
+// A checker's wake is queued while its claim is released. The claim can end before the row runs,
+// including while a project's pause holds it, or after its early fence and before its final state
+// decision. The early refusal records no start. Both refusals leave the end's state, budgets,
+// failed launches and session unchanged, provision no workspace and retry or launch nothing.
+// The rejected wake's unfinished resume closes without a first turn or a later stuck warning.
 func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"stopped", "failed", "stopped-while-paused"} {
+	for _, name := range []string{"stopped", "failed", "stopped-while-paused", "stopped-after-start-fence", "failed-after-start-fence"} {
 		t.Run(name, func(t *testing.T) {
 			root := checkRoot()
 			r := newRetroOutboxRig(t, []record.Issue{root})
@@ -135,33 +134,54 @@ func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testi
 			}, engine); err != nil {
 				t.Fatal(err)
 			}
-			var queued, held bool
-			if err := r.pool.QueryRow(t.Context(), `select
-				exists (select 1 from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-					and payload ? 'checkOpenedAt' and not payload ? 'checkLook'),
-				exists (select 1 from outbox where issue = $1 and kind = 'supervise' and coalesce((payload->>'pause')::bigint, 0) > 0)`,
-				root.Key).Scan(&queued, &held); err != nil {
+			var queued bool
+			if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+					and payload ? 'checkOpenedAt' and not payload ? 'checkLook')`, root.Key).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			held, err := checkerWaitPauseHeldStart(t.Context(), r.pool, root.Key)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !queued || held != paused {
 				t.Fatalf("the message queued a checker's wake %t, held by the pause %t; want one, held %t", queued, held, paused)
 			}
 
-			want := supervise.StateRetired
-			if name == "failed" {
-				// An operator's resume whose two launches the runtime refuses spends the rig's
-				// launch budget of two (newRetroOutboxRig) and fails the claim.
-				want = supervise.StateFailed
-				refused := fake.SpawnResult{Err: errors.New("the pod did not start")}
-				r.rt.ScriptResume(refused, refused)
-				_ = machine.Handle(t.Context(), supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
-			} else if err := machine.Handle(t.Context(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
-				t.Fatalf("the operator's stop of %s: %v", token, err)
+			resume, _, open, err := r.st.OpenPodResume(t.Context(), "legion", root.Key, token)
+			if err != nil || !open {
+				t.Fatalf("the queued checker's wake has no unfinished resume: open=%t, %v", open, err)
 			}
-			machine.Wait()
-			ended := machine.Claim()
-			if ended.State != want || (want == supervise.StateFailed && !ended.Budgets.Spent(r.sup.deps.Limits)) {
-				t.Fatalf("the claim before the wake's row runs = %+v, want %s", ended, want)
+			other := checkerWaitOtherResume(t, r, root.Key, token)
+			beforeIssue := readIssue(t, r.pool, root.Key)
+			beforeCheck := readCheckOpenedAt(t, r.pool, r.records, check)
+			late := name == "stopped-after-start-fence" || name == "failed-after-start-fence"
+			var ended supervise.Claim
+			var launches int
+			var provisioned int32
+			endClaim := func() {
+				want := supervise.StateRetired
+				if name == "failed" || name == "failed-after-start-fence" {
+					// An operator's resume whose two launches the runtime refuses spends the
+					// rig's launch budget of two and fails the actual machine.
+					want = supervise.StateFailed
+					refused := fake.SpawnResult{Err: errors.New("the pod did not start")}
+					r.rt.ScriptResume(refused, refused)
+					_ = machine.Handle(t.Context(), supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+				} else if err := machine.Handle(t.Context(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
+					t.Fatalf("the operator's stop of %s: %v", token, err)
+				}
+				machine.Wait()
+				ended = machine.Claim()
+				if ended.State != want || (want == supervise.StateFailed && !ended.Budgets.Spent(r.sup.deps.Limits)) {
+					t.Fatalf("the claim at the wake's terminal interleaving = %+v, want %s", ended, want)
+				}
+				launches = len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn"))
+				provisioned = r.provisioned.Load()
+			}
+			if late {
+				checkerWaitBeforeMessageMark(t, r, endClaim)
+			} else {
+				endClaim()
 			}
 			if paused {
 				if _, err := r.pool.Exec(t.Context(), `update project_pauses set ended_at = now(), ended_by_kind = 'operator', ended_by_session = ''
@@ -169,25 +189,36 @@ func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testi
 					t.Fatal(err)
 				}
 			}
-			launches := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn"))
-			provisioned := r.provisioned.Load()
 			if err := r.runner.RunOnce(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			machine.Wait()
+			if ended.Token == "" || (ended.LastStartRow > 0) != late {
+				t.Fatalf("the terminal interleaving did not reach the intended fence: late=%t, ended=%+v", late, ended)
+			}
 			if rows := outboxRowsOfKind(t, r.pool, root.Key, record.OutboxKindSupervise); rows != 0 {
 				t.Fatalf("%d supervise rows remain, want the wake's row run and finished", rows)
 			}
 			after := machine.Claim()
 			if after.State != ended.State || after.SuspendedBy != ended.SuspendedBy || after.Budgets != ended.Budgets ||
 				!slices.EqualFunc(after.LaunchFailureTimes, ended.LaunchFailureTimes, time.Time.Equal) ||
+				after.FailureCause != ended.FailureCause || !after.FailedAt.Equal(ended.FailedAt) ||
+				after.LastStartFailure != ended.LastStartFailure || !after.LastStartFailureAt.Equal(ended.LastStartFailureAt) ||
+				after.LastDeathCause != ended.LastDeathCause || !after.LastDeathAt.Equal(ended.LastDeathAt) ||
 				after.Session != ended.Session || after.SessionFile != ended.SessionFile || after.Generation != ended.Generation ||
 				after.LastStartRow != ended.LastStartRow {
-				t.Fatalf("the queued wake changed a claim that came to its end before the row ran: %+v -> %+v", ended, after)
+				t.Fatalf("the queued wake changed the claim after its terminal interleaving: %+v -> %+v", ended, after)
 			}
 			if got := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")); got != launches || r.provisioned.Load() != provisioned {
 				t.Fatalf("the queued wake made %d launches and %d workspaces, want none", got-launches, r.provisioned.Load()-provisioned)
 			}
+			if got := readIssue(t, r.pool, root.Key); !checkerWaitSameLifecycle(got, beforeIssue) {
+				t.Fatalf("the rejected wake changed the issue: %+v -> %+v", beforeIssue, got)
+			}
+			if got := readCheckOpenedAt(t, r.pool, r.records, check); !reflect.DeepEqual(got, beforeCheck) {
+				t.Fatalf("the rejected wake changed the check: %+v -> %+v", beforeCheck, got)
+			}
+			checkerWaitRejectedResume(t, r, resume, other)
 		})
 	}
 }
