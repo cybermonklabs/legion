@@ -1126,7 +1126,8 @@ for (const family of ["comments", "asks"] as const) {
         queryClient.setQueryData(["artifact", "artifact-1", family], []);
         queryClient.setQueryData(["issue", "OTHER-1"], { key: "OTHER-1" });
         observers.push(
-          new QueryObserver(queryClient, {
+          // Comments and asks answer different types; the row reads only HTTP order, not data.
+          new QueryObserver<unknown>(queryClient, {
             queryFn: (context: QueryFunctionContext) =>
               family === "comments"
                 ? readerOf(context).listArtifactComments("artifact-1")
