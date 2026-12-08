@@ -515,10 +515,7 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 	return reason
 }
 
-// relayRunIDs numbers the relay runs this process starts (relayRun.id), so each lifecycle line
-// names one run: the line of a registration notice's application (sessionRelays.apply), of a
-// pull ready after the run forgot its earlier pull's frames (relayNATS) and of a run's return
-// (sessionRelays.start). The lines record what the relay did; nothing reads them to decide
+// relayRunIDs gives lifecycle observations process-local identities. The records do not decide
 // delivery, cancellation or retry.
 var relayRunIDs atomic.Uint64
 
@@ -940,14 +937,8 @@ func (m *sessionRelays) loop() {
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
-	// A registration's notice, or at the edge a role claim's, is logged once applied when it
-	// carried a new epoch or left another run relaying the session than the one it found, so a
-	// heartbeat that only wakes the running relay writes nothing. The line names the run apply
-	// found (previous_run_id, 0 for none), the run that relays the session now (run_id, 0 for
-	// none), whether apply replaced the one with the other, and the current run's restart mark
-	// (relayRun.restartedAt). A notice that replaced its run is matched by that run's return
-	// line; one that kept it, by a pull-ready line of that run for a restart at or after both the
-	// notice's mark and that restart mark, which comes before this line when that restart did.
+	// Omit heartbeats that only wake the same run: they add volume but no lifecycle decision.
+	// A retained run may already have written its matching pull-ready record before this defer.
 	defer func() {
 		current := m.relays[sessionID]
 		if event&relayResume == 0 || (event&relayRestart == 0 && current == run) {

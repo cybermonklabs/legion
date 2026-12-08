@@ -2,4 +2,4 @@ kind: Added
 body: The listener numbers each session relay run (`run_id`) and logs three INFO records. A registration notice with a new epoch or a changed run records its marks, run identities and replacement decision. A heartbeat that only wakes the same run writes no registration-notice record. Pull-ready records the run and restart mark after earlier pull tokens are forgotten. Every successful restart writes pull-ready, including wake-triggered retries and pause probes. Run-return records completion before a replacement starts, including cancellation during a pause. The records do not decide delivery, cancellation or retry. The hand-over line is unchanged.
 time: 2026-12-08T09:45:00Z
 custom:
-    Issue: relay-lifecycle-lines
+    Issue: pr7976

@@ -20,6 +20,7 @@ This includes a run cancelled while paused, which writes no hand-over line.
 The existing hand-over line is unchanged.
 A retained run's barrier matches its ID and a pull-ready mark at least `max(heard, restarted_at)` from the notice.
 A failed restart can record its mark without reaching pull-ready; a later successful restart retires the earlier tokens too.
+The child tests join the initial notice before publication, so a delayed initial record cannot stand in for a later epoch.
 The relay tests also probe an old token and require a live post-barrier token's `+WPI` on NATS before accepting the final acknowledgement.
 The lifecycle records alone are not that wire proof.
 

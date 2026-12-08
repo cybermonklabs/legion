@@ -282,13 +282,6 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 // So the row forges on the newest frame s2 has received, forges again when a newer one comes, and
 // reads "acknowledged away" as the ack floor reaching the frame, never as nothing pending or no
 // consumer.
-//
-// On main the listener gave every frame a token from one counter shared by every session behind its
-// reply inbox (_INBOX.<inbox>.1, .2, ...) and the session grant let a session publish to every
-// _INBOX. subject, so s1's done on s2's token acknowledged s2's frame, which was then never
-// delivered: measured on nats-server 2.15.1 with three servers, and by
-// this row's first form at main, which failed with s2's consumer at 0 pending and its ack floor on
-// the frame, and s2 receiving nothing after its new epoch.
 func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
 	t.Parallel()
 	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, false)
@@ -325,6 +318,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	t.Cleanup(release)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
+	awaitRelayInitialNoticeApplied(t, listener, s2.id)
 
 	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for one"))
 	ownFrame := one.receive(t, 1)[0]
@@ -497,27 +491,6 @@ func watchRelayAcks(t *testing.T, conn *natsgo.Conn, sessionID string) *natsgo.S
 	return acks
 }
 
-type relayWireAck struct {
-	kind           string
-	seq, delivered uint64
-}
-
-func readRelayAck(ctx context.Context, t *testing.T, acks *natsgo.Subscription) relayWireAck {
-	t.Helper()
-	msg, err := acks.NextMsgWithContext(ctx)
-	if err != nil {
-		t.Fatalf("read the relay's consumer acknowledgment: %v", err)
-	}
-	kind, _, _ := bytes.Cut(msg.Data, []byte(" "))
-	ack := *msg
-	ack.Reply = msg.Subject // Metadata reads the delivery's reply address.
-	meta, err := ack.Metadata()
-	if err != nil {
-		t.Fatalf("read the delivery named by acknowledgment %q (%q): %v", msg.Subject, msg.Data, err)
-	}
-	return relayWireAck{kind: string(kind), seq: meta.Sequence.Stream, delivered: meta.NumDelivered}
-}
-
 // awaitLiveRelayFrame probes old tokens before sending progress on any later frame. All these
 // replies use the same session connection and the relay's one onReply subscription. Its +WPI
 // therefore follows any +ACK the old-token probes caused, on the same consumer connection.
@@ -554,14 +527,21 @@ func awaitLiveRelayFrame(t *testing.T, standIn *sessionStandIn, acks *natsgo.Sub
 					t.Fatalf("count the relay's observed acknowledgments: %v", err)
 				}
 				for range pending {
-					ack := readRelayAck(ctx, t, acks)
+					msg, err := acks.NextMsgWithContext(ctx)
+					if err != nil {
+						t.Fatalf("read the relay's consumer acknowledgment: %v", err)
+					}
+					ack, ok := readAck(msg)
+					if !ok {
+						t.Fatalf("read the delivery named by acknowledgment %q (%q): invalid metadata", msg.Subject, msg.Data)
+					}
 					if ack.seq != seq {
 						continue
 					}
-					if ack.kind == "+ACK" {
+					if ack.answer == "+ACK" {
 						t.Fatalf("relay stale-token assertion: +ACK for held stream seq %d delivery %d before a current delivery's live-token +WPI", seq, ack.delivered)
 					}
-					if ack.kind == "+WPI" {
+					if ack.answer == "+WPI" {
 						if !probed[ack.delivered] {
 							t.Fatalf("relay final control observed +WPI for unprobed stream seq %d delivery %d", seq, ack.delivered)
 						}
@@ -650,6 +630,22 @@ func relayLifecycleLines(t *testing.T, output, sessionID, msg string) iter.Seq2[
 	}
 }
 
+// Join the initial application before publishing or taking a later output offset. The relay
+// may have started from a cache change, so its deliveries alone do not join this notice.
+// Unlike the later epoch barrier, this registration may have found no previous run.
+func awaitRelayInitialNoticeApplied(t *testing.T, listener *listenerProcess, sessionID string) {
+	t.Helper()
+	testwait.Until(t, "the listener to apply "+sessionID+"'s initial registration notice", func() (string, bool) {
+		output := listener.Output.String()
+		for record, line := range relayLifecycleLines(t, output, sessionID, relayNoticeAppliedLine) {
+			if record.NewEpoch {
+				return line, true
+			}
+		}
+		return output, false
+	})
+}
+
 // awaitRelayEpochApplied waits for listener to apply sessionID's first registration notice with a
 // new epoch logged past offset after in its output, and then for the tokens of every frame its
 // relay sent before that notice to be forgotten, as the application decided it:
@@ -701,10 +697,6 @@ func awaitRelayEpochApplied(t *testing.T, listener *listenerProcess, sessionID s
 // frame's received and done, which acknowledge the frame, and the send route's connection probe,
 // whose reply subject names the session too. The server refuses none of its replies before the
 // test publishes a marker subject the grant must refuse.
-//
-// On main, under this grant, the server refused all three replies - the frame's received and done
-// on _INBOX.<inbox>.1 and the probe's done on a plain _INBOX.<id> - so the frame was never
-// acknowledged and the send answered connected only after the probe's one-second silence.
 //
 // The session registers the three delivery modes, as a plugin whose conversation takes messages
 // does: a probed session that advertises none answers a plain send no_receiver (sendHandler), and
@@ -1147,6 +1139,7 @@ func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
 	}
+	t.Cleanup(reg.StopWatch)
 	return client, reg
 }
 
