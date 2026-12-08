@@ -250,6 +250,22 @@ const SCOPED_BODY = [
     ]),
     fields: exclusions(["method path", "test-only control input"]),
   },
+  {
+    match: routes([
+      ["POST", "/api/v1/definitions"],
+      ["POST", "/api/v2/definitions"],
+    ]),
+    fields: exclusions(
+      [
+        "document",
+        "reference to the document the defined words are in (or ask_id), not person-written prose",
+      ],
+      [
+        "words.[]",
+        "the person's selection of words already in that ask or document, addressing the passage to define",
+      ]
+    ),
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);
