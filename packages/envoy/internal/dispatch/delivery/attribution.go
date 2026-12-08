@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -597,19 +598,24 @@ func resolvedCandidatesQuery() string {
 		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
 }
 
-// Attributor attributes pull requests to issues, writes the pull_request_heads rows, and reads
-// the heads an issue's results are compared with, its linked pull requests' included
-// (linked_pull_requests.go). NewAttributor builds its statements once. cmd/dispatch's main builds
-// one Attributor and gives it to the delivery reconcile (NewReconcile) and the intakes
-// (StartIntakes). The API builds its own (api.NewDeps). mergeWindow is the repositories the merge
-// window runs for (WithMergeWindow), none by default.
+// Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
+// heads an issue's results are compared with, its linked pull requests' included
+// (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
+// NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
+// it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
+// (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
+// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
+// none by default, and approvalCheck the window's approval check (WithApprovalCheck), none by
+// default.
 type Attributor struct {
 	mergeWindow     []string
+	approvalCheck   mergewindow.ApprovalCheck
 	candidatesQuery string
 	batchQuery      string
 	resolvedQuery   string
 	linkedQuery     string
 	headQuery       string
+	windowQuery     string
 	headsRead       headsStatement
 	mergeInRead     headsStatement
 }
@@ -622,6 +628,7 @@ func NewAttributor() *Attributor {
 		resolvedQuery:   resolvedCandidatesQuery(),
 		linkedQuery:     linkedPullRequestsQuery(),
 		headQuery:       headAttributedQuery(),
+		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
 		headsRead:       headsAttributedRead(),
 		mergeInRead:     mergeInRead(),
 	}
@@ -634,6 +641,17 @@ func NewAttributor() *Attributor {
 // same list (cmd/dispatch's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
+	return a
+}
+
+// WithApprovalCheck gives a the merge window's approval check: the boot's
+// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
+// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
+// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
+// reconcile for a read of it where a settlement names a run of it (Intake.route,
+// recordWindowChecks). It answers a.
+func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
+	a.approvalCheck = check
 	return a
 }
 

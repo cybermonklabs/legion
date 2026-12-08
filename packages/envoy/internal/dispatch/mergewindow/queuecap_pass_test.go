@@ -208,7 +208,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 		if x.loading != nil {
 			x.loading(repo)
 		}
-		s, err := delivery.LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
+		s, err := delivery.NewAttributor().LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
 		if err != nil {
 			return s, err
 		}

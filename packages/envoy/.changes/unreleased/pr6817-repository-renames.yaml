@@ -4,6 +4,7 @@ body: |-
   - `GET /api/v1/issues/resolve`.
   - The issue URLs that a pull request's body cites.
   - The attribution of pull requests.
+  - The external link that gives a merge-window pull request its issue when attribution names none.
   - The key of a stored pull request head.
   - The repository that the results read asks GitHub about.
   - The check that a CI run's repository is its project's default repository, for a result a CI job writes and for Dispatch's read of a CI-results run.

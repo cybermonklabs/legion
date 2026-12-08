@@ -10,13 +10,13 @@ package ompsessions
 // READ ONLY, which set the transaction's isolation level and access mode; application_name, so the
 // server's log names each later statement of the transaction, a refused one included; exit_on_error,
 // so a refusal later in the transaction ends no backend; the three timeouts; the search_path pin,
-// restrict_nonsystem_relation_kind and row_security off; on PostgreSQL 17 and later, right after those
-// pins, a stop of the timer that a left transaction_timeout started at BEGIN, since a new value stops
-// a running timer only at 0, before the remaining SET LOCAL statements so a left transaction_timeout
-// cannot fire while they run under load; every other SET LOCAL entry in the list's order; and last the
-// set_config statement, which sets each entry some supported server lacks to its reset value where the
-// server has it, as SET LOCAL … TO DEFAULT would, and sets nothing where it does not. Each value ends
-// with the transaction.
+// restrict_nonsystem_relation_kind and row_security off; on PostgreSQL 17 and later, a stop of the
+// timer that a left transaction_timeout started at BEGIN, since a new value stops a running timer only
+// at 0, right after those pins, so that timer runs through BEGIN and the eight statements of the head
+// alone, not through the resets that follow; every other SET LOCAL entry in the list's order; and last
+// the set_config statement, which sets each entry some supported server lacks to its reset value where
+// the server has it, as SET LOCAL … TO DEFAULT would, and sets nothing where it does not. Each value
+// ends with the transaction.
 // It is plain SQL in one raw string literal, one statement on each line, so a reader copies it from
 // this file and sends it with psql -c as it stands (TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand).
 const OpenRead = `BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;

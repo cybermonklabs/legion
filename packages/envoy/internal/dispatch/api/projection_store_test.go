@@ -546,7 +546,8 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
 	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
-	// projected.
+	// projected, for the fills cursorFillTables declares alone (requireEveryCursorFillDeclared,
+	// which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
@@ -853,7 +854,9 @@ func receiverName(fields *ast.FieldList) string {
 // link writer is the second case - refs.IndexBlocks writes the nodes and calls it.
 //
 // A statement whose table is built at runtime is held as the projected tables runtimeTableSites
-// says it reaches (runtimeTableWrites), and fails where the list does not name its site.
+// says it reaches (runtimeTableWrites), and fails where the list does not name its site. The site
+// of CursorFill.batch reaches no projected table for the fills cursorFillTables declares, and a
+// CursorFill on any other table fails here (requireEveryCursorFillDeclared).
 //
 // The writers of comments are held to the commentsRowWriters names, each by the function the
 // scan reports its statement in: another function that makes, unmakes or sets a projected column
@@ -869,6 +872,7 @@ func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources)
 			sources.files, len(commentsRowWriters))
 	}
 	runtimeWrites, sites := sources.runtimeTableWrites(t)
+	requireEveryCursorFillDeclared(t)
 	writes := slices.Concat(sources.writes, runtimeWrites)
 	// commentWrites is every held statement of comments by the function it is in, as
 	// commentsRowWriters names one.
