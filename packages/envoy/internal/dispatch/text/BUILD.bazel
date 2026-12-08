@@ -1,0 +1,83 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "text",
+    srcs = [
+        "bytes.go",
+        "code.go",
+        "dashboard_pages.go",
+        "diff.go",
+        "mentions.go",
+        "origins.go",
+        "refs.go",
+        "runes.go",
+        "storable.go",
+    ],
+    embedsrcs = ["dashboard-pages.json"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/weborigin",
+        "@com_github_pmezard_go_difflib//difflib",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//parser",
+        "@com_github_yuin_goldmark//text",
+        "@com_github_yuin_goldmark//util",
+    ],
+)
+
+go_test(
+    name = "text_test",
+    srcs = [
+        "bytes_test.go",
+        "code_test.go",
+        "dashboard_pages_test.go",
+        "diff_test.go",
+        "mentions_test.go",
+        "origins_test.go",
+        "refs_href_test.go",
+        "refs_test.go",
+        "runes_test.go",
+        "storable_test.go",
+        "whitespace_fixture_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
+    ],
+    embed = [":text"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/dispatch-href-references.json",
+        "testdata/dispatch-text-references.json",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
+# compares with its renders, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "dashboard-pages.json",
+        "testdata/dispatch-block-id-encodings.json",
+        "testdata/dispatch-code-ranges.json",
+        "testdata/dispatch-href-references.json",
+        "testdata/dispatch-text-references.json",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The head table web/src/features/refs/head-refs.test.ts of //packages/dispatch reads.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/head-refs.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)

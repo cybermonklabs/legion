@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "claudebridge",
+    srcs = [
+        "bridge.go",
+        "config.go",
+        "inbox.go",
+        "output.go",
+        "pdeathsig_linux.go",
+        "pdeathsig_other.go",
+        "stop.go",
+        "turnoutcome.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/claudebridge",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/shimwire",
+        "//packages/envoy/tlstimeout",
+    ],
+)
+
+go_test(
+    name = "claudebridge_test",
+    srcs = [
+        "bridge_stop_test.go",
+        "bridge_test.go",
+        "clockwaits_test.go",
+        "model_calls_test.go",
+        "outcome_test.go",
+        "turnoutcome_tail_test.go",
+        "turnoutcome_test.go",
+        "turnoutcome_tls_timeout_test.go",
+        "wallhold_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":claudebridge"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testtypes",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
+    ],
+)
