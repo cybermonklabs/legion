@@ -327,9 +327,9 @@ func (n need) slots() int { return n.tests + 1 + n.processes }
 // With k below n's slots it runs fewer: tests' = max(1, tests*(k-1)/(slots-1)), set as
 // -test.parallel, and processes' = max(fewest, processes*(k-1)/(slots-1)). So with k >= 2 a binary
 // with no processes uses at most its slots, k-1 tests beside its harness, and at a slot count of 1
-// binaries run one after the other. A binary runs past its slots in two cases: a take of 1 slot
-// runs one test beside its harness, two slots' worth of connections on one, and cmd/dispatch runs
-// at least fewest processes however few slots it took.
+// binaries run one after the other. A binary runs past its slots in two cases: where its heaviest
+// test and its harness need more than its take, as a take of 1 slot runs one test beside its
+// harness; and in cmd/dispatch, which runs at least fewest processes however few slots it took.
 //
 // At the bound it frees what it took and answers InHelper's error and who holds the slots. It
 // answers any other failure, of a file or a lock, with an error naming it.

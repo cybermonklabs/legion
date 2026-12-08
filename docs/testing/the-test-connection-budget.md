@@ -7,6 +7,8 @@ Dispatch test binaries that use one Postgres server and one budget directory sha
 
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
 `api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.
+A test that holds more than one slot's connections at once runs serial, so no other test of its binary runs beside it and it holds every test slot its binary took.
+`TestADocumentTextReadNamesTheVersionOfItsText` in `api` held 76 connections at once in its document service's shutdown, about 4 slots: `docs.Service.Shutdown` settles every room the service holds at once on the store's shared pool.
 A Dispatch process that `cmd/dispatch` or `infra/core`'s natslive tests start is one slot too.
 A binary asks for one slot for each test it runs at once (its `-test.parallel`), one for its harness (its template connection, its admin pool and the copies of itself that its tests start), and, in `cmd/dispatch` and `infra/core`'s natslive tests, one for each Dispatch process it runs at once (`testlimits.MaxProcessesAtOnce` in `cmd/dispatch`, and two for each image of `testnats.Images` in `infra/core`).
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
@@ -29,7 +31,7 @@ A binary that asks for more slots than the count takes every slot and runs fewer
 Under the `twobuild` tag, `TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` holds four in a serial test: one process of the previous build and three of this tree's.
 Under the `multiprocess` tag, the admission and key-set tests and `runAcknowledgedEdits` reserve three each (`dispatchSlots.reserve`).
 A parallel test calls `t.Parallel` before its first process starts, so no process slot is held across that pause.
-A binary uses more connections than its slots in two cases: `cmd/dispatch` at that floor, and a binary that takes one slot, which runs one test beside its harness.
+A binary uses more connections than its slots in two cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; and `cmd/dispatch` at that floor.
 At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
 At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take it writes the error alone.
