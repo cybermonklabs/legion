@@ -84,12 +84,12 @@ func (q *wakeQueue) pop() readingTurn {
 // the order the run walks its issues in, the height of the chain of waiters below each issue
 // (readHeights), the readers of each issue that keeps its readings (readsOf), every moment of
 // the window at which a reading of an issue that has readers turns, in time order, the moments
-// of each issue's own work at which one does, and the ends of the window's down spans and of its
-// pauses (readControls). An issue keeps its readings where the run runs work of it, which a pass
-// and the record read, where it waits on another issue, which the state of that issue reads in
-// its chain of waiters (stateIn), and where a pull request of it stands in a delivery order a
-// merge rule reads (run.ranks). Every issue the run runs work of starts active, with no reading
-// taken.
+// of each issue's own work at which one does, and the ends of each span in which no pass of the
+// daemon runs (run.daemonDown) and of each pause (readControls). An issue keeps its readings
+// where the run runs work of it, which a pass and the record read, where it waits on another
+// issue, which the state of that issue reads in its chain of waiters (stateIn), and where a pull
+// request of it stands in a delivery order a merge rule reads (run.ranks). Every issue the run
+// runs work of starts active, with no reading taken.
 func (r *run) readReaders() {
 	r.order = make([]*issueRun, len(r.keys))
 	for place, key := range r.keys {
@@ -158,7 +158,7 @@ func (r *run) readReaders() {
 		}
 	}
 	slices.SortFunc(r.facts, func(a, b readingTurn) int { return a.at.Compare(b.at) })
-	for _, span := range r.w.DownSpans {
+	for _, span := range r.daemonDown {
 		r.controlEdges = append(r.controlEdges, span.From, span.To)
 	}
 	for _, pause := range r.w.Pauses {
@@ -527,7 +527,7 @@ func (r *run) readLine() {
 	for _, iss := range r.lineDirty {
 		r.lineMarked.drop(iss.place)
 		in := false
-		if r.active.has(iss.place) && (r.due(iss) || (iss.running && !iss.slot && iss.forWait)) {
+		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot()) {
 			waiting, _ := r.heldOf(iss)
 			in = waiting == "" && !r.treeStopped(r.treeOf(iss))
 		}

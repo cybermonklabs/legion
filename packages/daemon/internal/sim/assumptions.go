@@ -238,15 +238,15 @@ var Assumptions = []Assumption{
 	},
 	{
 		Number:   19,
-		Text:     "The daemon's down spans happen at their recorded times, and no pass runs inside one.",
-		Evidence: "The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (window.Window.DownSpans).",
+		Text:     "The daemon's down spans happen at their recorded times, and no pass runs inside one or while a process of the daemon initializes, from its start to its first decision.",
+		Evidence: "The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (window.Window.DownSpans). A process decides nothing before its boot's reconcile, whose line that it holds roots for the Dispatch consumer the reader keeps (window.Boot.Holding): on each of the 38 boots of w1 and w3 that line came 124 to 381 seconds after the process started, and the first slot moved after it. A boot that lacks the line holds to its readiness line (window.Boot.Started), which the daemon writes once its boot steps are done, and a boot that lacks both holds nothing.",
 		Directions: []Direction{
-			{Measure: EveryMeasure, Moves: "Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could."},
-			{Measure: "lineWait", Moves: "The waits in the admission line hold the down spans of the record under every rule."},
-			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it."},
+			{Measure: EveryMeasure, Moves: "Sound for the record: work that arrives while the daemon is down or initializes waits for its first decision under every rule, so a run that passed then would start issues earlier than any daemon could."},
+			{Measure: "lineWait", Moves: "The waits in the admission line hold the down spans and the initializations of the record under every rule; where a boot lacks its holding line, the readiness line bounds the decision only from above, so those waits can be overstated."},
+			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a down span or an initialization counts until the first pass after it, as the daemon held it."},
 		},
-		Reading: "Read the daemon's boots and stops against the first start after each of them.",
-		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 },
+		Reading: "Read the daemon's boots and stops, and the first decision of each boot, against the first start and the first slot moved after each of them.",
+		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 || slices.ContainsFunc(w.Boots, initializes) },
 	},
 	{
 		Number:   20,

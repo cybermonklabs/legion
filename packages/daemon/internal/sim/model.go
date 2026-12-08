@@ -190,6 +190,11 @@ type issueRun struct {
 	// come later (run.fileChild).
 	filed   bool
 	filedAt time.Time
+	// born is the moment the record shows the filing that created the issue, where that filing
+	// is one of its parent's work the run places (run.readFilings) and it brought the issue into
+	// being rather than moved an issue that already stood (window.ChildFiling.Moved): the moment
+	// of the facts it was created with (factsAt). It is the zero time for every other issue.
+	born time.Time
 	// stages is the issue's recorded work and stage the one it stands in; stage past the last
 	// is an issue with no work left.
 	stages []*stage
@@ -601,6 +606,11 @@ func (iss *issueRun) workOver() bool {
 	return stage == nil || (!iss.running && iss.piece >= len(stage.pieces))
 }
 
+// worksWithoutSlot says the issue's work goes on while it holds none of the cap's slots, which
+// it gave back for a wait (forWait): the line hands it a slot again and starts nothing of its
+// work, as the daemon's line stands such an issue (record.LineWaitingOnIssue, run.readLine).
+func (iss *issueRun) worksWithoutSlot() bool { return iss.running && !iss.slot && iss.forWait }
+
 // standsAt is the phase a rule reads of the issue: the phase of the work it runs or of the start
 // it waits to make, and, once its work is over, the phase of the work it last ran.
 func (iss *issueRun) standsAt() phase.Phase {
@@ -867,6 +877,20 @@ func (iss *issueRun) exists(at time.Time) bool {
 	}
 	first := iss.stages[0].arrive
 	return !first.IsZero() && !at.Before(first)
+}
+
+// factsAt is the moment of the record whose Dispatch facts of the issue stand at the run's moment
+// at: at itself, but for an issue a filing of its parent's work created (born) that the run
+// brought into being before the record did. From the run's filing to the moment the record shows
+// it created, such an issue stands as it was created, with its first priority, board rank and
+// parent link, which no fact of the record gives before its creation (R2); from that moment on
+// each fact of it keeps its own moment, a change made between its creation and its arrival in
+// the line among them. A nil issue, one the window holds no record of, reads at at.
+func (iss *issueRun) factsAt(at time.Time) time.Time {
+	if iss == nil || iss.born.IsZero() || iss.filedAt.IsZero() || at.Before(iss.filedAt) || !at.Before(iss.born) {
+		return at
+	}
+	return iss.born
 }
 
 // takeGapRead takes read out of the reads of the stretches after the issue's pieces that the run

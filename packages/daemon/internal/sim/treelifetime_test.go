@@ -45,11 +45,13 @@ func stoppedTreeFixture(t *testing.T, how string, reopen bool) window.Window {
 // A member of a tree whose root has left the workflow, or lingers after its close, holds none of
 // the cap's slots, whatever its own phase keeps (record.NeedsSlot at each recorded release: the
 // tree must be live and its root must not linger): ACME-2's slot comes back at 12:00, the
-// moment its root's work in the run ends and the record's half hour to the leave runs out.
-// Giving the slot back stops nothing of the member's work, which runs on to 15:00. A tree that
-// comes back takes its members back into the line at the root's return: ACME-2's testing,
-// due at 12:30, waits for it and starts at 13:00 on a slot of its own, and ACME-1, standing at
-// admitted again, waits for its open child until 15:30 before its planning.
+// moment its root's work in the run ends and the record's half hour to the leave runs out. Its
+// work stops there too, as the daemon suspends every role of the tree: two hours of its
+// implementing ran, and where the tree never comes back it never ends. A tree that comes back
+// takes its members back into the line at the root's return: ACME-2's implementing, with half an
+// hour left, starts again at 13:00 on a slot of its own and ends at 13:30, its testing follows to
+// 16:00, and ACME-1, standing at admitted again, waits for its open child until 16:00 before its
+// planning.
 func TestAStoppedTreeGivesBackTheSlotsOfItsMembers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -63,7 +65,7 @@ func TestAStoppedTreeGivesBackTheSlotsOfItsMembers(t *testing.T) {
 			how:  "backlog",
 			want: map[string]IssueResult{
 				"ACME-1": ran(t, "09:00", []string{"09:00-12:00"}, ""),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "15:00"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, ""),
 			},
 		},
 		{
@@ -71,7 +73,7 @@ func TestAStoppedTreeGivesBackTheSlotsOfItsMembers(t *testing.T) {
 			how:  "done",
 			want: map[string]IssueResult{
 				"ACME-1": ran(t, "09:00", []string{"09:00-12:00"}, "12:00"),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "15:00"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, ""),
 			},
 		},
 		{
@@ -79,8 +81,8 @@ func TestAStoppedTreeGivesBackTheSlotsOfItsMembers(t *testing.T) {
 			how:    "backlog",
 			reopen: true,
 			want: map[string]IssueResult{
-				"ACME-1": ran(t, "09:00", []string{"09:00-12:00", "15:30-16:30"}, "16:30"),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00", "13:00-15:30"}, "15:30"),
+				"ACME-1": ran(t, "09:00", []string{"09:00-12:00", "16:00-17:00"}, "17:00"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-12:00", "13:00-16:00"}, "16:00"),
 			},
 		},
 	} {
@@ -98,7 +100,8 @@ func TestAStoppedTreeGivesBackTheSlotsOfItsMembers(t *testing.T) {
 
 // A tree root the run runs no work of leaves the workflow at the moment the record shows: ACME-1
 // entered the workflow at 09:00 with no work of its own the window holds, and parks at 12:00, so
-// its member ACME-2 gives its slot back then and implements on to 15:00.
+// its member ACME-2 gives its slot back then, and its implementing stops there with three hours
+// left, which never run, as the tree never comes back.
 func TestATreeRootWithNoWorkStopsItsTreeAtItsRecordedLeave(t *testing.T) {
 	t.Parallel()
 	root := &window.Issue{
@@ -122,7 +125,7 @@ func TestATreeRootWithNoWorkStopsItsTreeAtItsRecordedLeave(t *testing.T) {
 			})
 			requireIssues(t, got, map[string]IssueResult{
 				"ACME-1": ran(t, "", nil, ""),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, "15:00"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-12:00"}, ""),
 			})
 		})
 	}
@@ -161,11 +164,12 @@ func dispatchExitFixture(t *testing.T, how, leave, reopen string) window.Window 
 
 // A tree root the run runs no work of, whose leaving the daemon's lines do not show, leaves the
 // workflow where Dispatch's status takes it out (stageExit's reading where the daemon shows no
-// exit): its member gives its slot back at 12:00, implements on to 12:30 and waits for its
-// tree's return to test. A daemon leave in the same stretch is the exit wherever Dispatch's
-// status came first: the member tests from 12:30 on its slot, gives the slot back at that leave
-// at 12:45 and tests on to 15:00. The tree comes back at the daemon's re-admission and not at
-// the status's return to todo: the member's testing starts at 13:30.
+// exit): its member gives its slot back at 12:00, and its implementing stops there with half an
+// hour left, to wait for its tree's return. A daemon leave in the same stretch is the exit
+// wherever Dispatch's status came first: the member implements to 12:30 and tests from then on
+// its slot, and gives the slot back at that leave at 12:45, where its testing stops. The tree
+// comes back at the daemon's re-admission and not at the status's return to todo: the member's
+// implementing starts again at 13:30, ends at 14:00, and its testing runs from then to 16:30.
 func TestATreeRootWithNoWorkStopsItsTreeAtItsDispatchExit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -176,11 +180,11 @@ func TestATreeRootWithNoWorkStopsItsTreeAtItsDispatchExit(t *testing.T) {
 		{name: "Dispatch closes the root", how: "done", want: ran(t, "10:00", []string{"10:00-12:00"}, "")},
 		{
 			name: "a daemon leave follows Dispatch's park", how: "backlog", leave: "12:45",
-			want: ran(t, "10:00", []string{"10:00-12:45"}, "15:00"),
+			want: ran(t, "10:00", []string{"10:00-12:45"}, ""),
 		},
 		{
 			name: "the daemon admits the root again", how: "backlog", reopen: "13:30",
-			want: ran(t, "10:00", []string{"10:00-12:00", "13:30-16:00"}, "16:00"),
+			want: ran(t, "10:00", []string{"10:00-12:00", "13:30-16:30"}, "16:30"),
 		},
 	} {
 		for _, admission := range []string{"legion-v19.57.3", "legion-v20.42.5", "legion-v22.14.1", "main"} {
@@ -230,11 +234,11 @@ func unworkedReopenFixture(t *testing.T, parksAgain string) window.Window {
 // A root whose earlier generation the run runs and whose later one it runs no work of comes back
 // at the re-admission the record shows, as a root with no work at all does. The run takes ACME-1
 // out at the park at 12:00: its planning ends at 09:45 and the run keeps the record's gap of two
-// hours and a quarter from there to the park. ACME-2's slot comes back then, and its testing, due
-// at 12:30, waits for its tree. The record's entry at 13:00 brings the tree back, so ACME-2 tests
-// from 13:00 to 15:30 on a slot of its own. The record's own control facts end that generation:
-// a park at 14:00 stops the tree again, and ACME-2's slot comes back then while its testing goes
-// on to 15:30.
+// hours and a quarter from there to the park. ACME-2's slot comes back then, and its
+// implementing stops with half an hour left, to wait for its tree. The record's entry at 13:00
+// brings the tree back, so ACME-2 implements from 13:00 to 13:30 on a slot of its own and tests
+// from 13:30 to 16:00. The record's own control facts end that generation: a park at 14:00 stops
+// the tree again, and ACME-2's slot comes back then and its testing stops there, never to end.
 //
 // ACME-1's slot is the one place the rules differ. Under each recorded release an open child
 // holds nothing of a parent whose phases have started (record.ChildrenFirstCandidates at their
@@ -254,10 +258,10 @@ func TestARootReadmittedWithNoWorkBringsItsTreeBackAtItsRecordedEntry(t *testing
 		name, parksAgain string
 		want             IssueResult
 	}{
-		{name: "the root stays", want: ran(t, "10:00", []string{"10:00-12:00", "13:00-15:30"}, "15:30")},
+		{name: "the root stays", want: ran(t, "10:00", []string{"10:00-12:00", "13:00-16:00"}, "16:00")},
 		{
 			name: "the root parks again", parksAgain: "14:00",
-			want: ran(t, "10:00", []string{"10:00-12:00", "13:00-14:00"}, "15:30"),
+			want: ran(t, "10:00", []string{"10:00-12:00", "13:00-14:00"}, ""),
 		},
 	} {
 		for _, admission := range []string{"legion-v19.57.3", "legion-v20.42.5", "legion-v22.14.1", "main"} {
@@ -301,13 +305,14 @@ func unworkedFirstGenerationFixture(t *testing.T) window.Window {
 
 // A root whose first generation the run runs no work of leaves the workflow where the record
 // shows that generation leaving, though a later generation of it has work. ACME-1 is parked at
-// 12:00, so ACME-2 gives its slot back then, implements on to 12:30, and its testing, due then,
-// waits for its tree. The re-admission at 13:00 brings the tree back with the stage of work it
-// brought: ACME-2 tests from 13:00 to 15:30 on a slot of its own. ACME-1's architect starts its
-// admitted work at 13:00 on the other slot, and ACME-1 keeps that slot at admitted to the
-// window's end: its new generation's gate has no row, and its stage shows no exit. Under `main`
-// nothing differs: ACME-1 stands at admitted, where no open child stops a phase, and its closed
-// gate holds no first worker phase that an open child could hold too.
+// 12:00, so ACME-2 gives its slot back then, and its implementing stops with half an hour left,
+// to wait for its tree. The re-admission at 13:00 brings the tree back with the stage of work it
+// brought: ACME-2 implements from 13:00 to 13:30 on a slot of its own and tests from 13:30 to
+// 16:00. ACME-1's architect starts its admitted work at 13:00 on the other slot, and ACME-1 keeps
+// that slot at admitted to the window's end: its new generation's gate has no row, and its stage
+// shows no exit. Under `main` nothing differs: ACME-1 stands at admitted, where no open child
+// stops a phase, and its closed gate holds no first worker phase that an open child could hold
+// too.
 func TestARootWithNoWorkInItsFirstGenerationStopsItsTreeUntilItsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, admission := range []string{"legion-v19.57.3", "legion-v20.42.5", "legion-v22.14.1", "main"} {
@@ -318,7 +323,7 @@ func TestARootWithNoWorkInItsFirstGenerationStopsItsTreeUntilItsReadmission(t *t
 			})
 			requireIssues(t, got, map[string]IssueResult{
 				"ACME-1": ran(t, "13:00", []string{"13:00-"}, ""),
-				"ACME-2": ran(t, "10:00", []string{"10:00-12:00", "13:00-15:30"}, "15:30"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-12:00", "13:00-16:00"}, "16:00"),
 			})
 		})
 	}
@@ -364,9 +369,10 @@ func handedOverFixture(t *testing.T) window.Window {
 
 // A handover in the middle of an entry moves none of the work before it into the tree it hands
 // the issue to, and all of the work after it: ACME-2 stands in ACME-1's tree until 12:00, so its
-// slot comes back when ACME-1 is parked at 11:00, its planning runs on to 11:30 and its
-// implementing, due then, waits; from 12:00 it stands in a tree of its own, which runs, and its
-// implementing starts then on a slot of its own and runs to 14:30.
+// slot comes back when ACME-1 is parked at 11:00, and its planning stops there with half an hour
+// left; from 12:00 it stands in a tree of its own, which runs, so its planning starts again then
+// on a slot of its own and runs to 12:30, and its implementing, due already, runs from then to
+// 15:00.
 func TestAHandoverMovesNoEarlierWorkIntoTheTreeItHandsTheIssueTo(t *testing.T) {
 	t.Parallel()
 	for _, admission := range []string{"legion-v19.57.3", "legion-v20.42.5", "legion-v22.14.1"} {
@@ -377,7 +383,7 @@ func TestAHandoverMovesNoEarlierWorkIntoTheTreeItHandsTheIssueTo(t *testing.T) {
 			})
 			requireIssues(t, got, map[string]IssueResult{
 				"ACME-1": ran(t, "09:00", []string{"09:00-11:00"}, ""),
-				"ACME-2": ran(t, "10:00", []string{"10:00-11:00", "12:00-14:30"}, "14:30"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-11:00", "12:00-15:00"}, "15:00"),
 			})
 		})
 	}

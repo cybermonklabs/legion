@@ -230,3 +230,211 @@ func TestACleanGapReadDoesNotUndoAnEarlierSendBack(t *testing.T) {
 	requireDone(t, got, iss.Key, "13:00:00")
 	requireLoop(t, got, "conflict", LoopRounds{Rounds: 1, Hours: 1})
 }
+
+// ACME-1's architect works at admitted from 09:00 to 11:30 under its tree's gate, open from
+// 08:30, and its planning follows at 11:30. Its child ACME-2 hangs under it from 10:00, so the
+// children-first wait gives the slot back at 10:00 while the architect works on. The gate closes
+// at 10:30, which ends that wait, and opens again at 12:00; the child closes at 11:00. A gate holds
+// the first worker phase alone, so the line hands the running issue its slot back once nothing
+// else holds it: at 10:30, or at 11:15 where an unfinished link or a hold stands until then. The
+// gate still holds the planning due at 11:30 until it opens at 12:00, so ACME-1 is done at 13:00
+// in every row.
+func TestAReleasedSlotComesBackWhenItsWaitEndsUnderAClosedGate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		link, hold bool
+		returned   string
+	}{
+		{name: "nothing else holds it", returned: "10:30"},
+		{name: "an unfinished link holds it", link: true, returned: "11:15"},
+		{name: "a hold holds it", hold: true, returned: "11:15"},
+	} {
+		for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+			t.Run(row.name+" under "+admission, func(t *testing.T) {
+				t.Parallel()
+				root := fixtureIssue(t, "ACME-1", "09:00",
+					work(t, phase.Admitted, "09:00", "11:30"), work(t, phase.Planning, "11:30", "12:30"))
+				root.Gates = append(openedGate(t, "08:30"),
+					window.GateEvent{At: at(t, "10:30"), Kind: "closed", Artifact: "art-1", Version: 1},
+					window.GateEvent{At: at(t, "12:00"), Kind: "opened", Artifact: "art-1", Version: 1, Open: true})
+				child := waitFactIssue(t, "ACME-2", "11:00")
+				child.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "10:00")}}
+				issues := []*window.Issue{root, child}
+				want := map[string]IssueResult{
+					root.Key:  ran(t, "09:00", []string{"09:00-10:00", row.returned + "-13:00"}, "13:00"),
+					child.Key: ran(t, "", nil, ""),
+				}
+				if row.link {
+					root.BlockedBy = []window.BlockLink{{Blocker: "ACME-3", From: at(t, "10:15"), To: at(t, "11:15")}}
+					issues = append(issues, waitFactIssue(t, "ACME-3", ""))
+					want["ACME-3"] = ran(t, "", nil, "")
+				}
+				if row.hold {
+					root.Holds = []window.HoldSpan{{Start: at(t, "10:15"), End: at(t, "11:15")}}
+				}
+				got := runFixture(t, fixtureWindow(t, 2, issues...), Options{
+					Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1,
+				})
+				requireIssues(t, got, want)
+			})
+		}
+	}
+}
+
+// ACME-1 roots a tree it entered at 09:00 with no work of its own the window holds; it parks at
+// 10:30 and is admitted again at 11:00. Its member ACME-2 works a two-hour phase from 10:00, and
+// ACME-3, of no tree, reaches the line at 10:15 for an hour of planning, with one slot in the
+// window. The tree's stop at 10:30 stops ACME-2's work with an hour and a half left, as the daemon
+// suspends the roles of the tree, and what is left comes back through the line once the tree is
+// back at 11:00. Implementing keeps a slot: ACME-2 gives its slot back at 10:30, ACME-3 takes it
+// then, and ACME-2 starts again when ACME-3 is done at 11:30, to 13:00. Accepting keeps none:
+// ACME-3 takes the free slot at 10:15, and ACME-2 starts again at 11:00 without one, the slot
+// still held, to 12:30.
+func TestAStoppedTreeStopsItsMembersWorkUntilItComesBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		phase  phase.Phase
+		member IssueResult
+		other  IssueResult
+	}{
+		{
+			name: "a phase that keeps a slot takes one first", phase: phase.Implementing,
+			member: ran(t, "10:00", []string{"10:00-10:30", "11:30-13:00"}, "13:00"),
+			other:  ran(t, "10:30", []string{"10:30-11:30"}, "11:30"),
+		},
+		{
+			name: "a phase that keeps none starts again without one", phase: phase.Accepting,
+			member: ran(t, "10:00", nil, "12:30"),
+			other:  ran(t, "10:15", []string{"10:15-11:15"}, "11:15"),
+		},
+	} {
+		for _, admission := range []string{"legion-v20.42.5", "main"} {
+			t.Run(row.name+" under "+admission, func(t *testing.T) {
+				t.Parallel()
+				root := fixtureIssue(t, "ACME-1", "09:00")
+				root.Timeline.Entries = []window.Entry{
+					{At: at(t, "09:00"), Tree: "ACME-1", Generation: 1},
+					{At: at(t, "11:00"), Tree: "ACME-1", Generation: 2, Reopen: true},
+				}
+				root.Timeline.Leaves = []window.Leave{{At: at(t, "10:30"), Status: "backlog"}}
+				root.Status = append(root.Status, window.StatusAt{At: at(t, "10:30"), Status: "backlog"},
+					window.StatusAt{At: at(t, "11:00"), Status: "todo"})
+				root.Gates = openedGate(t, "09:00")
+				member := fixtureIssue(t, "ACME-2", "10:00", work(t, row.phase, "10:00", "12:00"))
+				member.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "10:00")}}
+				member.Timeline.Entries = entered(t, root.Key, "10:00")
+				other := fixtureIssue(t, "ACME-3", "10:15", work(t, phase.Planning, "10:15", "11:15"))
+				got := runFixture(t, fixtureWindow(t, 1, root, member, other), Options{
+					Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1,
+				})
+				requireIssues(t, got, map[string]IssueResult{
+					root.Key: ran(t, "", nil, ""), member.Key: row.member, other.Key: row.other,
+				})
+			})
+		}
+	}
+}
+
+// The daemon is down from 09:30 and a process of it starts at 10:00, which decides nothing until
+// its first decision: the reconcile's holding line where the record has one, the readiness line
+// where it has only that, and nothing where it has neither. ACME-1 plans on the window's one slot
+// to 10:10 and ACME-2 reaches the line at 10:05, both inside that span: ACME-1 is done at 10:10,
+// but its slot comes back, and ACME-2 starts, only at the first decision. A window that starts
+// at 10:05, inside the span, enters ACME-1 holding its recorded slot and holds that slot to the
+// first decision too.
+func TestNoPassRunsBeforeABootsFirstDecision(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, from   string
+		boot         window.Boot
+		acme1, acme2 IssueResult
+	}{
+		{
+			name:  "the reconcile's holding line",
+			boot:  window.Boot{At: at(t, "10:00"), Holding: at(t, "10:20"), Started: at(t, "10:25")},
+			acme1: ran(t, "09:00", []string{"09:00-10:20"}, "10:10"),
+			acme2: ran(t, "10:20", []string{"10:20-11:20"}, "11:20"),
+		},
+		{
+			name:  "the readiness line alone",
+			boot:  window.Boot{At: at(t, "10:00"), Started: at(t, "10:25")},
+			acme1: ran(t, "09:00", []string{"09:00-10:25"}, "10:10"),
+			acme2: ran(t, "10:25", []string{"10:25-11:25"}, "11:25"),
+		},
+		{
+			name:  "the process start alone",
+			boot:  window.Boot{At: at(t, "10:00")},
+			acme1: ran(t, "09:00", []string{"09:00-10:10"}, "10:10"),
+			acme2: ran(t, "10:10", []string{"10:10-11:10"}, "11:10"),
+		},
+		{
+			name: "a window that starts inside the span", from: "10:05",
+			boot:  window.Boot{At: at(t, "10:00"), Holding: at(t, "10:20"), Started: at(t, "10:25")},
+			acme1: ran(t, "", []string{"10:05-10:20"}, "10:10"),
+			acme2: ran(t, "10:20", []string{"10:20-11:20"}, "11:20"),
+		},
+	} {
+		for _, admission := range []string{"test-cap+cap=1", "legion-v20.42.5+cap=1", "main+cap=1"} {
+			t.Run(row.name+" under "+admission, func(t *testing.T) {
+				t.Parallel()
+				working := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "09:00", "10:10"))
+				working.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00"), End: at(t, "10:20")}}
+				w := fixtureWindow(t, 1, working,
+					fixtureIssue(t, "ACME-2", "10:05", work(t, phase.Planning, "10:05", "11:05")))
+				w.DownSpans = []window.Span{{From: at(t, "09:30"), To: at(t, "10:00")}}
+				w.Boots = []window.Boot{row.boot}
+				if row.from != "" {
+					w.From, w.Before = at(t, row.from), window.Duration(2*time.Hour)
+				}
+				got := runFixture(t, w, Options{Admission: admission, Merge: "recorded", Priority: "test-arrival", Seed: 1})
+				requireIssues(t, got, map[string]IssueResult{"ACME-1": row.acme1, "ACME-2": row.acme2})
+			})
+		}
+	}
+}
+
+// ACME-1's record plans for three hours from 12:00 and creates ACME-2 under it at 12:30, at P1
+// and rank b; a person raises ACME-2 to P0 at 12:45, and it reaches the line at 13:00 for an hour
+// of implementing. The run starts ACME-1 at its arrival at 10:00, so its filing falls at 10:30,
+// and ACME-2 comes into being then and reaches the line half an hour later, at 11:00. Until 12:30
+// ACME-2 stands as the record created it, and its raise to P0 keeps its own moment, after its
+// first slot: it reaches the line at P1, neither at no priority nor at the P0 its recorded
+// arrival shows. It hangs under ACME-1 from its filing on, so under the daemon's own rule
+// ACME-1's planning stops at 10:30 with two and a half hours left, and runs them once ACME-2 is
+// done at 12:00.
+func TestAChildFiledBeforeItsCreationStandsAsItWasCreated(t *testing.T) {
+	t.Parallel()
+	fixture := func(t *testing.T) window.Window {
+		t.Helper()
+		parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "12:00", "15:00"))
+		parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "12:30")}}
+		parent.Gates = openedGate(t, "09:00")
+		child := fixtureIssue(t, "ACME-2", "13:00", work(t, phase.Implementing, "13:00", "14:00"))
+		child.Status = append([]window.StatusAt{{At: at(t, "12:30"), Status: "backlog"}}, child.Status...)
+		child.Priority = []window.PriorityAt{{At: at(t, "12:30"), Priority: "P1"}, {At: at(t, "12:45"), Priority: "P0"}}
+		child.Rank = []window.RankAt{{At: at(t, "12:30"), Rank: "b"}}
+		child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "12:30")}}
+		return fixtureWindow(t, 2, parent, child)
+	}
+	t.Run("the priority it was created with", func(t *testing.T) {
+		t.Parallel()
+		got := runFixture(t, fixture(t), Options{Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+		urgent := got.Scorecard.Urgent
+		if p1 := urgent["P1"]; p1.Issues != 1 || math.Abs(p1.FirstSlot.MedianMinutes) > 1e-9 || math.Abs(p1.Done.MedianMinutes-60) > 1e-9 {
+			t.Errorf("the run's wait of P1 work is %+v; want ACME-2 alone, its first slot at once and its done an hour on", p1)
+		}
+		if p0 := urgent["P0"]; p0.Issues != 0 {
+			t.Errorf("the run's wait of P0 work is %+v; want none, the raise to P0 coming after ACME-2's first slot", p0)
+		}
+	})
+	t.Run("the parent it was created under", func(t *testing.T) {
+		t.Parallel()
+		got := runFixture(t, fixture(t), Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
+		requireIssues(t, got, map[string]IssueResult{
+			"ACME-1": ran(t, "10:00", []string{"10:00-10:30", "12:00-14:30"}, "14:30"),
+			"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+		})
+	})
+}

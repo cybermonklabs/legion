@@ -28,6 +28,13 @@ body: |-
     reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
     Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its
     own move even without a worker segment in the phase it leaves, at the move's recorded offset.
+    A run hands an issue whose work went on after it gave its slot back for a wait that slot again
+    when the wait ends, whatever its tree's design gate shows. A tree that stops stops its
+    members' work under the simulator's own rules, and what is left comes back through the line
+    with the tree. No pass runs from a daemon process's start to its first decision, which the
+    boot's reconcile line marks, or failing it the readiness line. A child its parent's work files
+    before the record created it keeps the priority, rank and parent it was created with until
+    that moment.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

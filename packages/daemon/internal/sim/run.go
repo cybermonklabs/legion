@@ -592,10 +592,13 @@ type run struct {
 	// (run.stopWork).
 	recordsRead bool
 	stopsRead   bool
-	// controlEdges is each end of each down span of the daemon and of each pause of its project
-	// the window holds, in time order, controlCrossed how many of them the run's moment has
-	// reached, and down and paused whether a down span and a pause hold the run's moment, read
+	// daemonDown is each span of the window in which no pass of the daemon runs, in time order
+	// (daemonDownSpans): each down span, and each process from its start to its first decision.
+	// controlEdges is each end of each of those spans and of each pause of the project the
+	// window holds, in time order, controlCrossed how many of them the run's moment has
+	// reached, and down and paused whether such a span and a pause hold the run's moment, read
 	// while controlRead says no edge has been crossed since (run.readControls).
+	daemonDown     []window.Span
 	controlEdges   []time.Time
 	controlCrossed int
 	down           bool
@@ -636,6 +639,9 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		scenario: opts.Scenario,
 		slowdown: opts.Slowdown,
 		bases:    baseIndexes{repos: w.Repositories},
+		// The window's reader keeps its down spans and its boots as it read them; the run
+		// reads the spans no pass runs in from both.
+		daemonDown: daemonDownSpans(w),
 		// No pass has read the holders yet.
 		holdersMoved: true,
 	}
@@ -860,8 +866,11 @@ func (r *run) readReads() {
 // child comes into being when that work reaches the filing, and reaches the line at the arrival
 // the filing gives it, so a rule that moves the parent's start moves both (R2). A child the
 // record shows no work of comes into being at that filing too, and holds its parent from then on
-// (run.childOpen). A child filed before its parent's work began arrives on its own, and so does
-// one filed before the window's start, whose filing is the record's past (run.enter).
+// (run.childOpen). A child the filing created, rather than moved from another parent, stands as
+// it was created from the run's filing to the moment the record shows it created
+// (issueRun.factsAt), wherever the run places that filing. A child filed before its parent's
+// work began arrives on its own, and so does one filed before the window's start, whose filing
+// is the record's past (run.enter).
 func (r *run) readFilings() {
 	for _, key := range r.keys {
 		parent := r.issues[key]
@@ -878,6 +887,9 @@ func (r *run) readFilings() {
 			}
 			stage.marks = append(stage.marks, mark{rec: filing.At, child: filing.Child})
 			child.filed = true
+			if !filing.Moved && child.born.IsZero() {
+				child.born = filing.At
+			}
 			if len(child.stages) > 0 {
 				child.stages[0].arrive, child.dueAt = time.Time{}, time.Time{}
 			}
@@ -935,10 +947,11 @@ func queueStage(iss *issueRun, played int, rec time.Time) *stage {
 // heap: each arrival and reopen, each link taken up or off, each fact of a design gate, each
 // hold, each entry and each move of an entry into another tree, each leave and linger of a tree
 // root in a generation the run runs no work of, each change of a priority or a rank, each ask
-// opened and answered, each boot, the end of each down span and of each pause of the project,
-// and the tick the deployment woke on. A fact before the window's start stands in the state the
-// run enters there (run.enter) and makes no pass of its own, but for an arrival, whose issue
-// stands in the line at the start and arrives there.
+// opened and answered, the first decision of each boot, the end of each span in which no pass of
+// the daemon runs and of each pause of the project, and the tick the deployment woke on. A fact
+// before the window's start stands in the state the run enters there (run.enter) and makes no
+// pass of its own, but for an arrival, whose issue stands in the line at the start and arrives
+// there.
 func (r *run) scheduleFacts() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
@@ -991,7 +1004,9 @@ func (r *run) scheduleFacts() {
 			r.schedule(event{at: r.answeredAt(key, place, ask), kind: PassWaitEnd, issue: key})
 		}
 	}
-	for _, span := range r.w.DownSpans {
+	// No pass runs while the daemon is down or a process of it initializes (run.daemonDown), so
+	// the first pass after each such span runs at its end.
+	for _, span := range r.daemonDown {
 		r.schedule(event{at: span.To, kind: PassBoot})
 	}
 	// The resume of a pause applies one pass of its own at the pause's end, whether or not a
@@ -1000,7 +1015,7 @@ func (r *run) scheduleFacts() {
 		r.schedule(event{at: pause.To, kind: PassResume})
 	}
 	for _, boot := range r.w.Boots {
-		r.schedule(event{at: boot.At, kind: PassBoot})
+		r.schedule(event{at: firstDecision(boot), kind: PassBoot})
 	}
 	if tick := time.Duration(r.w.TickInterval); tick > 0 {
 		for moment := r.w.From; moment.Before(r.end); moment = moment.Add(tick) {
@@ -1043,10 +1058,14 @@ func (r *run) loop() {
 			continue
 		}
 		// The stop of the work a rule stops for a wait is a move of the daemon's pass (admit's
-		// childrenWaits), which a down span of the daemon and a pause of its project hold with the
-		// rest of the pass.
-		if r.stops && !r.passHeld() {
-			r.stopWork()
+		// childrenWaits), and the run stops the work of a tree that has stopped at the pass that
+		// gives back that tree's slots (suspendStoppedTrees), so a span in which no pass of the
+		// daemon runs and a pause of its project hold both with the rest of the pass.
+		if !r.passHeld() {
+			r.suspendStoppedTrees()
+			if r.stops {
+				r.stopWork()
+			}
 		}
 		switch ev.kind {
 		case passLeave, passSendBack:
@@ -1328,18 +1347,21 @@ func (r *run) lineFields(iss *issueRun) IssueState {
 	// daemon's line stands it (record.Issue.ReleasedForWaitAt, record.LineEntry.Since).
 	due := time.Time{}
 	switch {
-	case iss.running && !iss.slot && iss.forWait:
+	case iss.worksWithoutSlot():
 		due = iss.givenAt
 	case !iss.running && !iss.workOver():
 		due = iss.dueAt
 	}
 	_, held := r.retroHold(iss)
+	// A child the run brought into being before the record created it reads the priority and
+	// the rank it was created with until then (issueRun.factsAt).
+	facts := iss.factsAt(r.now)
 	return IssueState{
 		Key:      iss.key,
 		Project:  iss.in.Project,
 		Phase:    iss.standsAt(),
-		Priority: priorityOf(iss.in, r.now),
-		Rank:     rankOf(iss.in, r.now),
+		Priority: priorityOf(iss.in, facts),
+		Rank:     rankOf(iss.in, facts),
 		Root:     root,
 		RootRank: r.rankOf(root),
 		Arrived:  iss.arrived(),
@@ -1359,14 +1381,14 @@ func (r *run) lineFields(iss *issueRun) IssueState {
 	}
 }
 
-// rankOf is the board rank key of the issue key at the run's moment, "" for an issue the
-// window holds no record of.
+// rankOf is the board rank key of the issue key at the run's moment (issueRun.factsAt), "" for
+// an issue the window holds no record of.
 func (r *run) rankOf(key string) string {
-	in := r.w.Issues[key]
-	if in == nil {
+	iss := r.issues[key]
+	if iss == nil {
 		return ""
 	}
-	return rankOf(in, r.now)
+	return rankOf(iss.in, iss.factsAt(r.now))
 }
 
 // startable says whether the issue's next start may be made at the run's moment: its next work
@@ -1411,7 +1433,11 @@ func (r *run) due(iss *issueRun) bool {
 // tree). The gate holds the first worker phase of an issue standing at admitted and no later
 // start (record's firstPhaseStartsNow): a tree's own root that the run has not started is held
 // by no gate of its own, since the daemon admits a root that never ran wherever its gate stands
-// (record.QueuedRoot, record.ran), and an issue past admitted by none at all.
+// (record.QueuedRoot, record.ran), and an issue past admitted by none at all. Nor does the gate
+// hold an issue whose work goes on while it holds no slot, which it gave back for a wait
+// (issueRun.worksWithoutSlot): the slot the line hands it back starts nothing, and the daemon's
+// line reads no gate of such an issue, only its holds and what it waits on
+// (record.LineWaitingOnIssue, blockers.LineWaitsOn). The rest of the walk reads it as any other.
 //
 // It answers the first wait it meets. Two of them standing at once is one issue that both a
 // rule's release (slotRule.givesBack) and R6's holder state (holderFacts) read by the wait the
@@ -1434,7 +1460,7 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	if admitted {
 		gateOpen, gateSince = r.gateOf(tree)
 	}
-	gateHolds := !gateOpen && (tree != iss.key || iss.started)
+	gateHolds := !gateOpen && (tree != iss.key || iss.started) && !iss.worksWithoutSlot()
 	// The gate is read where the walk of the holds meets the tree's root, so a hold above it
 	// and a gate below it are met in the order of the parent links, and after the walk where
 	// the tree's root stands on none of them.
@@ -1533,15 +1559,16 @@ func (r *run) gateOf(key string) (bool, time.Time) {
 
 // openChildSince is when the first child of the issue that is open at the run's moment
 // (childOpen) came to hang under it, and whether one does: its parent link's moment, or the
-// filing that brought it into being where its parent's own work placed it later.
+// filing that brought it into being where its parent's own work placed it later, or earlier
+// than the record created it with that link (issueRun.factsAt).
 func (r *run) openChildSince(iss *issueRun, by time.Time) (time.Time, bool) {
 	for _, link := range r.children[iss.key] {
 		child, held := r.issues[link.child]
-		if !standing(link.from, link.to, r.now) || !held || !r.childOpen(child) {
+		if !held || !r.childStands(link, child) || !r.childOpen(child) {
 			continue
 		}
 		since := link.from
-		if child.filed && child.filedAt.After(since) {
+		if child.filed && (child.filedAt.After(since) || since.Equal(child.born)) {
 			since = child.filedAt
 		}
 		if !by.IsZero() && since.After(by) {
@@ -1550,6 +1577,13 @@ func (r *run) openChildSince(iss *issueRun, by time.Time) (time.Time, bool) {
 		return since, true
 	}
 	return time.Time{}, false
+}
+
+// childStands says whether link, a parent link of child, stands at the run's moment, as the
+// child's facts stand then (issueRun.factsAt): a child the run brought into being before the
+// record created it hangs under the parent it was created under from the run's filing on.
+func (r *run) childStands(link childLink, child *issueRun) bool {
+	return standing(link.from, link.to, child.factsAt(r.now))
 }
 
 // treeOf is the tree root the daemon's record names the issue in at the run's moment: the root
@@ -1581,14 +1615,15 @@ func (r *run) treeOf(iss *issueRun) string {
 // come back into it. Nothing of a stopped tree holds one of the cap's slots or starts, whatever
 // its phase keeps, until its root comes back (record.NeedsSlot, which asks that the tree is
 // live and its root does not linger, at each recorded release and today, and record.Waiting,
-// which puts no issue of such a tree in the line); the slot is accounting, so the work under
-// way goes on. A root the run runs work of stops its tree where the run takes it out of the
-// workflow (run.leaveIfOver), so a rule that moves its work moves the stop with it, and brings it
-// back at the arrival of its next stage, the reopen the record shows. In a generation the run
-// runs no work of, the record's own facts stop the tree and bring it back (leftByRecord), before
-// the root's first worked stage as well as after one it has left. No stage of work stands for
-// that generation, so the root does no work there. A root the window holds no record of stops
-// nothing.
+// which puts no issue of such a tree in the line), and under the simulator's own rules its work
+// under way stops there, as the daemon suspends the tree's roles, and what is left of it comes
+// back through the line with the tree (run.suspendStoppedTrees). A root the run runs work of
+// stops its tree where the run takes it out of the workflow (run.leaveIfOver), so a rule that
+// moves its work moves the stop with it, and brings it back at the arrival of its next stage, the
+// reopen the record shows. In a generation the run runs no work of, the record's own facts stop
+// the tree and bring it back (leftByRecord), before the root's first worked stage as well as after
+// one it has left. No stage of work stands for that generation, so the root does no work there. A
+// root the window holds no record of stops nothing.
 func (r *run) treeStopped(key string) bool {
 	return r.treeStoppedAt(key, r.now)
 }
@@ -1719,9 +1754,10 @@ func (r *run) finished(key string) bool {
 }
 
 // parentOf is the parent standing above key at the run's moment, "" where none does: the one
-// parent link the window's own record reads there (parentAt).
+// parent link the window's own record reads there (parentAt), as key's facts stand then
+// (issueRun.factsAt).
 func (r *run) parentOf(key string) string {
-	return parentAt(r.w, key, r.now)
+	return parentAt(r.w, key, r.issues[key].factsAt(r.now))
 }
 
 // startIssue starts the next piece of an issue the rule named, passing over a key that cannot
@@ -2011,6 +2047,30 @@ func (r *run) stopWork() {
 			if r.admission.WaitStopsPhase(kind) && (kind != WaitChildren || !iss.standsAtAdmitted()) {
 				r.cutPiece(iss)
 			}
+		}
+	}
+}
+
+// suspendStoppedTrees stops the work under way of each issue whose tree has stopped
+// (treeStopped), as the daemon suspends every role of a tree whose root has left the workflow or
+// lingers after its close while it gives back the tree's slots (record.NeedsSlot). What is left
+// of the work starts again from where it stopped (cutPiece, assumption 20) once the tree comes
+// back and the line hands the issue its start: with a slot where its phase keeps one, and with
+// none where it keeps none. A piece whose length has run out ends as it stood to.
+//
+// A tree stops only at a change that takes back the readings of its members (run.changed): its
+// root's leave, a fact of the record of a root the run runs no work of, or a member's move into
+// another tree. Each such member stands among the issues the next reading of the line reads
+// again (lineDirty), so the walk reads those alone, and an issue a stop takes back joins them. A
+// rule of a caller's own, which shapes no work, stops none.
+func (r *run) suspendStoppedTrees() {
+	if !r.shaped {
+		return
+	}
+	// The bound is read at each step, since a cut appends the issues it takes back.
+	for at := 0; at < len(r.lineDirty); at++ {
+		if iss := r.lineDirty[at]; iss.running && r.treeStopped(r.treeOf(iss)) {
+			r.cutPiece(iss)
 		}
 	}
 }
@@ -2633,14 +2693,14 @@ func (r *run) releaseSlot(iss *issueRun, forWait bool) {
 	r.touch(iss)
 }
 
-// releaseHeldOver gives back, at the first pass that runs after a down span of the daemon or a
-// pause of its project, the slot of each issue the run took out of the workflow while one held
-// the pass (run.heldOver): the release that span held, made before the rule decides, as the
-// daemon's pass releases before it promotes. An issue the record brought back into the workflow
-// under a pause that held every pass between its exit and its return keeps the slot as a holder
-// (backUnderPause), which the rule judges as it judges every other (slotRule.givesBack), as the
-// daemon's own pass reads a slot that an issue re-admitted during a pause still holds
-// (record.NeedsSlot).
+// releaseHeldOver gives back, at the first pass that runs after a span in which no pass of the
+// daemon runs (run.daemonDown) or a pause of its project, the slot of each issue the run took out
+// of the workflow while one held the pass (run.heldOver): the release that span held, made
+// before the rule decides, as the daemon's pass releases before it promotes. An issue the record
+// brought back into the workflow under a pause that held every pass between its exit and its
+// return keeps the slot as a holder (backUnderPause), which the rule judges as it judges every
+// other (slotRule.givesBack), as the daemon's own pass reads a slot that an issue re-admitted
+// during a pause still holds (record.NeedsSlot).
 func (r *run) releaseHeldOver() {
 	for _, iss := range r.heldOver {
 		if iss.slot && iss.out && !r.backUnderPause(iss) {
@@ -2653,14 +2713,15 @@ func (r *run) releaseHeldOver() {
 // backUnderPause says whether the record has brought iss back into the workflow, at the arrival
 // of its next stage, where the daemon took the return in while its project was paused, so that no
 // pass gave back the slot iss held between its exit and its return. The daemon takes in a return
-// that falls inside a down span at the boot that ends the span, in order after the exit, whose
-// own pass gives the slot back there unless the project is paused then (admit's Apply).
+// that falls inside a span in which no pass of it runs (run.daemonDown) at the first decision that
+// ends the span, in order after the exit, whose own pass gives the slot back there unless the
+// project is paused then (admit's Apply).
 func (r *run) backUnderPause(iss *issueRun) bool {
 	if !iss.inStage(r.now) {
 		return false
 	}
 	takenIn := iss.current().arrive
-	for _, span := range r.w.DownSpans {
+	for _, span := range r.daemonDown {
 		if span.Holds(takenIn) {
 			takenIn = span.To
 			break
@@ -2708,16 +2769,17 @@ func (r *run) readmittedRoot(root *issueRun) bool {
 	return false
 }
 
-// readControls reads whether a down span of the daemon and a pause of its project hold the run's
-// moment, again only where the run's moment has crossed an end of one since the last reading: a
-// boot and a resume are such ends, so no reading taken inside a span stands past it.
+// readControls reads whether a span in which no pass of the daemon runs (run.daemonDown) and a
+// pause of its project hold the run's moment, again only where the run's moment has crossed an
+// end of one since the last reading: a boot, a first decision and a resume are such ends, so no
+// reading taken inside a span stands past it.
 func (r *run) readControls() {
 	for r.controlCrossed < len(r.controlEdges) && !r.controlEdges[r.controlCrossed].After(r.now) {
 		r.controlCrossed++
 		r.controlRead = false
 	}
 	if !r.controlRead {
-		r.down = inSpans(r.w.DownSpans, r.now, func(span window.Span) (time.Time, time.Time) { return span.From, span.To })
+		r.down = inSpans(r.daemonDown, r.now, func(span window.Span) (time.Time, time.Time) { return span.From, span.To })
 		r.paused = inSpans(r.w.Pauses, r.now, pauseBounds)
 		r.controlRead = true
 	}
@@ -2728,12 +2790,62 @@ func (r *run) readControls() {
 func pauseBounds(pause window.PauseSpan) (time.Time, time.Time) { return pause.From, pause.To }
 
 // passHeld says whether a span of the window holds the daemon's pass at the run's moment: a down
-// span of the daemon, in which no pass of it runs (assumption 19), or a pause of its project, in
-// which its pass does nothing (assumption 32). Either holds every start, every slot release and
-// every stop of work the pass would make (readControls).
+// span of the daemon, or a process of it before its first decision, in which no pass of it runs
+// (run.daemonDown, assumption 19), or a pause of its project, in which its pass does nothing
+// (assumption 32). Either holds every start, every slot release and every stop of work the pass
+// would make (readControls).
 func (r *run) passHeld() bool {
 	r.readControls()
 	return r.down || r.paused
+}
+
+// daemonDownSpans is each span of w in which no pass of the daemon runs, in time order and joined
+// where one runs into the next (run.daemonDown, assumption 19): each down span of the daemon
+// (window.Window.DownSpans), and each process of it from its start to its first decision
+// (firstDecision). A process decides nothing before then, and the work already under way runs on
+// through that span as through a down span. A boot whose record marks no decision after its start
+// holds nothing. The window keeps its down spans and its boots as its reader read them.
+func daemonDownSpans(w window.Window) []window.Span {
+	spans := slices.Clone(w.DownSpans)
+	for _, boot := range w.Boots {
+		if initializes(boot) {
+			spans = append(spans, window.Span{From: boot.At, To: firstDecision(boot)})
+		}
+	}
+	slices.SortStableFunc(spans, func(a, b window.Span) int { return a.From.Compare(b.From) })
+	joined := spans[:0]
+	for _, span := range spans {
+		if last := len(joined) - 1; last >= 0 && !span.From.After(joined[last].To) {
+			joined[last].To = maxTime(joined[last].To, span.To)
+			continue
+		}
+		joined = append(joined, span)
+	}
+	return joined
+}
+
+// firstDecision is the moment the record bounds the first decision of the daemon's process that
+// started at boot.At by. The daemon decides nothing before its boot's reconcile, its first
+// admission pass (the workflow runtime's reconcileListing, a boot step before its readiness
+// line), which the record marks by the reconcile's line that it holds roots for the Dispatch
+// consumer (window.Boot.Holding): on every boot of w1 and w3 the first slot moved after that
+// line. Where the record lacks it, the readiness line stands in (Boot.Started), which the daemon
+// writes once its boot steps are done, so it bounds the decision from above and is no measure of
+// it; where the record lacks that too, the process start itself does, which holds nothing.
+func firstDecision(boot window.Boot) time.Time {
+	switch {
+	case !boot.Holding.IsZero():
+		return boot.Holding
+	case !boot.Started.IsZero():
+		return boot.Started
+	}
+	return boot.At
+}
+
+// initializes says whether the record marks the first decision of the process that started at
+// boot.At after that start (firstDecision), so that no pass of the daemon runs between the two.
+func initializes(boot window.Boot) bool {
+	return !boot.At.IsZero() && firstDecision(boot).After(boot.At)
 }
 
 // pausedNow says whether the project is paused at the run's moment: whether a pause of the

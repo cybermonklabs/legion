@@ -582,14 +582,22 @@ The gate opens only when every required row stands open.
 Under `main`, a registered criteria row also joins a gate configured for spec alone.
 That row holds the gate from its registration on.
 No recorded release read a criteria row that way.
+The gate holds only a start of a first worker phase.
+An issue that gave its slot back for a wait while its work goes on takes a slot again when that wait ends, whatever its tree's gate shows; a hold, an unfinished link and an open child that holds it still keep it waiting.
 
 Under every rule, an issue holds no slot and starts nothing while its tree's root is out of the workflow or lingers.
-Its work that is under way goes on.
-The tree comes back when its root enters the workflow again.
+Its work that is under way stops there, as the daemon suspends every role of such a tree.
+The tree comes back when its root enters the workflow again, and what is left of the work comes back through the line: a phase that keeps a slot takes one first, and a phase that keeps none starts without one.
 Where the run runs no work of the root's generation, the record gives these moments.
 The root leaves where a daemon line shows it leave, reach done or linger.
 Only where no such line stands does a Dispatch status outside the workflow decide the exit, unless active work reverses it within the same generation.
 It comes back at its next daemon entry.
+
+No pass runs from a process start of the daemon to its first decision, which the boot's reconcile line marks, or failing it the readiness line (assumption 19).
+Work already under way runs on through that span, and a fact that falls inside it waits for the first decision's pass.
+
+A child its parent's work files earlier than the record did stands, until the moment the record shows it created, with the priority, the board rank and the parent it was created with.
+A change the record shows after its creation keeps its own moment.
 
 ### The merge rules
 
@@ -745,11 +753,12 @@ These are the measures of the spec's R4, each over the window, in a run's output
   An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.
   A recorded slot counts from its take until its release.
   This includes any interval between a workflow leave and the later release.
-  A run counts its own slots the same way, so a slot a down span or a pause holds past the exit of its issue counts until the first pass after the boot or the resume (assumptions 19 and 32).
+  A run counts its own slots the same way, so a slot a down span, an initialization or a pause holds past the exit of its issue counts until the first pass after the boot's first decision or the resume (assumptions 19 and 32).
   A slot still counts when no work segment overlaps the window.
 
 - **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
   Reparenting an issue that already reached the line does not change that first arrival or add it to a new urgent-arrival cohort.
+  A child its parent's work files before the record created it reaches the line at the priority it was created with, and a later change of its priority keeps its own moment.
 
 - **`queue`**: for each repository, the wait from a pull request's entry into its merge queue to its merge (`toMerge`) or to its removal (`toRemoval`), as a median and a 90th percentile in minutes, the groups the queue built again (`rebuiltGroups`), and the removals by cause: `failed-checks`, `conflict`, `head-pushed`, `dequeued` for a removal by a person or an App, and `unknown` for one the window's facts fit no class of.
 
@@ -878,12 +887,14 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `queue`: The queue's waits hold the base's merges at their recorded moments, whichever of its own pull requests a rule brings to the queue.
   The reading that would test it: Read the moment each of a window's own merges entered the base against the moment the run's rule brings that pull request to the queue, over a window whose rules move many merges.
 
-- **19.** The daemon's down spans happen at their recorded times, and no pass runs inside one.
+- **19.** The daemon's down spans happen at their recorded times, and no pass runs inside one or while a process of the daemon initializes, from its start to its first decision.
   Evidence: The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (`window.Window.DownSpans`).
-  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could.
-  If it is wrong, `lineWait`: The waits in the admission line hold the down spans of the record under every rule.
-  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it.
-  The reading that would test it: Read the daemon's boots and stops against the first start after each of them.
+  A process decides nothing before its boot's reconcile, whose line that it holds roots for the Dispatch consumer the reader keeps (`window.Boot.Holding`): on each of the 38 boots of w1 and w3 that line came 124 to 381 seconds after the process started, and the first slot moved after it.
+  A boot that lacks the line holds to its readiness line (`window.Boot.Started`), which the daemon writes once its boot steps are done, and a boot that lacks both holds nothing.
+  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down or initializes waits for its first decision under every rule, so a run that passed then would start issues earlier than any daemon could.
+  If it is wrong, `lineWait`: The waits in the admission line hold the down spans and the initializations of the record under every rule; where a boot lacks its holding line, the readiness line bounds the decision only from above, so those waits can be overstated.
+  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a down span or an initialization counts until the first pass after it, as the daemon held it.
+  The reading that would test it: Read the daemon's boots and stops, and the first decision of each boot, against the first start and the first slot moved after each of them.
 
 - **20.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
   Evidence: The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.

@@ -645,8 +645,10 @@ func (r *run) doneOf(iss *issueRun) time.Time {
 // timeline is the run's own work as the measures read it (Timeline): each issue's course, each
 // repository's merge queue, and the line's order under the run's own priority rule. An issue
 // reached the line where the run first brought it there (issueRun.firstArrival), and the wait of
-// urgent work reads its priority from then to its first slot. The run models each issue's pod
-// from its start (recordStand), so it knows every pod over its whole span.
+// urgent work reads its priority from then to its first slot, a child the run brought into being
+// before the record created it at the priority it was created with until that creation
+// (issueRun.factsAt). The run models each issue's pod from its start (recordStand), so it knows
+// every pod over its whole span.
 func (r *run) timeline() Timeline {
 	tl := Timeline{
 		Source: "run",
@@ -663,7 +665,7 @@ func (r *run) timeline() Timeline {
 		for _, slot := range iss.slots {
 			course.Slots = append(course.Slots, slot.Taken)
 		}
-		course.Priority = urgentPriority(iss.in, course.Todo, firstOf(course.Slots, r.end))
+		course.Priority = urgentPriority(iss.in, iss.factsAt(course.Todo), firstOf(course.Slots, r.end))
 		if len(iss.in.Timeline.Segments) == 0 {
 			tl.NeverStarted++
 		}
