@@ -6,14 +6,19 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -195,7 +201,30 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, checks, tester, oldOpening, oldID := productionRecoveryRig(t)
+			hold, dropped := &outboxHold{}, &consumerDrop{}
+			r, checks, tester, oldOpening, oldID := productionRecoveryRig(t, func(r *ownerStepsRig) {
+				r.tune = func(o *overrides) {
+					o.holdOutbox, o.dropConsumedEvent = hold.holds, dropped.drops
+				}
+			})
+			// Drop only first delivery. Replays below keep the real issue sequence and payload
+			// but use fresh envelopes, so the workflow's floor, not intake dedup, is exercised.
+			delayedResult := func(check, verdict string) string {
+				t.Helper()
+				before := dropped.count()
+				dropped.arm(func(fact intake.Fact) bool {
+					result, ok := fact.(intake.DispatchResultChanged)
+					return ok && result.Key == r.key && result.Check == check && result.Verdict == verdict
+				})
+				result := checks.recordCheck(check, verdict, doneByChecksMergeCommit)
+				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first delivery of "+result+" to be deferred", func() bool {
+					return dropped.count() == before+1
+				})
+				return result
+			}
+			resultEvent := func(result string) doneByChecksEvent {
+				return productionResultEvent(t, checks, result)
+			}
 			var faultPresent atomic.Bool
 			faultPresent.Store(true)
 			production := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -223,6 +252,11 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					return ""
 				}
 			}
+			// A result can queue close_read before its report starts the change. Defer that
+			// work without a lease while both acknowledged writes precede the fail report.
+			hold.hold(r.key, record.OutboxKindCloseRead)
+			ownFail := delayedResult("c-sibling", observe())
+			siblingPass := delayedResult(doneByChecksCheck, "pass")
 			checks.reportLook(tester, oldOpening, 1, oldID, observe(), nil)
 			tester.endTurn()
 			r.waitPhase(phase.Planning)
@@ -310,17 +344,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			// Replays keep the Dispatch event's sequence but use a fresh envelope, exercising the
 			// workflow's per-check fence rather than only intake's envelope deduplication.
 			dispatchEvent := func(event doneByChecksEvent, label string) time.Time {
-				t.Helper()
-				payload, err := json.Marshal(map[string]any{
-					"id": event.ID, "issue_key": r.key, "seq": event.Seq, "type": event.Type, "notify": true,
-					"created_at": time.Now().UTC().Format(time.RFC3339Nano),
-					"actor":      map[string]string{"kind": "session", "id": tester.session}, "payload": event.Payload,
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				id := checks.publish("notifications.dispatch.issue."+r.key+"."+event.Type, "dispatch", label, string(payload))
-				return checks.awaitProcessed("dispatch", id)
+				return replayProductionEvent(t, checks, tester, event, label)
 			}
 			readOnly := func(label string) {
 				t.Helper()
@@ -329,15 +353,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			replayResult := func(result, label string) {
 				t.Helper()
-				event, found, err := checks.eventOf(r.key, func(event doneByChecksEvent) bool {
-					var payload struct {
-						ResultID string `json:"result_id"`
-					}
-					return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
-				})
-				if err != nil || !found {
-					t.Fatalf("find result event %s: found %t, error %v", result, found, err)
-				}
+				event := resultEvent(result)
 				at := dispatchEvent(event, label)
 				checks.awaitCloseRead(r.key, label, at, eachPasses(doneByChecksCheck))
 			}
@@ -354,6 +370,38 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			unchangedByLateResults := func(label string, results ...string) {
+				t.Helper()
+				before := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+				var rows, looks int
+				counts := func() (int, int) {
+					t.Helper()
+					var rows, looks int
+					if err := r.st.Pool().QueryRow(t.Context(), `select count(*), coalesce(sum(looks), 0)
+						from production_checks where issue = $1`, r.key).Scan(&rows, &looks); err != nil {
+						t.Fatal(err)
+					}
+					return rows, looks
+				}
+				rows, looks = counts()
+				for _, result := range results {
+					event := resultEvent(result)
+					if event.Seq > before.ResultFloor || before.ResultFloor == 0 {
+						t.Fatalf("%s: acknowledged result %s at %d is outside closing floor %d", label, result, event.Seq, before.ResultFloor)
+					}
+					at := dispatchEvent(event, label+" "+result)
+					checks.awaitCloseRead(r.key, label, at, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+				}
+				after := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+				gotRows, gotLooks := counts()
+				if !reflect.DeepEqual(before, after) || gotRows != rows || gotLooks != looks {
+					t.Fatalf("%s: late results started an assessment: before %+v (%d rows/%d looks), after %+v (%d rows/%d looks)",
+						label, before, rows, looks, after, gotRows, gotLooks)
+				}
+				preserved(label)
+			}
+			hold.release(r.key)
+			unchangedByLateResults("original failed generation's delayed own and sibling results", ownFail, siblingPass)
 			// An adversarial legacy pass belongs to this generation but predates the failure.
 			// Plant only this input; the daemon still consumes the real result and read.
 			old := readCheckOpenedAt(t, r.st.Pool(), r.records, record.ProductionCheck{Issue: r.key, OpenedAt: oldOpening})
@@ -362,6 +410,15 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			stale.OpenedAt = old.OpenedAt.Add(-time.Microsecond)
 			stale.Outcome = record.CheckRecorded
 			putProductionCheck(t, r.st.Pool(), r.records, stale)
+			// The real ordering probe must not add an independent CHECK reason to the
+			// production-only refusals. Retract it through Dispatch, keeping its event.
+			// The stale assessment suppresses a new look while that check gains its pass;
+			// neither action resolves the reported production failure or clears the fault.
+			retractProductionResults(t, checks, ownFail)
+			neutral := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
+			neutralAt := checks.awaitResultFact(neutral)
+			checks.awaitCloseRead(r.key, "the ordering probe no longer holds the production-only assertions", neutralAt,
+				eachPasses(doneByChecksCheck, "c-sibling"))
 			freshRead("an unrelated result with an old pass")
 			preserved("unchanged-failure preservation (old-pass refusal)")
 			removeAssessment(stale.OpenedAt)
@@ -465,6 +522,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if !finalOpening.Equal(opened) || !readProductionCheck(t, r.st.Pool(), r.records, r.key).Last {
 				t.Fatal("final-bound look delivery: the bound did not deliver this assessment's last look")
 			}
+			finalSibling := delayedResult(doneByChecksCheck, "pass")
 			checks.reportLook(tester, finalOpening, 4, finalID, "pending", nil)
 			tester.endTurn()
 			readOnly("final pending preservation")
@@ -473,6 +531,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				t.Fatalf("final pending outcome: %+v, want not_run at look 4", final)
 			}
 			preserved("final pending preservation")
+			unchangedByLateResults("final pending's delayed sibling result", finalSibling)
 			replayResult(openingResult, "opening result redelivered after the bound")
 			replayResult(pendingResult, "a result consumed during the look redelivered after the bound")
 			for i := range 2 {
@@ -488,13 +547,22 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if !laterOpening.Equal(opened) {
 				t.Fatal("later result-triggered reassessment lost its failure binding")
 			}
+			laterFail := delayedResult("c-sibling", observe())
+			laterSibling := delayedResult(doneByChecksCheck, "pass")
 			reported := checks.reportLook(tester, laterOpening, 5, laterID, observe(), nil)
 			tester.endTurn()
 			checks.awaitCloseRead(r.key, "failed reassessment", reported, eachPasses(doneByChecksCheck))
+			unchangedByLateResults("failed reassessment's delayed own and sibling results", laterFail, laterSibling)
+			// Keep the delayed-failure proof above, then remove only its code-check reason.
+			// With both checks passing, the failed production report alone must hold work.
+			retractedAt := retractProductionResults(t, checks, laterFail)
+			checks.awaitCloseRead(r.key, "the later ordering probe no longer masks the failed assessment", retractedAt,
+				eachPasses(doneByChecksCheck, "c-sibling"))
 			preserved("failed-assessment preservation")
 			replayResult(laterResult, "the later result redelivered after its look ended")
 			readOnly("a repeated read after the later look")
-			if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); current.Open() || current.Looks != 5 {
+			if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); current.Open() || current.Looks != 5 ||
+				!current.OpenedAt.Equal(opened) {
 				t.Fatalf("later-result redelivery protection: %+v, want no second look of the same result", current)
 			}
 
@@ -540,9 +608,13 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			preserved("daemon recovery")
 			faultPresent.Store(false)
+			siblingRecovery := checks.recordCheck("c-sibling", observe(), doneByChecksMergeCommit)
+			recoveredAt := checks.awaitResultFact(siblingRecovery)
+			checks.awaitCloseRead(r.key, "fresh results before the production report", recoveredAt, eachPasses(doneByChecksCheck, "c-sibling"))
+			preserved("fresh results still need a production report")
 			reported = checks.reportLook(tester, recoveredOpening, 7, recoveryID, observe(), nil)
 			tester.endTurn()
-			checks.awaitCloseRead(r.key, "fresh production recovery", reported, eachPasses(doneByChecksCheck))
+			checks.awaitCloseRead(r.key, "fresh production recovery", reported, eachPasses(doneByChecksCheck, "c-sibling"))
 			checks.awaitIssue(r.key, "fresh recovery ends the no-PR change", inPhase(phase.Verifying))
 			ended := checks.issueRow(r.key)
 			if ended.Generation != generation || ended.NextChange != 0 || ended.NextChanges != 1 ||
@@ -577,7 +649,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 
 // productionRecoveryRig walks the existing owner-plan rig through a real merge and delivers its
 // production task. The extra unobserved check keeps verifying visible after a no-PR recovery.
-func productionRecoveryRig(t *testing.T) (*ownerStepsRig, *doneByChecksRig, *stepClaimant, time.Time, string) {
+func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ownerStepsRig, *doneByChecksRig, *stepClaimant, time.Time, string) {
 	t.Helper()
 	natsURL := workflowNATS(t)
 	github := newDoneByChecksGitHub(t)
@@ -586,6 +658,9 @@ func productionRecoveryRig(t *testing.T) (*ownerStepsRig, *doneByChecksRig, *ste
 		config.Project{ProductionCheck: claim.RoleTester}, func(r *ownerStepsRig) {
 			r.github.url = github.url
 			r.cfg.LaunchFailureLimit = 1
+			for _, setup := range configure {
+				setup(r)
+			}
 		})
 	checks := &doneByChecksRig{stepRecordsRig: r.stepRecordsRig, standIn: github}
 	r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
@@ -593,7 +668,8 @@ func productionRecoveryRig(t *testing.T) (*ownerStepsRig, *doneByChecksRig, *ste
 		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
 	r.document("verification.md", doneByChecksVerification+
-		"\n:::check{#c-observation surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA separate observation is recorded.\n:::\n")
+		"\n:::check{#c-observation surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA separate observation is recorded.\n:::\n"+
+		"\n:::check{#c-sibling surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA sibling production observation is recorded.\n:::\n")
 	github.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
 	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
 	r.givePlan("implementer", "tester")
@@ -685,4 +761,343 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	if now := checks.issueRow(r.key); now.Phase != phase.Held || now.Generation != held.Generation || now.NextChange != held.NextChange {
 		t.Fatalf("an assessment wake changed held phase work: %+v", now)
 	}
+}
+
+// A writer can commit between the report's Dispatch snapshot and its local close. That cursor is
+// a causal prefix, not an atomic close: delivery after close requests one look, while delivery
+// before close is spent without another look. Both use the same actual result and a fresh replay
+// envelope, so neither case is proved merely by intake's envelope deduplication.
+func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
+	t.Parallel()
+	for _, whileOpen := range []bool{false, true} {
+		name := "consumed after close"
+		if whileOpen {
+			name = "consumed while open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var afterSnapshot atomic.Pointer[func(*http.Response) error]
+			var pauseOutbox atomic.Bool
+			hold, dropped := &outboxHold{}, &consumerDrop{}
+			r, checks, tester, originalOpening, originalID := productionRecoveryRig(t, func(r *ownerStepsRig) {
+				productionPrefixProxy(t, r, &afterSnapshot)
+				r.tune = func(o *overrides) {
+					o.holdOutbox = func(row record.OutboxRow) bool {
+						return hold.holds(row) || pauseOutbox.Load() && row.Issue == r.key
+					}
+					o.dropConsumedEvent = dropped.drops
+				}
+			})
+			checks.reportLook(tester, originalOpening, 1, originalID, "fail", nil)
+			tester.endTurn()
+			r.waitPhase(phase.Planning)
+			planner := r.worker(claim.RolePlanner)
+			checks.taskOf(planner)
+			result := checks.record("pass", doneByChecksMergeCommit)
+			at := checks.awaitResultFact(result)
+			checks.awaitCloseRead(r.key, "the assessment's opening result", at, eachPasses(doneByChecksCheck))
+			opened, lookID := checks.lookOf(tester, 1, stepRecordsWait)
+			work := checks.issueRow(r.key)
+			plan := r.storedPlan(r.key, work.Generation)
+			hold.hold(r.key, record.OutboxKindCloseRead)
+			// Drain in-flight work before arming the issue-row hold, so no leased outbox
+			// reader can take the report's response barrier. Held rows are deferred unleased.
+			pauseOutbox.Store(true)
+			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the report's outbox readers to be unleased", func() bool {
+				var unleased bool
+				if err := r.st.Pool().QueryRow(t.Context(), `select not exists
+					(select 1 from outbox where issue = $1 and lease_until > now())`, r.key).Scan(&unleased); err != nil {
+					t.Fatal(err)
+				}
+				return unleased
+			})
+
+			reached, release := make(chan int64, 1), make(chan struct{})
+			open := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(open)
+			hook := func(response *http.Response) error {
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if err != nil {
+					return err
+				}
+				response.Body = io.NopCloser(bytes.NewReader(body))
+				var answer struct {
+					Key     string `json:"key"`
+					LastSeq int64  `json:"last_seq"`
+				}
+				if err := json.Unmarshal(body, &answer); err != nil || answer.Key != r.key || answer.LastSeq <= 0 {
+					return fmt.Errorf("the held Dispatch snapshot has no issue and positive cursor: %s (%v)", body, err)
+				}
+				reached <- answer.LastSeq
+				select {
+				case <-release:
+					return nil
+				case <-response.Request.Context().Done():
+					return response.Request.Context().Err()
+				}
+			}
+			afterSnapshot.Store(&hook)
+			type answer struct {
+				status int
+				body   []byte
+			}
+			reported := make(chan answer, 1)
+			req := api.HandoffCompleteRequest{GrantID: tester.grant(), CheckOpenedAt: &opened, LookID: lookID,
+				Verdict: "fail", Summary: "the outside production fault remains"}
+			go func() {
+				status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
+				reported <- answer{status, body}
+			}()
+			floor := testwait.ReceiveWithin(t, stepRecordsWait, "the report's Dispatch snapshot", "the report has not yet applied", reached)
+			if !whileOpen {
+				dropped.arm(func(fact intake.Fact) bool {
+					result, ok := fact.(intake.DispatchResultChanged)
+					return ok && result.Key == r.key && result.Check == doneByChecksCheck && result.Verdict == "fail"
+				})
+			}
+			concurrent := checks.record("fail", doneByChecksMergeCommit)
+			if whileOpen {
+				checks.awaitResultFact(concurrent)
+			} else {
+				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the concurrent result's first delivery to be deferred", func() bool {
+					return dropped.count() == 1
+				})
+			}
+			event := productionResultEvent(t, checks, concurrent)
+			if event.Seq <= floor {
+				t.Fatalf("the concurrent write has sequence %d, want above captured prefix %d", event.Seq, floor)
+			}
+			if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); !current.Open() || !current.LookOpen {
+				t.Fatalf("the report closed before the concurrent write: %+v", current)
+			}
+			open()
+			if answer := testwait.ReceiveWithin(t, stepRecordsWait, "the closing report", "the captured report must resume", reported); answer.status != http.StatusOK {
+				t.Fatalf("the resumed report = %d %s, want 200", answer.status, answer.body)
+			}
+			tester.endTurn()
+			closed := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+			if closed.Open() || closed.ResultFloor != floor || closed.Outcome != record.CheckDefect {
+				t.Fatalf("the closing report = %+v, want defect at captured prefix %d", closed, floor)
+			}
+			hold.release(r.key)
+			pauseOutbox.Store(false)
+			replay := func(label string) {
+				t.Helper()
+				applied := replayProductionEvent(t, checks, tester, event, label)
+				checks.awaitCloseRead(r.key, label, applied, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+			}
+			replay("the concurrent event after close")
+			nextLook := 2
+			if whileOpen {
+				if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(current, closed) {
+					t.Fatalf("a concurrent event consumed while open reopened on replay: before %+v, after %+v", closed, current)
+				}
+			} else {
+				reopened, nextID := checks.lookOf(tester, 2, stepRecordsWait)
+				if !reopened.Equal(opened) {
+					t.Fatal("the concurrent result lost the assessment's opening")
+				}
+				replay("the concurrent event redelivered while its look is open")
+				if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); current.Looks != 2 {
+					t.Fatalf("duplicate concurrent event started another look: %+v", current)
+				}
+				checks.reportLook(tester, reopened, 2, nextID, "fail", nil)
+				tester.endTurn()
+				closed = readProductionCheck(t, r.st.Pool(), r.records, r.key)
+				replay("the concurrent event redelivered after its own look closed")
+				if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(current, closed) {
+					t.Fatalf("the concurrent event started a second look after close: %+v", current)
+				}
+				nextLook = 3
+			}
+			if current := checks.issueRow(r.key); current.Phase != work.Phase || current.Generation != work.Generation ||
+				current.NextChange != work.NextChange || !reflect.DeepEqual(current.ChildrenWait, work.ChildrenWait) ||
+				!reflect.DeepEqual(r.storedPlan(r.key, work.Generation), plan) {
+				t.Fatalf("the concurrent result cancelled phase work: before %+v, after %+v", work, current)
+			}
+			result = checks.record("pass", doneByChecksMergeCommit)
+			at = checks.awaitResultFact(result)
+			checks.awaitCloseRead(r.key, "a pass still contradicts the concurrent failure", at, productionConflict(doneByChecksCheck))
+			recovered, recoveryID := checks.lookOf(tester, nextLook, stepRecordsWait)
+			at = retractProductionResults(t, checks, concurrent)
+			checks.awaitCloseRead(r.key, "the concurrent failure is retracted", at, eachPasses(doneByChecksCheck))
+			checks.reportLook(tester, recovered, nextLook, recoveryID, "pass", nil)
+			tester.endTurn()
+			checks.awaitIssue(r.key, "a genuinely later production recovery", inPhase(phase.Verifying))
+		})
+	}
+}
+
+// The proxy holds only the next explicitly armed issue-row response, after Dispatch produced its
+// snapshot. It changes no bytes and holds no daemon transaction or outbox lease.
+func productionPrefixProxy(t *testing.T, r *ownerStepsRig, hook *atomic.Pointer[func(*http.Response) error]) {
+	t.Helper()
+	target, err := url.Parse(r.dispatch.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	rowRead := func(request *http.Request) bool {
+		return request.Method == http.MethodGet && request.URL.Path == "/api/v2/issues/"+r.key &&
+			request.URL.RawQuery == "exclude=artifacts"
+	}
+	director := proxy.Director
+	proxy.Director = func(request *http.Request) {
+		director(request)
+		if rowRead(request) {
+			request.Header.Set("Accept-Encoding", "identity")
+		}
+	}
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if rowRead(response.Request) {
+			if f := hook.Swap(nil); f != nil {
+				return (*f)(response)
+			}
+		}
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	r.cfg.DispatchURL = server.URL
+}
+
+// A pass at the same commit does not supersede a code check's earlier failure.
+func productionConflict(check string) func(doneByChecksRead) error {
+	return func(read doneByChecksRead) error {
+		block, held := read.check(check)
+		if !held || block.PassStands.Answer != dispatch.PassStandsUnknown || block.PassStands.Reason != dispatch.PassStandsReasonPassAndFail {
+			return fmt.Errorf("%s answers %+v, want unknown/pass_and_fail before retraction", check, block.PassStands)
+		}
+		return nil
+	}
+}
+
+// Withdraw a completed result-ordering probe as standing code evidence, not its historical event
+// or the unresolved production report. Consume its real retraction before reading the new state.
+func retractProductionResults(t *testing.T, checks *doneByChecksRig, results ...string) time.Time {
+	t.Helper()
+	var applied time.Time
+	for _, result := range results {
+		before := productionResultEvent(t, checks, result)
+		checks.person(http.MethodPost, "/api/v1/results/"+result+"/retract", map[string]string{
+			"reason": "Withdraw this completed ordering probe as a standing code-check failure; the production report still requires reassessment.",
+		}, http.StatusCreated, nil)
+		applied = checks.awaitApplied("the retraction of result "+result, checks.key, func(event doneByChecksEvent) bool {
+			var payload struct {
+				ResultID string `json:"result_id"`
+			}
+			return event.Type == "result.retracted" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
+		})
+		if after := productionResultEvent(t, checks, result); !reflect.DeepEqual(before, after) {
+			t.Fatalf("retracting result %s changed its original event: before %+v, after %+v", result, before, after)
+		}
+	}
+	return applied
+}
+
+func productionResultEvent(t *testing.T, checks *doneByChecksRig, result string) doneByChecksEvent {
+	t.Helper()
+	event, found, err := checks.eventOf(checks.key, func(event doneByChecksEvent) bool {
+		var payload struct {
+			ResultID string `json:"result_id"`
+		}
+		return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
+	})
+	if err != nil || !found {
+		t.Fatalf("find actual Dispatch event for result %s: found %t, error %v", result, found, err)
+	}
+	return event
+}
+
+func replayProductionEvent(t *testing.T, checks *doneByChecksRig, tester *stepClaimant, event doneByChecksEvent, label string) time.Time {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"id": event.ID, "issue_key": checks.key, "seq": event.Seq, "type": event.Type, "notify": true,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"actor":      map[string]string{"kind": "session", "id": tester.session}, "payload": event.Payload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := checks.publish("notifications.dispatch.issue."+checks.key+"."+event.Type, "dispatch", label, string(payload))
+	return checks.awaitProcessed("dispatch", id)
+}
+
+// Zero on an older check is unknown, not evidence that its result was recorded later. Preserve
+// an older release's unfenced trigger once, then prove that the next real closing report
+// supplies a floor that suppresses both the older result and its own delayed failure.
+func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
+	t.Parallel()
+	hold, dropped := &outboxHold{}, &consumerDrop{}
+	r, checks, tester, oldOpening, oldID := productionRecoveryRig(t, func(r *ownerStepsRig) {
+		r.tune = func(o *overrides) {
+			o.holdOutbox, o.dropConsumedEvent = hold.holds, dropped.drops
+		}
+	})
+	deferResult := func() string {
+		t.Helper()
+		before := dropped.count()
+		dropped.arm(func(fact intake.Fact) bool {
+			result, ok := fact.(intake.DispatchResultChanged)
+			return ok && result.Key == r.key && result.Check == "c-sibling" && result.Verdict == "fail"
+		})
+		result := checks.recordCheck("c-sibling", "fail", doneByChecksMergeCommit)
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the legacy result's first delivery to be deferred", func() bool {
+			return dropped.count() == before+1
+		})
+		return result
+	}
+	hold.hold(r.key, record.OutboxKindCloseRead)
+	legacyResult := deferResult()
+	checks.reportLook(tester, oldOpening, 1, oldID, "fail", nil)
+	tester.endTurn()
+	r.waitPhase(phase.Planning)
+	planner := r.worker(claim.RolePlanner)
+	checks.taskOf(planner)
+	work := checks.issueRow(r.key)
+	// This row alone models the older release, which wrote no result_floor column.
+	if _, err := r.st.Pool().Exec(t.Context(), `update production_checks set result_floor = 0
+		where issue = $1 and opened_at = $2`, r.key, oldOpening); err != nil {
+		t.Fatal(err)
+	}
+	hold.release(r.key)
+	replay := func(result, label string) {
+		t.Helper()
+		event := productionResultEvent(t, checks, result)
+		at := replayProductionEvent(t, checks, tester, event, label)
+		checks.awaitCloseRead(r.key, label, at, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	}
+	replay(legacyResult, "an older zero-floor failure retains the unfenced trigger")
+	opened, id := checks.lookOf(tester, 1, stepRecordsWait)
+	current := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+	if current.ResultFloor != 0 || current.Generation != work.Generation || current.RelookSeq != productionResultEvent(t, checks, legacyResult).Seq {
+		t.Fatalf("the legacy trigger invented ordering: %+v", current)
+	}
+	ownResult := deferResult()
+	checks.reportLook(tester, opened, 1, id, "fail", nil)
+	tester.endTurn()
+	closed := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+	if closed.Open() || closed.ResultFloor < productionResultEvent(t, checks, ownResult).Seq {
+		t.Fatalf("the new report supplied no positive prefix for its acknowledged result: %+v", closed)
+	}
+	replay(legacyResult, "the older result after a fenced report")
+	replay(ownResult, "the new report's own delayed failure")
+	if got := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(got, closed) {
+		t.Fatalf("the new fence permitted repetition: before %+v, after %+v", closed, got)
+	}
+	if got := checks.issueRow(r.key); got.Generation != work.Generation || got.NextChange != work.NextChange || got.Phase != work.Phase {
+		t.Fatalf("the legacy/fenced reports cancelled work: before %+v, after %+v", work, got)
+	}
+	later := checks.record("pass", doneByChecksMergeCommit)
+	checks.awaitResultFact(later)
+	opened, id = checks.lookOf(tester, 2, stepRecordsWait)
+	recovery := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
+	recoveredAt := checks.awaitResultFact(recovery)
+	checks.awaitCloseRead(r.key, "a pass still contradicts the legacy failures", recoveredAt, productionConflict("c-sibling"))
+	retractedAt := retractProductionResults(t, checks, legacyResult, ownResult)
+	checks.awaitCloseRead(r.key, "the legacy failures are retracted", retractedAt, eachPasses(doneByChecksCheck, "c-sibling"))
+	checks.reportLook(tester, opened, 2, id, "pass", nil)
+	tester.endTurn()
+	checks.awaitIssue(r.key, "recovery after the legacy report gained its fence", inPhase(phase.Verifying))
 }

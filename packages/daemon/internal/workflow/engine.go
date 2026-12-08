@@ -1654,6 +1654,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
 // next wake starts the claim again, a backoff out that doubles with each failed look in a row. A
 // failure of that role between looks counts the same (failedBetweenLooks), and either is told.
+// On an issue working its next change, a failure whose pending task names a look that is not the
+// current look of its open check, or that this claim does not work, ends no look and holds no
+// phase. Outside a lingering tree, its architect is told in a worker-died that says so.
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -1723,33 +1726,44 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// (failedBetweenLooks). Unlike an ordinary pending report, nobody remains to report the look or
 	// wait for the next wake, so the architect is told now, in either case, with the cause, how the
 	// last process ended, and when the next look retries the claim and how
-	// (checkRoleFailedReason). A bound reassessment belongs to the current next change, not an
-	// earlier run. Ordinary reruns instead take the live-phase path below, leaving their old look
-	// to its bound. A named but superseded check never attributes failure to another live step.
+	// (checkRoleFailedReason). A bound reassessment of the next change the issue works
+	// (record.ProductionCheck.Reassesses) takes this path beside that change's phase. An ordinary
+	// rerun takes the live-phase path below, and its earlier run's look ends at its own bound.
+	//
+	// The look a failure charges is the one the claim's pending task names (PendingLook), else the
+	// check the claim served (OpenedAt). A named look is charged alone, and only while it is the
+	// current look of its open check, which on an issue that runs again must be the reassessment:
+	// a delayed failure of an earlier look never charges a newer one. A pending task of no look (a
+	// phase's, an operator's or a resume) owns the failure on an issue that runs again, and on a
+	// verifying or done issue leaves the served check charged. With no pending task, a served
+	// reassessment owns the failure only while the claim works no phase step, since ServingCheck
+	// outlives the phase tasks that follow a look. On an issue working its next change, a failure
+	// naming a look it does not charge also holds no phase the claim took since. It is told below,
+	// after the lingering and done exits.
 	running := record.RunsAgain(*issue)
+	named := fact.PendingLook != nil && fact.PendingLook.Look > 0
 	if !running || record.OnNextChange(*issue) {
 		check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		checking := check != nil && check.Open() && fact.Role == check.Role &&
-			(!running || !fact.OpenedAt.IsZero() && check.Reassesses(*issue))
-		if checking && fact.PendingLook != nil {
-			checking = fact.PendingLook.Look == check.Looks && check.NamedBy(fact.PendingLook.OpenedAt)
-		}
-		if checking && running && fact.PendingLook == nil {
-			// ServingCheck deliberately outlives phase tasks. With no pending identity, a
-			// failure of the claim currently working a phase belongs to that phase instead.
-			s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			works, err := record.WorksAt(ctx, e.store, tx, s.issue, record.StandsAt(s.issue), fact.Role)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			if works {
-				works, err = e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim)
+		pending := fact.PendingLook
+		checking := check != nil && check.Open() && fact.Role == check.Role
+		if checking && (named || running) {
+			switch {
+			case named:
+				checking = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt) && (!running || check.Reassesses(*issue))
+			case pending != nil || fact.OpenedAt.IsZero() || !check.Reassesses(*issue):
+				checking = false
+			default:
+				s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
+				if err != nil {
+					return intake.Result{}, err
+				}
+				works, err := record.WorksAt(ctx, e.store, tx, s.issue, record.StandsAt(s.issue), fact.Role)
+				if err == nil && works {
+					works, err = e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim)
+				}
 				if err != nil {
 					return intake.Result{}, err
 				}
@@ -1778,13 +1792,18 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			})
 		}
 	}
-	// A failure explicitly naming another look must not hold a phase the claim took later.
-	// Ordinary reruns retain their existing phase-failure path for earlier runs' looks.
-	if record.OnNextChange(*issue) && fact.PendingLook != nil && fact.PendingLook.Look > 0 {
-		return intake.Result{}, nil
-	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
+	}
+	// The look it names is no current look this claim works (above), and the phase the claim may
+	// work now is not that look's: nothing is charged, and the architect learns the claim died.
+	// An ordinary rerun keeps the phase path below for an earlier run's look.
+	if named && record.OnNextChange(*issue) {
+		look := fact.PendingLook
+		reason := fmt.Sprintf("the %s's claim failed while it held look %d of the production check opened at %s, which is not a current look this claim works on %s; the failure ends no look and holds no phase",
+			fact.Role, look.Look, look.OpenedAt.UTC().Format(time.RFC3339Nano), issue.Key)
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
+			Failure: noticeFailure(fact), Reason: reason})
 	}
 	// The failure is of the step of the claim that failed (scopeOfRole), whatever the plan's count
 	// of tasks: the copy of the issue read for that step's task, which stands in that task's own

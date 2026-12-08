@@ -2053,12 +2053,15 @@ type ClaimFailed struct {
 	// fills them in where the fact is built (applyTerminal).
 	Budgets supervise.Budgets
 	Limits  supervise.Limits
-	// OpenedAt names the pending task's check, or the served check only with no pending task.
-	// A phase task carries no opening, even when ServingCheck remembers a retired look.
+	// OpenedAt names the check of the claim's pending look task, or else the check the claim
+	// serves (supervise.Claim.ServingCheck), which a later phase, operator or resume task leaves
+	// in place. A fact with no opening reads the issue's newest check (workflow's claimFailed).
 	OpenedAt time.Time `json:",omitzero"`
-	// PendingLook snapshots the durable pending task's identity, including zero for a non-look.
-	// Nil means there was no pending task, or this is a fact recorded by an older daemon.
-	// Keeping the look number prevents a delayed failure from charging a newer look.
+	// PendingLook is the look of the claim's pending task, the zero look for a pending task of no
+	// look: a phase's, an operator's or a resume. Nil means the claim held no pending task, or an
+	// older daemon recorded the fact. Its look number keeps a delayed failure from charging a
+	// newer look, and its zero look tells the workflow that, on an issue working its next change,
+	// the pending task, not the look the claim served, owns the failure.
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 }
 
@@ -2073,14 +2076,18 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 // the daemon's apply of a claim's failure and the boot's replay of it (the daemon's
 // applyTerminal).
 // A failure can prevent a pending look from starting its own turn. It counts against that
-// check, even if ServingCheck still points to a look the claim served before.
+// check, even if ServingCheck still points to a look the claim served before. A pending task of no
+// look keeps the served check's opening, so on a verifying or done issue the failure still ends
+// the look the claim served. Its zero PendingLook is what lets the workflow give the failure to
+// the pending task instead on an issue working its next change.
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	var openedAt time.Time
 	var pendingLook *supervise.CheckLook
 	if pending := c.Pending; pending != nil {
 		look := pending.CheckLook
 		pendingLook, openedAt = &look, look.OpenedAt
-	} else {
+	}
+	if openedAt.IsZero() {
 		openedAt = c.ServingCheck().OpenedAt
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
@@ -2364,14 +2371,23 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // OpenedAt names the check the route read, so a report cannot count against another merge's check.
 // An older fact with no opening reads as the issue's newest check (workflow's checkNamedOrNewest),
 // as a bound's and a claim failure's do.
+// ResultFloor is the report's prefix in the check's issue's Dispatch event log: the sequence that
+// log had reached (dispatch.Issue.LastSeq) when the route read it, after the checking agent's
+// acknowledged result writes and outside the fact's transaction. The route reads it for a fail, and
+// for a last-look pending that closes a retained-merge assessment as not_run, and refuses such a
+// report it cannot read one for, so a new closing report that needs a prefix never carries 0.
+// The engine raises the check's floor to it (record.ProductionCheck.ResultFloor). 0 belongs to a
+// report that needs no prefix (a pass, an earlier pending or an ordinary final pending), or to an
+// older fact whose prefix is unknown.
 type CheckReport struct {
-	Issue    string
-	Claim    claim.Token
-	Look     int
-	OpenedAt time.Time `json:",omitzero"`
-	Verdict  string
-	Summary  string
-	WakeAt   *time.Time
+	Issue       string
+	Claim       claim.Token
+	Look        int
+	OpenedAt    time.Time `json:",omitzero"`
+	Verdict     string
+	Summary     string
+	WakeAt      *time.Time
+	ResultFloor int64 `json:",omitzero"`
 }
 
 func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }

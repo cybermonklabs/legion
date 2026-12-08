@@ -130,7 +130,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
 
-- A scratch Dispatch server can use the archived checkout's prebuilt server through `scratchDispatchOptions.binary`.
+- A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
+  It gives the server its own Postgres database and keeps its listener and database across restarts.
+  `scratchDispatchOptions.binary` can select the archived checkout's prebuilt server.
   `LEGION_E2E_DISPATCH_BIN` supplies the same input where no explicit binary option is set.
-  Otherwise the fixture builds the server as before.
-  A build Job must compile the server from the same source snapshot as the test binary and retain both hashes before the proof uses it.
+  Otherwise `testbuild.EnvoyBinary` builds `./cmd/dispatch`.
+  It does not configure daemon overrides or arrange a test's events.
+  The caller controls those.

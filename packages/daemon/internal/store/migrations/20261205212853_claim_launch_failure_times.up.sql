@@ -71,7 +71,9 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the newer releases' ways back first,
--- whatever their stamps: 20261203182606_release_suspends_claims, then
+-- whatever their stamps. First run 20261208114023_production_check_result_floor where the store
+-- recorded it and the destination release does not hold it. Next run
+-- 20261203182606_release_suspends_claims, then
 -- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
 -- the rollback runs them, since their release reached main later, and then
 -- 20261207001429_production_check_of_each_merge; this one runs next, before

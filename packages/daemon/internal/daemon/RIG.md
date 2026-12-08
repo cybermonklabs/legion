@@ -62,6 +62,10 @@ Every other input it cannot use fails the test with the reason.
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
 An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own.
+`LEGION_E2E_DISPATCH_BIN` can name a prebuilt scratch Dispatch server instead.
+An explicit `scratchDispatchOptions.binary` takes precedence.
+A build Job must compile the server and test binary from the same source snapshot.
+The Job must retain both binary hashes before the proof runs.
 
 In an issue pod a run starts from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change:
 

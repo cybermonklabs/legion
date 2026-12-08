@@ -2807,9 +2807,29 @@ type ProductionCheck struct {
 	ClosedAt       *time.Time
 	Outcome        CheckOutcome
 	FailedLooks    int
-	// RelookSeq is the Dispatch sequence of the event that opened the check's newest look after a
-	// close not_run, 0 for none: a redelivered event of that sequence opens no second look.
+	// RelookSeq is the Dispatch sequence of the newest result event the check spent, 0 for none,
+	// so a redelivered event of that sequence, or of an earlier one, opens no look. In verifying
+	// it is the event that reopened the check's newest look after a close not_run (workflow's
+	// lookAfterNotRun). For a retained-merge assessment of an open next change (Reassesses) it is
+	// the recorded result whose event opened the check (workflow's openCheckWithSeq) or reopened
+	// its newest look after a not_run or failed close, or a later result that arrived while a look
+	// was open or after the assessment passed, spent with no look opened (workflow's
+	// reassessAfterResult). Above 0 it marks a check a result opened or reopened, the term by
+	// which ReplacedAssessment tells a result-triggered assessment of the followed pull request.
 	RelookSeq int64
+	// ResultFloor is the report prefix of the check's newest closing report: the Dispatch sequence
+	// its issue's event log had reached when the report route read it (dispatch.Issue.LastSeq),
+	// after the checking agent's acknowledged result writes and before the report was applied
+	// (intake.CheckReport.ResultFloor). A fail report carries one, and so does a last-look pending
+	// report that closes a retained-merge assessment as not_run. Each such report raises it and
+	// none lowers it. A result event of the check's issue at or below the floor of any check of
+	// the merge an open next change retained was recorded before such a report, so it requests no
+	// assessment (workflow's reassessAfterResult); one above it may, once. The floor is a causal
+	// prefix, not the moment of the local close: a result another writer committed after the read
+	// and before the close lands above it. 0 is unknown: a check no such report closed, a row of
+	// an older release, or a report of an older fact, which fences nothing. It is not RelookSeq,
+	// which counts the events a check spent and marks a result-opened assessment.
+	ResultFloor int64
 	// Generation is the issue generation the check belongs to. A hand-over that carries the
 	// run moves its checks to the new generation but preserves OpenedGeneration. Zero binds
 	// no generation: a check opened before this column runs as it did then but never meets
@@ -2861,7 +2881,7 @@ func (c ProductionCheck) Reassesses(issue Issue) bool {
 	return len(c.ReassessmentReasons(issue)) > 0
 }
 
-// ReassessmentReasons reads the carried failures from the change's existing durable wait.
+// ReassessmentReasons reads the carried failures from the change's durable stored wait.
 // The workflow writes that wait with each carry and withdrawal, in the same transaction.
 // Unknown generations, merges and failure identities cannot authorize an assessment.
 func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
@@ -2891,7 +2911,7 @@ func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
 // followed, after that generation has merged a different pull request. NextChangeFollows
 // survives the change's end. No ordinary merge check of that generation is of the followed
 // pull request: its merge predates the generation. RelookSeq proves the result trigger.
-// Keep the row and its actual outcome, but no longer schedule or count it for the new merge.
+// The row keeps its actual outcome, but nothing schedules or counts it for the new merge.
 func (c ProductionCheck) ReplacedAssessment(issue Issue) bool {
 	return c.Issue == issue.Key && c.Generation != 0 && c.Generation == issue.Generation && c.RelookSeq > 0 &&
 		issue.NextChangeFollows != 0 && c.Number == issue.NextChangeFollows &&

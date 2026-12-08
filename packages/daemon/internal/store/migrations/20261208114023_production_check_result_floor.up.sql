@@ -1,0 +1,51 @@
+-- 20261208114023_production_check_result_floor.up.sql — the report prefix of a production
+-- check's closing report.
+--
+-- production_checks.result_floor is record.ProductionCheck.ResultFloor: the sequence the check's
+-- issue's Dispatch event log had reached when the daemon's report route read it
+-- (dispatch.Issue.LastSeq), after the checking agent's acknowledged result writes and before the
+-- route applied the report (intake.CheckReport.ResultFloor). A fail report carries one, and so does
+-- a last-look pending report that closes the retained-merge assessment of an open next change as
+-- not_run. Each such report raises the floor and none lowers it (record's PutProductionCheck keeps
+-- the greater). While a next change carries a production failure, a result event of the issue at
+-- or below the floor of any check of the merge the change retained was recorded before such a
+-- report, so it requests no assessment (workflow's reassessAfterResult). It is a causal prefix of
+-- the report, not the moment of the daemon's close: a result another writer commits after the read
+-- and before the close lands above it and may request one look. It is not relook_seq, which counts
+-- the result events a check spent and marks an assessment a result opened.
+--
+-- Every row the table already holds takes the default, 0, which is unknown: no release before this
+-- one read a report prefix, so a result event of such a check fences nothing and requests an
+-- assessment as the release before this one let it. The next fail or closing pending report of
+-- that merge writes a floor. A row is never negative.
+--
+-- The release before this one names each column of the table it reads and writes (the record
+-- store's productionCheckColumns and PutProductionCheck), so it neither reads nor writes this one:
+-- its upsert of an existing row leaves the floor as this release left it, and a row it inserts
+-- takes the default. This release queues no row that carries a floor: the floor travels only in the
+-- report's own fact, which the daemon applies in the request that reads it. So a rollback strips no
+-- outbox key.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the release before starts, through
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration the
+-- store recorded and the destination release does not hold, newest release first; newest means the
+-- newest to reach main, not the largest migration stamp. This release reached main after every
+-- other release whose way back a rollback runs, so this way back runs first, before
+-- 20261207001429_production_check_of_each_merge's and every older one. It touches only
+-- production_checks.result_floor and this migration's version row, which no other way back reads
+-- or writes. The release before needs neither the drop nor the delete, since it never names the
+-- column: the delete is what makes the version the store reports, its highest recorded row
+-- (store.SchemaVersionTx), that release's own again, and both are owed to the roll-forward, which
+-- then runs this file again and adds the column again at 0. What the drop costs is the floors:
+-- after the roll-forward each check reads 0, unknown, so a result recorded before the newest
+-- closing report of its merge and delivered after the roll-forward may request one assessment, and
+-- that assessment's own closing report writes a floor again. Each statement runs again with no
+-- error.
+--
+-- begin;
+-- alter table production_checks drop column if exists result_floor;
+-- delete from schema_version where version = 20261208114023;
+-- commit;
+alter table production_checks add column result_floor bigint not null default 0 check (result_floor >= 0);

@@ -3563,14 +3563,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "retire_look" {
 		return r.retireLookTask(ctx, row, payload, issue, token)
 	}
-	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
-	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
-	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
-	// generation and the phase. So are the two starts of the retro Legion runs after a close
-	// (INFRA-5602): the start of the retro's agent (RetroRun), its task's or the wake of the agent
-	// the idle release released, is fenced on the run's open retro and its agent (retroHolds), and
-	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
-	// tree's open retros (retroWakeHolds).
+	// A check start (CheckLook) is fenced on the open check — the instance the row names — its look
+	// and the look's id (checkLookHolds), where a phase start is fenced on the generation and the
+	// phase. An ordinary check's look may run while its issue verifies, or after it is done.
+	// Its issue may have entered another run and its tree may linger. A retained-merge reassessment
+	// runs beside the next change's phase work, so checkLookHolds keeps its start off a claim that
+	// works a step of that change. The two starts of the retro Legion runs after a close
+	// (INFRA-5602) are fenced on their retro instead: the start of the retro's agent (RetroRun), its
+	// task's or the wake of the agent the idle release released, on the run's open retro and its
+	// agent (retroHolds), and the wake of a tree root's architect for a finding that retro
+	// publishes (RetroWake) on the tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
 	// roleRow is the role's phases row, read once for the entry fence below; the design gate's
 	// fence of a first phase reads its move from the same row (firstPhaseStart). A start the fence
@@ -3588,16 +3590,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch {
 	case payload.CheckLook > 0:
-		if check, err = r.checkLookHolds(ctx, row, payload, issue); err != nil || check == nil {
+		if check, err = r.checkLookHolds(ctx, row, payload, issue, token); err != nil || check == nil {
 			return err
-		}
-		if record.OnNextChange(issue) {
-			_, agent, _ := token.Cut()
-			if _, working := issue.StepOfClaimAgent(agent); working {
-				// A reassessment owns no phase work. In particular its wake cannot retry a
-				// failed testing claim and redeliver that claim's held phase task.
-				return fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
-			}
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -6469,11 +6463,14 @@ func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.Super
 }
 
 // checkLookHolds reads the check, opening, look and look ID named by the start row.
-// A current retained-merge reassessment may run beside its next change, but not on a claim
-// that owns phase work. Old looks of an ordinary rerun cannot resume that run's claims.
-// Their rows finish at this fence, and their own bounds end them rather than keeping an
-// obsolete look alive indefinitely. Rejected rows log the reason, never the ID or task.
-func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
+// A current retained-merge reassessment may run beside its next change, but not on token, the
+// row's claim, while that claim works a step of the change: the start then waits
+// (supervise.ErrDeliveryPending), so a reassessment owns no phase work, and its wake cannot retry
+// a failed testing claim and redeliver that claim's held phase task. Old looks of an ordinary
+// rerun cannot resume that run's claims. Their rows finish at this fence, and their own bounds
+// end them rather than keeping an obsolete look alive indefinitely. Rejected rows log the
+// reason, never the ID or task.
+func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) (*record.ProductionCheck, error) {
 	check, err := r.productionCheck(ctx, row.Issue, payload.CheckOpenedAt)
 	if err != nil {
 		return nil, err
@@ -6481,6 +6478,12 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 	why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
 	if why == "" {
+		if record.OnNextChange(issue) {
+			_, agent, _ := token.Cut()
+			if _, working := issue.StepOfClaimAgent(agent); working {
+				return nil, fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
+			}
+		}
 		return check, nil
 	}
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)

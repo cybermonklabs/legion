@@ -282,8 +282,8 @@ var stepRecordsSeven = []stepWant{
 // the roll forward, those migrations, the key by step, the claim session agent's, the step
 // suspension's, the pod resume claim's, the release claims', the held task's, the step wait's two,
 // the delivery branch's, the tree run's, the stacked merge snapshots', the starting time's, the
-// release holds', the claim launch failure times' and the production check of each merge's again,
-// which leaves the issue with no plan rows, so it walks today's line.
+// release holds', the claim launch failure times', the production check of each merge's and the
+// result floor's again, which leaves the issue with no plan rows, so it walks today's line.
 // The walk ends at done, and the read holds the implementer's run that the earlier release ended
 // stopped at the moment the way back kept, under the id its start wrote, the tester's run that
 // release started as a record of its own at the next count, started when its entry was raised,
@@ -319,8 +319,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
 	// The ways back run newest release first, as the guide gives them (docs/kubernetes.md): first
-	// the three that mark a release's claims by their tokens, key a pod resume by its claim and mark
-	// a claim's step suspension (rollBackClaimTokens); then the production check of each merge's,
+	// the result floor's, which drops only that column and its version row; then the three that mark
+	// a release's claims by their tokens, key a pod resume by its claim and mark a claim's step
+	// suspension (rollBackClaimTokens); then the production check of each merge's,
 	// which restores one check per issue and strips openedAt from the bound rows it keeps; then the
 	// claim launch failure times', which strips readmission and pacing keys and drops its claims,
 	// issues and plan_tasks columns; then the release holds', which deletes its version row alone;
@@ -340,6 +341,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
 	// issues can hold a role at two steps.
+	r.exec(r.wayBackEnding("_production_check_result_floor.up.sql"))
 	r.rollBackClaimTokens()
 	r.exec(r.wayBackEnding("_production_check_of_each_merge.up.sql"))
 	r.rollBackClaimLaunchFailureTimes()
@@ -500,9 +502,9 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 
 // rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
 // their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
-// runs them with the daemon stopped, in that order and before every other way back of the
-// rollback, since their releases reached main after every other release it undoes, whatever their
-// stamps (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release
+// runs them with the daemon stopped, after the result floor's and before the older releases'
+// ways back, in that order, whatever their stamps (docs/kubernetes.md, and each one's rollback
+// file under docs/rollbacks/): the release
 // suspends claims', in the header of the migration whose name ends
 // _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
 // tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one

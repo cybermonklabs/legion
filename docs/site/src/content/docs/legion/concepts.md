@@ -901,23 +901,34 @@ A read queued before the change can supply that fresh read if it starts after th
 A read already in progress when the change begins keeps its earlier generation and cannot end the change.
 Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
 A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
+
 A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
 Recording a result for an `after_merge` or `default_branch` Verification check with no `ci_check` requests that assessment while the change remains open.
-The daemon delivers its task to the checking role, using the existing production-check opening, look ID, pending wake and whole-check bound.
+The daemon delivers its task to the checking role, using the production-check opening, look ID, pending wake and whole-check bound.
 The task names the carried production failures it assesses.
 Its delivery, retry after a failed checking claim, daemon recovery and fresh-session replacement keep the same change generation and retained merge.
 A failed assessment can be assessed again after another recorded result.
+Each fail report reads the check's own issue's Dispatch event-log position before applying, as does a final pending report that closes a current reassessment.
+Results at or below that report prefix, including the failed look's own result and sibling results recorded before it reported, request no new assessment of that retained merge across generations.
+The prefix is not an atomic cross-store close: another writer can commit after the read and before local close.
+If consumed after close, that result can request one eligible look; if consumed while the look is open, it is spent without another look on redelivery.
+Failure to obtain a positive position refuses the closing report so the caller can report again.
+Older rows and report facts have an unknown prefix, 0, and keep their unfenced trigger behavior until a new closing report supplies one.
+
 Pending and failed assessments preserve the change's unfinished work, including a planner at work or a wait for an open child.
 If the checking claim later takes a phase task, that task owns its failure; a remembered assessment does not.
 An assessment wake cannot retry a failed or held phase worker.
+
 A final pending report closes the assessment as `not_run`, which also proves no recovery.
 A later recorded result can request another look of that assessment without ending the change first.
 Redelivery and repeated reads start no assessment loop.
 An old pass, a pass of another merge, or a report naming another assessment or a superseded look proves no recovery.
 The current look can still report after its timeout until another look replaces it.
+
 Once a fresh pass and a fresh verification-results read resolve every carried reason, the change ends in `verifying` at the same generation.
 Its own tasks end, but no child's work is cancelled.
 Legacy records with no failure merge or assessment identity cannot establish this no-pull-request recovery; a corrective merge still ends their change normally.
+
 If the change instead opens and merges a corrective pull request, that merge ends the retained-merge assessment.
 The assessment keeps its actual failed or `not_run` outcome, but no longer holds the corrective merge's close or starts another change.
 The corrective merge needs its own production pass, and every ordinary check of the same generation still needs its pass.

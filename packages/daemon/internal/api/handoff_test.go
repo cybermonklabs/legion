@@ -1218,7 +1218,9 @@ func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
 // report records: the look the id names, the check's current one. The look pushed nothing, so it
 // carries no commit, and it names one of the three verdicts. No phase run or GitHub read chooses
 // the report kind. A repeated report of the same look and verdict is answered as already
-// received.
+// received. The fail, which closes the check on a result its agent recorded, carries the position
+// the issue's Dispatch event log had reached (intake.CheckReport.ResultFloor); the pending and the
+// pass carry none.
 func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
@@ -1226,12 +1228,16 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 	token := implementer.token
+	h.handoffs.issues = map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "done", LastSeq: 29}}
 
 	for _, verdict := range []string{"pending", "fail", "pass"} {
 		report := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked: " + verdict, Verdict: verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
 		want := intake.CheckReport{Issue: "LEGION-208", Claim: token, Look: 2, OpenedAt: checkOpenedAt, Verdict: verdict, Summary: "looked: " + verdict}
 		if verdict == "pending" {
 			report.WakeAt, want.WakeAt = &checkWakeAt, &checkWakeAt
+		}
+		if verdict == "fail" {
+			want.ResultFloor = 29
 		}
 		completion(t, h.complete(report))
 		if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {

@@ -1781,16 +1781,24 @@ func TestAChangeWithItsReasonWithdrawnEndsOnlyOnAReadOfItsGeneration(t *testing.
 
 // A reassessment keeps its own wake and final bound while the change's phase work remains open.
 // Final pending is not recovery; a later result may request a supported fresh look.
+// The merge woke the ordinary check's first look, and the recorded result the assessment's.
 func TestAProductionReassessmentKeepsItsWakeAndWholeCheckBoundDuringTheChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
 	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	if got := rig.check(waitRoot); got.LastWakeKind != wakeMerge || got.LastWakeDetail != waitRootMerge {
+		t.Fatalf("the ordinary check's first look was woken by %q (%q), want the merge %s", got.LastWakeKind, got.LastWakeDetail, waitRootMerge)
+	}
 	rig.report(waitRoot, 1, "fail", "the outside fault still stands", nil)
 	firstStep(t, rig.pool, rig.engine, waitRoot)
 	rig.now = rig.now.Add(time.Minute)
 	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
 	check := rig.check(waitRoot)
+	if check.Generation != changeGeneration || check.Looks != 1 || check.LastWakeKind != wakeResult ||
+		!strings.Contains(check.LastWakeDetail, "c-after") {
+		t.Fatalf("the result-opened assessment's first look = %+v, want generation %d's look 1 woken by the result of c-after", check, changeGeneration)
+	}
 	wake := rig.now.Add(time.Hour)
 	rig.report(waitRoot, 1, "pending", "the outside observation is still pending", &wake)
 	rig.now = wake
@@ -1998,8 +2006,9 @@ func TestAReassessmentResultMustNameAProductionLookBlock(t *testing.T) {
 	})
 }
 
-// A pending phase overrides a retired look; an unread pending look overrides a served look.
-// This identity comes from the persisted delivery, survives fact replay, and is copied by value.
+// A pending phase keeps both its zero-look identity and the served check's opening, so the
+// workflow can attribute by issue state. An unread pending look overrides the served opening.
+// The pending identity comes from the persisted delivery, survives replay, and is copied by value.
 func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 	t.Parallel()
 	at := waitMergedAt
@@ -2008,19 +2017,23 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		pending *supervise.Delivery
-		want    supervise.CheckLook
+		// want is the pending work's identity, and opened the opening the fact names.
+		want   supervise.CheckLook
+		opened time.Time
 	}{
-		{name: "pending phase", pending: &supervise.Delivery{Phase: phase.Testing, Entry: 7}},
-		{name: "unread pending look", pending: &supervise.Delivery{CheckLook: next}, want: next},
-		{name: "served look with no pending work", want: served},
+		// The served look's opening stays, as a verifying or done issue charges it; the zero
+		// pending look is what gives the failure to the phase on an issue working its change.
+		{name: "pending phase", pending: &supervise.Delivery{Phase: phase.Testing, Entry: 7}, opened: served.OpenedAt},
+		{name: "unread pending look", pending: &supervise.Delivery{CheckLook: next}, want: next, opened: next.OpenedAt},
+		{name: "served look with no pending work", opened: served.OpenedAt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, ServingCheckLook: served, Pending: tc.pending}
 			fact := intake.ClaimFailedOf(c, supervise.Limits{})
-			if !fact.OpenedAt.Equal(tc.want.OpenedAt) || (fact.PendingLook != nil) != (tc.pending != nil) ||
+			if !fact.OpenedAt.Equal(tc.opened) || (fact.PendingLook != nil) != (tc.pending != nil) ||
 				fact.PendingLook != nil && *fact.PendingLook != tc.want {
-				t.Fatalf("failure identity = %+v, want pending work %+v", fact, tc.want)
+				t.Fatalf("failure identity = %+v, want opening %s and pending work %+v", fact, tc.opened, tc.want)
 			}
 			encoded, err := json.Marshal(fact)
 			if err != nil {
@@ -2041,51 +2054,261 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 }
 
 // A delayed failure of look 1 cannot charge look 2 of the same opening or hold a later phase.
-// With no pending task, a remembered served look also cannot own a live testing step's failure.
+// Nor can a failure naming a closed assessment, another merge's check, the check the change
+// started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
+// The active issue's architect is told which look failed, but parked and lingering exits stay silent.
+// Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
-	for _, phaseWork := range []bool{false, true} {
-		name := "a superseded look"
-		if phaseWork {
-			name = "a served phase with no pending delivery"
-		}
-		t.Run(name, func(t *testing.T) {
+	inTesting := func(t *testing.T, rig *waitRig) {
+		t.Helper()
+		rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
+			Base: "main", HeadSHA: headTwo})
+		move(t, rig.pool, rig.engine, waitRoot, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+		move(t, rig.pool, rig.engine, waitRoot, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		rig.stands(waitRoot, phase.Testing, "testing")
+	}
+	for _, tc := range []struct {
+		name string
+		// pending readies the rig and answers the failed claim's pending task, from the check the
+		// change started from (origin) and the assessment's first look (oldLook).
+		pending func(t *testing.T, rig *waitRig, origin record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery
+		want    phase.Phase
+		// told says the failure names a look it charges nothing for, and the architect is told so.
+		told       bool
+		quiet      bool
+		otherClaim bool
+	}{
+		{name: "a superseded look", want: phase.Planning, told: true,
+			pending: func(_ *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
+				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
+				wake := *rig.check(waitRoot).WakeAt
+				rig.now = wake
+				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})
+				return &supervise.Delivery{CheckLook: oldLook}
+			}},
+		// The claim also works a testing step: the failure names the look, so it holds no phase,
+		// and the notice must not say the role works no phase.
+		{name: "a superseded look while its claim works a testing step", want: phase.Testing, told: true,
+			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
+				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
+				wake := *rig.check(waitRoot).WakeAt
+				rig.now = wake
+				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})
+				inTesting(t, rig)
+				return &supervise.Delivery{CheckLook: oldLook}
+			}},
+		{name: "a closed assessment", want: phase.Planning, told: true,
+			pending: func(_ *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
+				rig.report(waitRoot, 1, "fail", "the retained merge still fails", nil)
+				return &supervise.Delivery{CheckLook: oldLook}
+			}},
+		{name: "the check the change started from", want: phase.Planning, told: true,
+			pending: func(_ *testing.T, _ *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
+				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
+			}},
+		{name: "an opening with no check", want: phase.Planning, told: true,
+			pending: func(_ *testing.T, _ *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
+				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: 1, OpenedAt: oldLook.OpenedAt.Add(time.Microsecond)}}
+			}},
+		{name: "another merge's open check", want: phase.Planning, told: true,
+			pending: func(_ *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
+				rig.now = rig.now.Add(time.Minute)
+				rig.seedCheck(waitRoot, changeGeneration, waitLaterMerge, "")
+				other := rig.check(waitRoot)
+				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: other.Looks, OpenedAt: other.OpenedAt}}
+			}},
+		{name: "another claim of the checking role", want: phase.Planning, told: true, otherClaim: true,
+			pending: func(_ *testing.T, _ *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
+				return &supervise.Delivery{CheckLook: oldLook}
+			}},
+		{name: "a parked change", want: phase.Done, quiet: true,
+			pending: func(_ *testing.T, rig *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
+				rig.standIn(waitRoot, phase.Done, "done")
+				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
+			}},
+		{name: "a lingering tree", want: phase.Planning, quiet: true,
+			pending: func(t *testing.T, rig *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
+				lingerTree(t, rig)
+				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
+			}},
+		{name: "a served phase with no pending delivery", want: phase.Held,
+			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
+				inTesting(t, rig)
+				return nil
+			}},
+		{name: "a pending phase delivery", want: phase.Held,
+			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
+				inTesting(t, rig)
+				return &supervise.Delivery{Phase: phase.Testing, Generation: changeGeneration, Entry: 1}
+			}},
+		{name: "a pending operator task", want: phase.Planning,
+			pending: func(_ *testing.T, _ *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
+				return &supervise.Delivery{ID: "operator-task", Task: "Read the deploy log."}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
 			mergedRoot(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			origin := rig.check(waitRoot)
 			rig.report(waitRoot, 1, "fail", "production still fails", nil)
 			firstStep(t, rig.pool, rig.engine, waitRoot)
 			rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
 			first := rig.check(waitRoot)
 			oldLook := supervise.CheckLook{Look: 1, OpenedAt: first.OpenedAt}
 			c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, ServingCheckLook: oldLook,
-				Pending: &supervise.Delivery{CheckLook: oldLook}}
-			if phaseWork {
-				rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
-					Base: "main", HeadSHA: headTwo})
-				move(t, rig.pool, rig.engine, waitRoot, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
-				move(t, rig.pool, rig.engine, waitRoot, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-				rig.stands(waitRoot, phase.Testing, "testing")
-				c.Pending = nil
-			} else {
-				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, Cause: "look bound"})
-				wake := *rig.check(waitRoot).WakeAt
-				rig.now = wake
-				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, WakeAt: wake})
+				Pending: tc.pending(t, rig, origin, oldLook)}
+			before := readNamedCheck(t, rig, first)
+			newest := rig.check(waitRoot)
+			died := len(noticesOfKind(t, rig.pool, waitRoot, "worker-died"))
+			if tc.otherClaim {
+				token, err := claim.AgentToken("legion", waitRoot, "tester-2")
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Token = token
 			}
-			before := rig.check(waitRoot)
 			rig.fact(intake.ClaimFailedOf(c, supervise.Limits{}))
-			if after := rig.check(waitRoot); !reflect.DeepEqual(before, after) {
+			if after := readNamedCheck(t, rig, first); !reflect.DeepEqual(before, after) {
 				t.Fatalf("failure of other work changed the current assessment: before %+v, after %+v", before, after)
 			}
-			want := phase.Planning
-			if phaseWork {
-				want = phase.Held
+			if !newest.OpenedAt.Equal(before.OpenedAt) {
+				if after := readNamedCheck(t, rig, newest); !reflect.DeepEqual(newest, after) {
+					t.Fatalf("failure of other work changed another check: before %+v, after %+v", newest, after)
+				}
 			}
-			if got := rig.issue(waitRoot); got.Phase != want || got.NextChange != changeGeneration {
-				t.Fatalf("failure was attributed to the wrong phase: %+v, want %s", got, want)
+			if got := rig.issue(waitRoot); got.Phase != tc.want || got.NextChange != changeGeneration {
+				t.Fatalf("failure was attributed to the wrong phase: %+v, want %s", got, tc.want)
 			}
+			notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
+			if tc.quiet && len(notices) != died {
+				t.Fatalf("worker-died notices = %d after a parked or lingering failure, want the %d it had", len(notices), died)
+			}
+			if !tc.told {
+				return
+			}
+			if len(notices) != died+1 {
+				t.Fatalf("worker-died notices = %d after the failure, want %d: the architect is told the claim died", len(notices), died+1)
+			}
+			told, named := notices[len(notices)-1], c.Pending.CheckLook
+			for _, want := range []string{fmt.Sprintf("look %d of", named.Look), named.OpenedAt.UTC().Format(time.RFC3339Nano), "holds no phase"} {
+				if !strings.Contains(told.Reason, want) {
+					t.Errorf("the worker-died reads %q, want it to say %q", told.Reason, want)
+				}
+			}
+			if strings.Contains(told.Reason, "does not work") {
+				t.Errorf("the worker-died reads %q, which says the role works no phase: false where the claim also works a step", told.Reason)
+			}
+			if told.Role != claim.RoleTester || told.Phase != tc.want {
+				t.Fatalf("the worker-died = %+v, want the tester's at %s", told, tc.want)
+			}
+		})
+	}
+}
+
+// A closing report's prefix fences both its own result and sibling results at the retained merge,
+// across generations. Results above that prefix remain verdict-neutral triggers, and their
+// sequence is spent even when they arrive while the look is open. Zero on an older fact is unknown:
+// it keeps an older release's trigger behavior until a new closing report supplies a floor.
+func TestAReassessmentUsesTheRetainedMergesReportPrefix(t *testing.T) {
+	t.Parallel()
+	for _, legacy := range []bool{false, true} {
+		name := "a fenced original failure"
+		if legacy {
+			name = "an older zero-floor report"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), noResult("c-sibling", waitRootMerge)))
+			original := rig.check(waitRoot)
+			floor := int64(17)
+			if legacy {
+				floor = 0
+			}
+			// Marshal without ResultFloor at zero, as an older persisted fact was written.
+			encoded, err := json.Marshal(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: original.OpenedAt,
+				Verdict: "fail", Summary: "the outside fault remains", ResultFloor: floor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report intake.CheckReport
+			if err := json.Unmarshal(encoded, &report); err != nil {
+				t.Fatal(err)
+			}
+			rig.fact(report)
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			work := rig.issue(waitRoot)
+			originalClosed := rig.check(waitRoot)
+			starts := len(rig.lookStarts(waitRoot))
+			deliver := func(seq int64, check, verdict string) {
+				t.Helper()
+				rig.now = rig.now.Add(time.Minute)
+				rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: seq, Check: check, Verdict: verdict, Commit: waitRootMerge})
+			}
+			if !legacy {
+				for _, result := range []struct {
+					seq     int64
+					check   string
+					verdict string
+				}{{16, "c-after", "fail"}, {17, "c-sibling", "pass"}} {
+					deliver(result.seq, result.check, result.verdict)
+					if got := rig.check(waitRoot); !reflect.DeepEqual(got, originalClosed) ||
+						len(rig.lookStarts(waitRoot)) != starts || got.Open() {
+						t.Fatalf("a delayed original result opened an assessment: %+v", got)
+					}
+				}
+			}
+			// The legacy event opens a look despite its unknown recording order; a later fail
+			// above a known prefix does too. A pass-only filter would lose this supported trigger.
+			trigger := int64(18)
+			if legacy {
+				trigger = 16
+			}
+			deliver(trigger, "c-after", "fail")
+			assessment := rig.check(waitRoot)
+			if !assessment.Open() || assessment.Looks != 1 || assessment.Generation != changeGeneration ||
+				assessment.RelookSeq != trigger || len(rig.lookStarts(waitRoot)) != starts+1 {
+				t.Fatalf("the supported fail result did not open its assessment: %+v", assessment)
+			}
+			rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: assessment.OpenedAt,
+				Verdict: "fail", Summary: "the outside fault still remains", ResultFloor: 29})
+			closed := rig.check(waitRoot)
+			for _, result := range []struct {
+				seq     int64
+				check   string
+				verdict string
+			}{{28, "c-after", "fail"}, {29, "c-sibling", "pass"}, {trigger, "c-after", "fail"}} {
+				deliver(result.seq, result.check, result.verdict)
+				if got := rig.check(waitRoot); !reflect.DeepEqual(got, closed) {
+					t.Fatalf("a delayed assessment result or duplicate changed the closed look: before %+v, after %+v", closed, got)
+				}
+			}
+			deliver(30, "c-sibling", "pass")
+			reopened := rig.check(waitRoot)
+			if !reopened.Open() || reopened.Looks != 2 || !reopened.OpenedAt.Equal(assessment.OpenedAt) {
+				t.Fatalf("a genuinely later pass result did not reopen the assessment: %+v", reopened)
+			}
+			deliver(31, "c-after", "fail") // Consumed while open, above the closing report's floor.
+			rig.fact(intake.CheckReport{Issue: waitRoot, Look: 2, OpenedAt: assessment.OpenedAt,
+				Verdict: "fail", Summary: "the concurrent result cannot end the work", ResultFloor: 30})
+			closed = rig.check(waitRoot)
+			deliver(31, "c-after", "fail")
+			if got := rig.check(waitRoot); !reflect.DeepEqual(got, closed) || got.ResultFloor != 30 || got.RelookSeq != 31 {
+				t.Fatalf("a result consumed while open reopened on redelivery: %+v, want floor 30 separate from spent sequence 31", got)
+			}
+			if got := rig.issue(waitRoot); got.Phase != work.Phase || got.Generation != work.Generation ||
+				got.NextChange != work.NextChange || !reflect.DeepEqual(got.ChildrenWait, work.ChildrenWait) {
+				t.Fatalf("failure-result delivery changed unfinished work: before %+v, after %+v", work, got)
+			}
+			deliver(32, "c-after", "pass")
+			rig.report(waitRoot, 3, "pass", "the outside fault has cleared", nil)
+			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil,
+				passing("c-after", waitRootMerge), passing("c-sibling", waitRootMerge)))
+			rig.stands(waitRoot, phase.Verifying, "testing")
 		})
 	}
 }

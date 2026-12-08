@@ -7,8 +7,17 @@ body: >-
   that merge's current assessment, followed by a fresh results read, can end its no-pull-request
   change at the same generation. Existing named-report and current-look timeout rules still apply.
   A testing-phase failure is not charged to an assessment the same claim served earlier, and
-  assessment wakes do not retry held phase work. A corrective pull request's merge replaces the
-  retained assessment without inventing a pass or bypassing ordinary checks of that generation.
+  assessment wakes do not retry held phase work. On verifying and done issues, a pending non-look
+  task preserves attribution to the check the claim served. On an active change in a running
+  tree, a stale look failure holds no other look or phase and tells its architect. A corrective
+  pull request's merge replaces the retained assessment without inventing a pass or bypassing
+  ordinary checks of that generation.
+  A closing fail report, and a final pending reassessment, capture a positive Dispatch report
+  prefix. Delayed own and sibling results within it request no assessment. Later supported
+  results remain verdict-neutral triggers. A concurrent result above the prefix can request one
+  look if consumed after close, or coalesces if consumed while open; this is no atomic cross-store
+  close. Missing positions refuse the report. Older zero-floor rows and facts retain their
+  unfenced triggers until a new closing report supplies a prefix.
   Every reason, including a withdrawn report, requires a counted results read of the active
   change's generation. A read queued earlier can provide it if it starts after the change begins.
   A read started before the change keeps its earlier generation and cannot end the change.

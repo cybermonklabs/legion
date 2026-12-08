@@ -205,7 +205,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// Only the request field chooses the check route. A check report reads nothing of the claim:
 	// its look id names its look (checkReport).
 	if req.CheckOpenedAt != nil {
-		s.checkReport(w, r, grant, position.check, position.newestOpenCheck, req)
+		s.checkReport(w, r, grant, position.recorded, position.check, position.newestOpenCheck, req)
 		return
 	}
 	// A look id is a check report's alone, as a wake is (CHECK_WAKE_UNEXPECTED, below): it names
@@ -871,7 +871,17 @@ const handoffPullRequestCaller = "handoff_pull_request"
 // (record.ProductionCheck.ID, which identifies the opening), the look number and the verdict.
 // Each merge's check counts looks from one. A retry of the same report keeps its key, and a
 // refusal leaves the key unspent. A report on the next look is a new event even for the same verdict.
-func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, check, newestOpen *record.ProductionCheck, req HandoffCompleteRequest) {
+//
+// Last, a report that closes the check on evidence its agent recorded carries its report prefix
+// (reportPrefix, intake.CheckReport.ResultFloor): a fail, and a pending on the last look of a
+// retained-merge assessment (record.ProductionCheck.Reassesses), which closes it as not_run. A
+// pass, an earlier pending and an ordinary check's last pending read nothing for it. The read
+// runs after every refusal above and outside the fact's transaction; a check or a look that moved
+// while it ran is refused by the engine's own fences when the fact applies (workflow's
+// checkReported: CHECK_NOT_OPEN, CHECK_LOOK_NOT_OPEN). A read that fails, or that answers no
+// position, refuses the report (DISPATCH_READ_FAILED) and records nothing, so the agent reports
+// again rather than closing the check with no prefix.
+func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded *record.Issue, check, newestOpen *record.ProductionCheck, req HandoffCompleteRequest) {
 	if check == nil || !check.Open() || !check.OpenedAt.Equal(*req.CheckOpenedAt) {
 		message := fmt.Sprintf("%s has no open production check opened at %s; this completion changed nothing",
 			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano))
@@ -932,9 +942,17 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
+	var floor int64
+	if req.Verdict == "fail" || req.Verdict == "pending" && check.Last && recorded != nil && check.Reassesses(*recorded) {
+		read, ok := s.reportPrefix(w, r, check.Issue)
+		if !ok {
+			return
+		}
+		floor = read
+	}
 	eventID := fmt.Sprintf("check:%s:%s:%d:%s", grant.Issue, check.ID(), check.Looks, req.Verdict)
 	result, err := s.apply(r.Context(), "api", eventID, intake.CheckReport{Issue: grant.Issue, Claim: grant.Claim, Look: check.Looks,
-		OpenedAt: check.OpenedAt, Verdict: req.Verdict, Summary: req.Summary, WakeAt: req.WakeAt})
+		OpenedAt: check.OpenedAt, Verdict: req.Verdict, Summary: req.Summary, WakeAt: req.WakeAt, ResultFloor: floor})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
 		return
@@ -949,6 +967,33 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+}
+
+// reportPrefix reads the report prefix of a closing report on issue's production check: the
+// sequence issue's own Dispatch event log has reached (dispatch.Issue.LastSeq), read from Dispatch
+// itself. Dispatch appends a result's event to that log and commits it before it answers the
+// write, so every result the checking agent recorded before it reported, its own or a sibling
+// check's, is at or below it; a result another writer commits after the read is above it. It is a
+// causal prefix of the report, not the moment of the daemon's close. No Dispatch, a read that fails
+// and an answer with no position (0) each refuse the report and answer false: a new closing report
+// never stands at the unknown floor an older fact carries.
+func (s *server) reportPrefix(w http.ResponseWriter, r *http.Request, issue string) (int64, bool) {
+	if s.dispatch == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
+		return 0, false
+	}
+	row, err := s.dispatch.IssueRow(r.Context(), issue)
+	if err == nil && row.LastSeq > 0 {
+		return row.LastSeq, true
+	}
+	if err == nil {
+		err = fmt.Errorf("the answer names no position in the issue's event log (last_seq %d)", row.LastSeq)
+	}
+	s.log.Warn("api: read the event log position a closing check report carries", "issue", issue, "error", err)
+	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_READ_FAILED", fmt.Sprintf(
+		"Dispatch did not answer the read of %s's event log position (%v): report again once Dispatch answers; this report changed nothing",
+		issue, err))
+	return 0, false
 }
 
 // namesCurrentLook says whether lookID is the id of check's current look

@@ -65,12 +65,15 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's
 // microsecond precision. If that microsecond is occupied, take the next free one.
 func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool) error {
-	return e.openCheckWithSeq(ctx, tx, issue, merge, wake, 0)
+	return e.openCheckWithSeq(ctx, tx, issue, merge, wake, 0, wakeMerge, merge.SHA)
 }
 
-// openCheckWithSeq also spends the result event that requested a reassessment at its opening.
-// Ordinary callers name no sequence. The reassessment caller validates its carry before entry.
-func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool, seq int64) error {
+// openCheckWithSeq is openCheck with the first look's wake named by its caller (cause and
+// detail, as the look's task tells it: wokenBy) and seq, the Dispatch sequence of the result
+// event the opening spends (record.ProductionCheck.RelookSeq), 0 for none. openCheck names the
+// merge and no sequence. A recorded result that requests a reassessment (reassessAfterResult)
+// names that result and its event, having checked the carried failure before it opens.
+func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool, seq int64, cause, detail string) error {
 	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -120,13 +123,14 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	e.logOnCommit(ctx, "workflow: production check opened", "issue", issue.Key, "generation", issue.Generation, "mergeCommit", merge.SHA,
 		"pullRequest", merge.Number, "role", role, "bound", check.BoundAt, "firstLook", first)
-	return e.startLook(ctx, tx, issue, &check, wakeMerge, merge.SHA, false)
+	return e.startLook(ctx, tx, issue, &check, cause, detail, false)
 }
 
 // closeOpenChecksBefore closes as not run each open check of issue of a run before generation
-// (closeEarlierChecks), naming replacedBy, the merge commit that replaced them, "" for none: the
-// checks of a run the issue has left, at its next change (StartNextChange) or at the new run's
-// entry into verifying (closeEarlierCheck). It retires no claim the new run can use.
+// (closeEarlierChecks), naming replacedBy, the merge commit that replaced them, "" for none. Its
+// one caller is a next change's start (StartNextChange), which closes the checks of the run the
+// issue leaves. The new run's entry into verifying closes them in a loop of its own
+// (closeEarlierCheck). It retires no claim the new run can use.
 func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue string, generation uint64, replacedBy string) error {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue)
 	if err != nil {
@@ -137,9 +141,11 @@ func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue str
 
 // closeEarlierChecks closes as not run each open check of checks that belongs to a run before
 // generation (ofRunBefore), naming replacedBy, the merge commit that replaced it, "" for none. Its
-// callers are an opening (openCheck), and a next change's and a new run's entry into verifying
-// (closeOpenChecksBefore); a run that left the workflow closes its earlier run's checks in its own
-// loop (closeCheckOfARunThatLeft, through earlierRunsOpenChecks). A check of this generation stays
+// callers are an opening (openCheckWithSeq, for openCheck and a result-triggered reassessment)
+// and a next change's start (closeOpenChecksBefore). A merge's entry into verifying
+// closes those checks, and the assessment its corrective merge replaced, in its own loop
+// (closeEarlierCheck), and a run that left the workflow closes its earlier run's checks in its
+// own (closeCheckOfARunThatLeft, through earlierRunsOpenChecks). A check of this generation stays
 // open, so the checks of two merges of one run stand side by side.
 func (e *Engine) closeEarlierChecks(ctx context.Context, tx pgx.Tx, checks []record.ProductionCheck, generation uint64, replacedBy string) error {
 	for _, check := range checks {
@@ -237,8 +243,10 @@ func ranAgain(issue record.Issue, check record.ProductionCheck) bool {
 	return ofRunBefore(check, issue.Generation)
 }
 
-// closeEarlierCheck retires earlier runs' open checks and a retained-merge assessment that this
-// generation's corrective pull request replaced. Ordinary checks of this generation stay open.
+// closeEarlierCheck closes as not run, at a merge's entry into verifying (mergedEntry), each open
+// check of an earlier run and the retained-merge assessment that this generation's corrective
+// pull request replaced (record.ProductionCheck.ReplacedAssessment), naming the merge commit.
+// Ordinary checks of this generation stay open.
 func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -400,14 +408,16 @@ const checkTaskLead = "Production check of "
 // then names that cause in place of the checks, says the daemon asked for a fresh read, and tells
 // the role to read the checks with dispatch results, run each check a look runs and record each
 // result at its commit (resultCommit). It never says such a read names no check, which it says
-// only of a decoded read that lists none. Then the three verdicts: a pass once each of those
+// only of a decoded read that lists none. A reassessment's task also names each carried production
+// failure it assesses (record.ProductionCheck.ReassessmentReasons), with its id, its report time
+// and its text. Then the three verdicts: a pass once each of those
 // checks passes, a fail for a requirement observed as not met, which starts a next change for an
-// ordinary check or leaves its existing next change open for a reassessment, and a pending for
+// ordinary check and leaves a reassessment's next change open, and a pending for
 // a requirement still unobserved, which on the last look closes the check as not run.
 // It says nothing of a closed issue. Each sentence the task writes itself holds at most 25 words
 // and no semicolon: the bound
-// does not hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's
-// diagnostic.
+// does not hold for what it quotes verbatim, the issue's title, a wake's detail, a carried
+// failure's text or a failed read's diagnostic.
 // For an issue whose spec is a view on an ancestor's requirements, the line after the first says
 // so (viewSentence), as every phase task of the issue does. This text is the one place the look
 // id reaches the role (R3 of dispatch://INFRA-3518): the id is a secret, so no log line carries
@@ -500,8 +510,9 @@ func resultCommit(block dispatch.CheckBlock, merge string) string {
 // check's own bound and the check's opening it is counted from, and nothing of why the looks
 // before it were pending), a check_wake row (wakeNamed), whose reason is either the summary the
 // pending report gave (checkReported) or the retry of a look nobody reported (endLook), a result
-// recorded after the check closed as not run (wakeResult, lookAfterNotRun), or a read after that
-// close in which each check passes (wakeRead, lookAfterNotRunRead). The named wake reads as one
+// recorded after the check closed as not run (wakeResult, lookAfterNotRun), a recorded result that
+// opens or reopens a retained-merge assessment (wakeResult, reassessAfterResult), or a read after
+// that close in which each check passes (wakeRead, lookAfterNotRunRead). The named wake reads as one
 // sentence after the dash, so the lead names who named the wake rather than what it says.
 func wokenBy(cause, detail string) string {
 	switch cause {
@@ -565,6 +576,9 @@ func boundText(bound time.Duration) string {
 // a look bound out again (failedLookRetry). The report ends the look's task too, as served: its
 // retirement is queued marked reported (retireLook), and a pass or a fail queues the close's own
 // beside it (markCheckClosed), which leaves the claim as the reported one does in either order.
+// A report that carries a result floor (intake.CheckReport.ResultFloor: a fail, or a last-look
+// pending of a retained-merge assessment) raises the check's floor to it, in the write that ends
+// the look, so the close and the floor land together; one that carries none leaves the floor.
 //
 // How the current look ended does not matter: a report of it counts while the check is open,
 // however that look ended — its bound came due, a hold of the operator's or the controller's met
@@ -603,6 +617,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 		return refused("CHECK_VERDICT_REQUIRED", fmt.Sprintf("a production check report names a verdict of pass, pending or fail, not %q; this report changed nothing", fact.Verdict)), nil
 	}
 	check.LookOpen, check.FailedLooks = false, 0
+	check.ResultFloor = max(check.ResultFloor, fact.ResultFloor)
 	if outcome == "" {
 		var wake time.Time
 		if fact.WakeAt == nil {
