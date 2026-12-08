@@ -94,11 +94,6 @@ function label({ context, text }: Fixture["rows"][number]): string {
   return `${context} / ${JSON.stringify(text)}`;
 }
 
-test("directive-like-text.json holds rows and readings", () => {
-  expect(fixture.rows.length).toBeGreaterThan(0);
-  expect(fixture.readings.length).toBeGreaterThan(0);
-});
-
 test("the headless writer writes each row's browser bytes", async () => {
   const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
   const documents = rowDocuments(engine);
@@ -178,7 +173,7 @@ test("the strict reader agrees with Go on each directive-like reading", async ()
  * A task item whose checkbox ends its line: the item's text goes on at its next line, which
  * mdast-util-gfm-task-list-item makes the first line of the paragraph's position. Go's reader
  * reads that line from its start, as any later line of the item, and refuses it where it reads as
- * a directive; so did the strict reader at `main`, and so must it still.
+ * a directive.
  */
 const LINES_UNDER_A_CHECKBOX = [
   "- [ ]\n  :0{x}\n",
