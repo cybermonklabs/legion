@@ -48,7 +48,7 @@ When your phase work is done, call `legion` with `op: "handoff_complete"` and a 
 That call reports the phase done.
 A reminder comes only while the daemon's record holds work open for your role, and never when it cannot read that record.
 If a reminder names work, finish it and call `handoff_complete`.
-If you must wait, end with `WAITING` and what you wait on. This buys a quiet wait before another reminder.
+If you must wait, reply with a line starting `WAITING` that names what you wait on, which buys a quiet wait before the reminder comes again.
 A role whose completion stands owes nothing.
 A worker held while the task's implementation-step agent merges the base owes nothing until the merge lands, the pull request closes, or that agent's merge request is withdrawn.
 In the default steps, that agent is the implementer.
@@ -56,7 +56,7 @@ A claim behind its phase's current entry owes nothing until that entry's task ar
 After `HANDOFF_NOT_CURRENT_PHASE`, do nothing more for that work. The daemon sends any next task.
 After `CHECK_NOT_OPEN`, read the answer.
 If it says no production check is open, do nothing more for that report.
-If it names a check opened at another time, use `check_opened_at` and `look_id` from your newest task for that check's current look.
+If it names a check opened at another time, report again with `check_opened_at` and `look_id` from your newest task for that check's current look.
 If you hold no such task, do nothing more. The daemon sends the check's tasks.
 After `CHECK_LOOK_NOT_OPEN`, compare the answer with your newest task for that check's current look.
 If that task names another `look_id`, report again with its `check_opened_at` and `look_id`.

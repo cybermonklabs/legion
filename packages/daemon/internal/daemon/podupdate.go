@@ -4565,9 +4565,10 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // pod is pod and was built without the slot the start's claim runs in or the role the start is
 // judged by (runtime.IssuePodRoles.PodLacks of plans.judged: the role of its step, or its slot
 // where the issue's plan defines that role, runtime.JudgedRole), whose text names what the pod
-// lacks (runtime.PodLack.Names), so two starts of one role on different slots are two reasons
-// rather than one the text dedupe folds; and one where the start names a task's branch and the
-// runtime still says the issue's live pod is pod and lacks task-branch adoption
+// lacks as the outbox names it (runtime.JudgedLack, runtime.PodLack.Names, waitingStartReason),
+// so two starts of one role on different slots are two reasons rather than one the text dedupe
+// folds; and one where the start names a task's branch and the runtime still says the issue's
+// live pod is pod and lacks task-branch adoption
 // (runtime.IssuePodTaskBranches). A plan role judges its actual slot alone, including its own
 // and numbered own-role slots and legacy/injected aliases. A start in another-named slot whose
 // role read failed adds no reason of the first kind (podPlanRoles.judged); an own-role slot
@@ -4585,7 +4586,8 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 	if podRoles, ok := rt.(runtime.IssuePodRoles); ok && read {
 		live, lack := podRoles.PodLacks(issue, start.Slot, judged)
 		if lack.Any() && live == pod {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, lack, pod)})
+			lack = runtime.JudgedLack(lack, judged, start.Role)
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, start.Role, lack, pod)})
 		}
 	}
 	podBranches, ok := rt.(runtime.IssuePodTaskBranches)
@@ -4697,8 +4699,13 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 // ask states it to each role and as an operator reads it: the role whose start waits, the pod it
 // waits for, and what the pod was built without (runtime.PodLack.Names), the slot of the start's
 // claim where that is a name no role has (`implementer-2`), the role of its step, or both.
-func waitingStartReason(slot claim.Agent, role claim.Role, lack runtime.PodLack, pod string) string {
-	return "start of " + string(role) + " waits for pod " + pod + ", built without " + lack.Names(slot, role)
+// judged is the role the pod is judged by (runtime.JudgedRole), which the text names as the
+// start's; stepRole is the role of the start's step, by which the lack is named, as the outbox
+// names it. A start of a role the issue's plan defines, in a slot of another name, is judged by
+// its slot, and its lack, which runtime.JudgedLack gives as the slot's, reads as the slot of the
+// claim's agent. Every other start is judged by its step's role, and passes that role as both.
+func waitingStartReason(slot claim.Agent, judged, stepRole claim.Role, lack runtime.PodLack, pod string) string {
+	return "start of " + string(judged) + " waits for pod " + pod + ", built without " + lack.Names(slot, stepRole)
 }
 
 // waitingTaskBranchReason is the text of the reason waitingStartDrift adds to a round when a start

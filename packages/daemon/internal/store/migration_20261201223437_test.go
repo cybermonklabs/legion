@@ -358,14 +358,15 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. Twenty-five migrations stand
 // above this one by stamp. The test migrates the store through
 // 20261207001429_production_check_of_each_merge, so it holds all of them, and a rollback to a
-// release before this one runs their ways back first, as the guide orders them: the three whose
-// releases reached main last first of all, 20261203182606_release_suspends_claims, then
-// 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
-// (runTheClaimTokenWaysBack), then the production check of each merge's,
-// 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
-// starts and notices and drops its columns of claims, issues and plan_tasks,
-// 20261205150818_merge_forward_own's, then 20261205150814_plan_roles', which drops plan_roles
-// before the older plan migration's way back drops issue_plans,
+// release before this one runs their ways back first, as the guide orders them: those of the
+// release that reached main last first of all, 20261205150818_merge_forward_own's, then
+// 20261205150814_plan_roles', which drops plan_roles before the older plan migration's way back
+// drops issue_plans, then the three whose releases reached main before it,
+// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
+// 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then the
+// production check of each merge's, 20261205212853_claim_launch_failure_times', which takes its
+// keys off the queued supervise starts and notices and drops its columns of claims, issues and
+// plan_tasks,
 // 20261205174728_release_cyber_policy_holds', which deletes only its version row,
 // 20261205154717_claim_starting_since's, which drops claims.starting_since,
 // 20261204085751_cap_prompt's, which deletes that kind's row of outbox_kinds before the outbox
@@ -406,18 +407,18 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	if _, err := conn.run(t, wayBackOf(t, mergeForwardOwnVersion, mergeForwardOwnRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s before the plan roles': %v", mergeForwardOwnRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, planRolesVersion, planRolesMigration), ""); err != nil {
+		t.Fatalf("run the way back of %s before block A: %v", planRolesMigration, err)
+	}
 	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
 		t.Fatalf("run the way back of the production check of each merge: %v", err)
 	}
 	if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", claimLaunchFailureTimesRelease, err)
-	}
-	if _, err := conn.run(t, wayBackOf(t, mergeForwardOwnVersion, mergeForwardOwnRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s before the plan roles': %v", mergeForwardOwnRelease, err)
-	}
-	if _, err := conn.run(t, wayBackOf(t, planRolesVersion, planRolesMigration), ""); err != nil {
-		t.Fatalf("run the way back of %s before block A: %v", planRolesMigration, err)
 	}
 	runTheReleaseHoldsWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {
@@ -495,14 +496,15 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	// The store holds every migration, nineteen of them above the outbox kinds, and seeded
 	// runs the ways back of sixteen of those first, newest release first, as the guide orders
-	// them: the three whose releases reached main last first of all,
-	// 20261203182606_release_suspends_claims', 20261203182604_pod_resume_claim's and
-	// 20261203131223_step_suspension_and_delivery_agent's (runTheClaimTokenWaysBack), then
+	// them: those of the release that reached main last first of all,
+	// 20261205150818_merge_forward_own's and 20261205150814_plan_roles', which drops plan_roles
+	// before the older plan migration's way back drops issue_plans, then the three whose releases
+	// reached main before it, 20261203182606_release_suspends_claims',
+	// 20261203182604_pod_resume_claim's and 20261203131223_step_suspension_and_delivery_agent's
+	// (runTheClaimTokenWaysBack), then
 	// 20261205212853_claim_launch_failure_times', which takes its keys off
 	// the queued supervise starts and notices and drops its columns of claims, issues and
-	// plan_tasks, 20261205150818_merge_forward_own's and 20261205150814_plan_roles', which drops
-	// plan_roles before the older plan migration's way back drops issue_plans,
-	// 20261205174728_release_cyber_policy_holds', which deletes only its version
+	// plan_tasks, 20261205174728_release_cyber_policy_holds', which deletes only its version
 	// row, 20261205154717_claim_starting_since's, which drops claims.starting_since,
 	// 20261204000500_stacked_merge_snapshots', which deletes only its version row,
 	// 20261204000400_tree_run's, which gives each pod row of the outbox its root's generation,
@@ -520,15 +522,15 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
-		runTheClaimTokenWaysBack(t, conn)
-		if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, after the claim-token ways back: %v", claimLaunchFailureTimesRelease, err)
-		}
 		if _, err := conn.run(t, wayBackOf(t, mergeForwardOwnVersion, mergeForwardOwnRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, before %s's: %v", mergeForwardOwnRelease, planRolesMigration, err)
 		}
 		if _, err := conn.run(t, wayBackOf(t, planRolesVersion, planRolesMigration), ""); err != nil {
 			t.Fatalf("run the way back of %s, before the older plan migration drops issue_plans: %v", planRolesMigration, err)
+		}
+		runTheClaimTokenWaysBack(t, conn)
+		if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
+			t.Fatalf("run the way back of %s, after the claim-token ways back: %v", claimLaunchFailureTimesRelease, err)
 		}
 		runTheReleaseHoldsWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {
@@ -616,10 +618,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // 20261203182606_release_suspends_claims, the held task's 20261204000100_task_held, the step
 // wait's 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery
 // branch's 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, the cap prompt's 20261204085751_cap_prompt, the starting
-// time's 20261205154717_claim_starting_since, the release holds'
-// 20261205174728_release_cyber_policy_holds, with 20261205150814_plan_roles and
-// 20261205150818_merge_forward_own, the claim launch failure times'
+// 20261204000500_stacked_merge_snapshots, the cap prompt's 20261204085751_cap_prompt,
+// 20261205150814_plan_roles and 20261205150818_merge_forward_own, the starting time's
+// 20261205154717_claim_starting_since, the release holds'
+// 20261205174728_release_cyber_policy_holds, the claim launch failure times'
 // 20261205212853_claim_launch_failure_times, the stranded report's index
 // 20261205224500_pod_releases_issue_suspending and the production check of each merge's
 // 20261207001429_production_check_of_each_merge, with any later one, and the upgrade applies them

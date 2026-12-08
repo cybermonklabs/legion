@@ -70,6 +70,7 @@ import (
 // (record.TreeLingers, where every role is suspended) are asked nothing. The worker held is judged
 // by the deployment as the issue's walk reads it (Walk.deployment), so the worker of a step of a
 // role the plan in force defines is held.
+//
 // checks names the required checks with no pass for ConflictCheckNotGreen after a rules read.
 // mergeForwardOnEntry passes nil because it makes no such read. The record and ask/hold keep
 // exactly the checks supplied by the caller.

@@ -3091,10 +3091,21 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 2. Run, in this order, each way back below that the store needs:
    The releases adding `release_suspends_claims`, `pod_resume_claim` and `step_suspension_and_delivery_agent` reached main later despite their lower stamps.
-   Run their ways back first where needed, in the order below, not in stamp order.
+   Run their ways back where needed, in the order below, not in stamp order.
 
 
-   - On a store that recorded `20261203182606_release_suspends_claims`, first run the way back of [Rolling back the release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens) in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
+   - On a store that recorded `20261205150818_merge_forward_own`, first run the way back in the header of `20261205150818_merge_forward_own.up.sql` ([its rollback page](rollbacks/20261205150818_merge_forward_own.md)) in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
+     Its first statement deletes each queued `merge_forward` ask or withdrawal to a role none of Legion's six, and each queued `phase_ended` row whose dropped merge forward names such a role, which the release before refuses at every attempt and would retry for ever; each deleted row costs its agent that message.
+     Its second clears `pull_requests.merge_forward` of each pull request that has not merged where the ask it records names such a role and is an ask of the head the pull request stands at, neither landed nor withdrawn: on an open pull request, and on a closed one once it reopens, since a close and a reopen keep the ask, the release before queues that ask again at each ready of the role's claim and refuses it, so the ready fails, and while the ask is owed it asks no other role for the head and holds the worker the ask's hold reaches.
+     It keeps such a role's landed, withdrawn and older head's asks, which the release before neither asks again nor refuses, so a queued `landed` or `hold` row of that pull request and the merger's sentence that a landed merge forward needs no new review stay as they were; it keeps the ask of a merged pull request too, which the release before never reopens.
+     The clear costs all the column records of the pull request's merge forwards, the ask and the merge forwards that landed before it: the release before neither asks that role again nor holds a worker for it, no longer refuses a completion at a head one of those merge forwards replaced, and ends undelivered a queued `hold` or `landed` row of that pull request.
+     At the next read that finds the head still conflicting, or at the task's next move, the release before decides the conflict by its own rule: it asks the implementer before merging, or the merger in merging, only where the task's steps name the implementer at or before where the task stands, and where it asks nobody it tells the conflict to the worker of the phase the issue stands in, or to the owning architect in accepting and at a step of a role the deployment defines.
+     Its third deletes that migration's version row alone, so that the roll-forward marks again each merge-forward ask recorded in implementing in between.
+
+   - On a store that recorded `20261205150814_plan_roles`, next run the way back in the header of `20261205150814_plan_roles.up.sql` ([`docs/rollbacks/20261205150814_plan_roles.md`](rollbacks/20261205150814_plan_roles.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
+     It drops the table `plan_roles`, which takes away every role a plan defines, and deletes that migration's version row.
+
+   - On a store that recorded `20261203182606_release_suspends_claims`, next run the way back of [Rolling back the release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens) in the same session, or, where step 2 has run nothing yet, in one such session.
 
    - On a store that recorded `20261203182604_pod_resume_claim`, next run the way back of [Rolling back the release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim) in that session, or in one such session where nothing ran yet.
 
@@ -3109,17 +3120,6 @@ So a rollback runs the way back while no daemon of the database runs, then start
      It removes `readmission` from queued supervise starts and `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` from queued notices.
      It drops `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission` and `plan_tasks.start_readmission`.
      It deletes its version row so the roll forward runs it again.
-
-   - On a store that recorded `20261205150818_merge_forward_own`, next run the way back in the header of `20261205150818_merge_forward_own.up.sql` ([its rollback page](rollbacks/20261205150818_merge_forward_own.md)), in that session, or, where step 2 has run nothing yet, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session.
-     Its first statement deletes each queued `merge_forward` ask or withdrawal to a role none of Legion's six, and each queued `phase_ended` row whose dropped merge forward names such a role, which the release before refuses at every attempt and would retry for ever; each deleted row costs its agent that message.
-     Its second clears `pull_requests.merge_forward` of each pull request that has not merged where the ask it records names such a role and is an ask of the head the pull request stands at, neither landed nor withdrawn: on an open pull request, and on a closed one once it reopens, since a close and a reopen keep the ask, the release before queues that ask again at each ready of the role's claim and refuses it, so the ready fails, and while the ask is owed it asks no other role for the head and holds the worker the ask's hold reaches.
-     It keeps such a role's landed, withdrawn and older head's asks, which the release before neither asks again nor refuses, so a queued `landed` or `hold` row of that pull request and the merger's sentence that a landed merge forward needs no new review stay as they were; it keeps the ask of a merged pull request too, which the release before never reopens.
-     The clear costs all the column records of the pull request's merge forwards, the ask and the merge forwards that landed before it: the release before neither asks that role again nor holds a worker for it, no longer refuses a completion at a head one of those merge forwards replaced, and ends undelivered a queued `hold` or `landed` row of that pull request.
-     At the next read that finds the head still conflicting, or at the task's next move, the release before decides the conflict by its own rule: it asks the implementer before merging, or the merger in merging, only where the task's steps name the implementer at or before where the task stands, and where it asks nobody it tells the conflict to the worker of the phase the issue stands in, or to the owning architect in accepting and at a step of a role the deployment defines.
-     Its third deletes that migration's version row alone, so that the roll-forward marks again each merge-forward ask recorded in implementing in between.
-
-   - On a store that recorded `20261205150814_plan_roles`, next run the way back in the header of `20261205150814_plan_roles.up.sql` ([`docs/rollbacks/20261205150814_plan_roles.md`](rollbacks/20261205150814_plan_roles.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
-     It drops the table `plan_roles`, which takes away every role a plan defines, and deletes that migration's version row.
 
    - On a store that recorded `20261205174728_release_cyber_policy_holds`, next run the way back in the header of `20261205174728_release_cyber_policy_holds.up.sql` ([`docs/rollbacks/20261205174728_release_cyber_policy_holds.md`](rollbacks/20261205174728_release_cyber_policy_holds.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
      It changes no row and deletes that migration's version row alone.
@@ -3720,43 +3720,43 @@ The tables `step_starts` and `step_starts_rollback` and the function `step_run_w
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
 Where the rollback also crosses the following releases, run their ways back before this block, each where the rollback requires it.
 Newest means the newest to reach main, not the largest migration stamp.
-Run them in this order:
+Run them in this order, the release that reached main last first, whatever its migration stamps:
 
-1. [Release claims](rollbacks/20261203182606_release_suspends_claims.md).
+1. [The release that marks an ask to merge forward made at the task's implementation step](rollbacks/20261205150818_merge_forward_own.md).
 
-2. [Pod resume claim](rollbacks/20261203182604_pod_resume_claim.md).
+2. [The release that keeps the roles an owner's plan defines](rollbacks/20261205150814_plan_roles.md).
 
-3. [Step suspension and delivery agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md).
+3. [The release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens).
 
-4. [Production check of each merge](rollbacks/20261207001429_production_check_of_each_merge.md).
+4. [The release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim).
 
-5. [Claim launch failure times](rollbacks/20261205212853_claim_launch_failure_times.md).
+5. [The release that marks a claim's step suspension and records a delivery's agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent).
 
-6. [Merge-forward own](rollbacks/20261205150818_merge_forward_own.md).
+6. [The release that keeps a production check for each merge](rollbacks/20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge).
 
-7. [Plan roles](rollbacks/20261205150814_plan_roles.md).
+7. [The release that holds a claim to its failed launches within the hour](rollbacks/20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour).
 
-8. [Release holds](rollbacks/20261205174728_release_cyber_policy_holds.md), which deletes its version row alone.
+8. `20261205174728_release_cyber_policy_holds.up.sql` ([its rollback page](rollbacks/20261205174728_release_cyber_policy_holds.md)), which deletes that version's row alone.
 
-9. [Claim starting time](rollbacks/20261205154717_claim_starting_since.md).
+9. `20261205154717_claim_starting_since.up.sql` ([its rollback page](rollbacks/20261205154717_claim_starting_since.md)).
 
-10. [Cap prompt](rollbacks/20261204085751_cap_prompt.md), which deletes queued `cap_prompt` rows, their kind in `outbox_kinds`, and its version row.
+10. [The release that keeps the cap's prompt for its agent](rollbacks/20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent), which deletes queued `cap_prompt` rows, then that kind's row of `outbox_kinds`, then its version row.
 
-11. [Stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md).
+11. [The release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
 
-12. [Tree run](rollbacks/20261204000400_tree_run.md).
+12. [The release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
 
-13. [Delivery branch](rollbacks/20261204000300_delivery_branch.md).
+13. `20261204000300_delivery_branch.up.sql` ([its rollback page](rollbacks/20261204000300_delivery_branch.md)).
 
-14. [Waited starts](rollbacks/20261204000201_waited_starts.md).
+14. `20261204000201_waited_starts.up.sql` ([its rollback page](rollbacks/20261204000201_waited_starts.md)).
 
-15. [Step wait](rollbacks/20261204000200_step_wait.md).
+15. `20261204000200_step_wait.up.sql` ([its rollback page](rollbacks/20261204000200_step_wait.md)).
 
-16. [Held task](rollbacks/20261204000100_task_held.md).
+16. `20261204000100_task_held.up.sql` ([its rollback page](rollbacks/20261204000100_task_held.md)).
 
-17. [Claim session agent](rollbacks/20261203110224_claim_session_agent.md).
+17. [The release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
 
-18. [Phase step key](rollbacks/20261203085337_phase_step_key.md).
+18. [The release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
 
 The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
 So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.
@@ -4014,10 +4014,17 @@ This release also writes two new reasons of a hold on `issues.hold_reason`: `tas
 An earlier release serves `holdReason` as the record holds it, and its plugin reads the key with the one value `escalated` (`LegionStateResponse` in that release's `packages/contracts/src/legion-api.ts`) and refuses the whole state body for another, so every agent's `read_record` and each completion's read of the state on that project would fail while any issue stands held for either reason.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
-A rollback undoes the newest release first, whatever its migration stamps, so run the way back in the header of `20261203182606_release_suspends_claims.up.sql` ([Rolling back the release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens)) first, then `20261203182604_pod_resume_claim.up.sql` ([Rolling back the release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim)), then `20261203131223_step_suspension_and_delivery_agent.up.sql` ([Rolling back the release that marks a claim's step suspension and records a delivery's agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent)).
+A rollback undoes the newest release first, whatever its migration stamps, so run the way back in the header of `20261205150818_merge_forward_own.up.sql` ([its rollback page](rollbacks/20261205150818_merge_forward_own.md)) first, then `20261205150814_plan_roles.up.sql` ([its rollback page](rollbacks/20261205150814_plan_roles.md)), then `20261203182606_release_suspends_claims.up.sql` ([Rolling back the release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens)), then `20261203182604_pod_resume_claim.up.sql` ([Rolling back the release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim)), then `20261203131223_step_suspension_and_delivery_agent.up.sql` ([Rolling back the release that marks a claim's step suspension and records a delivery's agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent)).
 Next run, in this order: `20261207001429_production_check_of_each_merge.up.sql` ([Rolling back the release that keeps a production check for each merge](rollbacks/20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge)), `20261205212853_claim_launch_failure_times.up.sql` ([Rolling back the release that holds a claim to its failed launches within the hour](rollbacks/20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour)), `20261205174728_release_cyber_policy_holds.up.sql` ([its rollback page](rollbacks/20261205174728_release_cyber_policy_holds.md)), `20261205154717_claim_starting_since.up.sql` ([its rollback page](rollbacks/20261205154717_claim_starting_since.md)), `20261204085751_cap_prompt.up.sql` ([Rolling back the release that keeps the cap's prompt for its agent](rollbacks/20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent)), `20261204000500_stacked_merge_snapshots.up.sql` ([Rolling back the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots)), `20261204000400_tree_run.up.sql` ([Rolling back the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run)), `20261204000300_delivery_branch.up.sql` ([its rollback page](rollbacks/20261204000300_delivery_branch.md)), `20261204000201_waited_starts.up.sql`, `20261204000200_step_wait.up.sql`, `20261204000100_task_held.up.sql`, `20261203110224_claim_session_agent.up.sql` ([Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)), then `20261203085337_phase_step_key.up.sql` ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), and this release's block last.
-In that sequence, also run [merge-forward own](rollbacks/20261205150818_merge_forward_own.md) and then [plan roles](rollbacks/20261205150814_plan_roles.md) between claim launch failure times and release holds.
-On a store that recorded `20261203182606_release_suspends_claims`, first run its way back once, in the first project's session, before the pod resume claim's:
+On a store that recorded `20261205150818_merge_forward_own`, first run its way back in that session.
+It deletes queued `merge_forward` asks or withdrawals to roles outside Legion's six, and queued `phase_ended` rows whose dropped merge forward names such a role.
+Those rows would otherwise fail the earlier release's strict decode at every attempt.
+It clears an unlanded, unwithdrawn ask to such a role at the current head of an unmerged pull request.
+An earlier release would otherwise queue that ask again at each ready once the pull request is open.
+It deletes its version row.
+Next, where recorded, run `20261205150814_plan_roles`' way back.
+It drops `plan_roles`, whose foreign key references `issue_plans`, and deletes its version row.
+On a store that recorded `20261203182606_release_suspends_claims`, next run its way back once, in the first project's session, before the pod resume claim's:
 it is database-wide, and writes each release mark in flight back as the role each of its tokens names, drops `pod_releases.claims` and deletes that migration's version row.
 On a store that recorded `20261203182604_pod_resume_claim`, next run its way back once, in the first project's session, before the step suspension's:
 it is database-wide, and closes every open resume of a role but the newest, drops the index of one open resume per claim, puts the one open resume per role back, drops `pod_resumes.claim` and deletes that migration's version row.
@@ -4027,14 +4034,6 @@ On a store that recorded `20261207001429_production_check_of_each_merge`, next r
 On a store that recorded `20261205212853_claim_launch_failure_times`, next run its way back in that session, before the release holds'.
 It takes the key `readmission` off each queued supervise start and the keys `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` off each queued notice, drops `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission` and `plan_tasks.start_readmission` and deletes that migration's version row so the roll-forward's `Migrate` adds the columns again.
 Each of its statements runs again with no error, so it runs in each project's session as the block below does.
-On a store that recorded `20261205150818_merge_forward_own`, next run its way back in that session.
-It deletes queued `merge_forward` asks or withdrawals to roles outside Legion's six, and queued `phase_ended` rows whose dropped merge forward names such a role.
-Those rows would otherwise fail the earlier release's strict decode at every attempt.
-It clears an unlanded, unwithdrawn ask to such a role at the current head of an unmerged pull request.
-An earlier release would otherwise queue that ask again at each ready once the pull request is open.
-It deletes its version row.
-Next, where recorded, run `20261205150814_plan_roles`' way back.
-It drops `plan_roles`, whose foreign key references `issue_plans`, and deletes its version row.
 On a store that recorded `20261205174728_release_cyber_policy_holds`, next run its way back in that session, after the claim launch failure times':
 it changes no row and deletes that migration's version row alone.
 It runs again with no error, so it runs in each project's session as well.
@@ -4227,16 +4226,16 @@ A `merge-unread` notice tells of a merge read that ended unread or stopped, so a
 The column says that a person confirmed that the issue's work never merged.
 An earlier release knows none of the three, and it decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`).
 
-On a database that recorded `20261203182606_release_suspends_claims`, first run the way back of [Rolling back the release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens), before the pod resume claim's.
-On a database that recorded `20261203182604_pod_resume_claim`, next run the way back of [Rolling back the release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim), before the step suspension's.
-On a database that recorded `20261203131223_step_suspension_and_delivery_agent`, next run the way back of [Rolling back the release that marks a claim's step suspension and records a delivery's agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent), before the production check of each merge's: it takes `releaseResume` off each queued supervise row and drops `claims.step_suspended` and `pending_task_deliveries.agent`.
-On a database that recorded `20261207001429_production_check_of_each_merge`, next run [its way back](rollbacks/20261207001429_production_check_of_each_merge.md), before the claim launch failure times', which restores one check per issue and removes the opening key from bound rows.
-On a database that recorded `20261205212853_claim_launch_failure_times`, next run the way back of [Rolling back the release that holds a claim to its failed launches within the hour](rollbacks/20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour), before the release holds': it takes the key `readmission` off each queued supervise start and the keys `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` off each queued notice, drops `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission` and `plan_tasks.start_readmission` and deletes that version's row.
-Next run the ways back of [merge-forward own](rollbacks/20261205150818_merge_forward_own.md), then [plan roles](rollbacks/20261205150814_plan_roles.md), where recorded.
+First run the ways back of [merge-forward own](rollbacks/20261205150818_merge_forward_own.md), then [plan roles](rollbacks/20261205150814_plan_roles.md), where recorded.
 The first deletes queued asks, withdrawals and dropped-merge phase messages to roles outside Legion's six, which the earlier release cannot decode.
 It clears such a role's unlanded, unwithdrawn ask of the current head of an unmerged pull request, which that release would otherwise queue again at ready.
 It deletes its version row.
 The second drops `plan_roles` and deletes its version row.
+On a database that recorded `20261203182606_release_suspends_claims`, next run the way back of [Rolling back the release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens), before the pod resume claim's.
+On a database that recorded `20261203182604_pod_resume_claim`, next run the way back of [Rolling back the release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim), before the step suspension's.
+On a database that recorded `20261203131223_step_suspension_and_delivery_agent`, next run the way back of [Rolling back the release that marks a claim's step suspension and records a delivery's agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent), before the production check of each merge's: it takes `releaseResume` off each queued supervise row and drops `claims.step_suspended` and `pending_task_deliveries.agent`.
+On a database that recorded `20261207001429_production_check_of_each_merge`, next run [its way back](rollbacks/20261207001429_production_check_of_each_merge.md), before the claim launch failure times', which restores one check per issue and removes the opening key from bound rows.
+On a database that recorded `20261205212853_claim_launch_failure_times`, next run the way back of [Rolling back the release that holds a claim to its failed launches within the hour](rollbacks/20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour), before the release holds': it takes the key `readmission` off each queued supervise start and the keys `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` off each queued notice, drops `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission` and `plan_tasks.start_readmission` and deletes that version's row.
 On a database that recorded `20261205174728_release_cyber_policy_holds`, next run the way back in the header of `20261205174728_release_cyber_policy_holds.up.sql` ([`docs/rollbacks/20261205174728_release_cyber_policy_holds.md`](rollbacks/20261205174728_release_cyber_policy_holds.md)), the last paragraph of that header, after `claim_launch_failure_times` and before the ways back below: it changes no row and deletes that migration's version row alone.
 On a database that recorded `20261205154717_claim_starting_since`, next run the way back in the header of `20261205154717_claim_starting_since.up.sql` ([`docs/rollbacks/20261205154717_claim_starting_since.md`](rollbacks/20261205154717_claim_starting_since.md)), the last paragraph of that header, since it stands above this one and above `20261204085751_cap_prompt`: it drops `claims.starting_since` and deletes that migration's version row.
 On a database that recorded `20261204085751_cap_prompt`, next run the way back of [Rolling back the release that keeps the cap's prompt for its agent](rollbacks/20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent), since it stands above this one and above `20261204000500_stacked_merge_snapshots`: it deletes each queued `cap_prompt` row, then that kind's row of `outbox_kinds`, and that migration's version row, before the outbox kinds' way back below drops that table.
@@ -5728,21 +5727,21 @@ A rollback of a store that the release that removes the project merge holds migr
 it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 For the following rollback entries, stop every daemon of the database and run each required way back in this order.
 Newest means the newest to reach main, not the largest migration stamp.
-A rollback of a store that recorded `20261203182606_release_suspends_claims` first runs [the release-claims way back](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens), before every way back below.
-A rollback of a store that recorded `20261203182604_pod_resume_claim` next runs [the pod-resume-claim way back](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim), after the release-claims way back and before the step suspension's.
-A rollback of a store that recorded `20261203131223_step_suspension_and_delivery_agent` next runs [the step-suspension way back](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent), before the production check of each merge's:
-it takes `releaseResume` off each queued supervise row, drops `claims.step_suspended` and `pending_task_deliveries.agent` and deletes that version's row.
-Next run the following releases' ways back in the listed order.
-A rollback of a store that recorded `20261207001429_production_check_of_each_merge` next runs [the production-check-of-each-merge way back](rollbacks/20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), after the three above and before the claim launch failure times':
-it restores one check per issue and removes the opening key from bound rows.
-A rollback of a store that recorded `20261205212853_claim_launch_failure_times` next runs [the claim-launch-failure-times way back](rollbacks/20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour), after the production check of each merge's and before the release holds':
-it takes the key `readmission` off each queued supervise start and the keys `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` off each queued notice, drops `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission` and `plan_tasks.start_readmission` and deletes that version's row.
-A rollback of a store that recorded `20261205150818_merge_forward_own` next runs [its way back](rollbacks/20261205150818_merge_forward_own.md), before release holds.
+A rollback of a store that recorded `20261205150818_merge_forward_own` first runs [its way back](rollbacks/20261205150818_merge_forward_own.md), before every way back below.
 It deletes queued asks, withdrawals and dropped-merge phase messages to roles outside Legion's six, which the earlier release refuses at every attempt.
 It clears such a role's unlanded, unwithdrawn ask of the current head of an unmerged pull request, which that release otherwise queues again at ready.
 It deletes its version row.
 Next, where recorded, run [the plan-roles way back](rollbacks/20261205150814_plan_roles.md).
 It drops `plan_roles`, removing every plan-defined role, and deletes its version row.
+A rollback of a store that recorded `20261203182606_release_suspends_claims` next runs [the release-claims way back](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens), before every way back below.
+A rollback of a store that recorded `20261203182604_pod_resume_claim` next runs [the pod-resume-claim way back](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim), after the release-claims way back and before the step suspension's.
+A rollback of a store that recorded `20261203131223_step_suspension_and_delivery_agent` next runs [the step-suspension way back](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent), before the production check of each merge's:
+it takes `releaseResume` off each queued supervise row, drops `claims.step_suspended` and `pending_task_deliveries.agent` and deletes that version's row.
+Next run the following releases' ways back in the listed order.
+A rollback of a store that recorded `20261207001429_production_check_of_each_merge` next runs [the production-check-of-each-merge way back](rollbacks/20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), after the five above and before the claim launch failure times':
+it restores one check per issue and removes the opening key from bound rows.
+A rollback of a store that recorded `20261205212853_claim_launch_failure_times` next runs [the claim-launch-failure-times way back](rollbacks/20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour), after the production check of each merge's and before the release holds':
+it takes the key `readmission` off each queued supervise start and the keys `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` off each queued notice, drops `claims.launch_failure_times`, `claims.readmissions`, `issues.readmitted_generation`, `issues.readmitted_seq`, `issues.children_wait_readmission`, `plan_tasks.children_wait_readmission` and `plan_tasks.start_readmission` and deletes that version's row.
 A rollback of a store that the release that clears the cyber-policy holds (dispatch://LINUX-2309) migrated, one that recorded `20261205174728_release_cyber_policy_holds`, next runs the way back in the header of `20261205174728_release_cyber_policy_holds.up.sql` ([`docs/rollbacks/20261205174728_release_cyber_policy_holds.md`](rollbacks/20261205174728_release_cyber_policy_holds.md)), the last paragraph of that header, after the claim launch failure times' and before the starting time's:
 it changes no row and deletes that version's row alone.
 A rollback of a store that the starting time's release of dispatch://INFRA-4113 migrated, one that recorded `20261205154717_claim_starting_since`, next runs the way back in the header of `20261205154717_claim_starting_since.up.sql` ([`docs/rollbacks/20261205154717_claim_starting_since.md`](rollbacks/20261205154717_claim_starting_since.md)), the last paragraph of that header, before the cap prompt's:
@@ -5785,7 +5784,7 @@ A rollback of a store that the release with `20261129151407_pod_replacement_paus
 it removes `wakeDetail` from queued starts after that daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
 A rollback past the release that runs a closed issue's retro after its close runs the newer releases' ways back first.
 Run each only where recorded and absent from the destination release, in this order:
-release claims, pod resume claim, step suspension, production check of each merge, claim launch failure times, merge-forward own, plan roles, release holds, claim start, cap prompt, stacked merge snapshots, tree run, delivery branch, waited starts, step wait, held task, claim session agent, phase step key, outbox kinds, stacked merge record, branch refusals, then task copies in their stated order.
+merge-forward own, plan roles, release claims, pod resume claim, step suspension, production check of each merge, claim launch failure times, release holds, claim start, cap prompt, stacked merge snapshots, tree run, delivery branch, waited starts, step wait, held task, claim session agent, phase step key, outbox kinds, stacked merge record, branch refusals, then task copies in their stated order.
 The cap prompt's way back deletes queued `cap_prompt` rows, their kind in `outbox_kinds`, and its version row.
 Where `20261201022639_project_controller_publish` migrated the store, delete pending `project_controller_publish` rows as **Rolling back or recovering controller publication** states.
 Then run the project-merge-holds way back, then the step-model-count way back, then [the closed-issue-retro way back](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close).
@@ -5932,7 +5931,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261127204213_design_gate_verdict, of dispatch://INFRA-6065, adds ten columns of `design_gates`, each null on every row it finds but `carried`, which it sets true on each copy of a gate a hand-over carried at its root's current generation and false on every other row, the check `design_gates_verdict_check` and the table `design_gate_verdict_boots`, empty, and touches none of the six, so the block holds over it and leaves the columns and the table standing, which the earlier release names in no statement; its way back, which runs for the project that rolls back, with that project's daemon stopped, before the earlier image starts, first ends each basis below the latest version on a row of that project that owes its digest, then puts that project's rows in version mode with the columns cleared, and drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on ([Rolling back the release whose design gate follows Dispatch's approval verdict](#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)).
 20261128145833_plan_step_agent adds `plan_steps.agent`, the name of each step's agent, which every plan write of the release that names each step's agent fills, names the agent of every step it finds, each step with no key for its role and the owner's step with none, and touches none of the six, so the block holds over it; a rollback past it runs the way back in its own header first, with every daemon of the database stopped, which drops the column and deletes its version row, so that the roll-forward adds the column again and names every step again: the release before writes no name, so a step it stores over the column would be left with none.
 20261128211638_step_owner_told adds `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`, 0, the empty string and null on every row it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the statement of its own section for each project that rolls back, which deletes the queued `owner-step` notices the release before refuses as a kind it does not know, and then the way back in its own header with every daemon of the database stopped, which drops the three columns and deletes its version row ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)).
-20261129041016_drop_merge_holds deletes queued `merge_holds_changed` rows and `notice` rows of kind `merge-holds-changed`, rewrites the outbox kind check after `20261126164240_run_retros` without `merge_holds_changed`, and touches none of the six, so the block holds over it; before rolling back below it, stop every daemon and run each newer way back that is recorded and absent from the target release in order (`20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261207001429_production_check_of_each_merge`, `20261205212853_claim_launch_failure_times`, `20261205150818_merge_forward_own`, `20261205150814_plan_roles`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, `20261204000100_task_held`, `20261203110224_claim_session_agent`, `20261203085337_phase_step_key`, `20261203030347_outbox_kinds`, `20261203030000_merged_into_issue_base`, `20261202160500_branch_refusals`, `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work`'s block, then `20261201223437_done_by_checks`' blocks), then [Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds), which restores `merge_holds_changed` to the check and deletes its version row.
+20261129041016_drop_merge_holds deletes queued `merge_holds_changed` rows and `notice` rows of kind `merge-holds-changed`, rewrites the outbox kind check after `20261126164240_run_retros` without `merge_holds_changed`, and touches none of the six, so the block holds over it; before rolling back below it, stop every daemon and run each newer way back that is recorded and absent from the target release in order (`20261205150818_merge_forward_own`, `20261205150814_plan_roles`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261207001429_production_check_of_each_merge`, `20261205212853_claim_launch_failure_times`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, `20261204000100_task_held`, `20261203110224_claim_session_agent`, `20261203085337_phase_step_key`, `20261203030347_outbox_kinds`, `20261203030000_merged_into_issue_base`, `20261202160500_branch_refusals`, `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work`'s block, then `20261201223437_done_by_checks`' blocks), then [Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds), which restores `merge_holds_changed` to the check and deletes its version row.
 20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
@@ -13517,15 +13516,18 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion config check` prints them on one line right after the project lines (`models: <m1>, <m2>`, or `models: none` where none is named).
   The served settings carry them as `settings.models`, absent where none is named.
   The daemon reads them when it boots, so a change to `models` takes effect when the daemon restarts.
-  The loader refuses a value that is not a list (`models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got <v>`).
-  `<v>` is a quoted scalar, `a scalar that holds a token's run`, `a mapping`, `an alias` or `null`.
-  Thus `models:`, `models: ~` and `models: null` are refused; only an absent key or `models: []` lists no models of its own.
-  It refuses a non-string entry (`models[<i>] must be a model's name`) and an empty entry (`models[<i>] is empty`).
-  For white space, a leading `-`, or a control or format character, the diagnostic starts `models[<i>] is "<m>", which …`.
-  Where the value holds a token-shaped run, it starts `models[<i>] is a name that holds a token's run, which …`, without printing the value.
-  A duplicate is `models names <m> twice`, or `models[<i>] names the model models[<first>] names` for a token-shaped value.
-  Indices start at 0. Boot and `legion config check` apply the same refusals.
-  No such value is taken with a warning first: the release before refuses the key itself, and a load that left a bad entry out would list fewer models, so its boot would stop the tasks below.
+
+  - The loader refuses a value that is not a list (`models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got <v>`).
+    `<v>` is a quoted scalar, `a scalar that holds a token's run`, `a mapping`, `an alias` or `null`.
+    Thus `models:`, `models: ~` and `models: null` are refused; only an absent key or `models: []` lists no models of its own.
+    It refuses a non-string entry (`models[<i>] must be a model's name`) and an empty entry (`models[<i>] is empty`).
+    For white space, a leading `-`, or a control or format character, the diagnostic starts `models[<i>] is "<m>", which …`.
+    Where the value holds a token-shaped run, it starts `models[<i>] is a name that holds a token's run, which …`, without printing the value.
+    A duplicate is `models names <m> twice`, or `models[<i>] names the model models[<first>] names` for a token-shaped value.
+    Indices start at 0.
+    Boot and `legion config check` apply the same refusals.
+    No such value is taken with a warning first: the release before refuses the key itself, and a load that left a bad entry out would list fewer models, so its boot would stop the tasks below.
+
   `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
   A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
   the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
