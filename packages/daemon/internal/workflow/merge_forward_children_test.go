@@ -191,6 +191,8 @@ func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t 
 			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.tester, StepTask: "a", StepPlace: 2, Entry: 1})
+			seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, tc.tester,
+				record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour), true)
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictCheckNotGreen)
 			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Head != conflictHead || mf.Asked() != claim.RoleImplementer {

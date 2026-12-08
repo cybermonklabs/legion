@@ -231,9 +231,9 @@ A start that names no entry and is not a news-only start, a resume among them, c
 A start that brings back a failed or retired claim delivers no task where the claim still holds a task of its phase that it will work (`keepsStartTask`), so that start carries no news.
 The opening is decided for each holder in one function, `openingDelivery`, which `tellGateMoved` calls.
 A gate that moves in a tree that lingers tells nobody.
-Otherwise `tellGateMoved` addresses the root architect and each member whose phase names a role other than the architect (`RoleFor`).
+Otherwise `tellGateMoved` addresses the root architect and the workers of each member's steps that take work (`OpenStepsOf`).
 A holder owed news is sent no role message, its `opening_owed` is set, and the news task leads with the opened sentence.
 Each other holder that it addresses is sent the opened role message.
 Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
-The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
+The closed message goes to the same workers and the root architect.

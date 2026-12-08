@@ -1167,8 +1167,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		taskless := map[claim.Role]bool{}
 		var owed *record.SuperviseRequest
 		for _, row := range startRequestsOf(t, pool, member.Key) {
-			if row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-				t.Fatalf("the re-admission queued %+v for the member, want every start to serve its own run and the phase it stands in", row)
+			wantPhase := phase.Phase("")
+			if row.Role == claim.RoleImplementer {
+				wantPhase = carried.Phase
+			}
+			if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
+				t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
 			}
 			if row.Role != claim.RoleImplementer {
 				taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask

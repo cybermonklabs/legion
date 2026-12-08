@@ -316,6 +316,12 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	// start a lease hid from finishFencedStarts through the close does: it stands for the start the
 	// promotion would make (workflow.StartFor), and it must not put the member in the line first.
 	oweStart(t, pool, rmRoot, rmImplementing, phase.Implementing)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `update outbox set lease_token = 'member-start-lane', lease_until = now() + interval '1 hour'
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, rmImplementing); err != nil {
+			t.Fatalf("keep the member's start leased through the closed tree's registration: %v", err)
+		}
+	})
 	before := membersStarted(t, pool)
 
 	registerApprovedSpec(t, pool, admission, "root-gate")
@@ -361,6 +367,10 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 		}
 		if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm the cleanup of %s's tree: %v", rmRoot, err)
+		}
+		if _, err := tx.Exec(t.Context(), `update outbox set lease_until = now() - interval '1 second'
+			where issue = $1 and lease_token = 'member-start-lane'`, rmImplementing); err != nil {
+			t.Fatalf("release the member's start before its root's promotion: %v", err)
 		}
 	})
 	promoteRoot(t, pool, admission)

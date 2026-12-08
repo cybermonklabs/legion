@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"bytes"
+	"context"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -74,6 +76,54 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 		}
 	}
 	return result
+}
+
+// Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
+// must read the released standing, not the copied children hold that kept no slot. With no binding,
+// the same release starts the retro without asking admission for a slot.
+func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []bool{true, false} {
+		name := "unbound"
+		if bound {
+			name = "bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, phase.Held)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+			seedAt(t, pool, root, phase.Held)
+			if bound {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().BindSlot(t.Context(), tx, root.Key, record.SlotBinding{
+						Tree: root.Tree, Generation: root.Generation, Task: "a", PullRequest: 42,
+						ReviewEntry: 1, Head: "head", ApprovedAt: stepClock,
+					})
+				})
+			}
+			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				moved, err := engine.StartHeldRetro(ctx, tx, issue)
+				if err == nil && !moved {
+					t.Fatal("the released parent did not start its retro")
+				}
+				return err
+			})
+			released := issueOf(t, pool, engine, root.Key)
+			if released.Phase != phase.Retro || released.Hold != nil {
+				t.Fatalf("the released parent stands at %s with hold %+v, want retro without a hold", released.Phase, released.Hold)
+			}
+			if binding := released.LiveSlotBinding(); (binding != nil && binding.Owed) != bound {
+				t.Fatalf("the released parent's binding = %+v, want slot owed %t", binding, bound)
+			}
+			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
+			if len(starts) != 1 || starts[0].NeedsSlot != bound {
+				t.Fatalf("the released retro's starts = %+v, want one start with needsSlot %t", starts, bound)
+			}
+		})
+	}
 }
 
 // A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
