@@ -1,0 +1,148 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "storetest",
+    srcs = [
+        "causes.go",
+        "clones.go",
+        "holds.go",
+        "large_arguments.go",
+        "leases.go",
+        "locks.go",
+        "log.go",
+        "machine_login_revocations.go",
+        "plans.go",
+        "question_map_revisions.go",
+        "second.go",
+        "send_request_key_column.go",
+        "sent.go",
+        "server_template.go",
+        "storetest.go",
+        "traced.go",
+        "xidwindow.go",
+        "xidwindow_gaps.go",
+        "xidwindow_measure.go",
+        "xidwindow_norace.go",
+        "xidwindow_race.go",
+        "xidwindow_softirq.go",
+        "xidwindow_softirq_linux.go",
+        "xidwindow_softirq_other.go",
+        "xidwindow_threadclock.go",
+        "xidwindow_threadclock_linux.go",
+        "xidwindow_threadclock_other.go",
+        "xidwindow_trace.go",
+        "xidwindow_trace_other.go",
+    ],
+    embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "storetest_test",
+    srcs = [
+        "admin_late_test.go",
+        "clones_test.go",
+        "filled_test.go",
+        "jit_test.go",
+        "past_end_test.go",
+        "pool_hold_test.go",
+        "sent_test.go",
+        "server_template_children_test.go",
+        "server_template_rows_test.go",
+        "server_template_test.go",
+        "storetest_test.go",
+        "teardown_bound_test.go",
+        "teardown_end_test.go",
+        "template_bound_test.go",
+        "xidwindow_alone_test.go",
+        "xidwindow_gaps_test.go",
+        "xidwindow_measure_test.go",
+        "xidwindow_quota_linux_test.go",
+        "xidwindow_record_test.go",
+        "xidwindow_softirq_linux_test.go",
+        "xidwindow_softirq_test.go",
+        "xidwindow_threadclock_linux_test.go",
+        "xidwindow_trace_linux_test.go",
+        "xidwindow_tracepages_linux_test.go",
+    ],
+    # server_template_test.go digests every file under ../migrations, the store's.
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    embed = [":storetest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# The package whole without the race detector, alone on a runner (the envoy-go-alone job), where
+# its xid window rows judge their gaps.
+# keep
+go_test_part(
+    name = "storetest_alone_test",
+    of = "storetest_test",
+    args = [],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    tags = ["exclusive"],
+)
+
+# A file the tests of another package read, named in the data of that test:
+# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
+# migration's first text, which this package embeds, from its runfiles.
+# keep
+exports_files(
+    ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

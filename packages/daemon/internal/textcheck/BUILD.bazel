@@ -1,0 +1,172 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_GO_LIST_TESTS = [
+    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
+    "TestEveryReaderOfTheRunningStepsNamesItsTest",
+    "TestNoTransactionOrStatementBypassesTheBoundary",
+    "TestTheBoundaryGuardRefusesALoadOfNoPackage",
+]
+
+_REPOSITORY_WALK = [
+    "TestNoTextGivesACredentialAsACommandArgument",
+]
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/textcheck",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    srcs = [
+        "both_readings_test.go",
+        "branch_refusals_way_back_doc_test.go",
+        "cap_prompt_way_back_doc_test.go",
+        "claim_launch_failure_times_way_back_doc_test.go",
+        "classify_imports_test.go",
+        "credential_argument_test.go",
+        "done_by_checks_way_back_doc_test.go",
+        "file_copy_test.go",
+        "followed_topic_way_back_doc_test.go",
+        "guide_and_skill_texts_test.go",
+        "intake_give_up_way_back_doc_test.go",
+        "kubernetes_doc_extracts_test.go",
+        "look_id_way_back_doc_test.go",
+        "merged_into_issue_base_way_back_doc_test.go",
+        "merged_new_work_way_back_doc_test.go",
+        "migration_entry_link_test.go",
+        "news_ledger_test.go",
+        "operator_guides_code_test.go",
+        "outbox_kinds_way_back_doc_test.go",
+        "owner_steps_way_back_doc_test.go",
+        "owner_told_way_back_doc_test.go",
+        "phase_entry_migrations_doc_test.go",
+        "plan_needs_way_back_doc_test.go",
+        "plan_ratings_way_back_doc_test.go",
+        "production_checks_way_back_doc_test.go",
+        "project_pause_way_back_doc_test.go",
+        "pull_request_readers_test.go",
+        "reclaim_doc_test.go",
+        "role_for_readers_test.go",
+        "rollback_sections_doc_test.go",
+        "run_retros_way_back_doc_test.go",
+        "running_steps_readers_test.go",
+        "set_back_sequence_way_back_doc_test.go",
+        "slot_binding_way_back_doc_test.go",
+        "slots_reading_way_back_doc_test.go",
+        "stacked_merge_snapshots_way_back_doc_test.go",
+        "step_models_way_back_doc_test.go",
+        "step_records_way_back_doc_test.go",
+        "step_variant_way_back_doc_test.go",
+        "test_executables_test.go",
+        "transaction_boundary_test.go",
+        "tree_run_way_back_doc_test.go",
+        "troubleshooting_refusals_doc_test.go",
+        "visible_markdown_test.go",
+        "waiting_line_texts_test.go",
+        "way_back_doc_test.go",
+        "without_jit_test.go",
+    ],
+    # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
+    # textcheck_go_list_test's, and the credential check, which reads every text file of the
+    # repository, is textcheck_repository_walk_test's (both below).
+    args = [
+        "-test.skip",
+        anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),
+    ],  # keep
+    data = [
+        "//:docs/kubernetes.md",  # keep
+        "//:reads_daemon_textcheck",  # keep
+        "//docs/site:src/content/docs/legion/concepts.md",  # keep
+        "//docs/site:src/content/docs/legion/running-legion.md",  # keep
+        "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
+        "//docs/site:src/content/docs/legion/using-legion.md",  # keep
+        "//docs/site:src/content/docs/legion/walkthrough.md",  # keep
+        "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
+        "//packages/contracts:.changes/unreleased/pr2989-Added-20261108-074056.yaml",  # keep
+        "//packages/contracts:src/legion-api.ts",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/daemon/cmd/legion:awaiting_summary_extract.txt",  # keep
+        "//packages/daemon/cmd/legion:troubleshooting_refusals_extract.txt",  # keep
+        "//packages/daemon/cmd/legion:waiting_line_block_extract.txt",  # keep
+        "//packages/daemon/internal/api:waiting_line_contract_extract.txt",  # keep
+        "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
+        "//packages/daemon/internal/daemon:upgrade_architect_entry_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/daemon:upgrade_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/launcher:testpg_disk_doc_extract.txt",  # keep
+        "//packages/daemon/internal/runtime/sandbox:eviction_doc_extract.txt",  # keep
+        "//packages/daemon/internal/runtime/sandbox:reclaim_doc_extract.txt",  # keep
+        "//packages/daemon/internal/store:followed_topic_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/store:owner_does_a_step_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/store:plan_needs_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/store:step_variant_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/workflow:waiting_line_words_extract.txt",  # keep
+        "//packages/pi-legion:.changes/unreleased/pr2989-Changed-20261108-074108.yaml",  # keep
+        "//packages/pi-legion:AGENTS.md",  # keep
+    ],
+    embed = [":textcheck"],
+    deps = [
+        "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/testdoc",
+        "//packages/envoy/testexec",
+        "@org_golang_x_tools//go/packages",
+    ],
+)
+
+# The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
+# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
+# sandbox: go needs its module cache, its build cache and the network for a module the cache
+# lacks, which .bazelrc's ci config passes
+# through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
+# entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
+# that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
+# workspace's go.work and go.work.sum, since go.work names both modules.
+# keep
+go_test_part(
+    name = "textcheck_go_list_test",
+    # packages.Load type-checks the whole of ./cmd/legion, past the default 300 s on 2 busy CPUs.
+    timeout = "long",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        anchored(_GO_LIST_TESTS),
+    ],
+    data = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The credential check (credential_argument_test.go), which reads every text file of the
+# repository: under Bazel it walks its runfiles, so its data is the whole tree. Job text-checks
+# runs it with the package's other tests (`go test ./internal/textcheck/`), which read only
+# textcheck_test's data.
+# keep
+go_test_part(
+    name = "textcheck_repository_walk_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        anchored(_REPOSITORY_WALK),
+    ],
+    data = ["//:tree"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "visible_markdown_test.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)

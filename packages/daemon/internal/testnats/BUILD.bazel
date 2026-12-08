@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testnats",
+    srcs = [
+        "container.go",
+        "inprocess.go",
+        "leakcheck.go",
+        "loopback.go",
+        "nats.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testnats",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testnatsinprocess",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "testnats_test",
+    srcs = [
+        "container_test.go",
+        "inprocess_hooked_test.go",
+        "inprocess_test.go",
+        "loopback_test.go",
+        "nats_test.go",
+        "own_server_test.go",
+    ],
+    embed = [":testnats"],
+    # Its tests start NATS containers through the runner's Docker.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    # forced-order.sh's run of this package compiles its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    deps = [
+        "//packages/daemon/internal/testbinary",
+        "//packages/daemon/internal/testnkeys",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testnatsinprocess",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
