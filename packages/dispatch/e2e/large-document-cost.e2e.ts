@@ -2,11 +2,12 @@
  *  A real document room must join two signed-in editors and deliver Bob's edits to Alice.
  *  The Go server also writes each quote anchor into the shared document as a comment mark. */
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type Browser,
+  type BrowserContext,
   type CDPSession,
   expect,
   type Page,
@@ -20,6 +21,7 @@ import {
   createIssueArtifact,
   createProject,
   documentBase,
+  getArtifactText,
   getIssue,
   listComments,
 } from "./api";
@@ -63,6 +65,18 @@ const PRESS_BUDGET_MS = 200;
 // The capped document's first open, on the profiled run, drew in 70.3 s on a builds node with no
 // gVisor (Job infra-7750-open-diag, 4 CPUs); a second reader's open of it drew in 13.1 s.
 const OPEN_TIMEOUT_MS = 180_000;
+// The start-to-edit page runs at the setting's CPU slowdown from before its navigation: this is
+// its time from the navigation to the figure, and again from its Backspace to the server.
+const START_TO_EDIT_TIMEOUT_MS = 180_000;
+/** The time each run of the markdown-file mode has from its start; every open of that mode, and
+ *  its start-to-edit page, waits up to what is left of it. */
+const FILE_RUN_TIMEOUT_MS = 600_000;
+/** The markdown file `LARGE_DOCUMENT_MARKDOWN` names, seeded in place of the census seed (e2e/
+ *  README.md, "Large-document cost"). Its text names private repositories and the row's output
+ *  reaches logs, so with it no line, message or diff of the row carries document text. */
+const MARKDOWN_FILE = process.env.LARGE_DOCUMENT_MARKDOWN || undefined;
+/** The key the start-to-edit page presses the moment the editor takes edits. */
+const START_KEY = "a";
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
 const FLOOR_ROOT = "#floor";
@@ -98,11 +112,17 @@ declare global {
   interface Window {
     __largeDocumentCost: {
       start: (phase: MeasuredPhase) => void;
-      arm: (key: string, text: string) => void;
+      watchRemote: (remoteBlock: number) => void;
+      arm: (key: string, text: string, named: string) => void;
       painted: () => Promise<void>;
       arrivalCount: () => number;
       textOf: (root: Element | DocumentFragment | null) => string;
       finish: () => Promise<PhaseResult>;
+    };
+    __largeDocumentStart: {
+      focusWhenEditable: (timeoutMs: number) => Promise<void>;
+      shown: (timeoutMs: number) => Promise<number>;
+      restored: () => boolean;
     };
   }
 }
@@ -117,10 +137,87 @@ function paragraphNear(seed: LargeDocumentSeed, middle: number): Target {
   throw new Error(`no unmarked paragraph at or after block ${middle + 1}`);
 }
 
-async function seedDocument(seed: LargeDocumentSeed): Promise<SeededDocument> {
-  const started = performance.now();
+/** A markdown file's paragraphs to type in, which no seed names, picked by where they stand in the
+ *  drawn editor's text rather than by block count, since one paragraph can hold nearly all of it:
+ *  the local target is the top-level `p` that holds the character at half the editor's text, and
+ *  the remote one the `p` that holds the character at 90 per cent. Where that block is no `p` with
+ *  text, or the remote one is the local one, the nearest other `p` with text after it stands in,
+ *  else the nearest before it. The texts are read as the measurement reads them (`textOf`), with
+ *  no collaborator's caret in them; they stay in memory, and the line printed and an error name
+ *  numbers only. */
+async function drawnParagraphs(page: Page): Promise<{ local: Target; remote: Target }> {
+  const { blocks, local, remote } = await page.locator(EDITOR).evaluate((editor) => {
+    const children = [...editor.children];
+    const texts = children.map((block) => window.__largeDocumentCost.textOf(block));
+    const total = texts.reduce((sum, text) => sum + text.length, 0);
+    function blockHolding(at: number) {
+      let end = 0;
+      for (const [index, text] of texts.entries()) {
+        end += text.length;
+        if (at < end) return index;
+      }
+      return Math.max(0, texts.length - 1);
+    }
+    function paragraphNearest(from: number, other: number) {
+      const indexes = [...texts.keys()];
+      const order = [...indexes.slice(from), ...indexes.slice(0, from).reverse()];
+      const found = order.find(
+        (index) => index !== other && children[index].tagName === "P" && texts[index].length > 0
+      );
+      return found ?? -1;
+    }
+    const localIndex = paragraphNearest(blockHolding(Math.floor(total / 2)), -1);
+    if (localIndex < 0) {
+      throw new Error(`no paragraph with text among ${children.length} top-level blocks`);
+    }
+    const remoteIndex = paragraphNearest(blockHolding(Math.floor(total * 0.9)), localIndex);
+    if (remoteIndex < 0) {
+      throw new Error(`no second paragraph with text among ${children.length} top-level blocks`);
+    }
+    return {
+      blocks: children.length,
+      local: { index: localIndex, text: texts[localIndex] },
+      remote: { index: remoteIndex, text: texts[remoteIndex] },
+    };
+  });
+  console.log(
+    `large document targets: local block ${local.index + 1} of ${blocks} (${local.text.length} characters), remote block ${remote.index + 1} of ${blocks} (${remote.text.length} characters)`
+  );
+  return { local, remote };
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/** A document text as the row's output may carry it: the text itself for the census seed, and for
+ *  a markdown file only its length and sha256, since that file's text must reach no output. A
+ *  check of a block's text compares these, so its diff carries no more than they do. */
+function printable(text: string): string {
+  if (MARKDOWN_FILE === undefined) return text;
+  return `${text.length} characters, sha256 ${sha256(text)}`;
+}
+
+/** Runs an API call that carries or answers the document's text. With a markdown file, a failed
+ *  call's error keeps only the request and the status its message starts with (e2e/api.ts): the
+ *  server's answer after them may quote the file. */
+async function withoutAnswer<T>(call: () => Promise<T>): Promise<T> {
+  if (MARKDOWN_FILE === undefined) return call();
+  try {
+    return await call();
+  } catch (error) {
+    const request =
+      error instanceof Error ? /^\S+ \S+ failed: \d+/.exec(error.message)?.[0] : undefined;
+    throw new Error(
+      `${request ?? "an API call failed"}; its answer is left out, as it may quote the markdown file`
+    );
+  }
+}
+
+/** Checks the census seed against `e2e/large-document-census.json`, and prints its size. */
+function checkSeed(seed: LargeDocumentSeed) {
   const { limits, seed: size } = census;
-  const { markdown, quotes } = seed;
+  const { markdown } = seed;
   const bytes = Buffer.byteLength(markdown);
   expect(seed.blocks.length, "seed top-level blocks").toBe(size.topLevelBlocks);
   expect(seed.counts, "seed mix").toEqual(size.blocksByType);
@@ -142,27 +239,27 @@ async function seedDocument(seed: LargeDocumentSeed): Promise<SeededDocument> {
   console.log(
     `large document size: ${size.topLevelBlocks} top-level blocks (${mix.join(", ")}), ${size.elements} elements (${size.elementsWithMarks} with marks) of ${limits.maxDocumentElements}, ${bytes} bytes of ${limits.maxDocumentBytes}`
   );
-  await createProject({ key: "COST", name: "Large document cost" });
-  const issue = await createIssue({
-    project: "COST",
-    spec: markdown,
-    title: "A ledger at the document size limit",
-  });
-  artifactToWaitOut = issue.primary_artifact_id;
+}
+
+/** Anchors a review comment on each of the seed's quotes, and answers the comment mark the server
+ *  wrote into the document for each: a block and a mark of its own in every stretch. */
+async function anchorQuotes(
+  key: string,
+  artifactId: string,
+  quotes: string[]
+): Promise<SeededDocument["marks"]> {
   const ids: string[] = [];
   for (let from = 0; from < quotes.length; from += COMMENT_BATCH) {
     const batch = await Promise.all(
       quotes
         .slice(from, from + COMMENT_BATCH)
         .map((quote) =>
-          createComment(issue.key, { anchor: { artifact: "spec", quote }, body: `Review ${quote}` })
+          createComment(key, { anchor: { artifact: "spec", quote }, body: `Review ${quote}` })
         )
     );
     ids.push(...batch.map(({ id }) => id));
   }
-  const comments = new Map(
-    (await listComments(issue.key, issue.primary_artifact_id)).map((row) => [row.id, row])
-  );
+  const comments = new Map((await listComments(key, artifactId)).map((row) => [row.id, row]));
   const blockIds = new Set<string>();
   const marks: { block: string; mark: string; text: string }[] = [];
   for (const [index, id] of ids.entries()) {
@@ -179,39 +276,151 @@ async function seedDocument(seed: LargeDocumentSeed): Promise<SeededDocument> {
     new Set(marks.map(({ mark }) => mark)).size,
     "a different comment mark in every stretch"
   ).toBe(quotes.length);
+  return marks;
+}
+
+/** Seeds the issue whose spec the row measures: the census seed, checked first, with a comment
+ *  anchored on each of its quotes; or, for a markdown file, the file's text with none. */
+async function seedDocument(
+  seed: LargeDocumentSeed | undefined,
+  markdown: string
+): Promise<SeededDocument> {
+  const started = performance.now();
+  if (seed) checkSeed(seed);
+  else console.log(`large document markdown file: ${Buffer.byteLength(markdown)} bytes`);
+  await createProject({ key: "COST", name: "Large document cost" });
+  const issue = await withoutAnswer(() =>
+    createIssue({ project: "COST", spec: markdown, title: "A ledger at the document size limit" })
+  );
+  artifactToWaitOut = issue.primary_artifact_id;
+  const marks = seed ? await anchorQuotes(issue.key, issue.primary_artifact_id, seed.quotes) : [];
   const document = (await getIssue(issue.key)).artifacts?.find(
     ({ id }) => id === issue.primary_artifact_id
   );
   if (!document) throw new Error(`${issue.key} has no primary document`);
-  console.log(
-    `large document seed: ${marks.length} anchors in ${((performance.now() - started) / 1000).toFixed(2)} s`
-  );
+  if (seed) {
+    console.log(
+      `large document seed: ${marks.length} anchors in ${((performance.now() - started) / 1000).toFixed(2)} s`
+    );
+  }
   return { key: issue.key, document, marks };
 }
 
-async function openEditableSpec(page: Page, key: string, seed: LargeDocumentSeed, who: string) {
+/** How long an open's next wait may take: the time left before `deadline`, a `performance.now()`
+ *  reading, rounded up so that the wait ends no sooner than the deadline, and 1 ms at least, since
+ *  a Playwright timeout of 0 waits for ever. */
+function timeLeft(deadline: number): () => number {
+  return () => Math.max(1, Math.ceil(deadline - performance.now()));
+}
+
+/** A reader's open of the spec: the document drawn within `timeout()`, the room connected, the
+ *  editor editable, and its shape: the seed's block count and last block, or, for a markdown file,
+ *  one block at least. With the seed the navigation and the checks after the drawn document keep
+ *  Playwright's default timeouts; a markdown file's open waits up to `timeout()`, the time left in
+ *  its run, at each wait. */
+async function openEditableSpec(
+  page: Page,
+  key: string,
+  seed: LargeDocumentSeed | undefined,
+  who: string,
+  timeout: () => number
+) {
   const started = performance.now();
-  await page.goto(`/issues/${key}/spec`);
+  await page.goto(`/issues/${key}/spec`, { timeout: seed ? undefined : timeout() });
   await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
     "data-document-drawn",
     "true",
-    { timeout: OPEN_TIMEOUT_MS }
+    { timeout: timeout() }
   );
   console.log(
     `large document open (${who}): drawn in ${((performance.now() - started) / 1000).toFixed(1)} s`
   );
-  await expect(connectedDot(page)).toHaveText("connected");
-  await expect(page.locator(EDITOR)).toHaveAttribute("contenteditable", "true");
-  const shape = await page.locator(EDITOR).evaluate((editor) => ({
-    blocks: editor.childElementCount,
-    last: editor.lastElementChild?.textContent,
-  }));
-  expect(shape).toEqual({ blocks: seed.blocks.length, last: seed.blocks.at(-1)?.text });
+  await expect(connectedDot(page)).toHaveText("connected", {
+    timeout: seed ? undefined : timeout(),
+  });
+  await expect(page.locator(EDITOR)).toHaveAttribute("contenteditable", "true", {
+    timeout: seed ? undefined : timeout(),
+  });
+  if (seed) {
+    const shape = await page.locator(EDITOR).evaluate((editor) => ({
+      blocks: editor.childElementCount,
+      last: editor.lastElementChild?.textContent,
+    }));
+    expect(shape).toEqual({ blocks: seed.blocks.length, last: seed.blocks.at(-1)?.text });
+  } else {
+    const drawnBlocks = await page.locator(EDITOR).evaluate((editor) => editor.childElementCount);
+    expect(drawnBlocks, "the drawn editor's top-level blocks").toBeGreaterThan(0);
+  }
 }
 
-function installMeasurement(page: Page, selector: string, remoteBlock: number) {
+/** The start-to-edit figure, on a page of its own in the measured reader's context (Alice, at the
+ *  setting's viewport) that runs at `rate` from before its navigation; the measured reader's own
+ *  open runs at none. From the navigation's commit the page waits for the editor to take edits and
+ *  for nothing else, presses `START_KEY` the moment it does, and answers the figure
+ *  (`installStartToEdit`). Backspace then takes the key out again, and the page closes once the
+ *  server answers the document's text from before the key, so that the measured reader opens the
+ *  document as it was. It never waits for the drawn document. The figure has
+ *  `START_TO_EDIT_TIMEOUT_MS` from the navigation and the Backspace as long again to reach the
+ *  server; a markdown file's run has, for each, the time left before `deadline`. A line gives the
+ *  figure, the Backspace's time to the server and the page's whole time, from its `newPage` to
+ *  its close, in numbers. */
+async function measureStartToEdit(
+  context: BrowserContext,
+  rate: number,
+  { key, document }: SeededDocument,
+  label: string,
+  deadline: number | undefined
+) {
+  const storedText = async () =>
+    sha256((await withoutAnswer(() => getArtifactText(document.id))).markdown);
+  const before = await storedText();
+  const opened = performance.now();
+  const page = await context.newPage();
+  let figure: number;
+  let serverBack: number;
+  try {
+    await installStartToEdit(page, EDITOR, START_KEY);
+    const cpu = await context.newCDPSession(page);
+    try {
+      await cpu.send("Emulation.setCPUThrottlingRate", { rate });
+      const toFigure = timeLeft(deadline ?? performance.now() + START_TO_EDIT_TIMEOUT_MS);
+      await page.goto(`/issues/${key}/spec`, { waitUntil: "commit", timeout: toFigure() });
+      await page.evaluate((ms) => window.__largeDocumentStart.focusWhenEditable(ms), toFigure());
+      await page.keyboard.press(START_KEY);
+      figure = await page.evaluate((ms) => window.__largeDocumentStart.shown(ms), toFigure());
+      const backspaced = performance.now();
+      const toServer = timeLeft(deadline ?? backspaced + START_TO_EDIT_TIMEOUT_MS);
+      await page.keyboard.press("Backspace");
+      await page.waitForFunction(() => window.__largeDocumentStart.restored(), undefined, {
+        timeout: toServer(),
+      });
+      // The page's edits reach the room on the socket's own time, so the server's canonical
+      // markdown is read until it is the text from before the key again, and only then the
+      // page closes: the Backspace has reached the room, and no key is left in the document.
+      await expect
+        .poll(storedText, {
+          intervals: [250, 500, 1_000],
+          message: "the server holds the document's text from before the start key",
+          timeout: toServer(),
+        })
+        .toBe(before);
+      serverBack = performance.now() - backspaced;
+    } finally {
+      await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+      await cpu.detach();
+    }
+  } finally {
+    await page.close();
+  }
+  console.log(
+    `large document start-to-edit page (${label}): figure ${figure.toFixed(1)} ms, server back to its text ${serverBack.toFixed(1)} ms, page ${(performance.now() - opened).toFixed(1)} ms in all`
+  );
+  return figure;
+}
+
+function installMeasurement(page: Page, selector: string) {
   return page.addInitScript(
-    ({ selector, remoteBlock, remoteKeys }) => {
+    ({ selector, remoteKeys }) => {
       let phase: MeasuredPhase | undefined;
       let editor: Element;
       let start = 0;
@@ -328,27 +537,27 @@ function installMeasurement(page: Page, selector: string, remoteBlock: number) {
           } as PerformanceObserverInit);
           taskObserver = new PerformanceObserver((list) => tasks.push(...list.getEntries()));
           taskObserver.observe({ type: "longtask" });
-          if (next === "remote burst") {
-            let block = editor.children.item(remoteBlock);
-            const original = textOf(block);
-            if (!original) throw new Error("the remote paragraph is missing");
-            remoteObserver = new MutationObserver(() => {
-              if (block?.parentElement !== editor) block = editor.children.item(remoteBlock);
-              const text = textOf(block);
-              if (!text?.startsWith(original)) return;
-              const observed = performance.now();
-              for (const character of text.slice(original.length)) {
-                if (remoteKeys.includes(character) && !arrivals.has(character))
-                  arrivals.set(character, observed);
-              }
-            });
-            remoteObserver.observe(editor, { childList: true, characterData: true, subtree: true });
-          }
         },
-        arm(key, text) {
+        watchRemote(remoteBlock) {
+          let block = editor.children.item(remoteBlock);
+          const original = textOf(block);
+          if (!original) throw new Error("the remote paragraph is missing");
+          remoteObserver = new MutationObserver(() => {
+            if (block?.parentElement !== editor) block = editor.children.item(remoteBlock);
+            const text = textOf(block);
+            if (!text?.startsWith(original)) return;
+            const observed = performance.now();
+            for (const character of text.slice(original.length)) {
+              if (remoteKeys.includes(character) && !arrivals.has(character))
+                arrivals.set(character, observed);
+            }
+          });
+          remoteObserver.observe(editor, { childList: true, characterData: true, subtree: true });
+        },
+        arm(key, text, named) {
           const block = caretBlock();
           if (!block || textOf(block) !== text)
-            throw new Error(`before ${key}: caret is not in ${text}`);
+            throw new Error(`before ${key}: caret is not in ${named}`);
           const selection = getSelection();
           if (!selection?.focusNode) throw new Error("the caret has no focus node");
           const before = document.createRange();
@@ -392,17 +601,151 @@ function installMeasurement(page: Page, selector: string, remoteBlock: number) {
         },
       };
     },
-    { selector, remoteBlock, remoteKeys: REMOTE_KEYS }
+    { selector, remoteKeys: REMOTE_KEYS }
   );
 }
 
+/** The page side of the start-to-edit figure (`measureStartToEdit`). `focusWhenEditable` focuses
+ *  the editor `selector` names the moment it carries `contenteditable="true"`, and the first
+ *  trusted keydown of `key` in it starts a check on each animation frame for the caret collapsed in
+ *  a text node just after `key`, where the keydown did not have it. The figure is
+ *  `performance.now()` once that frame has painted, read as `afterPaint` of `installMeasurement`
+ *  reads a paint, so it counts from the start of the document's own navigation. */
+function installStartToEdit(page: Page, selector: string, key: string) {
+  return page.addInitScript(
+    ({ selector, key }) => {
+      let editor: HTMLElement | undefined;
+      let atKeydown: { node: Node | null; offset: number } | undefined;
+      let typed: { node: Text; offset: number } | undefined;
+      let untyped: { index: number; text: string } | undefined;
+      const figure = Promise.withResolvers<number>();
+
+      // A message posted in the animation frame that showed the key arrives once that frame has
+      // painted. Only then does the page read what Backspace must bring back.
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        const painted = performance.now();
+        if (editor && typed) {
+          let block: Node = typed.node;
+          while (block.parentNode && block.parentNode !== editor) block = block.parentNode;
+          const upToCaret = document.createRange();
+          upToCaret.setStart(block, 0);
+          upToCaret.setEnd(typed.node, typed.offset);
+          const at = upToCaret.toString().length;
+          const text = block.textContent ?? "";
+          untyped = {
+            index: Array.prototype.indexOf.call(editor.children, block),
+            text: text.slice(0, at - 1) + text.slice(at),
+          };
+        }
+        figure.resolve(painted);
+      };
+
+      /** The caret where it stands collapsed in a text node of the editor just after `key`, and
+       *  somewhere other than at the keydown; undefined anywhere else. */
+      function caretAfterKey() {
+        const selection = getSelection();
+        const node = selection?.focusNode;
+        const offset = selection?.focusOffset ?? 0;
+        if (!editor || !selection?.isCollapsed || !(node instanceof Text) || !editor.contains(node))
+          return undefined;
+        if (offset === 0 || node.data[offset - 1] !== key) return undefined;
+        if (node === atKeydown?.node && offset === atKeydown.offset) return undefined;
+        return { node, offset };
+      }
+
+      function eachFrame() {
+        typed = caretAfterKey();
+        if (typed) channel.port2.postMessage(undefined);
+        else requestAnimationFrame(eachFrame);
+      }
+
+      document.addEventListener(
+        "keydown",
+        (event) => {
+          if (
+            atKeydown ||
+            !editor ||
+            !event.isTrusted ||
+            event.key !== key ||
+            !(event.target instanceof Node) ||
+            !editor.contains(event.target)
+          )
+            return;
+          const selection = getSelection();
+          atKeydown = { node: selection?.focusNode ?? null, offset: selection?.focusOffset ?? 0 };
+          requestAnimationFrame(eachFrame);
+        },
+        { capture: true }
+      );
+
+      window.__largeDocumentStart = {
+        focusWhenEditable(timeoutMs) {
+          const { promise, resolve, reject } = Promise.withResolvers<void>();
+          // Read on attribute changes alone: a walk of the page on each frame would slow the open.
+          const observer = new MutationObserver(take);
+          const timer = setTimeout(() => {
+            observer.disconnect();
+            reject(new Error(`the editor took no edits in ${timeoutMs} ms`));
+          }, timeoutMs);
+          function take() {
+            const live = document.querySelector(selector);
+            if (!(live instanceof HTMLElement) || live.getAttribute("contenteditable") !== "true")
+              return;
+            observer.disconnect();
+            clearTimeout(timer);
+            editor = live;
+            // In a task of its own, where a reader's click on the first blocks drawn would land.
+            setTimeout(() => {
+              live.focus();
+              resolve();
+            }, 0);
+          }
+          observer.observe(document, {
+            attributeFilter: ["contenteditable", "data-write-path"],
+            attributes: true,
+            subtree: true,
+          });
+          take();
+          return promise;
+        },
+        shown(timeoutMs) {
+          const { promise, reject } = Promise.withResolvers<never>();
+          const timer = setTimeout(
+            () => reject(new Error(`no frame showed ${key} in ${timeoutMs} ms`)),
+            timeoutMs
+          );
+          return Promise.race([figure.promise, promise]).finally(() => clearTimeout(timer));
+        },
+        restored: () =>
+          !!untyped && editor?.children.item(untyped.index)?.textContent === untyped.text,
+      };
+    },
+    { selector, key }
+  );
+}
+
+/** Puts the caret at the end of `target`'s block and answers the block's text there, as the
+ *  measurement reads it. The census mode holds the block to the target's text. A markdown file's
+ *  block is read without a collaborator's drawn caret, and where its text is no longer the text the
+ *  caller expected, a line gives the change in numbers and the phase types on the text found. */
 async function placeCaretAtEnd(page: Page, { index, text }: Target, selector = EDITOR) {
-  await page.locator(selector).evaluate(
-    (node, { index, text }) => {
+  // The page reads the text in the task that places the caret, and the phase types on that very
+  // reading; the branches below only print how it differs from the text the caller expected.
+  const current = await page.locator(selector).evaluate(
+    (node, { index, text, named, markdownFile }) => {
       const editor = node as HTMLElement;
       const block = editor.children.item(index);
-      if (!block || block.textContent !== text)
-        throw new Error(`block ${index + 1} does not hold ${text}`);
+      // A markdown file's block is read as `textOf` of `installMeasurement` reads it, which a
+      // peer's page has not got: a collaborator's caret drawn in the block is none of its text.
+      let held = block?.textContent ?? "";
+      if (markdownFile && block?.querySelector(".proof-collab-cursor")) {
+        const copy = block.cloneNode(true) as Element;
+        for (const cursor of copy.querySelectorAll(".proof-collab-cursor")) cursor.remove();
+        held = copy.textContent ?? "";
+      }
+      if (!block || (!markdownFile && held !== text))
+        throw new Error(`block ${index + 1} does not hold ${named}`);
       // A static page's measured block is its own editing host; elsewhere the editor is.
       const host = editor.isContentEditable ? editor : (block as HTMLElement);
       host.focus({ preventScroll: true });
@@ -414,16 +757,33 @@ async function placeCaretAtEnd(page: Page, { index, text }: Target, selector = E
       selection?.removeAllRanges();
       selection?.addRange(range);
       document.dispatchEvent(new Event("selectionchange"));
+      return held;
     },
-    { index, text }
+    { index, text, named: printable(text), markdownFile: MARKDOWN_FILE !== undefined }
   );
+  if (current !== text) {
+    // How many characters the two texts share at the start, and how many at the end.
+    const shorter = Math.min(text.length, current.length);
+    let first = 0;
+    while (first < shorter && text[first] === current[first]) first += 1;
+    let fromEnd = 0;
+    while (
+      fromEnd < shorter - first &&
+      text[text.length - 1 - fromEnd] === current[current.length - 1 - fromEnd]
+    )
+      fromEnd += 1;
+    console.log(
+      `large document target block ${index + 1} changed before typing: ${text.length} -> ${current.length} characters, first difference at character ${first}, last difference at character ${fromEnd} from the end`
+    );
+  }
+  return current;
 }
 
 async function press(page: Page, key: string, previous: string) {
-  await page.evaluate(({ key, previous }) => window.__largeDocumentCost.arm(key, previous), {
-    key,
-    previous,
-  });
+  await page.evaluate(
+    ({ key, previous, named }) => window.__largeDocumentCost.arm(key, previous, named),
+    { key, previous, named: printable(previous) }
+  );
   await page.keyboard.press(key);
   await waitForPaint(page, key);
 }
@@ -462,7 +822,7 @@ async function measureFloor(
 ) {
   const page = await browser.newPage({ viewport });
   try {
-    await installMeasurement(page, FLOOR_ROOT, -1);
+    await installMeasurement(page, FLOOR_ROOT);
     const editable = phase === "bare element" ? " contenteditable" : "";
     const html = `<!doctype html><meta name="viewport" content="width=device-width"><style>p{margin:0 0 12px}</style><div id="floor"${editable}></div>`;
     await page.goto(`data:text/html,${encodeURIComponent(html)}`);
@@ -501,8 +861,13 @@ async function measureFloor(
         await cpu.send("Performance.enable");
         await cpu.send("Profiler.enable");
       }
-      return await timePhase(page, cpu, profileDir, label, phase, () =>
-        typeLocally(page, target, FLOOR_ROOT)
+      return await timePhase(
+        page,
+        cpu,
+        profileDir,
+        label,
+        phase,
+        async () => (await typeLocally(page, target, FLOOR_ROOT)).keys
       );
     } finally {
       await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
@@ -513,28 +878,31 @@ async function measureFloor(
   }
 }
 
+/** Types `TYPED_KEYS` keys at the end of `target`'s block, on the text `placeCaretAtEnd` found
+ *  there, and answers the keys and the block's text they leave. */
 async function typeLocally(page: Page, target: Target, selector = EDITOR) {
-  let { text } = target;
-  await placeCaretAtEnd(page, target, selector);
+  let text = await placeCaretAtEnd(page, target, selector);
   const keys = Array.from({ length: TYPED_KEYS }, (_, index) => localKey(index));
   for (const key of keys) {
     await press(page, key, text);
     text += key;
   }
   expect(
-    await page
-      .locator(selector)
-      .evaluate(
-        (editor, index) => window.__largeDocumentCost.textOf(editor.children.item(index)),
-        target.index
-      )
-  ).toBe(text);
-  return keys;
+    printable(
+      await page
+        .locator(selector)
+        .evaluate(
+          (editor, index) => window.__largeDocumentCost.textOf(editor.children.item(index)),
+          target.index
+        )
+    )
+  ).toBe(printable(text));
+  return { keys, text };
 }
 
 async function typeDuringBurst(page: Page, bob: Page, target: Target, remote: Target) {
-  let { text } = target;
-  await placeCaretAtEnd(page, target);
+  await page.evaluate((index) => window.__largeDocumentCost.watchRemote(index), remote.index);
+  let text = await placeCaretAtEnd(page, target);
   const first = localKey(0);
   const keys = [first];
   await press(page, first, text);
@@ -586,13 +954,15 @@ async function typeDuringBurst(page: Page, bob: Page, target: Target, remote: Ta
   }
   if (remoteFailure) throw remoteFailure;
   expect(
-    await page
-      .locator(EDITOR)
-      .evaluate(
-        (editor, index) => window.__largeDocumentCost.textOf(editor.children.item(index)),
-        remote.index
-      )
-  ).toBe(remote.text + REMOTE_KEYS);
+    printable(
+      await page
+        .locator(EDITOR)
+        .evaluate(
+          (editor, index) => window.__largeDocumentCost.textOf(editor.children.item(index)),
+          remote.index
+        )
+    )
+  ).toBe(printable(remote.text + REMOTE_KEYS));
   return keys;
 }
 
@@ -740,7 +1110,13 @@ async function timePhase(
     if (profileDir) {
       page.off("request", countRequest);
       const counts = Object.fromEntries([...requests].sort(([a], [b]) => a.localeCompare(b)));
-      console.log(`large document ${reading}: requests ${JSON.stringify(counts)}`);
+      // A request's address can carry a markdown file's text, a picture's or a link's, so with
+      // one the line counts the requests and only the file below holds their addresses.
+      console.log(
+        MARKDOWN_FILE === undefined
+          ? `large document ${reading}: requests ${JSON.stringify(counts)}`
+          : `large document ${reading}: ${Object.values(counts).reduce((sum, count) => sum + count, 0)} requests, by address in ${profileName}.requests.json`
+      );
       await writeFile(
         join(profileDir, `${profileName}.requests.json`),
         JSON.stringify(counts, null, 2)
@@ -835,7 +1211,7 @@ async function timePhase(
       previous = scroll;
     }
   }
-  return { typedText: keys.join(""), slowestMs, secondSlowestMs };
+  return { slowestMs, secondSlowestMs };
 }
 
 async function waitForIndexing(artifactId: string) {
@@ -887,43 +1263,59 @@ type SeededDocument = {
   marks: { block: string; mark: string; text: string }[];
 };
 
+/** One app run. The start-to-edit figure comes first, on a page of its own at the setting's CPU
+ *  slowdown (`measureStartToEdit`); the measured reader and the peer then open at no slowdown, and
+ *  the phases run at the setting's slowdown. The census seed names the targets; a markdown file's
+ *  come from the drawn editor, and each of its opens waits up to the time left before `deadline`. */
 async function measureApp(
   browser: Browser,
   { rate, viewport }: Setting,
-  seed: LargeDocumentSeed,
-  { key, marks }: SeededDocument,
+  seed: LargeDocumentSeed | undefined,
+  world: SeededDocument,
   label: string,
-  profileDir: string | undefined
+  profileDir: string | undefined,
+  deadline: number | undefined
 ) {
-  const local = paragraphNear(seed, Math.floor(seed.blocks.length / 2));
-  const remote = paragraphNear(seed, Math.floor(seed.blocks.length * 0.9));
+  const { key, marks } = world;
+  const openTimeout = deadline === undefined ? () => OPEN_TIMEOUT_MS : timeLeft(deadline);
   const alice = await asUser(browser, "alice", { viewport });
   try {
+    const startToEdit = await measureStartToEdit(alice, rate, world, label, deadline);
+    console.log(`large document start-to-edit (${label}): ${startToEdit.toFixed(1)} ms`);
     const page = await alice.newPage();
-    await installMeasurement(page, EDITOR, remote.index);
+    await installMeasurement(page, EDITOR);
     if (profileDir) await installReactCommitMeasurement(page, EDITOR);
     await openEditableSpec(
       page,
       key,
       seed,
-      `${label}, measured reader${profileDir ? ", profiled" : ""}`
+      `${label}, measured reader${profileDir ? ", profiled" : ""}`,
+      openTimeout
     );
-    const drawn = await page.locator(EDITOR).evaluate((editor) =>
-      [...editor.querySelectorAll("span[data-id]")].map((span) => ({
-        block: span.closest("p")?.getAttribute("data-block-id"),
-        mark: span.getAttribute("data-id"),
-        text: span.textContent,
-      }))
-    );
-    expect(drawn.length, "drawn comment spans").toBeGreaterThanOrEqual(marks.length);
-    expect(drawn, "all API-seeded comment marks in the editor").toEqual(
-      expect.arrayContaining(marks)
-    );
+    const { local, remote } = seed
+      ? {
+          local: paragraphNear(seed, Math.floor(seed.blocks.length / 2)),
+          remote: paragraphNear(seed, Math.floor(seed.blocks.length * 0.9)),
+        }
+      : await drawnParagraphs(page);
+    if (seed) {
+      const drawn = await page.locator(EDITOR).evaluate((editor) =>
+        [...editor.querySelectorAll("span[data-id]")].map((span) => ({
+          block: span.closest("p")?.getAttribute("data-block-id"),
+          mark: span.getAttribute("data-id"),
+          text: span.textContent,
+        }))
+      );
+      expect(drawn.length, "drawn comment spans").toBeGreaterThanOrEqual(marks.length);
+      expect(drawn, "all API-seeded comment marks in the editor").toEqual(
+        expect.arrayContaining(marks)
+      );
+    }
     const bob = await asUser(browser, "bob", { viewport });
     try {
       const peer = await bob.newPage();
-      await openEditableSpec(peer, key, seed, `${label}, peer`);
-      await placeCaretAtEnd(peer, remote);
+      await openEditableSpec(peer, key, seed, `${label}, peer`, openTimeout);
+      const remoteText = await placeCaretAtEnd(peer, remote);
       await page.bringToFront();
       const cpu = await alice.newCDPSession(page);
       await cpu.send("Emulation.setCPUThrottlingRate", { rate });
@@ -932,16 +1324,25 @@ async function measureApp(
           await cpu.send("Performance.enable");
           await cpu.send("Profiler.enable");
         }
-        const typed = await timePhase(page, cpu, profileDir, label, "typing", () =>
-          typeLocally(page, local)
-        );
+        // The burst types on the text the typing phase left, read again where its caret goes.
+        let localText = local.text;
+        const typed = await timePhase(page, cpu, profileDir, label, "typing", async () => {
+          const typing = await typeLocally(page, local);
+          localText = typing.text;
+          return typing.keys;
+        });
         const burst = await timePhase(page, cpu, profileDir, label, "remote burst", () =>
-          typeDuringBurst(page, peer, { ...local, text: local.text + typed.typedText }, remote)
+          typeDuringBurst(
+            page,
+            peer,
+            { ...local, text: localText },
+            { ...remote, text: remoteText }
+          )
         );
         const scroll = await timePhase(page, cpu, profileDir, label, "scroll", () =>
           scrollAndType(page)
         );
-        return { typing: typed, "remote burst": burst, scroll };
+        return { startToEdit, typing: typed, "remote burst": burst, scroll };
       } finally {
         await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
         await cpu.detach();
@@ -988,6 +1389,15 @@ function printRuns({ label, phase, slowest, secondSlowest }: PhaseRuns) {
   }
 }
 
+/** Print a setting's start-to-edit figures with their fourth smallest, in `printRuns`'s form. The
+ *  figure judges nothing, so no bound stands beside it. */
+function printStartToEdit(label: string, figures: readonly number[]) {
+  const fourth = boundReading(figures);
+  console.log(
+    `large document start-to-edit (${label}): runs' figures ${figures.map((ms) => ms.toFixed(1)).join(", ")} ms; ${fourth === undefined ? `no fourth smallest: ${figures.length} of ${BOUND_RUNS} runs` : `fourth smallest ${fourth.toFixed(1)} ms`}`
+  );
+}
+
 function settingLabel({ rate, viewport }: Setting) {
   return `${rate}x at ${viewport.width}x${viewport.height}`;
 }
@@ -998,6 +1408,40 @@ async function profileDirectory(root: string | undefined, run: number, setting: 
   const directory = join(root, settingLabel(setting).replaceAll(" ", "-"));
   await mkdir(directory, { recursive: true });
   return directory;
+}
+
+/** The document the row seeds: the census seed and its markdown, or, with
+ *  `LARGE_DOCUMENT_MARKDOWN`, the markdown file's text and no seed. */
+async function documentToSeed(): Promise<{ seed?: LargeDocumentSeed; markdown: string }> {
+  if (MARKDOWN_FILE !== undefined) return { markdown: await readFile(MARKDOWN_FILE, "utf8") };
+  const seed = buildLargeDocumentSeed();
+  return { seed, markdown: seed.markdown };
+}
+
+/** A markdown file's run, held to its deadline: the run's answer, or undefined where the run had
+ *  not finished by then, once the browser's contexts, the run's own, are closed so that no page
+ *  work goes on. A run that failed before its deadline fails the row as a census run does. */
+async function withinRun<T>(
+  browser: Browser,
+  deadline: number,
+  run: () => Promise<T>
+): Promise<T | undefined> {
+  const finished = new AbortController();
+  const ran = run().then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+  // The deadline is this mode's own limit on a run, not a guess at when some state arrives.
+  const late = delay(Math.max(0, deadline - performance.now()), undefined, {
+    signal: finished.signal,
+  }).catch(() => undefined);
+  const outcome = await Promise.race([ran, late]);
+  finished.abort();
+  if (outcome && "value" in outcome) return outcome.value;
+  if (outcome && performance.now() < deadline) throw outcome.error;
+  await Promise.all(browser.contexts().map((context) => context.close()));
+  await ran;
+  return undefined;
 }
 
 // SLOW(>=2s): seeds a capped document, then measures app and floor runs at two settings.
@@ -1012,13 +1456,23 @@ test("a large marked document measures its presses and prints the fourth smalles
   // Seed/reset: 70 s. A pair of runs: 476 s at 2x plus an estimated 825 s at 4x, plus 15 s for
   // the floors added after that sizing: in one pod run (gVisor, slower than CI's runner) the
   // static page took 3.3 s at 2x, the bare element at 2x and 390x844 5.9 s, the static page at
-  // 4x 5.0 s. Add 15 per cent, leaving harness setup and teardown to the CI step's larger budget.
-  test.setTimeout((70 + (1301 + 15) * runsPerSetting) * 1150);
+  // 4x 5.0 s. Each run's start-to-edit page is allowed its two 180 s timeouts, to its figure and
+  // from its Backspace to the server, 720 s a pair of runs: an upper bound. The head Job on a
+  // builds node measured the figure at 3.3 to 7.7 s, and each run prints the page's whole time
+  // (`large document start-to-edit page`). A markdown file's run may take its whole 600 s on top,
+  // at each run of each setting. Add 15 per cent, leaving harness setup and teardown to the CI
+  // step's larger budget.
+  const fileSeconds =
+    MARKDOWN_FILE === undefined
+      ? 0
+      : (FILE_RUN_TIMEOUT_MS / 1000) * SETTINGS.length * runsPerSetting;
+  test.setTimeout((70 + (1301 + 15 + 720) * runsPerSetting + fileSeconds) * 1150);
   expect(test.info().config.workers, "the timing row needs the machine to itself").toBe(1);
   await resetDatabase();
-  const seed = buildLargeDocumentSeed();
-  const world = await seedDocument(seed);
+  const { seed, markdown } = await documentToSeed();
+  const world = await seedDocument(seed, markdown);
   const profileRoot = process.env.LARGE_DOCUMENT_PROFILE;
+  if (!seed) console.log("large document floors: not measured with a markdown file");
   for (const setting of SETTINGS) {
     const label = settingLabel(setting);
     const app = APP_PHASES.map((phase) => ({
@@ -1027,49 +1481,69 @@ test("a large marked document measures its presses and prints the fourth smalles
       slowest: [] as number[],
       secondSlowest: [] as number[],
     }));
-    const floors = setting.floors.map(({ phase, rate }) => {
-      const at = { rate, viewport: setting.viewport };
-      return {
-        at,
-        label: settingLabel(at),
-        phase,
-        slowest: [] as number[],
-        secondSlowest: [] as number[],
-      };
-    });
+    // A markdown file's runs measure no floors: a floor draws the seed's blocks.
+    const floors = seed
+      ? setting.floors.map(({ phase, rate }) => {
+          const at = { rate, viewport: setting.viewport };
+          return {
+            at,
+            label: settingLabel(at),
+            phase,
+            seed,
+            slowest: [] as number[],
+            secondSlowest: [] as number[],
+          };
+        })
+      : [];
+    const startToEdit: number[] = [];
     for (let run = 1; run <= runsPerSetting; run++) {
       const started = performance.now();
-      if (run !== 1 || setting !== SETTINGS[0]) {
-        // The last run's edits were real. Restore the same document, with its existing
-        // quote marks, rather than starting the next sample with different words.
-        const restored = await createIssueArtifact(world.key, {
-          content: seed.markdown,
-          name: world.document.name,
-          precondition: await documentBase(world.document.id),
-        });
-        expect(restored.artifact.id, "restored the same document").toBe(world.document.id);
-      }
-      for (const floor of floors) {
-        const measured = await measureFloor(
-          browser,
-          floor.at,
-          seed,
-          floor.phase,
-          `${floor.label} run ${run}/${runsPerSetting}`,
-          await profileDirectory(profileRoot, run, floor.at)
-        );
-        floor.slowest.push(measured.slowestMs);
-        floor.secondSlowest.push(measured.secondSlowestMs);
-      }
       const runLabel = `${label} run ${run}/${runsPerSetting}`;
-      const measured = await measureApp(
-        browser,
-        setting,
-        seed,
-        world,
-        runLabel,
-        await profileDirectory(profileRoot, run, setting)
-      );
+      const deadline = seed ? undefined : started + FILE_RUN_TIMEOUT_MS;
+      const measureRun = async () => {
+        if (run !== 1 || setting !== SETTINGS[0]) {
+          // The last run's edits were real. Restore the same document, with its existing
+          // quote marks, rather than starting the next sample with different words.
+          const restored = await withoutAnswer(async () =>
+            createIssueArtifact(world.key, {
+              content: markdown,
+              name: world.document.name,
+              precondition: await documentBase(world.document.id),
+            })
+          );
+          expect(restored.artifact.id, "restored the same document").toBe(world.document.id);
+        }
+        for (const floor of floors) {
+          const measured = await measureFloor(
+            browser,
+            floor.at,
+            floor.seed,
+            floor.phase,
+            `${floor.label} run ${run}/${runsPerSetting}`,
+            await profileDirectory(profileRoot, run, floor.at)
+          );
+          floor.slowest.push(measured.slowestMs);
+          floor.secondSlowest.push(measured.secondSlowestMs);
+        }
+        return measureApp(
+          browser,
+          setting,
+          seed,
+          world,
+          runLabel,
+          await profileDirectory(profileRoot, run, setting),
+          deadline
+        );
+      };
+      const measured =
+        deadline === undefined
+          ? await measureRun()
+          : await withinRun(browser, deadline, measureRun);
+      if (!measured) {
+        console.log(`large document ${runLabel}: above ${FILE_RUN_TIMEOUT_MS / 1000} s`);
+        return;
+      }
+      startToEdit.push(measured.startToEdit);
       for (const reading of app) {
         reading.slowest.push(measured[reading.phase].slowestMs);
         reading.secondSlowest.push(measured[reading.phase].secondSlowestMs);
@@ -1079,6 +1553,7 @@ test("a large marked document measures its presses and prints the fourth smalles
       );
     }
     for (const reading of [...app, ...floors]) printRuns(reading);
+    printStartToEdit(label, startToEdit);
     // A width measured with fewer than five runs (`cost-runs` below 5) has no bound to read,
     // so the row reads red: only a five-run run can pass.
     expect
