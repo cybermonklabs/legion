@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // lapsedClaim is a head that a listener with ENVOY_CI_VERIFY on has claimed and asked about, and
@@ -236,5 +237,51 @@ func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 					settled, settled.Claim, before.Generation, before.Claim.Hash)
 			}
 		})
+	}
+}
+
+// A head record that expires or is deleted while its verify request stays in the bucket restarts
+// at Generation 0 when a later observation recreates it. A listener claiming that recreated record
+// must not reuse the earlier incarnation's request or publish on an answer whose GitHub read began
+// before the recreated record existed (R3).
+func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testing.T) {
+	h := claimThatRunsOut(t)
+	oldReq := h.request
+
+	if err := h.s.watcher.KV().WatchHandle().Delete(testnats.Context(t), verifyRecordKey); err != nil {
+		t.Fatalf("delete the head record: %v", err)
+	}
+
+	restarted := openVerifyingStore(t, h.conn, h.fake)
+	if err := restarted.Record(context.Background(), recordRunsCheck("ci-new", 99, "completed", "success", "2026-11-22T00:10:00Z")); err != nil {
+		t.Fatalf("recreate the head record: %v", err)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Checks["ci-new"].CheckRunID == 99 && st.Claim == nil }, restarted)
+
+	z, pub := testSummarizer(restarted, 0), &recPub{}
+	now := h.fake.Now().UnixMilli()
+	z.pass(pub, logging.New("restarted"), now)
+	wait, held := waiting(z)
+	if !held {
+		t.Fatal("the listener did not claim the recreated record")
+	}
+	if wait.requested <= oldReq {
+		t.Errorf("the recreated record reused the earlier incarnation's verify request %d (got requested=%d); want a request past %d", oldReq, wait.requested, oldReq)
+	}
+
+	// Dispatch answers the earlier incarnation's request, whose GitHub read began before the
+	// recreated record existed: it must authorize nothing.
+	answer(t, h.writer, oldReq, restarted)
+	z.pass(pub, logging.New("restarted"), now)
+	if pub.count() != 0 {
+		t.Errorf("the answer to the earlier incarnation's request %d published %d settlements for the recreated record, want 0", oldReq, pub.count())
+	}
+
+	if wait.requested > oldReq {
+		answer(t, h.writer, wait.requested, restarted)
+		z.pass(pub, logging.New("restarted"), now)
+		if pub.count() != 1 {
+			t.Errorf("the answer to the recreated record's own request %d published %d settlements, want 1", wait.requested, pub.count())
+		}
 	}
 }
