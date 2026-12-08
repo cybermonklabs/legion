@@ -74,9 +74,20 @@ func parseConfig(parse func(string) (*pgxpool.Config, error), dsn string) (*pgxp
 
 // NewPool opens a pool on dsn configured by ParseConfig.
 func NewPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return NewPoolConfiguredForTest(ctx, dsn, nil)
+}
+
+// NewPoolConfiguredForTest is NewPool with configure's change to the configuration ParseConfig
+// builds, made after its size and before the pool opens, and so before its first acquire; with a
+// nil configure it is NewPool. A set-and-unset copy (packages/envoy/testdbcost/setunset) opens the
+// pools of the helpers it compares with it, each pinging on every acquire in both copies alike.
+func NewPoolConfiguredForTest(ctx context.Context, dsn string, configure func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	config, err := ParseConfig(dsn)
 	if err != nil {
 		return nil, err
+	}
+	if configure != nil {
+		configure(config)
 	}
 	return pgxpool.NewWithConfig(ctx, config)
 }

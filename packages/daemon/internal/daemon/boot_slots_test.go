@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -234,10 +235,11 @@ func preReleaseStore(t *testing.T) *store.Store {
 // migration but versions, each applied as Store.Migrate applies it (applyMigrationsByHand), so a
 // later Store.Migrate, the test's own or a booting daemon's, applies the versions it withholds. It
 // answers the store, for the test's seeds and reads, and its URL, for a daemon's configuration.
+// The store takes the package's copy policy before its pool opens (testpg.CopyPolicy).
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
-	st, err := store.Open(context.Background(), dsn)
+	st, err := store.OpenConfiguredForTest(context.Background(), dsn, testpg.CopyPolicy())
 	if err != nil {
 		t.Fatalf("open the store of %s: %v", database, err)
 	}

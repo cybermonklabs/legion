@@ -937,14 +937,14 @@ func loopTestPG(t *testing.T) string {
 // test's public.loadtest_loop_ids rows and its dispatch-shaped rows are nobody else's.
 func loopTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, _ := loopTestDBAt(t)
+	pool, _ := loopTestDBAt(t, nil)
 	return pool
 }
 
 // loopTestDBAt is that database with its URL, for a test that opens a second pool on it: a
 // session setting the database carries (search_path) reaches the sessions opened after it alone.
 // Its create and each drop are timed as spans of t's.
-func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
+func loopTestDBAt(t *testing.T, configure func(*pgxpool.Config)) (*pgxpool.Pool, string) {
 	t.Helper()
 	ctx := context.Background()
 	var suffix [8]byte
@@ -954,7 +954,7 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	name := "loopseed_test_" + hex.EncodeToString(suffix[:])
 	create := testdbcost.Start(t, "create", "loadtest.loopTestDBAt", testdbcost.String("database", "test"),
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
-	admin, err := testpool.NewPool(ctx, loopTestPG(t))
+	admin, err := testpool.NewPoolConfiguredForTest(ctx, loopTestPG(t), configure)
 	if err != nil {
 		create.End(err)
 		t.Fatalf("open the test server: %v", err)
@@ -985,14 +985,14 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	}
 	u.Path = "/" + name
 	dsn := u.String()
-	pool, err := testpool.NewPool(ctx, dsn)
+	pool, err := testpool.NewPoolConfiguredForTest(ctx, dsn, configure)
 	if err != nil {
 		t.Fatalf("open the test database: %v", err)
 	}
 	t.Cleanup(func() {
 		pool.Close()
 		drop := testdbcost.Start(t, "drop", "loadtest.loopTestDBAt", testdbcost.String("database", "test"), testdbcost.DB(name))
-		dropper, err := testpool.NewPool(context.Background(), loopTestPG(t))
+		dropper, err := testpool.NewPoolConfiguredForTest(context.Background(), loopTestPG(t), configure)
 		if err != nil {
 			drop.End(err)
 			t.Errorf("open the test server to drop %s: %v", name, err)

@@ -75,7 +75,7 @@ create table %[1]s.loadtest_replay_anchors (
 // (dispatch://INFRA-988), so the DDL must create no schema at all and every statement of the
 // seed, the run and the check must name public.
 func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
-	pool, dsn := loopTestDBAt(t)
+	pool, dsn := loopTestDBAt(t, nil)
 	ctx := context.Background()
 	var login, database string
 	if err := pool.QueryRow(ctx, `select current_user, current_database()`).Scan(&login, &database); err != nil {

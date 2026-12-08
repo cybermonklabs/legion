@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
 
@@ -22,7 +24,8 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Spans:     []string{"migrate direct"},
 		Run: func(t *testing.T) {
 			ctx := context.Background()
-			tx, apply := migrationSchema(t, "setunset_migrations", 2)
+			tx, apply := migrationSchema(t, "setunset_migrations", 2,
+				WithShouldPing(func(context.Context, pgxpool.ShouldPingParams) bool { return true }))
 			var before, after int
 			err := tx.QueryRow(ctx, "select count(*) from information_schema.tables where table_schema = current_schema()").Scan(&before)
 			setunset.Value(t, "migrationSchema before version 2: %d tables, %v; apply returned: %t", before, err, apply != nil)

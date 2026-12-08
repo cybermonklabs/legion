@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -29,11 +30,12 @@ const phaseReviewedHeadMigration = 20261116234034
 // internal/daemon's preEntryStore does: the record's own writes name phases.reviewed_head, which
 // this database does not have yet, so the rows the test seeds are written in SQL. No store reports
 // a migration applied here, so each one's SQL is timed as the migration it is (testdbcost.Migration).
+// The store and the pool each take the package's copy policy before they open (testpg.CopyPolicy).
 func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
 	dsn := testdb.Database(t, "legion_workflow_reviewed_head_upgrade")
-	st, err := store.Open(ctx, dsn)
+	st, err := store.OpenConfiguredForTest(ctx, dsn, testpg.CopyPolicy())
 	if err != nil {
 		t.Fatalf("open the database of the release before the reviewed commit: %v", err)
 	}
@@ -66,7 +68,7 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := testdb.NewPoolConfiguredForTest(ctx, dsn, testpg.CopyPolicy())
 	if err != nil {
 		t.Fatalf("open a pool on the database of the release before: %v", err)
 	}

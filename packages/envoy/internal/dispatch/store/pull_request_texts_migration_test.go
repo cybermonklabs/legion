@@ -162,7 +162,7 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 	})
 	database := *server
 	database.Path = "/" + name
-	store, err := Open(ctx, database.String())
+	store, err := OpenConfiguredForTest(ctx, database.String(), storeTests.pools)
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}

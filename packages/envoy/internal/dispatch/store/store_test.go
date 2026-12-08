@@ -30,7 +30,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/migrationid"
 	"github.com/sjawhar/envoy/testdbcost"
+	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
+
+type storeTestHarness struct {
+	pools     func(*pgxpool.Config)
+	policySet bool
+	started   bool
+}
+
+var storeTests storeTestHarness
+
+func (h *storeTestHarness) setCopyPolicy(configure func(*pgxpool.Config)) error {
+	if h.started {
+		return errors.New("store tests: set the copy policy before the harness starts")
+	}
+	if h.policySet {
+		return errors.New("store tests: set the copy policy only once")
+	}
+	h.pools, h.policySet = configure, true
+	return nil
+}
+
+func (h *storeTestHarness) run(run func() int) int {
+	h.started = true
+	return run()
+}
 
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
@@ -54,7 +79,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
+	store, err := OpenConfiguredForTest(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"), storeTests.pools)
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -1430,7 +1455,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		t.Fatalf("%s: %v", statement, err)
 	}
 	ctx := context.Background()
-	database, err := Open(ctx, databaseOn(admin, rung.name))
+	database, err := OpenConfiguredForTest(ctx, databaseOn(admin, rung.name), storeTests.pools)
 	if err != nil {
 		create.End(err)
 		t.Fatalf("open template database %s: %v", rung.name, err)
@@ -1491,7 +1516,7 @@ func (l *templateLadder) dropAll(admin url.URL) error {
 // openDatabaseCopy is a store on name, a copy of template (copyOfTemplate).
 func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, name, template))
+	store, err := OpenConfiguredForTest(context.Background(), copyOfTemplate(t, admin, name, template), storeTests.pools)
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1572,7 +1597,12 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := m.Run()
+	if setunset.InCopy() {
+		if err := storeTests.setCopyPolicy(PingEveryAcquireForTest); err != nil {
+			panic(err)
+		}
+	}
+	code := storeTests.run(m.Run)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.

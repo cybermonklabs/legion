@@ -35,6 +35,9 @@ import (
 // runSessionTitlesBootScale is not here: its CHECKPOINT needs pg_checkpoint, which the issue pod's
 // test login lacks.
 //
+// TestMain fixes storeTests.pools before any helper starts. Every pool opened by the four
+// in-package openers pings on every acquire in both copies; ordinary tests keep ShouldPing nil.
+//
 // The runner's lock watch is left out: the ladder's builds (templateLadder.lockingClock) and
 // migrateThrough's store migrate on a clocktest.Fake that nothing moves, in both modes, since
 // whether the watch dials a connection of its own, and what it reads on it, depends on timing,

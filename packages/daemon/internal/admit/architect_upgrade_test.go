@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -44,7 +45,8 @@ var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, re
 // of it. The fill's upsert of a phases row names (issue, role) as its conflict target, which no
 // unique index answers under the key by step (phaseStepKeyVersion): that key's way back writes the
 // key (issue, role) again before the fill, and Migrate writes the key by step again after it. No
-// store reports the fill, so it is timed as the migration it is (testdbcost.Migration).
+// store reports the fill, so it is timed as the migration it is (testdbcost.Migration). The record
+// store it opens takes the package's copy policy before its pool opens (testpg.CopyPolicy).
 func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -58,7 +60,7 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	}); err != nil {
 		t.Fatalf("run the fill of migration %d: %v", architectUpgradeVersion, err)
 	}
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := store.OpenConfiguredForTest(ctx, pool.Config().ConnString(), testpg.CopyPolicy())
 	if err != nil {
 		t.Fatalf("open the record store: %v", err)
 	}

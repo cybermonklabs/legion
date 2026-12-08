@@ -112,9 +112,14 @@ func helpersSetUnsetScenario(t *testing.T) {
 	gone("Drop", name)
 	admin.Close(ctx)
 
+	// The scenario's body runs only in a copy, so each pool it opens, the fixture's admin pool
+	// included, pings on every acquire in both copies alike (PingEveryAcquireForTest).
 	var fixture Template
+	if err := fixture.SetCopyPolicy(PingEveryAcquireForTest); err != nil {
+		t.Fatal(err)
+	}
 	code := fixture.Main("legion_setunset", func(ctx context.Context, dsn string) error {
-		pool, err := pgxpool.New(ctx, dsn)
+		pool, err := NewPoolConfiguredForTest(ctx, dsn, PingEveryAcquireForTest)
 		if err != nil {
 			return err
 		}
@@ -128,7 +133,7 @@ func helpersSetUnsetScenario(t *testing.T) {
 			t.Run(step, func(t *testing.T) {
 				dsn := fixture.Clone(t, "legion_setunset_clone")
 				name = describe(t, "Template.Clone "+step, dsn)
-				pool, err := pgxpool.New(ctx, dsn)
+				pool, err := NewPoolConfiguredForTest(ctx, dsn, PingEveryAcquireForTest)
 				if err != nil {
 					t.Fatal(err)
 				}

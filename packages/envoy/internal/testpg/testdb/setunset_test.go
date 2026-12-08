@@ -93,7 +93,8 @@ func helpersScenario(t *testing.T) {
 	})
 
 	t.Run("AdminPool", func(t *testing.T) {
-		pool, err := OpenAdminPool(admin)
+		// The body runs only in a copy, so its admin pool pings on every acquire in both copies.
+		pool, err := OpenAdminPoolConfiguredForTest(admin, PingEveryAcquireForTest)
 		if err != nil {
 			t.Fatalf("open the admin pool: %v", err)
 		}

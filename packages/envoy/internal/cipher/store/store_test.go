@@ -362,10 +362,10 @@ func TestMigrationSevenKeysLiveEnrollmentsBySlot(t *testing.T) {
 // migrationSchema opens a transaction with search_path set to a fresh schema of its own, dropped
 // on rollback, and applies to it every embedded migration before version below, as a broker of
 // that time left the database; apply then applies one more by its file name.
-func migrationSchema(t *testing.T, schema string, below int) (tx pgx.Tx, apply func(file string)) {
+func migrationSchema(t *testing.T, schema string, below int, opts ...Option) (tx pgx.Tx, apply func(file string)) {
 	t.Helper()
 	ctx := context.Background()
-	s, err := Open(ctx, testDatabaseURL(t))
+	s, err := Open(ctx, testDatabaseURL(t), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
 
@@ -29,7 +30,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Run: func(t *testing.T) {
 			t.Run("loopTestDBAt", func(t *testing.T) {
 				ctx := context.Background()
-				pool, dsn := loopTestDBAt(t)
+				pool, dsn := loopTestDBAt(t, testdb.PingEveryAcquireForTest)
 				parsed, err := url.Parse(dsn)
 				if err != nil {
 					t.Fatal("loopTestDBAt's URL does not parse")

@@ -94,7 +94,7 @@ import (
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-var shared struct {
+type harness struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
 	// only Run drops the binary's own templates and waits for the per-test drops.
 	main bool
@@ -108,11 +108,12 @@ var shared struct {
 	// store.PingEveryAcquireForTest, so those pools ping on every acquire in both copies alike; in
 	// every other run it is nil, and each keeps pgxpool's own policy (ShouldPing nil). Nothing
 	// changes it after runPackage.
-	pools  func(*pgxpool.Config)
-	once   sync.Once
-	err    error
-	server url.URL
-	admin  *pgxpool.Pool
+	pools     func(*pgxpool.Config)
+	policySet bool
+	once      sync.Once
+	err       error
+	server    url.URL
+	admin     *pgxpool.Pool
 
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
@@ -120,6 +121,25 @@ var shared struct {
 	// dropping is each drop not yet ended, by its database, with the statement it runs or last
 	// ran (goDrop, teardownExec): what Run names at its bound.
 	dropping map[string]string
+}
+
+var shared harness
+
+// SetCopyPolicy fixes the pool configuration change before Run initializes the harness.
+// It refuses a second call, including after a nil policy, or a call after initialization.
+func SetCopyPolicy(configure func(*pgxpool.Config)) error {
+	return shared.setCopyPolicy(configure)
+}
+
+func (h *harness) setCopyPolicy(configure func(*pgxpool.Config)) error {
+	if h.main || h.admin != nil {
+		return errors.New("storetest: set the copy policy before the harness starts")
+	}
+	if h.policySet {
+		return errors.New("storetest: set the copy policy only once")
+	}
+	h.pools, h.policySet = configure, true
+	return nil
 }
 
 // openKey is the key of Open's template in templates: the server's template of this tree's
@@ -1362,10 +1382,13 @@ func RunEager(run func() int, filled ...Filled) int { return runPackage(run, fil
 // templates beside its databases', the wait for all of them under the teardown's bound, and the
 // listing of the server's templates.
 func runPackage(run func() int, filled []Filled) int {
-	shared.main = true
 	if setunset.InCopy() {
-		shared.pools = store.PingEveryAcquireForTest
+		if err := SetCopyPolicy(store.PingEveryAcquireForTest); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 	}
+	shared.main = true
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, filled)
 	}
@@ -1662,35 +1685,39 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		return fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	shared.server = *server
-	ctx := context.Background()
-	config, err := pgxpool.ParseConfig(databaseURL(shared.server, "postgres"))
+	adminURL := databaseURL(shared.server, "postgres")
+	// The shared opener clears connect_timeout and installs a dynamic bound. This harness
+	// instead keeps raw's timeout and dialer without a deadline, as its old opener did.
+	rawConfig, err := pgxpool.ParseConfig(adminURL)
 	if err != nil {
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
-	// The name each admin connection gives the server, this binary's alone, so a row can hold
-	// this pool's logins and no other client's (TestALaterAdminConnectionEndsByTheConnectEnd).
-	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
-	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
-	// machine the packages testing against one server at once would exceed its connection limit.
-	config.MaxConns = 4
-	if bounded {
-		config.BeforeConnect = func(asked context.Context, connection *pgx.ConnConfig) error {
-			if asked.Value(teardownKey{}) != nil {
-				connection.ConnectTimeout = testdb.NoDeadlineConnectTimeout
+	admin, err := testdb.OpenAdminPoolConfiguredForTest(adminURL, func(config *pgxpool.Config) {
+		// The name is this binary's alone, so a test can hold only this pool's logins.
+		config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
+		config.MaxConns = 4
+		config.MinConns, config.MinIdleConns = rawConfig.MinConns, rawConfig.MinIdleConns
+		config.ConnConfig.ConnectTimeout = rawConfig.ConnConfig.ConnectTimeout
+		config.ConnConfig.DialFunc = rawConfig.ConnConfig.DialFunc
+		config.BeforeConnect = nil
+		if bounded {
+			config.BeforeConnect = func(asked context.Context, connection *pgx.ConnConfig) error {
+				if asked.Value(teardownKey{}) != nil {
+					connection.ConnectTimeout = testdb.NoDeadlineConnectTimeout
+					return nil
+				}
+				connection.ConnectTimeout = testdb.TimeoutUntil(end)
 				return nil
 			}
-			connection.ConnectTimeout = testdb.TimeoutUntil(end)
-			return nil
 		}
-	}
-	if shared.pools != nil {
-		shared.pools(config)
-	}
-	admin, err := pgxpool.NewWithConfig(ctx, config)
+		if shared.pools != nil {
+			shared.pools(config)
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("open admin pool: %w", err)
 	}
-	shared.admin = admin
+	shared.admin = admin.Pool()
 	return nil
 }
 

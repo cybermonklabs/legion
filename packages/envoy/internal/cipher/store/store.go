@@ -64,6 +64,22 @@ type TokenMinter func(ctx context.Context, endpoint, user string) (string, error
 // Option configures the pool Open makes.
 type Option func(*pgxpool.Config)
 
+// WithShouldPing sets the pool's acquire-ping policy before Open makes its first connection.
+// A nil policy leaves the configuration unchanged.
+func WithShouldPing(fn func(context.Context, pgxpool.ShouldPingParams) bool) Option {
+	return func(config *pgxpool.Config) {
+		if fn != nil {
+			config.ShouldPing = fn
+		}
+	}
+}
+
+// PingEveryAcquireForTest makes each acquire ping, including a newly opened connection.
+// Both copies of a set-and-unset scenario use it; ordinary pools keep their own policy.
+func PingEveryAcquireForTest(config *pgxpool.Config) {
+	WithShouldPing(func(context.Context, pgxpool.ShouldPingParams) bool { return true })(config)
+}
+
 // WithTokenMinter signs every new connection in with a password mint makes for it, set in the
 // pool's BeforeConnect, so a connection the pool opens an hour after startup brings a token as
 // fresh as the first one's: an RDS IAM token is good for 15 minutes from its mint and is checked

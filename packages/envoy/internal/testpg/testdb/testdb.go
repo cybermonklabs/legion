@@ -436,8 +436,21 @@ func (p *AdminPool) DatabaseOn(t testing.TB, template, prefix string, set ...str
 // Close closes the admin pool after every database it made has been dropped.
 func (p *AdminPool) Close() { p.pool.Close() }
 
+// Pool is the pool itself, for a harness that runs statements of its own on it (Dispatch's
+// storetest, whose admin pool OpenAdminPoolConfiguredForTest opens).
+func (p *AdminPool) Pool() *pgxpool.Pool { return p.pool }
+
 // OpenAdminPool opens a pool of up to four connections to adminURL.
 func OpenAdminPool(adminURL string) (*AdminPool, error) {
+	return OpenAdminPoolConfiguredForTest(adminURL, nil)
+}
+
+// OpenAdminPoolConfiguredForTest is OpenAdminPool with configure's change to the configuration it
+// builds, made after its own settings and before the pool opens, and so before its first acquire;
+// with a nil configure it is OpenAdminPool. A harness gives it its own settings and the copy policy
+// of a set-and-unset copy (PingEveryAcquireForTest), so the admin pool pings on every acquire in
+// both copies alike.
+func OpenAdminPoolConfiguredForTest(adminURL string, configure func(*pgxpool.Config)) (*AdminPool, error) {
 	server, err := url.Parse(adminURL)
 	if err != nil {
 		return nil, fmt.Errorf("the admin URL does not parse")
@@ -460,11 +473,28 @@ func OpenAdminPool(adminURL string) (*AdminPool, error) {
 		}
 		return nil
 	}
+	if configure != nil {
+		configure(config)
+	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		return nil, err
 	}
 	return &AdminPool{url: adminURL, pool: pool}, nil
+}
+
+// PingEveryAcquireForTest is the change both copies of a set-and-unset scenario
+// (packages/envoy/testdbcost/setunset) make to the configuration of each pool they open for the
+// helpers the scenario compares, before the pool opens (OpenAdminPoolConfiguredForTest,
+// testpool.NewPoolConfiguredForTest): a ShouldPing that answers true, so the pool pings each
+// connection it hands out on every acquire, a connection just made included. A pool with no
+// ShouldPing pings a connection only where it sat idle more than a second (pgxpool/pool.go at pgx
+// v5.13.0), so whether an acquire sends a ping (`-- ping`) turns on how long its connection waited,
+// which each copy's timing decides. With every acquire pinging, the pings follow the acquires, in
+// both copies alike, and the comparison still reads each one. Every pool outside the copies keeps
+// its own policy: nil stays nil.
+func PingEveryAcquireForTest(config *pgxpool.Config) {
+	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return true }
 }
 
 type adminConnectEndKey struct{}

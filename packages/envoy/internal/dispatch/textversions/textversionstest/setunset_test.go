@@ -40,7 +40,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Run: func(t *testing.T) {
 			ctx := context.Background()
 			unmoved := clocktest.New(time.Unix(0, 0).UTC())
-			database, err := store.Open(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "textversions_setunset"))
+			database, err := store.OpenConfiguredForTest(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "textversions_setunset"), store.PingEveryAcquireForTest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +65,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			written := WriteIssue(t, database, events.NewBroker(), 2)
 			setunset.Value(t, "WriteIssue: %+v", written)
 
-			shaped, err := store.Open(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "textversions_setunset_shape"))
+			shaped, err := store.OpenConfiguredForTest(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "textversions_setunset_shape"), store.PingEveryAcquireForTest)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -109,6 +109,22 @@ type Store struct {
 // startup parameter is what the server ends up running with (measured on PostgreSQL 18.6,
 // 2026-11-12). A deployment that wants another value writes it as its own DSN key.
 func Open(ctx context.Context, dsn string) (*Store, error) {
+	return open(ctx, dsn, nil)
+}
+
+// OpenConfiguredForTest is Open with configure's change to the configuration Open builds, made
+// after the store's own settings (PoolConfig's and the idle bound) and before the pool opens, and
+// so before its first acquire, the one of Open's own ping included; with a nil configure it is
+// Open. No deployment calls it. The copies of a set-and-unset scenario
+// (packages/envoy/testdbcost/setunset) open the stores their helpers compare with it
+// (testpg.CopyPolicy), so their pools ping on every acquire in both copies alike.
+func OpenConfiguredForTest(ctx context.Context, dsn string, configure func(*pgxpool.Config)) (*Store, error) {
+	return open(ctx, dsn, configure)
+}
+
+// open is Open, with configure, where it is not nil, run on the configuration once the store's own
+// settings are made and before the pool opens (OpenConfiguredForTest). Open passes nil.
+func open(ctx context.Context, dsn string, configure func(*pgxpool.Config)) (*Store, error) {
 	config, err := PoolConfig(dsn)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
@@ -117,6 +133,9 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		// Milliseconds with no unit, which is the unit this setting counts in: the one spelling
 		// the server reads the same whatever its own unit display is.
 		config.ConnConfig.RuntimeParams[idleBoundParam] = strconv.FormatInt(idleBound.Milliseconds(), 10)
+	}
+	if configure != nil {
+		configure(config)
 	}
 	raw, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -152,6 +171,20 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 // a jsonb argument would get the text rule and keep a \u0000 escape the server refuses. A daemon
 // that cannot keep the rule does not start.
 func PoolConfig(dsn string) (*pgxpool.Config, error) {
+	return poolConfig(dsn, nil)
+}
+
+// PoolConfigConfiguredForTest is PoolConfig with configure's change made after the store's own
+// settings, its ShouldPing included, and before any pool opens from it; with a nil configure it is
+// PoolConfig. No deployment calls it. A set-and-unset copy builds its pools with it
+// (testpg.ClonePool), so they ping on every acquire, a bounded one included.
+func PoolConfigConfiguredForTest(dsn string, configure func(*pgxpool.Config)) (*pgxpool.Config, error) {
+	return poolConfig(dsn, configure)
+}
+
+// poolConfig is PoolConfig, with configure, where it is not nil, run on the configuration once the
+// store's own settings are made (PoolConfigConfiguredForTest). PoolConfig passes nil.
+func poolConfig(dsn string, configure func(*pgxpool.Config)) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
@@ -172,6 +205,9 @@ func PoolConfig(dsn string) (*pgxpool.Config, error) {
 		}
 		config.ShouldPing = func(ctx context.Context, params pgxpool.ShouldPingParams) bool {
 			return afterAcquireOf(ctx) == nil && params.IdleDuration > pingAfterIdle
+		}
+		if configure != nil {
+			configure(config)
 		}
 		return config, nil
 	}

@@ -388,7 +388,7 @@ create table %[1]s.loadtest_loop_ids (
 // The run writes its map and reads its counts over a session where that shadow is in force, and
 // every number is the seed's own.
 func TestLoopSeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
-	pool, dsn := loopTestDBAt(t)
+	pool, dsn := loopTestDBAt(t, nil)
 	ctx := context.Background()
 	var login, database string
 	if err := pool.QueryRow(ctx, `select current_user, current_database()`).Scan(&login, &database); err != nil {

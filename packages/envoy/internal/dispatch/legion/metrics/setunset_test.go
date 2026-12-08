@@ -36,7 +36,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Spans:     []string{"migrate direct"},
 		Run: func(t *testing.T) {
 			ctx := context.Background()
-			db, err := store.Open(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "metrics_setunset"))
+			db, err := store.OpenConfiguredForTest(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "metrics_setunset"), store.PingEveryAcquireForTest)
 			if err != nil {
 				t.Fatal(err)
 			}
