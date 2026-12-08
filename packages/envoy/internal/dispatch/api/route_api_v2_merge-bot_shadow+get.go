@@ -9,20 +9,21 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Auth: authAny, Versions: onlyV2,
 		Resource: "shadow", Kind: kindReport, Read: readNoHistory,
-		Description: "The merge bot's print-only day of repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's " +
-			"merge-group runs of it: the groups the bot recorded, the day's queue reads and the outcome of each " +
-			"pull-request head that ended on it, oldest first; runs, each merge-group run of .github/workflows/ci.yaml " +
-			"created on the day, oldest first, read from GitHub on every call, with its members (the entries of the first " +
-			"queue read that holds its merge group, read on the day or the day before or after; null where none holds " +
-			"it, its membership unknown), each member's recorded outcome, the bot's group recorded last before the run, " +
-			"and, for a failed run, its cause from the outcomes that name the run (known false where none does; named, " +
-			"each pull request whose own failure it names with its test); outcomes are read through the six hours " +
-			"after the day, for runs that end after midnight; bot_runs, each push run of ci.yaml on a branch under " +
-			"automation/merge-bot/ created on the day, a CI run the bot started; and failures, each reason the day " +
-			"fails as a print-only day (no_group, no_run, memberships_unknown, bot_ran_ci, day_not_over), empty where " +
-			"it stands. 400 INVALID_REPOSITORY or INVALID_QUERY for a repo or day of another form, 404 FEATURE_OFF on " +
-			"a Dispatch that holds no merge bot records, 503 GITHUB_APP_UNCONFIGURED where it holds no App key, and " +
-			"502 GITHUB_UNREADABLE where GitHub fails a read or lists a window short of the runs it names.",
+		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
+			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
+			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
+			"Runs are merge-group runs of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call. " +
+			"Each run's members come from the first queue read that holds its merge group, on that day or a neighbouring day. " +
+			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +
+			"The run shows the bot group in effect at the attempt's start. " +
+			"A failed run's cause comes from the run-cause record for that run, attempt and merge-group commit, not from member outcomes. " +
+			"A missing record or an unknown verdict leaves the cause unknown. " +
+			"The bot verdict applies only when its proposed group exactly matches the run's ordered members and heads. Otherwise it is not_tested. " +
+			"Outcomes are read through six hours after the day, for runs that end after midnight. " +
+			"bot_runs lists push runs of ci.yaml on automation/merge-bot/ branches created on the day, which the bot started. " +
+			"failures lists no_group, no_run, memberships_unknown, bot_ran_ci or day_not_over, or is empty when the day stands. " +
+			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. Missing merge bot records return 404 FEATURE_OFF. " +
+			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE.",
 		Handler:  s.getMergeBotShadow,
 		Query:    mergeBotDayQuery{},
 		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
