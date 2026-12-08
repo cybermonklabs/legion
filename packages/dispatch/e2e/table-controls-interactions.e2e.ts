@@ -5924,9 +5924,8 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   ).toBe(true);
 });
 
-// INFRA-3135, round 29 (the implementer's own row, named in the bar-return design note): the
-// bar's Snooze names its rows as leaving from the pick until the first read of the Inbox the list
-// adopts after the write, and the bar's hand-off waits only while a named row is still listed.
+// The bar's Snooze names its rows as leaving from the pick until the first read of the Inbox the
+// list adopts after the write, and the bar's hand-off waits only while a named row is still listed.
 // Under `?group=none` the snoozed rows leave the list once the write lands, in the commit the
 // bar goes in (in Chromium 14 ms after the writes land), while the read that will end their names
 // is still out. The Inbox's rows come in its live view's frames, so with every frame of that view

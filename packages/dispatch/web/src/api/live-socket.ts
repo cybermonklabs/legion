@@ -1,6 +1,6 @@
 // The page's one live socket: one websocket to `GET /ws/live` per query client, over which every
 // live subscription of the page runs. The Delivery and Pipeline pages' live-owned queries
-// (`meta.live`, `api/queries.ts`'s three delivery reads) subscribe to their views (LEGION-690):
+// (`meta.live`, `api/queries.ts`'s three delivery reads) subscribe to their views:
 // Dispatch answers each with a snapshot, the matching GET route's body, and from then on sends only
 // what changed, and this client writes both into the query cache with `setQueryData`, so the page
 // renders them as any read. A list view - the agents roster, the reader's own credential requests

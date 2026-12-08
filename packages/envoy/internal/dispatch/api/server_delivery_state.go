@@ -19,7 +19,7 @@ type serverDeliveryState struct {
 	deliveryHub *deliveryHub
 	// deliveryAcceptLatency measures how long a delivery attempt took to be accepted.
 	deliveryAcceptLatency *metrics.Histogram
-	// eventRelay is the live feed every events subscription and the delivery hub read (INFRA-66),
+	// eventRelay is the live feed every events subscription and the delivery hub read,
 	// and the list hub's marks (subscribeMarks), on every server register mounts: it starts its
 	// listening connection on the first of them to subscribe and stops it with the last.
 	eventRelay *eventStreamRelay

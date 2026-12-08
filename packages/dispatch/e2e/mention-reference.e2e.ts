@@ -210,8 +210,6 @@ test("one party named twice delivers once, eleven are refused, and a person alon
 
     // A person is a party nothing is delivered to, so a body naming one and a mode typed in
     // front of it is written and reaches nobody - never refused for naming no recipient.
-    // Stop the clock before filling, then advance one browser second of the held press.
-    // The assertions prove the old pill is present after mouse.down and gone before mouse.up.
     await pauseClock(page);
     await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
     await expect(firstRolePill).toHaveCount(1);

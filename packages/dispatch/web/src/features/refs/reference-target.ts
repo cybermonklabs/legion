@@ -799,9 +799,9 @@ export function useReferenceData(
   // A session is a target while Dispatch holds any record of it: listed by the registry read the
   // page already sends, or, for one that read does not list, answered by the one batched read of
   // the page's unlisted sessions. An ended session keeps its conversation, so it stays a link; an
-  // id no agent ever held does not (R8). While a session reference is drawn it names the session
+  // id no agent ever held does not. While a session reference is drawn it names the session
   // in the scoped view of the page's set, which the shell holds, so a session renamed since the
-  // page loaded reads as it is called now (R4) - in a draft's pill as in the record. A role
+  // page loaded reads as it is called now - in a draft's pill as in the record. A role
   // reference names the role in the same view, by `role=T` alone, so it follows whoever holds the
   // role through the one rule of what a known role is (`role-holders.ts`), which the picker's role
   // rows follow too, and a role a session takes up while the page is open comes to be named. A
@@ -1205,7 +1205,7 @@ export interface ReferenceLabel {
  *   loads, and where its read failed for any reason but that it does not exist, it reads as the
  *   key and the kind; a post Dispatch answered does not exist, or refused (an id no post can
  *   carry, a short id that names no one post, a post the reader may not see: `refused`), has no
- *   words, so the written words stand (R8). One its author deleted reads as its citation, then
+ *   words, so the written words stand. One its author deleted reads as its citation, then
  *   the deleted line's words (`deletedLineText`), never as the headline of its emptied body, and
  *   one its author edited as its citation then ` · edited`, as the post's byline writes it
  *   (`EditedMark`);

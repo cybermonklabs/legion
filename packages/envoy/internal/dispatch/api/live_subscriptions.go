@@ -199,7 +199,7 @@ func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.s
 // kind's shape, a sub past the cap) changes nothing. Otherwise the subscription the sub held ends
 // first, so a refusal from a hub or the kind leaves the sub holding nothing; but a delivery view
 // in a delivery view's place is the delivery hub's to replace, and that hub keeps the earlier one
-// when it refuses the new, as it always has. A list view's resume is the list hub's to read: one
+// when it refuses the new. A list view's resume is the list hub's to read: one
 // it cannot read is answered a snapshot of that view, never refused (listHub.Subscribe).
 func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	sub := frame.Sub

@@ -1995,7 +1995,7 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
   }
 });
 
-// INFRA-626. A selected session that leaves the listener's live list is still a recipient: Envoy
+// A selected session that leaves the listener's live list is still a recipient: Envoy
 // may know it and it may simply be stopped, in which case the send is stored for it and reaches
 // it when it runs again. Only the listener can tell that session from one it has never heard of,
 // so the composer leaves the judgment to the server, which names on the broadcast whatever it

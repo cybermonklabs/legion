@@ -976,7 +976,7 @@ func TestAnAgentsViewNamesAQueryOrAllAndNothingElse(t *testing.T) {
 
 // An agents view is held to every member its frame names, whatever the member's value: one that
 // names both query and all is refused though one of them is false or null, and so is one naming a
-// member the kind does not read, by its name, and one with no usable scope, as before. A member is
+// member the kind does not read, by its name, and one with no usable scope. A member is
 // matched as the frame's decode matches it, ignoring case, and seen is read by its value: a view
 // naming seen false is served and holds no seen entry.
 func TestAnAgentsViewFrameIsHeldToEveryMemberItNames(t *testing.T) {

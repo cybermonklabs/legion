@@ -197,8 +197,8 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
 
     // The answer, in the reading pane. Once the page has read its Inbox again after the answer
     // landed - its threads read, and the frame of the Inbox's view that takes the answered ask
-    // out - no row of that ask stays, neither the ask's nor its thread's: at the parent of R1's
-    // commit the thread's row is drawn there then, read. The thread stands in the Dismissed view.
+    // out - no row of that ask stays, neither the ask's nor its thread's.
+    // The thread stands in the Dismissed view.
     await selectRow(page, ask);
     const pane = inboxPane(page);
     await pane.getByRole("radio", { name: "Ship" }).check();

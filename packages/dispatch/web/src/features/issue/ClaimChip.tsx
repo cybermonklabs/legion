@@ -108,7 +108,7 @@ export function claimIsTakeable(
  * name's own not-running mark, because that claim is free for the taking and a chip that looked
  * held would hide pickable work — the same judgement the Unclaimed filter makes through
  * `claimIsTakeable`. A holder that has only missed its heartbeats reads "· unresponsive since
- * <heartbeat>", the state and the moment R5 asks the chip for, and keeps the held tone while
+ * <heartbeat>", the state and the moment, and keeps the held tone while
  * the server would still refuse a take: the chip also names the moment the issue comes free
  * (`liveness`, the issue read's own `takeable_at`), so a reader waiting on it knows how long.
  * Past that moment the chip reads "· takeable now" and wears the free tone, because the server

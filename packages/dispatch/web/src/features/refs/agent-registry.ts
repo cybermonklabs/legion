@@ -88,7 +88,7 @@ import { roleHolders } from "./role-holders";
 /** A session's running state, from the registry only. `running`: listed by the latest answer
  *  naming it, with the listener calling it live. `unresponsive`: listed, but past the listener's
  *  live window and inside its gone horizon - it has missed heartbeats, it has not ended, and it
- *  keeps its roles and claims (dispatch://INFRA-392). `not-running`: the latest answer naming it
+ *  keeps its roles and claims. `not-running`: the latest answer naming it
  *  came from a view that withheld no session (`complete`) and does not list it. `unknown`: no
  *  answer naming it yet, the latest one failed, or the view that names it withheld a session and
  *  does not list it, which may be that one. A row from a server that names no state is `running`,

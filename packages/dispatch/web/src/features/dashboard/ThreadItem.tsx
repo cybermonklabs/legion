@@ -225,7 +225,7 @@ function ReplyThread({
         // The composer holds the view of every session without `seen` while its draft names a
         // party it delivers to, and its picker holds the full list while it is open; otherwise it
         // reads the state rows of what it delivers to - its thread's target - from the scoped
-        // views. Drawing it with a draft that names nobody sends no full list read (R8).
+        // views. Drawing it with a draft that names nobody sends no full list read.
         <MentionComposer
           agentNames="cache"
           box="inbox-thread-reply"

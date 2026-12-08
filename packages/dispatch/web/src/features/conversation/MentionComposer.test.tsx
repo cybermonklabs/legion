@@ -152,11 +152,7 @@ interface ComposerOptions {
    *  these props would be (`DISPATCH_WRITING_BOXES`). */
   box?: DispatchWritingBox;
   closed?: boolean;
-  /** Draws the composer as the Conversation's docked one (`docked`). */
-  docked?: boolean;
   edit?: { body: string; id: string };
-  /** The host's frame around the composer (`frame`). */
-  frame?: ComponentProps<typeof MentionComposer>["frame"];
   heldSend?: boolean;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
@@ -203,9 +199,7 @@ function renderComposer(options: ComposerOptions = {}) {
         anchor={props.anchor}
         box={props.box ?? boxFor(props)}
         closed={props.closed}
-        docked={props.docked}
         edit={props.edit}
-        frame={props.frame}
         heldSend={props.heldSend}
         kind={props.kind}
         seedMentions={props.seedMentions}

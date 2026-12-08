@@ -56,7 +56,7 @@ export function CommentBox({
   );
   // The composer reads the registry only for the parties its draft names: the view of every
   // session without `seen` while it names one it delivers to, and the full list while its picker
-  // is open. Drawing the box names nobody and sends no agents read (R8).
+  // is open. Drawing the box names nobody and sends no agents read.
   return (
     <MentionComposer
       agentNames="cache"

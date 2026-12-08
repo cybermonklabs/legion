@@ -321,8 +321,8 @@ export type LiveAgentFrame =
 /** Dispatch ended this subscription. `behind` means it fell behind or lost session frames.
  *  An agent view loses frames when Dispatch's NATS connection drops while the view is open,
  *  or its session stops answering while the view holds frames for replay.
- *  `dropped` means the relay dropped the viewer, a connection to the page was lost, a relay call
- *  failed, or `moveViewers` could not re-read a list viewer after an access or mark-feed change.
+ *  `dropped` means the relay dropped the viewer, a relay call failed, or `moveViewers` could not
+ *  re-read a list viewer after an access or mark-feed change.
  *  The page subscribes again at once. An agent view rebuilds from the session's replay or
  *  reports that no responder is available. */
 export interface LiveEnded {

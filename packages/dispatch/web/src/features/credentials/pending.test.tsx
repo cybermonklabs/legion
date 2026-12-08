@@ -52,7 +52,7 @@ test("credentialPendingQuery is the view's live-owned read, never stale, on no t
   expect(query.refetchOnReconnect).toBe(false);
 });
 
-// LEGION-575 round 2. A broker read that fails after a list already loaded must not blank a good
+// A broker read that fails after a list already loaded must not blank a good
 // list: `useCredentialRequests` keys `status: "failed"` off a first load's failure alone, so the
 // Inbox's section, its empty state and the Needs-you count keep a real pending request while the
 // view says Dispatch's last read of the broker failed, as its body keeps the rows it held.

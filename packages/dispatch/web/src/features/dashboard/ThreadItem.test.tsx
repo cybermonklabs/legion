@@ -238,7 +238,7 @@ test("a reply kept for a deleted root names its author from the cache and reads 
 });
 
 // The reply control reads the full list only while its draft names a party or its picker is open:
-// drawn, and reached by focus, with a draft that names nobody, it sends no agents read (R8); once
+// drawn, and reached by focus, with a draft that names nobody, it sends no agents read; once
 // its draft names a party, it holds the view of every session without `seen`, whose rows give the
 // mode that party takes, and reads no route.
 test("the reply control sends no agents read while its draft names nobody, and holds the view of every session once its draft names a party", async () => {

@@ -6058,20 +6058,13 @@ test("the Delivery page's session-groups editor draws no count from the previous
 });
 
 // SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
-// INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-24 08:07Z and the
-// round-23 rule (an instance in main's code, in a file this pull request changes, is fixed here).
-// Measured in builds Jobs infra-3135-c-h-n62l7 (head 8e7e463a) and infra-3135-c-m-672j8 (main
-// 0dbe5048), and infra-3135-c-b-qzzxg (34dc6a07), in Chromium, Firefox and WebKit at 1440x900: with
-// the agent list (`GET /api/v1/agents`) held, the Claimed by filter offers "Nobody or lapsed, 1
-// issue" over an unclaimed issue and one claimed by a session that is no longer running; once the
-// list answers it offers "Nobody or lapsed, 2 issues". Which claims have lapsed is the registry's
-// answer, on the List the states read of the sessions holding its claims
-// (`GET /api/v1/agents/states`, IssuesTable.tsx:196-199); until it answers every claim is judged
-// held (issues-table-data.ts:150, `claimIsTakeable` over a registry whose states are `unknown`),
-// and the table hands its header filters the counts with no gate (`filterCounts={openFacets}`, no
-// `filterCounted`, IssuesTable.tsx:596).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
+// The List's Claimed by filter draws no count of lapsed claims until the state rows of the
+// sessions holding its claims have answered. An unknown state is judged held, so the unclaimed
+// issue and the issue held by a stopped session cannot be counted as the final lapsed set before
+// that answer. The states read supplies that judgment (`GET /api/v1/agents/states`,
+// `claimIsTakeable`). The table's header filters must wait for it as well. This row covers
+// Chromium, Firefox and WebKit at 1440x900, before and after the held agents snapshot. The engine
+// tags are selected as described in e2e/README.md, "The Playwright configuration".
 // SLOW(>=2s): two issues and a claim, then the filter before and after a held agents snapshot.
 test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit", async ({
   page,
@@ -7372,26 +7365,16 @@ test("Take out of epic with the row now at the place of the row marked last cut 
   ).toEqual(landings.map(() => true));
 });
 
-// INFRA-3135, round 28 (the tester's), by the architect's rulings of 2026-11-25 13:01Z ("a count
-// is drawn once every read it counts has answered; a read that a count does not count never hides
-// it") and 17:5xZ (F5: while a Claimed-by narrowing that needs the agent registry is on, and
-// before the registry's first read answers or settles on its error, no column draws a count;
-// after that the per-value rule applies). Measured at 5a444912 in builds Job
-// infra-3135-f8-h1-sn5q6, in Chromium, Firefox and WebKit at 1440x900: with the agent list
-// (`GET /api/v1/agents`) refused every time and Nobody or lapsed picked, the header filters draw
-// their counts once the page says it could not check which claims have lapsed, and lose them
-// again while each later poll of the list is out: Assignee offers "alice" where it offered
-// "alice, 2 issues" a moment before. The list has never answered, so each poll's read puts the
-// registry's query back to pending (`isError` false, `known` false), and
-// `registryPending = wantsFree && !registry.known && !registry.isError` (IssuesTable.tsx:505)
-// then hides every column's count, where the registry's first read settled long before. The rows
-// the list holds are the same before and during that read: every claim counts as held while no
-// read has answered. The roster reaches the List through the agents view, so the row holds a
-// later answer of that view, after a reconnect (`gateListFrames`). The control: before that held
-// answer, with the view's first answer saying the listener is unreachable, the same filters draw
-// these counts.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
+// A count is drawn once every read it counts has answered. A read it does not count never hides
+// it. While a Claimed by narrowing needs the registry and its first answer has not settled, no
+// column draws a count. After an answer or error, the per-value rule applies. A refusal leaves
+// the registry's state unknown (`known` and `isError` distinguish the first pending answer from
+// a settled failure), so each claim is judged held. With those same rows kept, a later
+// agents-view answer held after a reconnect (`gateListFrames`) must not hide counts that do not
+// depend on a new registry judgment. The control is the settled first failure, which says that
+// the listener is unreachable and draws those same counts. This row covers Chromium, Firefox
+// and WebKit at 1440x900. The engine tags are selected as described in e2e/README.md,
+// "The Playwright configuration".
 // SLOW(>=2s): one project on the List, read with the agent list refused, and one later answer of the agents view held.
 test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out @firefox @webkit", async ({
   page,
@@ -7607,26 +7590,15 @@ test.describe("with touch on, as on a phone", () => {
   });
 });
 
-// INFRA-3135, round 29 (the tester's), by the agent-registry commit's own words (07c9100e,
-// features/refs/agent-registry.ts:202-204: "a view that says what it could not check names the
-// same reason throughout, and never Envoy as unreachable while it is the agent list refilling"),
-// F5 of the architect's ruling of 2026-11-26 04:4xZ (the failure's reason is kept per query client)
-// and 13:01Z (a notice that comes and goes per poll is a defect). Measured at b04db619 in builds
-// Job infra-3135-rg-h-4c9dg, in Chromium, Firefox and WebKit at 1440x900 with the shell's own 15 s
-// poll: with the agent list answering 503 ENVOY_REFILLING from the start and Nobody or lapsed
-// picked, the List says the agent list is refilling, and about five minutes in, for the length of
-// one poll's read, says "Envoy listener unreachable." instead (Chromium at 311.6 s to 314.7 s,
-// Firefox 313.4 s to 315.7 s, WebKit 313.9 s to 316.6 s). The reason is kept as the data of the
-// query `["agents", "failure"]` (agent-registry.ts:180, written at :207-209), which no view
-// observes, so the query client removes it at its garbage-collection time, five minutes after it
-// was made, and `setQueryData` does not move that time; while the next poll is out the list's
-// query has cleared its own error, so `refilling` (:210-212) reads nothing and the page names the
-// listener as unreachable. The row drives the same five minutes on the page's clock, and reads the
-// notice while a later answer of the agents view is held after a reconnect, where the poll was out,
-// in the first minute and five minutes on. The control: in the first minute the notice names the
-// agent list refilling.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
+// A view that could not check the registry keeps the same reason throughout a later read.
+// A listener that is refilling must not be called unreachable. Keep the failure reason per query
+// client through a later pending answer and across the five-minute cache-collection boundary:
+// `setQueryData` alone does not extend the garbage-collection time of an unobserved query.
+// The row uses the page's clock to inspect the refilling notice in the first minute and five
+// minutes later, while a subsequent agents-view answer is held after a reconnect. Its control is
+// the initial 503 ENVOY_REFILLING answer with Nobody or lapsed selected. The same notice must
+// remain in Chromium, Firefox and WebKit at 1440x900. The engine tags are selected as described
+// in e2e/README.md, "The Playwright configuration".
 // SLOW(>=2s): one project on the List, its clock moved five minutes, and two later view answers held.
 test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute @firefox @webkit", async ({
   page,

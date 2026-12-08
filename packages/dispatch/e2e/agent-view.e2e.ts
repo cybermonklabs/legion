@@ -1198,7 +1198,7 @@ function listedSession(
   return { ...planner, capabilities, last_seen: Date.now() - 5_000, session_id: sessionID, title };
 }
 
-// R2 (INFRA-4325). A session that does not answer the live view says so in the header and in one
+// A session that does not answer the live view says so in the header and in one
 // line: above the messages Dispatch keeps when the transcript holds any, and in the empty
 // transcript's place when it holds none. Either of two sources says a session is silent, and
 // each says it in its own words. The relay hears nobody on the session's control subject: the

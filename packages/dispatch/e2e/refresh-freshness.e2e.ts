@@ -31,7 +31,7 @@ import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
-// INFRA-492: what an open page shows must still follow the writes it shows, once an event
+// What an open page shows must still follow the writes it shows, once an event
 // refreshes only what it can change. Each test writes as another party through the API while
 // alice's page stays open, with no reload. Ordinary refreshes keep the 2 s assertion; the held
 // Inbox answer follows the Inbox view's 5 s bound.

@@ -23,24 +23,23 @@ interface Party {
 }
 
 /**
- * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10), in the main column: the chooser of
- * the agent, then the box, which holds the caret once New thread opens. It writes a message to an
- * agent, and nothing else.
+ * New thread, in the main column: the chooser of the agent, then the box, which holds the caret
+ * once New thread opens. It writes a message to an agent, and nothing else.
  *
- * The chooser lists the parties the `@` picker offers on `main` (`useRefPicker.ts`): the live
+ * The chooser lists the parties offered by the `@` picker (`useRefPicker.ts`): the live
  * sessions and the roles they hold (`mentionOptions`), then the issue's Legion roles that no live
  * session holds (`stoppedRoleOptions`), which a list that is not current leaves out, as the picker
  * does. Each is drawn by its name and its detail, both values of the registry, and a live party,
  * after them, by when its session was last seen, the line the `@` picker draws there
  * (`DetailAndSeen`). A field above them filters them by the name and the detail. It reads what the
- * picker reads for its parties and nothing else (R15): the full agent list (`useAgentRows`, the
+ * picker reads for its parties and nothing else: the full agent list (`useAgentRows`, the
  * view of every session with its seen times, held while New thread is open) and the issue's
  * collaborators. Both go out as New thread opens, not
  * before, and the chooser draws its parties once both have answered, so it never lists the live
  * ones alone.
  *
  * The box is this part's own `MessageBox` (`threads-new-thread` in `DISPATCH_WRITING_BOXES`), so
- * `@` offers nothing and stores no mention (R11). It offers Send once an agent is chosen and it
+ * `@` offers nothing and stores no mention. It offers Send once an agent is chosen and it
  * holds words. Send writes a root message of the issue with the chosen party's target, in the mode
  * `plainDelivery` gives its live session's capabilities, or `aside` for a role no live session
  * holds, as `features/search/new-issue.ts` sends one. Where the chosen live party advertises no

@@ -64,11 +64,10 @@ function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow 
 }
 
 /**
- * A box of Threads that writes a message (dispatch://INFRA-5704/spec#b-r-mentions, R9, R11): the
- * box under an entry of a message thread, the one at its foot, and New thread's. It is this
- * part's own field and no `MentionField`, so `@` offers nothing and stores no mention: a message
- * names its agent by its target (R11). Its row of the writing list (`threads-message`
- * in `DISPATCH_WRITING_BOXES`) is not covered for the same reason.
+ * A box of Threads that writes a message: the box under an entry of a message thread, the one
+ * at its foot, and New thread's. It is this part's own field and no `MentionField`, so `@` offers
+ * nothing and stores no mention: a message names its agent by its target. Its row of the writing
+ * list (`threads-message` in `DISPATCH_WRITING_BOXES`) is not covered for the same reason.
  *
  * Send writes `POST /api/v1/issues/{key}/messages` through the write store, under this part's own
  * write kind (`threadMessageWrite`), with the words, the message it answers and the thread's
@@ -77,18 +76,18 @@ function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow 
  * entry's Reply, Escape - and comes back shows them again, as a `MentionComposer` box does. They
  * leave the store once Dispatch took the message. While a send is out the field is held, and a
  * refusal says why beside Retry with the words kept. A box with no address yet, New thread's
- * before the reader chose its agent, offers no Send (R10). A box whose message answers none, New
+ * before the reader chose its agent, offers no Send. A box whose message answers none, New
  * thread's, writes a new thread: its write is named New thread and its refusal says the message
  * was not sent, where a reply's says the reply was not.
  *
  * Where the session the registry lists for the thread's target advertises no delivery mode
  * (`deliveryModesOf`), the box says before the send that a send to it records a failed attempt,
- * as `plainDelivery`'s contract and a message box on `main` (`MentionComposer`) say (R10), and
- * the send goes as it would without the warning. The box names its target in the page's registry
- * and holds no view of its own (R15): the shell holds the scoped view of it with the page's other
- * names, and New thread's chooser holds the view of every session while it is open. Only a current read says
- * a party takes no message: a registry not read, a failed read and a role no listed session holds
- * say nothing of the modes a party takes.
+ * as `plainDelivery`'s contract and `MentionComposer` say. The send goes as it would without the
+ * warning. The box names its target in the page's registry and holds no view of its own: the shell
+ * holds the scoped view of it with the page's other names, and New thread's chooser holds the view
+ * of every session while it is open. Only a current read says a party takes no message.
+ * A registry not read, a failed read and a role no listed session holds say nothing of the modes
+ * a party takes.
  */
 export function MessageBox({
   address,

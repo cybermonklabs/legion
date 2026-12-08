@@ -204,7 +204,7 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	//
 	// An ask is open here while its row and its node both say so (askOpenOf): the row's state
 	// lets the partial index asks_open (0001) pick the candidates out of every ask of the
-	// instance, and the node, the state every row here shows (scanAskRead), decides (R3). An
+	// instance, and the node, the state every row here shows (scanAskRead), decides. An
 	// owner's lists by state read one owner's asks through that owner's own index and pick by the
 	// node alone (listIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
 	// test would probe the node of every ask stored. At a cut the asks shadow names no node, so
@@ -216,8 +216,8 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	// (inboxSubjects), so the walk climbs once for the page rather than once per row, and from no
 	// issue the read cannot answer.
 	//
-	// At a cut the inbox applies the same rule to the records at the cut (decision 10 of
-	// INFRA-4620's plan). The caller's snoozes keep no history, so the read joins none and each
+	// At a cut the inbox applies the same rule to the records at the cut.
+	// The caller's snoozes keep no history, so the read joins none and each
 	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.

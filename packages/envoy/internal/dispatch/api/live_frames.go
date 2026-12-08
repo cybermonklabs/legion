@@ -218,8 +218,8 @@ type LiveAgentFrame struct {
 // LiveEnded says Dispatch ended the subscription Sub. "behind" means it fell behind or lost
 // session frames. An agent view loses frames when Dispatch's NATS connection drops while the
 // view is open, or its session stops answering while the view holds frames for replay.
-// "dropped" means the relay dropped the viewer, a connection to the page was lost, a relay call
-// failed, or moveViewers could not re-read a list viewer after an access or mark-feed change.
+// "dropped" means the relay dropped the viewer, a relay call failed, or moveViewers could not
+// re-read a list viewer after an access or mark-feed change.
 // The page subscribes again at once. An agent view rebuilds from the session's replay or
 // reports that no responder is available.
 type LiveEnded struct {
@@ -236,8 +236,8 @@ type LiveEnded struct {
 const liveEndedBehind = "behind"
 
 // liveEndedDropped is an ended frame's reason when the relay drops an agent view or its relay call
-// fails. Relay drops include a lost connection on the way to the page. It also covers a list view
-// whose reader's viewer moveViewers cannot read again on an access change or a take of the mark feed.
+// fails. It also covers a list view whose reader's viewer moveViewers cannot read again on an
+// access change or a take of the mark feed.
 const liveEndedDropped = "dropped"
 
 // liveEnded is the frame ending sub, for reason.
@@ -319,7 +319,7 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 // each of its files. What a view names beside its kind is its parse's to read and refuse, but for
 // a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
 // project's daemon (the timeline, measures and pipeline) before that kind's parse runs. An
-// existing kind's parse ignores an `issue` member of any type, as it always did, and only
+// existing kind's parse ignores an `issue` member of any type, and only
 // legion_issue's reads one. A list view kind's entry (listLiveKinds) declares only how its body
 // is sent, which is all encodeDeliveryBody and diffDeliveryBody read of it.
 type deliveryLiveClasses struct {

@@ -1,4 +1,4 @@
-// Applies a delivery or list view's `delta` frame from GET /ws/live (LEGION-690) to the body the
+// Applies a delivery or list view's `delta` frame from GET /ws/live to the body the
 // page holds, and its revision changes to the revisions the page holds. Pure: no React, no cache.
 // Dispatch sends only what moved, so every field, list item, map entry and count the delta does
 // not name stays the very object it was, and a delta that names nothing returns the body itself,
