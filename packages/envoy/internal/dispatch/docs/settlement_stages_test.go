@@ -3,14 +3,17 @@ package docs
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A settlement's stages are tested one at a time, each over a live service and its PostgreSQL:
@@ -116,6 +119,78 @@ func TestSettlementTakeHoldsTheRoomsLiveInstance(t *testing.T) {
 	if settle.generation != generation {
 		t.Fatalf("take stands at generation %d, want the room's %d", settle.generation, generation)
 	}
+}
+
+// take of a room no room holds: during a shutdown that may not load the document it ends the
+// settlement and loads nothing; otherwise it warms the room, and when a close retires the room
+// between that warm-up and take's read of it, it stops short on the replaced room, holding no
+// document, so its retry decides by the room's generation (retrySettleLocked). Each case's
+// service runs on a held clock that nothing moves, with its settle window stagedAhead, so no
+// settlement but the take the case calls runs before its assertions, and take's warm-up waits on
+// the test binary's deadline alone (testwait.Context).
+func TestSettlementTakeOfARoomNoRoomHolds(t *testing.T) {
+	t.Parallel()
+	t.Run("during a shutdown that may not load it", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+		service.settle = stagedAhead
+		seedServiceText(t, service, artifactID, "Context.\n")
+		closeDocumentRoom(t, service, artifactID)
+		service.shutdownRooms.Store(artifactID, struct{}{})
+		testcleanup.Add(t, func() { service.shutdownRooms.Delete(artifactID) })
+
+		settle := stageSettlement(t, service, artifactID)
+		var stopped error
+		settle.stoppedShort = func(err error) settleOutcome {
+			stopped = err
+			return settleOutcome{next: settleRetry, err: err}
+		}
+		step, outcome := settle.take(testwait.Context(t), false)
+		if step != settleDone || outcome != (settleOutcome{}) || stopped != nil {
+			t.Fatalf("take answered step %v, outcome %+v, stopped short with %v; want the settlement ended with nothing more to do", step, outcome, stopped)
+		}
+		if settle.doc != nil || service.srv.GetDoc(artifactID) != nil {
+			t.Fatal("take loaded the document's room during a shutdown that may not load it")
+		}
+	})
+	t.Run("retired after its warm-up", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+		service.settle = stagedAhead
+		seedServiceText(t, service, artifactID, "Context.\n")
+		closeDocumentRoom(t, service, artifactID)
+		// The hook closes the room once, at the first entry for this document, which is take's
+		// own. It stays in place, since a settlement the service's shutdown runs may read it, and
+		// the cleanup below spends it before that shutdown, so a case that failed before take
+		// reached it leaves no close to run then.
+		var closed atomic.Bool
+		service.afterSettleWarm = func(room string) {
+			if room != artifactID || !closed.CompareAndSwap(false, true) {
+				return
+			}
+			if err := closeRoomInHelper("afterSettleWarm", service, room, true); err != nil {
+				t.Errorf("close the room between take's warm-up and its read: %v", err)
+			}
+		}
+		testcleanup.Add(t, func() { closed.Store(true) })
+
+		settle := stageSettlement(t, service, artifactID)
+		var stopped error
+		settle.stoppedShort = func(err error) settleOutcome {
+			stopped = err
+			return settleOutcome{next: settleRetry, err: err}
+		}
+		step, outcome := settle.take(testwait.Context(t), false)
+		if !closed.Load() {
+			t.Fatal("take never reached the window between its warm-up and its read of the room")
+		}
+		if step != settleDone || !errors.Is(stopped, errRoomReplaced) || outcome.next != settleRetry || !errors.Is(outcome.err, errRoomReplaced) {
+			t.Fatalf("take answered step %v, outcome %+v, stopped short with %v; want it stopped short on the replaced room", step, outcome, stopped)
+		}
+		if settle.doc != nil {
+			t.Fatal("take holds a document of a room a close retired")
+		}
+	})
 }
 
 // readLocked reads the tree the settlement reconciles, at an exact commit position, with the
