@@ -1,0 +1,29 @@
+-- 20261208053027_pg_textsearch.up.sql
+--
+-- Creates the extension pg_textsearch, whose bm25 index access method and <@> operator search's
+-- keyword half ranks by (dispatch://INFRA-8556, the design of dispatch://INFRA-4896). The statement
+-- runs in the runner's transaction, as 20261125125703_btree_gin.up.sql creates btree_gin. `if not
+-- exists` leaves an extension that was created before this migration ran as it is, at its version:
+-- an issue pod's legion-testpg creates pg_textsearch in template1, so each database it makes holds
+-- the extension already.
+--
+-- The server must load the extension's library at start: pg_textsearch's script refuses to run
+-- where shared_preload_libraries does not name it (P0001, "pg_textsearch library not loaded"), and
+-- a server that ships no pg_textsearch answers 0A000 ("extension \"pg_textsearch\" is not
+-- available"). The boot gives each of the two in Dispatch's own words (cmd/dispatch's
+-- explainMigrateError). On Cloud SQL the database flag cloudsql.enable_pg_textsearch puts it in
+-- shared_preload_libraries (https://cloud.google.com/sql/docs/postgres/pg-textsearch); every test
+-- and development Postgres of this repository runs the pgvector-textsearch image, which preloads
+-- it (.github/ci-images.yaml).
+--
+-- Who can create it depends on the server. On Cloud SQL, only a member of the role
+-- cloudsqlsuperuser can create an extension (https://cloud.google.com/sql/docs/postgres/extensions);
+-- the login dispatch is a member, as 20261125125703_btree_gin.up.sql says. On plain Postgres,
+-- pg_textsearch 1.3.1 is not a trusted extension, so only a superuser can create it there, or it
+-- comes from the template the database was made from.
+--
+-- The migration holds this one statement and ships in a release before the bm25 index: a pending
+-- migration that creates an extension takes the census's size exemptions from every pending
+-- migration after it (cmd/dispatch/README.md, "Pre-deploy census"), and the index is built on
+-- search_items, which may be above the census's table limit in production.
+create extension if not exists pg_textsearch;

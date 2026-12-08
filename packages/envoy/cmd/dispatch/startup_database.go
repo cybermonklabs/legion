@@ -267,34 +267,57 @@ func defaultWebDistDir(configured string) (string, error) {
 	return filepath.Join(cwd, "packages", "dispatch", "web", "dist"), nil
 }
 
-// explainMigrateError wraps a migration failure Postgres attributes to a missing CREATE
-// permission on the vector extension (0072_embeddings_core.up.sql's `create extension if not
-// exists vector`) with what that actually means operationally: the deployment's own bootstrap
-// (the cluster's master role, which this application's migration role is not) must create the
-// extension before this Dispatch ever boots against this database - a one-time ops dependency,
-// not a bug in the migration retried. Every other migration failure passes through unchanged.
+// explainMigrateError wraps a migration failure that means the database server lacks what
+// Dispatch's extensions need, with what that means operationally, and passes every other
+// migration failure through unchanged:
+//   - a missing CREATE permission on the vector extension (0072_embeddings_core.up.sql's `create
+//     extension if not exists vector`): the deployment's own bootstrap (the cluster's master role,
+//     which this application's migration role is not) must create the extension before this
+//     Dispatch ever boots against this database - a one-time ops dependency, not a bug in the
+//     migration retried;
+//   - pg_textsearch (20261208053027_pg_textsearch.up.sql) on a server that ships none (0A000,
+//     `extension "pg_textsearch" is not available`) or that does not preload its library (P0001,
+//     raised by the extension's own script: "pg_textsearch library not loaded"): the server must
+//     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
+//     cloudsql.enable_pg_textsearch does.
+//
 // Classified the same way the rest of this codebase classifies a specific Postgres failure
 // (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go and census.go's own
-// errors.As(..., &pgErr) checks): by the stable SQLSTATE code (42501, insufficient_privilege),
-// not by matching the fully wrapped error's text, which a locale or Postgres version could
-// change; pgErr.Message is Postgres's own unwrapped message, so the extension-name check still
-// narrows to this specific failure rather than every insufficient-privilege error any migration
-// could ever raise.
+// errors.As(..., &pgErr) checks): by the stable SQLSTATE code, not by matching the fully wrapped
+// error's text, which a locale or Postgres version could change; pgErr.Message is Postgres's own
+// unwrapped message, so the extension-name check still narrows each code to its one failure
+// rather than every error of that code any migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
 	var pgErr *pgconn.PgError
-	const insufficientPrivilege = "42501"
-	if !errors.As(err, &pgErr) || pgErr.Code != insufficientPrivilege || !strings.Contains(pgErr.Message, `extension "vector"`) {
+	if !errors.As(err, &pgErr) {
 		return err
 	}
-	return fmt.Errorf(
-		"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
-			"run as the cluster's master role, must install the vector extension before Dispatch boots "+
-			"against this database for the first time - not something retrying the migration fixes)",
-		err,
+	const (
+		insufficientPrivilege = "42501"
+		featureNotSupported   = "0A000"
+		raiseException        = "P0001"
 	)
+	switch {
+	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+		return fmt.Errorf(
+			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
+				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
+				"against this database for the first time - not something retrying the migration fixes)",
+			err,
+		)
+	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
+		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+		return fmt.Errorf(
+			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
+				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
+				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
+			err,
+		)
+	}
+	return err
 }
 
 // dashboardPublishTimeout bounds the boot's publish of its dashboard build and the prune after it.
