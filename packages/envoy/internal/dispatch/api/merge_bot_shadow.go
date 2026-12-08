@@ -29,11 +29,11 @@ type mergeBotShadowReads interface {
 	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error)
 	GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (mergebot.Group, bool, error)
 	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, bool, error)
 }
 
-// mergeBotShadowWorkflow is the workflow whose runs the report reads: the CI router, the one
-// workflow of cybermonklabs/legion that GitHub's merge queue starts (its merge_group trigger), and
-// the one a push to the bot's staging branches starts.
+// mergeBotShadowWorkflow is the CI workflow whose merge-group runs the report compares. Runs of
+// any event on the bot's staging branches violate the print-only requirement.
 const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
 
 // mergeBotStagingBranches is the prefix of the bot's staging branches,
@@ -54,6 +54,8 @@ const (
 	shadowMembershipsUnknown = "memberships_unknown"
 	shadowBotRanCI           = "bot_ran_ci"
 	shadowDayNotOver         = "day_not_over"
+	shadowGroupsNotTested    = "groups_not_tested"
+	shadowNoKnownCause       = "no_known_cause"
 )
 
 // mergeBotRunV2 is one GitHub Actions run of mergeBotShadowWorkflow: its id and attempt, the
@@ -71,8 +73,8 @@ type mergeBotRunV2 struct {
 	URL        string    `json:"url"`
 }
 
-// mergeBotShadowRunV2 compares a GitHub run with the bot group in effect at its start, including
-// a group carried from an earlier day. Membership is cumulative, null if no queue read holds it.
+// mergeBotShadowRunV2 compares a GitHub run with the proposal at its members' queue entry,
+// including an entry on an earlier day. Membership is cumulative, null where no read holds it.
 // Differences contain only pull-request numbers, heads and codes, never private issue details.
 // BotVerdict is not_tested unless the proposal has the run's base and ordered members and heads.
 // The actual run's conclusion and cause always describe its own group.
@@ -118,11 +120,10 @@ type mergeBotShadowDifferenceV2 struct {
 	Reason string `json:"reason"`
 }
 
-// mergeBotShadowFailureV2 is one reason the day fails as the bot's print-only day, which a
-// comparison of the bot's groups with GitHub's runs cannot pass with: no group recorded, no
-// merge-group run, no run whose members are known, a CI run the bot started, or a day not over.
+// mergeBotShadowFailureV2 is one reason the day cannot establish the print-only comparison.
+// Records with no members, no tested proposal and no known failed cause are not evidence.
 type mergeBotShadowFailureV2 struct {
-	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over"`
+	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,groups_not_tested,no_known_cause"`
 	Detail string `json:"detail"`
 }
 
@@ -150,6 +151,11 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	}
 	repo, day, ok := parseMergeBotDay(w, r)
 	if !ok {
+		return
+	}
+	repo = strings.ToLower(repo)
+	if !slices.Contains(s.deps.MergeWindowRepos, repo) {
+		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
 		return
 	}
 	caller, _, err := s.optionalActor(r)
@@ -196,9 +202,8 @@ func (e *mergeBotGitHubUnread) Unwrap() error { return e.err }
 // outcome and its cause. The runs are read from GitHub in windows that each list whole
 // (delivery.ListWorkflowEventRuns); a run's members and its heads' outcomes are read from the
 // day's records and those of the mergeBotShadowTail after it, and from the day before where a
-// run's merge group was read only then. bot_runs are the CI runs the bot started: push runs of
-// the workflow on a staging branch created on day. failures names each reason the day fails as a
-// print-only day.
+// run's merge group was read only then. bot_runs includes staging-branch CI runs of every
+// event created on day. failures names each reason the day fails as a print-only comparison.
 func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
 	end := day.Add(24 * time.Hour)
 	groups, err := reads.DayGroups(ctx, repo, day)
@@ -229,14 +234,14 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 	if read := now.UTC().Truncate(time.Second); read.Before(through) {
 		through = read
 	}
-	var groupRuns, pushRuns []delivery.FetchedRun
+	var groupRuns, workflowRuns []delivery.FetchedRun
 	if !through.Before(day) {
 		owner, name, _ := strings.Cut(repo, "/")
 		if groupRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "merge_group", day, through); err != nil {
 			return mergeBotShadowV2{}, gitHubRunsUnread("merge_group", repo, err)
 		}
-		if pushRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "push", day, through); err != nil {
-			return mergeBotShadowV2{}, gitHubRunsUnread("push", repo, err)
+		if workflowRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "", day, through); err != nil {
+			return mergeBotShadowV2{}, gitHubRunsUnread("all events", repo, err)
 		}
 	}
 	heads := make([]string, len(groupRuns))
@@ -283,23 +288,9 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		}
 	}
 	slices.SortFunc(groupRuns, oldestRunFirst)
-	known := 0
 	for _, fetched := range groupRuns {
-		group, hasGroup, err := reads.GroupAtOrBefore(ctx, repo, fetched.StartedAt)
-		if err != nil {
-			return mergeBotShadowV2{}, fmt.Errorf("read the merge bot's group at run %d's start: %w", fetched.RunID, err)
-		}
 		run := mergeBotShadowRunV2{mergeBotRunV2: mergeBotRunV2Of(fetched), BotVerdict: "not_tested"}
-		if hasGroup {
-			run.BotGroup = new(group.ID.String())
-			run.BotGroupAt = new(group.PassAt.UTC())
-			run.BotMembers = make([]int, 0, len(group.Members))
-			for _, member := range group.Members {
-				run.BotMembers = append(run.BotMembers, member.Number)
-			}
-		}
 		if read, ok := members.first[fetched.HeadSHA]; ok {
-			known++
 			run.MembersReadAt = &read.at
 			run.Members = make([]mergeBotShadowMemberV2, 0, len(read.entries))
 			for _, entry := range read.entries {
@@ -308,6 +299,35 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 					member.Outcome = new(mergeBotOutcomeV2Of(outcome))
 				}
 				run.Members = append(run.Members, member)
+			}
+		}
+		var entryAt time.Time
+		entryKnown := false
+		if run.MembersReadAt != nil {
+			for _, member := range run.Members {
+				at, found, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
+				if err != nil {
+					return mergeBotShadowV2{}, fmt.Errorf("read queue entry for #%d in run %d: %w", member.Number, fetched.RunID, err)
+				}
+				if found && (!entryKnown || at.Before(entryAt)) {
+					entryAt, entryKnown = at, true
+				}
+			}
+		}
+		var group mergebot.Group
+		var hasGroup bool
+		if entryKnown {
+			group, hasGroup, err = reads.GroupAtOrBefore(ctx, repo, entryAt)
+			if err != nil {
+				return mergeBotShadowV2{}, fmt.Errorf("read the merge bot's group at run %d's queue entry: %w", fetched.RunID, err)
+			}
+		}
+		if hasGroup {
+			run.BotGroup = new(group.ID.String())
+			run.BotGroupAt = new(group.PassAt.UTC())
+			run.BotMembers = make([]int, 0, len(group.Members))
+			for _, member := range group.Members {
+				run.BotMembers = append(run.BotMembers, member.Number)
 			}
 		}
 		verdict := "unknown"
@@ -321,7 +341,7 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		if hasGroup && shadowGroupWasTested(run.Members, group.Members, bases[fetched.HeadSHA], group.BaseSHA) {
 			run.BotVerdict = verdict
 		}
-		run.Differences = shadowDifferences(run, group, hasGroup)
+		run.Differences = shadowDifferences(run, group, hasGroup, entryKnown)
 		if hasGroup {
 			base := bases[fetched.HeadSHA]
 			switch {
@@ -344,19 +364,17 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		}
 		report.Runs = append(report.Runs, run)
 	}
-	slices.SortFunc(pushRuns, oldestRunFirst)
-	for _, fetched := range pushRuns {
+	slices.SortFunc(workflowRuns, oldestRunFirst)
+	for _, fetched := range workflowRuns {
 		if fetched.HeadBranch != nil && strings.HasPrefix(*fetched.HeadBranch, mergeBotStagingBranches) {
 			report.BotRuns = append(report.BotRuns, mergeBotRunV2Of(fetched))
 		}
 	}
-	report.Failures = shadowFailures(repo, day, through, now, len(groups), len(report.Runs), known, report.BotRuns)
+	report.Failures = shadowFailures(repo, day, through, now, report.Groups, report.Runs, report.BotRuns)
 	return report, nil
 }
 
-// gitHubRunsUnread is the failed read of repo's merge-group or push runs of the workflow: GitHub's
-// App key missing as it is (githubapp.ErrNoAppKey), every other failure as a read GitHub did not
-// answer.
+// gitHubRunsUnread keeps a missing App key distinct from a failed workflow-run listing.
 func gitHubRunsUnread(event, repo string, err error) error {
 	if errors.Is(err, githubapp.ErrNoAppKey) {
 		return err
@@ -364,23 +382,36 @@ func gitHubRunsUnread(event, repo string, err error) error {
 	return &mergeBotGitHubUnread{what: fmt.Sprintf("the %s %s runs of %s", mergeBotShadowWorkflow, event, repo), err: err}
 }
 
-// shadowFailures names each reason the day fails as a print-only day: a day the bot recorded no
-// group on; a day GitHub holds no merge-group run of, which compares nothing; a day of runs none
-// of whose members are known, which compares no group; any CI run the bot started; and a day not
-// over when it was read, whose runs and records are part of it.
-func shadowFailures(repo string, day, through, now time.Time, groups, runs, known int, botRuns []mergeBotRunV2) []mergeBotShadowFailureV2 {
+// shadowFailures requires nonempty proposals, actual comparisons and known failed-run causes.
+// Missing evidence, staging CI and an incomplete day cannot establish a print-only comparison.
+func shadowFailures(repo string, day, through, now time.Time, groups []mergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) []mergeBotShadowFailureV2 {
 	failures := []mergeBotShadowFailureV2{}
 	date := day.Format(time.DateOnly)
-	if groups == 0 {
-		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group of %s on %s", repo, date)})
+	nonempty := slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool { return len(group.Members) > 0 })
+	known, tested, failedCause := false, false, false
+	for _, run := range runs {
+		known = known || run.Members != nil
+		tested = tested || run.BotVerdict != "not_tested"
+		failedCause = failedCause || (mergeBotRunFailed(run.Conclusion) && run.Cause != nil && run.Cause.Known)
+	}
+	if !nonempty {
+		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
 	}
 	switch {
-	case runs == 0:
+	case len(runs) == 0:
 		failures = append(failures, mergeBotShadowFailureV2{shadowNoRun, fmt.Sprintf(
 			"GitHub holds no merge-group run of %s created on %s, so no group of GitHub's is compared", repo, date)})
-	case known == 0:
+	case !known:
 		failures = append(failures, mergeBotShadowFailureV2{shadowMembershipsUnknown, fmt.Sprintf(
-			"no queue read holds the merge group of any of the %d merge-group runs of %s on %s, so no run's members are known", runs, repo, date)})
+			"no queue read holds the merge group of any of the %d merge-group runs of %s on %s, so no run's members are known", len(runs), repo, date)})
+	}
+	if len(runs) > 0 && !tested {
+		failures = append(failures, mergeBotShadowFailureV2{shadowGroupsNotTested, fmt.Sprintf(
+			"none of the %d merge-group runs of %s on %s tested the proposed bot group", len(runs), repo, date)})
+	}
+	if !failedCause {
+		failures = append(failures, mergeBotShadowFailureV2{shadowNoKnownCause, fmt.Sprintf(
+			"no failed merge-group run of %s on %s has a known recorded cause", repo, date)})
 	}
 	if len(botRuns) > 0 {
 		ids := make([]string, len(botRuns))
@@ -497,12 +528,14 @@ func shadowGroupWasTested(actual []mergeBotShadowMemberV2, proposed []mergebot.M
 // shadowDifferences compares common heads' outcomes with the bot's decision on this run:
 // lands would merge; leaves would remove named members and retest the rest; splits and
 // runs_again would retest. Missing facts are reported, never counted as agreement.
-func shadowDifferences(run mergeBotShadowRunV2, group mergebot.Group, hasGroup bool) []mergeBotShadowDifferenceV2 {
+func shadowDifferences(run mergeBotShadowRunV2, group mergebot.Group, hasGroup, entryKnown bool) []mergeBotShadowDifferenceV2 {
 	differences := []mergeBotShadowDifferenceV2{}
 	if !hasGroup {
-		differences = append(differences, mergeBotShadowDifferenceV2{
-			Kind: "unknown", GitHub: "not compared", Bot: "unknown", Reason: "no_bot_group",
-		})
+		difference := mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "not compared", Bot: "unknown", Reason: "no_bot_group"}
+		if !entryKnown {
+			difference.GitHub, difference.Bot, difference.Reason = "queue entry unknown", "not compared", "fact_not_read"
+		}
+		differences = append(differences, difference)
 	}
 	if run.Members == nil {
 		return append(differences, mergeBotShadowDifferenceV2{

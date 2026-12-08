@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Shadow runs compare with the proposal in effect at their members' current queue entry,
+  including re-entry at the same head. The lookup uses the database membership-read time,
+  not the run's clock. Empty groups, no tested proposal and no known failed-run cause cannot
+  make a day stand. The report refuses repositories outside the merge window and detects
+  staging CI runs of every event, including workflow_dispatch.
+time: 2026-12-08T14:00:51Z
+custom:
+  Issue: merge-bot-shadow

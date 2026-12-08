@@ -210,6 +210,9 @@ type Store interface {
 	// TestedBases answers GitHub's recorded bases for the requested group heads. A head absent
 	// from the map has no tested base; the queue reader's fallback is not evidence.
 	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
+	// QueueEntryStart answers the first read of the continuous entry holding number at head,
+	// at or before the membership read at. A missing head between reads ends an earlier entry.
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, bool, error)
 	// DayGroups answers that UTC day's groups in judgement/recheck order.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
