@@ -34,15 +34,17 @@ const definition = /^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm;
 // A library a script sources, as every stage script and library writes it: one of scripts/e2e/lib
 // (`. "…/lib/<name>"`), or a package's own scripts library
 // (`. "…/packages/<package>/scripts/lib/<name>"`, as packages/envoy/scripts/lib/nats-host.sh is).
+// `${script_dir}/lib/<name>` is relative to the sourcing file's directory instead.
 const sourced =
-  /^\s*\. ".*?\/(packages\/[A-Za-z0-9_.-]+\/scripts\/lib\/[A-Za-z0-9_.-]+\.sh|lib\/[A-Za-z0-9_.-]+\.sh)"\s*$/gm;
+  /^\s*\. "(.*?)\/(packages\/[A-Za-z0-9_.-]+\/scripts\/lib\/[A-Za-z0-9_.-]+\.sh|lib\/[A-Za-z0-9_.-]+\.sh)"\s*$/gm;
 const repositoryRoot = join(import.meta.dir, "..", "..", "..");
 
 /**
  * Every script among `paths`, and every library one of them sources, under scripts/e2e/lib
  * (`. "…/lib/<name>"`) or a package's scripts/lib (`. "…/packages/<package>/scripts/lib/<name>"`),
- * and the libraries those source in turn, each path once. A harness reads the functions a script
- * reaches through it, and a test the libraries a script runs with.
+ * and `${script_dir}/lib/<name>` beside the sourcing script, then the libraries those source in
+ * turn, each path once. A harness reads the functions a script reaches through it, and a test
+ * the libraries a script runs with.
  */
 export function sourcedLibraries(...paths: string[]): string[] {
   const read = new Set<string>();
@@ -51,12 +53,16 @@ export function sourcedLibraries(...paths: string[]): string[] {
     if (read.has(path)) continue;
     read.add(path);
     for (const found of readFileSync(path, "utf8").matchAll(sourced)) {
-      const library = found[1];
-      pending.push(
-        library.startsWith("packages/")
-          ? join(repositoryRoot, library)
-          : join(import.meta.dir, library.slice("lib/".length))
-      );
+      const library = found[2];
+      if (found[1] === `\${script_dir}`) {
+        pending.push(join(dirname(path), library));
+      } else {
+        pending.push(
+          library.startsWith("packages/")
+            ? join(repositoryRoot, library)
+            : join(import.meta.dir, library.slice("lib/".length))
+        );
+      }
     }
   }
   return [...read];

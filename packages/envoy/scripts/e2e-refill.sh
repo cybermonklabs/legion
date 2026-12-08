@@ -53,6 +53,7 @@ Run the listener and a throwaway NATS server and prove, per scenario:
 Options:
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout,
                                e.g. a build of the merge base for a negative control
+                               the supplied natsd must honor -a and -p
   --out <dir>                  evidence directory (default $TMPDIR/envoy-e2e-refill); its contents
                                are replaced
   --during-refuse <command>    run with bash -c while both lists refuse with NATS down, with
@@ -255,8 +256,9 @@ say "natsd: ${natsd_binary}"
 
 # start_nats starts NATS on the rig's address, port and store, each start with a log of its own,
 # and returns once this server, not another one holding the port, answers at the address it reports
-# (e2e-local.sh's wait_for_nats). The first start sets nats_url to that address; a later one that
-# reports any other fails, since every client of the run was told the first. NATS runs in a session
+# (e2e-local.sh's wait_for_nats). It refuses a logged host outside the claim before probing it.
+# The first start sets nats_url to that address; a later one that reports any other fails, since
+# every client of the run was told the first. NATS runs in a session
 # of its own (setsid): a stopped process in this script's own process group can have the whole
 # group hung up (an orphaned group with a stopped member gets SIGHUP), which would end this script
 # the moment the interrupt scenario stops NATS.
@@ -275,6 +277,10 @@ start_nats() {
     fi
     if grep -q 'Server is ready' "$nats_log"; then
       address="$(sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$nats_log" | head -n1)"
+      if [[ "${address%:*}" != "$nats_host" ]]; then
+        say "ERR: NATS reported host ${address%:*}, not ${nats_host} claimed for this run"
+        return 1
+      fi
       banner="$(curl -s --max-time 1 "telnet://${address}" </dev/null 2>/dev/null || true)"
       if [[ "$banner" == 'INFO '* ]]; then
         if [[ -z "$nats_url" ]]; then

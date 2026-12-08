@@ -152,6 +152,32 @@ if [[ "$(uname -s)" == Linux ]]; then
     exit 1
   }
   printf 'PASS: with E2E_NATS_PORT held on 127.0.0.1, the driver ran its NATS on its own address (%s) and never dialed the holder\n' "$named"
+
+  # A port that the native argument parser refuses ends the actual driver's child before it can
+  # log readiness. The driver must report that early exit, not wait out its readiness budget.
+  status=0
+  E2E_NATS_PORT=not-a-port bash "$driver" >"$output_file" 2>&1 || status=$?
+  if ((status == 0)); then
+    cat "$output_file" >&2
+    printf 'FAIL: the driver passed with E2E_NATS_PORT=not-a-port\n' >&2
+    exit 1
+  fi
+  [[ "$(<"$output_file")" == *"ERR: the NATS server this script started ended before it was ready."* ]] || {
+    cat "$output_file" >&2
+    printf 'FAIL: the driver did not report its NATS child ending before readiness\n' >&2
+    exit 1
+  }
+  [[ "$(<"$output_file")" == *'natsd: invalid value "not-a-port" for flag -p: parse error'* ]] || {
+    cat "$output_file" >&2
+    printf 'FAIL: the driver did not show the native invalid-port diagnostic\n' >&2
+    exit 1
+  }
+  [[ "$(<"$output_file")" != *"PASS:"* ]] || {
+    cat "$output_file" >&2
+    printf 'FAIL: the driver reported PASS after its NATS child refused the port\n' >&2
+    exit 1
+  }
+  printf 'PASS: an invalid NATS port reports the native child exit before readiness and never reports success\n'
 else
   expect_occupied_refusal E2E_NATS_PORT 'the NATS server this script started ended before it was ready.'
   printf 'PASS: refuses to run against a NATS server it did not start (E2E_NATS_PORT in use)\n'

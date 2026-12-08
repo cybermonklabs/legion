@@ -4,12 +4,12 @@
 # The loopback address a NATS server a script starts itself listens on: one of its own, so no
 # client of another stack on the same machine reaches it, whatever port it gets. Sourced, never run,
 # by the scripts that start a nats-server binary or container on such an address, and by
-# e2e-refill.sh, whose --natsd-bin may run an older natsd (internal/testnats/cmd/natsd) that has no
-# -claim-for, so it claims here and passes -a at every start. A script that runs natsd needs none
-# of this otherwise: given no -a, natsd claims an address itself and names it on its `Listening for
-# client connections on <address>:<port>` line, which the script reads, and a script that restarts
-# natsd on its old port starts it the first time with `-claim-for $$`, so the claim is the script's
-# and outlasts the restart, and passes the address it read back with -a at every restart.
+# e2e-refill.sh, whose supplied natsd (internal/testnats/cmd/natsd) must honor -a and -p: it
+# claims here and passes -a at every start, without needing -claim-for. A script that runs natsd
+# needs none of this otherwise: given no -a, natsd claims its address and names it on the
+# `Listening for client connections on <address>:<port>` line, which the script reads. A script
+# that restarts natsd on its old port starts it first with `-claim-for $$`: the script owns the
+# claim through the restart and passes the address it read back with -a at every restart.
 #
 # Why. Two stacks run at once on one development machine, each with a server of its own. While a
 # stack restarts its server on its old port, its clients keep dialing that address and port, and
@@ -17,8 +17,12 @@
 # 127.0.0.1::4222): the first stack's clients then reach the wrong server, and its own restart
 # fails. A server on a loopback address no other stack's server holds is out of their reach.
 #
-# claim_nats_host BIN_DIR builds internal/testnats/cmd/loopbackhost into BIN_DIR at every call, over
-# any binary already there, and claims an address for this script's process ($$),
+# claim_nats_host BIN_DIR builds internal/testnats/cmd/loopbackhost at every call, into a private
+# directory it makes in BIN_DIR, and renames the built binary over any BIN_DIR/loopbackhost already
+# there: go build refuses to write over a file that is not an object file, such as a script, and a
+# rename within one file system puts the new binary in place whole, and only once it is built. It
+# removes that directory whether the build succeeds or fails, and claims an address for this
+# script's process ($$),
 # which it sets in nats_host. The claim is a file in /tmp/legion-loopback-hosts-<uid> naming this
 # process (internal/testport's Claim), so no other script or natsd of this user takes the address
 # while this script runs, and it is free again once this process exits, even unreleased. That
@@ -39,14 +43,23 @@ nats_host_bin=""
 # The locals carry a prefix of their own: a sourcing script's readonly variable of the same name
 # (e2e-refill.sh's bin_dir) would refuse a plain `local bin_dir`.
 claim_nats_host() {
-  local _nats_host_dir=$1 _nats_host_envoy
+  local _nats_host_dir=$1 _nats_host_envoy _nats_host_build
   _nats_host_envoy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+  mkdir -p -- "$_nats_host_dir" || return 1
+  _nats_host_dir="$(cd -- "$_nats_host_dir" && pwd)" || return 1
   nats_host_bin="$_nats_host_dir/loopbackhost"
-  mkdir -p -- "$_nats_host_dir"
-  go -C "$_nats_host_envoy" build -o "$nats_host_bin" ./internal/testnats/cmd/loopbackhost || {
+  _nats_host_build="$(mktemp -d "$_nats_host_dir/loopbackhost.XXXXXX")" || return 1
+  go -C "$_nats_host_envoy" build -o "$_nats_host_build/loopbackhost" ./internal/testnats/cmd/loopbackhost || {
     echo "nats-host.sh: internal/testnats/cmd/loopbackhost did not build" >&2
+    rm -rf -- "$_nats_host_build"
     return 1
   }
+  mv -f -- "$_nats_host_build/loopbackhost" "$nats_host_bin" || {
+    echo "nats-host.sh: the built loopbackhost did not replace $nats_host_bin" >&2
+    rm -rf -- "$_nats_host_build"
+    return 1
+  }
+  rm -rf -- "$_nats_host_build"
   nats_host=$("$nats_host_bin" -owner "$$") || {
     echo "nats-host.sh: no loopback address could be claimed" >&2
     return 1

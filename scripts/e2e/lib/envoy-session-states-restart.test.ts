@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { createServer, type Server, type Socket } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -85,8 +85,8 @@ beforeAll(() => {
 // restart_natsd call, then natsd's first start. It prints `natsd <pid> on <address>:<port>`, stops
 // natsd (stop_pid) and prints `stopped`, reads one line on stdin, which the test writes once it
 // holds 127.0.0.1 at the port, runs restart_natsd and prints
-// `restart <status> natsd <pid> reason <refusal>`. On any exit it stops the natsd it started last
-// by its pid, as the script's cleanup does.
+// `restart <status> natsd <pid> reason <refusal>`. It waits for the test to observe native INFO
+// before exiting. On any exit it stops the natsd it started last by its pid, as the script's cleanup does.
 const harnessScript = `set -Eeuo pipefail
 ${nameMissingHelpers(script)}
 root=${JSON.stringify(root)} work=$WORK evidence=$WORK/evidence timeout_hook=
@@ -108,6 +108,7 @@ read -r _
 status=0
 restart_natsd || status=$?
 printf 'restart %s natsd %s reason %s\\n' "$status" "$natsd_pid" "$reason"
+read -r _
 `;
 
 type Harness = {
@@ -174,12 +175,41 @@ async function hold(port: number): Promise<Server> {
     reached.push(`${socket.remoteAddress}:${socket.remotePort}`);
     held.push(socket);
     socket.on("error", () => {});
+    socket.write("held-listener-is-not-nats\r\n");
   });
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(port, "127.0.0.1", listening.resolve);
   await settled(`the test's listener to hold 127.0.0.1:${port}`, listening.promise);
   return server;
+}
+
+async function nativeInfo(address: string): Promise<string> {
+  const separator = address.lastIndexOf(":");
+  const socket = createConnection({
+    host: address.slice(0, separator),
+    port: Number(address.slice(separator + 1)),
+  });
+  const greeting = Promise.withResolvers<string>();
+  const closed = Promise.withResolvers<void>();
+  let received = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => {
+    received += chunk;
+    const end = received.indexOf("\r\n");
+    if (end !== -1) greeting.resolve(received.slice(0, end));
+  });
+  socket.on("error", greeting.reject);
+  socket.once("close", () => {
+    greeting.reject(new Error(`the restarted endpoint ${address} closed before INFO: ${received}`));
+    closed.resolve();
+  });
+  try {
+    return await settled(`the restarted native NATS at ${address} to send INFO`, greeting.promise);
+  } finally {
+    socket.destroy();
+    await settled("the restarted NATS probe socket to close", closed.promise);
+  }
 }
 
 // release removes the claim natsd's first start made for the harness's shell (-claim-for), and no
@@ -270,7 +300,20 @@ gate.describe("restart_natsd (envoy-session-states.sh's check 2)", () => {
       clients,
       "natsd's log names the client address of its first start, then of its restart"
     ).toEqual([address, address]);
+    const endpoint = clients[1];
+    if (endpoint === undefined) throw new Error("the restarted natsd logged no client endpoint");
+    const greeting = await nativeInfo(endpoint);
+    expect(greeting, `the actual restarted endpoint ${endpoint} greets a client`).toStartWith(
+      "INFO "
+    );
+    const info = JSON.parse(greeting.slice("INFO ".length)) as { server_id?: unknown };
+    expect(typeof info.server_id, `the native INFO contains its server_id: ${greeting}`).toBe(
+      "string"
+    );
+    expect(info.server_id, "the restarted native NATS has a nonempty server_id").not.toBe("");
     expect(reached, `the listener holding 127.0.0.1:${port} through the restart`).toEqual([]);
+    started.process.stdin.write("observed INFO\n");
+    await started.process.stdin.flush();
     await settled("the harness to exit", started.process.exited);
     expect(started.err(), "the harness's stderr").toBe("");
     expect(started.process.exitCode, `the harness's exit; it printed:\n${started.out()}`).toBe(0);
