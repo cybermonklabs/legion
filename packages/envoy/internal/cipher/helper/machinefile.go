@@ -15,8 +15,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fileowner"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fileowner"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // MachineFile is the machine login the helper keeps across restarts: the machine key the login's

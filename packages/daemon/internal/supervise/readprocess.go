@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // ProcessRead is what one read of the process a claim records found, at the moment of the read.

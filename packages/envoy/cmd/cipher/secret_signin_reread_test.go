@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 // TestATypedWriteOnALapsedSignInRegistersItAgainAndIsChecked: a person signed in on this machine

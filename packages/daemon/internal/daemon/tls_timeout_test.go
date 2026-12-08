@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/tlstimeout"
-	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout/tlstimeouttest"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // Legion's own clients: a GitHub REST call of the daemon, through the REST client its boot puts on
