@@ -49,13 +49,17 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
-Then start the last round with `request_backward_move` to the phase your prompt's acceptance part names for a parent whose pass names an older base commit, its reason naming the closed children and the parent's checks that need their code.
-The tester sizes that round like any other.
-Except on the route to `implementing`, the last round merges the base only on a trigger every pull request has: GitHub reads it `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it; the implementer then merges the base.
+Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
+The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
+The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back: once the children close, follow acceptance-steps.md.
+If the pull request merged before its last round, move nothing back. Once the children close:
+
+1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
+2. Read each `ci_check` result in `dispatch results`.
+3. Post the results in the acceptance comment, then `sign_off`.
 
 ## After your sign-off
 
@@ -94,7 +98,8 @@ A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve
 
-The implementer resolves every thread; when GitHub refuses one, act as acceptance-steps.md says.
+Only the pull request author's App resolves a thread, so the implementer resolves them all.
+When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the thread's URL and GitHub's message, for a person to resolve it, with the options resolved and could not.
 
 ## The close
 

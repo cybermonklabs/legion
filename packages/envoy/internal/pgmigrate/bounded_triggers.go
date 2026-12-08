@@ -12,19 +12,21 @@ import (
 // TRIGGER_TYPE_ROW, _BEFORE, _INSERT and _UPDATE.
 const triggerRow, triggerBefore, triggerInsert, triggerUpdate int32 = 1, 2, 4, 16
 
-// triggerRuledOut says why no statement of touching, the migration's statements that touch the
-// table, each a bounded write, can run the table's enabled trigger i (boundedTable.triggers), or,
-// as runs, in words that follow the trigger's name, why the census cannot rule that out. Each
-// statement must be one the trigger does not fire on (its events), or an insert each of whose rows
-// makes a comparison of its WHEN clause false (triggerClause, meetsClause). An update trigger
+// triggerRuledOut says why no statement indexed by touching in statements, the migration's
+// statements that touch the table, each a bounded write, can run the table's enabled trigger i
+// (boundedTable.triggers), or, as runs, in words that follow the trigger's name, why the census
+// cannot rule that out. Each statement must be one the trigger does not fire on (its events),
+// or an insert each of whose rows makes a comparison of its WHEN clause false (triggerClause,
+// meetsClause). An update trigger
 // beside an update runs whatever its clause, and so does a statement-level insert trigger. clause
 // is nil until the first insert the trigger fires on reads it, and triggerClause answers a read
 // clause with at least one comparison, so clause is not nil at the end only where the trigger
 // fires on an insert of touching and every such insert made its clause false.
-func (facts boundedTable) triggerRuledOut(i int, touching []statement) (ruledOut, runs string) {
+func (facts boundedTable) triggerRuledOut(i int, statements []statement, touching []int) (ruledOut, runs string) {
 	events := facts.events[i]
 	var clause []comparison
-	for _, s := range touching {
+	for _, index := range touching {
+		s := statements[index]
 		switch {
 		case s.node == "UpdateStmt" && events&triggerUpdate != 0:
 			return "", "fires on an update, and a statement of the migration updates the table"
@@ -132,7 +134,7 @@ func (facts boundedTable) readComparison(expr *pg_query.A_Expr, clause *[]compar
 	}
 	for _, sides := range [][2]*pg_query.Node{{expr.GetLexpr(), expr.GetRexpr()}, {expr.GetRexpr(), expr.GetLexpr()}} {
 		column, isColumn := columnOf(asText(sides[0]), "new")
-		if literal, ok := stringConstant(asText(sides[1]).GetAConst()); ok && isColumn && slices.Contains(facts.textColumns, column) {
+		if literal, ok := bareString(asText(sides[1])); ok && isColumn && slices.Contains(facts.textColumns, column) {
 			*clause = append(*clause, comparison{column: column, literal: literal})
 			return true
 		}
@@ -155,16 +157,6 @@ func asText(node *pg_query.Node) *pg_query.Node {
 	return cast.GetArg()
 }
 
-// stringConstant is the string c, a constant of a WHEN clause or of an inserted row, holds; ok
-// false where aConst does not read c, and where c holds no string (a number, a bit string, a
-// boolean or NULL).
-func stringConstant(c *pg_query.A_Const) (string, bool) {
-	if _, ok := aConst(c); !ok || c.GetSval() == nil {
-		return "", false
-	}
-	return c.GetSval().GetSval(), true
-}
-
 // meetsClause is the number, from 1, of the first row of insert, a bounded write (boundedInsert),
 // that makes no comparison of clause false, 0 where every row makes one false: a row makes one
 // false by giving its column, by the insert's column list, a string constant of other bytes, which
@@ -181,7 +173,7 @@ func meetsClause(insert *pg_query.InsertStmt, clause []comparison) int {
 			if at < 0 || at >= len(items) {
 				return false
 			}
-			value, ok := stringConstant(items[at].GetAConst())
+			value, ok := bareString(items[at])
 			return ok && value != c.literal
 		}) {
 			return row + 1

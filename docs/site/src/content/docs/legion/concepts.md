@@ -174,11 +174,9 @@ rules of any other pull request. Every test round of a parent runs on its head m
 of the pull request's base branch, once that tip carries each needed child's merge, in the
 tester's own checkout and pushed nowhere, and each result names that base commit. A parent is
 accepted on its head once each check a role runs has a pass there that names a base commit
-carrying the merge of every child the check needs. The architect sends one whose pass names an
-older commit, or none, back to `testing` if a tester step comes before acceptance; else to
-`reviewing` if a reviewer step does, where the reviewer runs those checks on the head merged with
-the base tip in its own checkout; else to `implementing` only for the merge with the base tip,
-and decides those checks itself at the merged head.
+carrying the merge of every child the check needs, and the architect sends one whose pass names an
+older commit, or none, back to `testing` (`implementing` where no tester step comes before
+acceptance, with a reason that tells the implementer to run those checks as the tester would).
 The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
 and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
 `verifying` included ([the close](#the-close)). A child's own architect starts with the child's

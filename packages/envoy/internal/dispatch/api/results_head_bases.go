@@ -74,9 +74,8 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 		}) {
 			return noBases(model.ReasonNotYetDue)
 		}
-	}
-	if len(check.Branches) != 0 {
-		branches := c.canonicalBranchScope(check.BranchScope)
+	} else {
+		branches := check.BranchScope
 		if scope == "" {
 			// heads is the memo's own (attributedHeads) unless repositoryHeads copied it.
 			heads = slices.Clone(heads)
@@ -93,28 +92,26 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 	}
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
-	ordered := true
-	if !open {
-		ordered = c.mergedInOrder(ctx, heads)
-	}
+	ordered := open || c.mergedInOrder(ctx, heads)
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	return comparison{bases: bases, subjects: subjects, unordered: !ordered}
 }
 
-// learnPartBranches collects the branch scopes read by docs.CheckBlockOf for each issue.
+// learnPartBranches parses each check's scope once for this results read and collects it per issue.
 func (c *comparisonReader) learnPartBranches(checks []model.CheckBlock) {
 	for i := range checks {
 		check := &checks[i]
 		if len(check.Branches) == 0 {
 			continue
 		}
+		check.BranchScope = c.canonicalBranchScope(docs.CheckBranchScope(check.Branches))
 		branches := c.partBranches[check.IssueKey]
 		if branches == nil {
 			branches = make(model.CheckBranchSet, len(check.BranchScope))
 			c.partBranches[check.IssueKey] = branches
 		}
 		for branch := range check.BranchScope {
-			branches[c.canonicalCheckBranch(branch)] = struct{}{}
+			branches[branch] = struct{}{}
 		}
 	}
 }

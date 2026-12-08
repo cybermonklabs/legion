@@ -2358,7 +2358,7 @@ type CheckBlock struct {
 	ComparedWith    []CheckBasis    `json:"compared_with"`
 	ComparedNothing string          `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 	PassStands      CheckPassStands `json:"pass_stands"`
-	// BranchScope is filled by docs.CheckBlockOf from Branches for matching pull request heads.
+	// BranchScope is parsed from Branches once by the results comparison; other readers leave it nil.
 	BranchScope CheckBranchSet `json:"-"`
 }
 
@@ -2368,6 +2368,7 @@ type CheckBranch struct {
 	Ref  string
 }
 
+// CheckBranchSet is the parsed branch entries a results comparison matches heads against.
 type CheckBranchSet map[CheckBranch]struct{}
 
 // Matches reports whether a branch-only or repository-qualified entry matches the head.

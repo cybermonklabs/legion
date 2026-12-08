@@ -26,17 +26,14 @@ A gap that a result lists, and that its author could close with the data and too
   A documented procedure counts only when it ran: reading it is not a run.
 
 - A `before_merge` result stands at a compared open or merged head in that result's repository.
-  A check that names `branches` needs a standing pass at every open head on those branches.
-  If none is open on those branches, it needs a pass at the final head of the last pull request to merge on them.
-  A check that names no branch needs a standing pass at every open head, across all its repositories.
-  If none is open, it needs a pass at the final head of the last pull request to merge.
-  While a pull request on a branch another check names is open, a check that names no branch is not yet due and needs no pass.
+  The check needs a standing pass at every open head, across all its repositories.
+  When none is open, only the final head of the last pull request to merge is required.
   An unordered merged set leaves the check not known.
   A result stands while no part of the check's block has changed.
   A pass and a fail at one required head read not known until one of them is retracted.
   Results at a head that is not required do not decide the check.
   After a push, record each `before_merge` check with no `ci_check` again at the new head.
-  Run it again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` and `--negative-control` carrying that pass's `negative_control` from `dispatch results --issue <issue> --json`.
+  Run it again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
 
 - An `after_merge` result counts only at a commit on the branch the issue's pull request merged into, or on the default branch.
   That commit must also be the merge of the work on that branch, or have it in its history.
@@ -50,7 +47,7 @@ A gap that a result lists, and that its author could close with the data and too
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.
   Lint, types and the unit and integration suites are CI's: read on GitHub the ones the head ran, rerun no lane as evidence, and wait for none; a slow suite the repository holds back on a pull request has no run at the head unless a label turns it on, and that is no gap in the tester's evidence.
 
-- On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, carried as *What a result is* says, its `--observed` naming the earlier pass and why the change misses it.
+- On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
 
 ## Never waiting on CI
 

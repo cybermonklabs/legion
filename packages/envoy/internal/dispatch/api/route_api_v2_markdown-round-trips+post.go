@@ -25,9 +25,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"makes, which a replacement, judged against the document it replaces, relaxes: 400 INVALID_MARKDOWN for a "+
 			"block id named on two blocks or an element this build cannot create yet, 400 INVALID_ASK_BLOCK for an ask "+
 			"that breaks its content rule, 413 REQUEST_TOO_LARGE for text whose rendering is past the bytes or the "+
-			"elements one document holds, and 400 INVALID_CI_CHECK for a check proved by CI that carries a run, takes "+
-			"a when other than before_merge or names no negative control. A text that breaks two of the rules is "+
-			"refused with the first the seed makes. A body without new_document is answered as the most permissive "+
+			"elements one document holds, 400 INVALID_CI_CHECK for a check proved by CI that carries a run, takes "+
+			"a when other than before_merge or names no negative control, and 400 INVALID_CHECK_BRANCHES for a check "+
+			"whose branches list is empty or has an invalid branch name or repository-qualified entry. "+
+			"A text that breaks two of the rules is refused with the first the seed makes. "+
+			"A body without new_document is answered as the most permissive "+
 			"replacement, one over a document that already holds what the text holds, takes the text: with the "+
 			"markdown that replacement stores, or with the first refusal every upload makes of the text. Each refusal "+
 			"of the text, whatever its status, carries the response header %s, valued %s; a caller reads only that the "+

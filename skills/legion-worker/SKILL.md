@@ -81,7 +81,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 - The merge gate follows the task's `Steps:` line: each named step runs in order, then the merger with the retro beside it (before it, on a run that started before this release).
   The default task has tester evidence, reviewer approval and architect acceptance.
-  With no tester step, the reviewer runs the checks at its head;
+  With no tester step, the implementer's evidence serves;
   with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts both.
   Only the merger runs `gh pr merge`; nobody turns auto-merge on.
 

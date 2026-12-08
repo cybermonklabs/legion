@@ -111,7 +111,7 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace))
+		text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace))
 		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
 			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the round's text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
 		}
@@ -161,18 +161,18 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	}
 }
 
-// Every role, the reviewer and the merger among them, is sent the one ask of the round, so each
-// role is given the same steps to push its work before the pod goes.
-func TestPodUpdateSendsEveryRoleTheSameAsk(t *testing.T) {
+// The reviewer creates no commit and pushes nothing (its role part), so the ask a pod round sends
+// it tells it to push nothing, and asks it to commit nothing a subagent made. A role that commits
+// is still told to push its commits and what its subagents made: the implementer, and the merger,
+// which makes and pushes the merge of the base forward in merging (roles/merger.md), whose
+// unpushed merge commit the pod's replacement would lose.
+func TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush(t *testing.T) {
 	t.Parallel()
-	workers := make([]podUpdateRole, 0, len(claim.Roles))
-	for _, role := range claim.Roles {
-		workers = append(workers, readyWorker(role))
-	}
-	rig := newPodUpdateRig(t, workers...)
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleReviewer), readyWorker(claim.RoleMerger))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
-	for _, role := range claim.Roles {
+	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
 	}
 	rig.clock.advance(time.Minute)
@@ -181,14 +181,18 @@ func TestPodUpdateSendsEveryRoleTheSameAsk(t *testing.T) {
 	for _, ask := range rig.asks() {
 		told[ask.Role] = ask.Text
 	}
-	first := claim.Roles[0]
-	for _, role := range claim.Roles {
-		text := told[role]
+	for _, role := range roles {
+		text, commits := told[role], role != claim.RoleReviewer
 		if text == "" {
 			t.Fatalf("the %s was asked nothing, want one ask", role)
 		}
-		if text != told[first] {
-			t.Errorf("the ask to the %s says:\n%s\nwant the ask to the %s:\n%s", role, text, first, told[first])
+		for _, says := range []string{"1. Push every commit that you want to keep to this issue's branch.", "Then commit and push what it made."} {
+			if strings.Contains(text, says) != commits {
+				t.Errorf("the ask to the %s holds %q: %t, want %t", role, says, !commits, commits)
+			}
+		}
+		if says := "1. You create no commit, so you push nothing."; strings.Contains(text, says) == commits {
+			t.Errorf("the ask to the %s holds %q: %t, want %t", role, says, commits, !commits)
 		}
 	}
 }
@@ -229,7 +233,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 		t.Fatalf("the sweeps enqueued %d asks, want one for each of the %d roles: %+v", len(asks), len(roles), asks)
 	}
 	for _, ask := range asks {
-		if text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace)); ask.Text != text {
+		if text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace)); ask.Text != text {
 			t.Errorf("the ask to the %s says:\n%s\nwant the round's own terms:\n%s", ask.Role, ask.Text, text)
 		}
 	}

@@ -1,16 +1,16 @@
 kind: Fixed
 body: |-
-  The pre-deploy migration census admits a block-type migration's bounded writes of a table
-  beside an enabled trigger that is not on its reviewed list when none of the migration's rows
-  can run the trigger: every statement that touches the table is one the trigger does not fire
-  on, or an insert of literal rows each of which makes a comparison of the trigger's `WHEN`
-  clause false. Before this, the census refused every type migration that sorts after the
-  question map's three `graph_tuples` triggers, which are not on the list
-  (`20261203165025_question_revisions_graph_tuples_triggers`), `20261207001559_graph_supertags_check_branches`
-  among them. A trigger whose clause the
-  census cannot read, a row that meets the clause, and an update beside an update trigger are
-  still refused, and the refusal names the trigger and why. The report names each trigger the
-  census ruled out, with why.
+  The pre-deploy migration census can rule out an enabled trigger off its reviewed list from
+  the trigger's events and `WHEN` clause. Every statement that touches the table must be one
+  the trigger does not fire on, or an insert of literal rows each of which makes a comparison
+  of the clause false. A clause the census cannot read, a row that meets it, and an update
+  beside an update trigger remain refused, with the trigger and reason in the refusal.
+  The report names each trigger this proof rules out with its reason and labels the reviewed
+  triggers separately, whether or not the writes run them.
+  `graph_tuples` keeps its stricter whole-migration question-trigger proof, including exact
+  trigger definitions and checks of every statement and earlier pending migration. The generic
+  proof cannot bypass it. That proof admits the literal tuple inserts and keyed node updates
+  of `20261207001559_graph_supertags_check_branches` without reviewing an unbounded trigger.
 time: 2026-12-07T01:11:47Z
 custom:
   Issue: pr6335

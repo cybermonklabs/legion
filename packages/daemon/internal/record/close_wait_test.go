@@ -245,6 +245,12 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	// current deploy of more than one program in the issue's repository.
 	live := cwAfterMerge("c-live", cwStands(dispatch.PassStandsUnknown, dispatch.PassStandsReasonProgramNotNamed))
 	live.Subject = dispatch.CheckSubjectProduction
+	deferred := cwCheck("c-whole", dispatch.CheckBeforeMerge, cwStands(dispatch.PassStandsNo, dispatch.PassStandsReasonNotYetDue))
+	deferred.ComparedNothing = dispatch.PassStandsReasonNotYetDue
+	// Another check's repository scope can be due while c-whole's scope still has an open part.
+	// Its diagnostic read answers both checks at one commit, where Dispatch ignores deferral.
+	atHeadWithDeferred := cwAtHead("c-before", cwPass)
+	atHeadWithDeferred.Checks = append(atHeadWithDeferred.Checks, cwAtHead("c-whole", cwPass).Checks...)
 
 	for _, tc := range []struct {
 		name  string
@@ -449,6 +455,11 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			facts: passing(CheckReadAnswer{Results: cwResults(cwPart("c-part", cwSubject(cwPartHead, 8, false, dispatch.PassStandsYes, "", "r-part"))),
 				AtMergeHead: cwAtHead("c-part", dispatch.PassStands{Answer: dispatch.PassStandsYes, Results: []string{"r-head"}, Commit: cwMergeHead})}),
 			want: CloseWait{Unread: true}},
+		{name: "a part's open passing head shares the newest merged head while another open head fails",
+			facts: passing(oneCheck(cwPart("c-part",
+				cwSubject(cwMergeHead, 8, false, dispatch.PassStandsYes, "", "r-part"),
+				cwSubject(cwPartHead, 9, false, dispatch.PassStandsNo, dispatch.PassStandsReasonFail, "r-other-fail")))),
+			want: CloseWait{Unread: true}},
 		{name: "a check that names branches no pull request is on",
 			facts: passing(oneCheck(cwPart("c-part"))),
 			want: CloseWait{Checks: []CheckWait{{Check: "c-part", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
@@ -456,6 +467,16 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 		{name: "a check that names no branch, whose one subject merged at another head with a pass, with no read at the merge's head",
 			facts: passing(oneCheck(cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "r-other")))),
 			want:  CloseWait{Unread: true}},
+		{name: "a whole-issue check that is not yet due keeps its wait reason without a diagnostic read",
+			facts: passing(oneCheck(deferred)),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonNotYetDue}}}},
+		{name: "another check's passing diagnostic read cannot decide a whole-issue check that is not yet due",
+			facts: passing(CheckReadAnswer{Results: cwResults(deferred,
+				cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, false, dispatch.PassStandsYes, "", "r-other"))),
+				AtMergeHead: atHeadWithDeferred}),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonNotYetDue}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := CloseWaitOf(tc.facts)

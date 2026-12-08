@@ -9,7 +9,7 @@ Past the review the merger merges the base forward when it merges, for a conflic
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
-1. Merge the heads of the local `legion/<KEY>` and of GitHub's, never `@`, with the base in one new commit.
+1. Merge the bookmark, never `@`, with the base in one new commit.
    Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
    `@` after a split is an empty commit with no description, which `jj git push` refuses.
 

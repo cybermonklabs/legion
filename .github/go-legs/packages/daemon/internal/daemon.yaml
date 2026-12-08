@@ -1042,10 +1042,10 @@
   - TestPodUpdateReplacesThePodWhenTheDriftClearsUnderAnOpenRound  # 0.2 s
   - TestPodUpdateRevivesNoSuspendedClaimForTheRound  # 0.3 s
   - TestPodUpdateRoundWaitsForARoleThePauseStoppedUntilTheLetOutOfItsHeldLaunch  # 0.5 s
-  - TestPodUpdateSendsEveryRoleTheSameAsk  # 0.3 s
   - TestPodUpdateSuspensionInTheLaunchTurnRefusesTheReplacement  # 0.2 s
   - TestPodUpdateTellsAPodlessRoundAnOperatorHoldsOncePastItsBound  # 0.1 s
   - TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds  # 1.2 s
+  - TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush  # 0.3 s
   - TestPodUpdateTellsTheIssueOnceOfAWorkerThatAnswersOnlyInTheNewPod  # 0.3 s
   - TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift  # 0.3 s
   - TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole  # 0.3 s

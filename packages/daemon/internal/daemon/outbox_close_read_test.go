@@ -184,6 +184,8 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	}
 	part := beforeMerge("part", []string{"legion/LEGION-208-p1"}, partHead, true)
 	whole := beforeMerge("whole", nil, partHead, true)
+	deferred := dispatch.CheckBlock{BlockID: "whole-deferred", When: dispatch.CheckBeforeMerge,
+		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNotYetDue}}
 	for _, tc := range []struct {
 		name   string
 		checks []dispatch.CheckBlock
@@ -193,6 +195,8 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 		{name: "that check while its part is open", checks: []dispatch.CheckBlock{beforeMerge("part", part.Branches, partHead, false)}},
 		{name: "a check that names no branch, whose one subject is another head", checks: []dispatch.CheckBlock{whole}, want: true},
 		{name: "the two checks together", checks: []dispatch.CheckBlock{part, whole}, want: true},
+		{name: "a check that is not yet due", checks: []dispatch.CheckBlock{deferred}},
+		{name: "a deferred check beside another check needing a diagnostic read", checks: []dispatch.CheckBlock{deferred, whole}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: tc.checks}

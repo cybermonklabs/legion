@@ -14,7 +14,7 @@ The retro commits nothing, whether it runs beside the merge or, on a run that st
 No conflict holds your active review.
 Resolving a thread changes no head, and your approval waits on no resolution.
 The implementer resolves the threads you accepted.
-Submit `REQUEST_CHANGES` for a finding that requires a change to behavior.
+Submit `REQUEST_CHANGES` for a finding that requires a change to code or behavior.
 
 `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 

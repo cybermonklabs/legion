@@ -14,4 +14,4 @@ body: |-
   also lists `not_merged`, which the v1 results already gave, beside the two new reasons.
 time: 2026-11-29T05:23:17Z
 custom:
-  Issue: INFRA-6538
+  Issue: pr6335

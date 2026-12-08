@@ -907,7 +907,7 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
 };
 
 /** How a check's state is coloured: the passed green and the failed red the page already draws
- *  a check in, and the quiet grey for the five that are neither. */
+ *  a check in, and the quiet grey for the states that are neither. */
 function checkTone(state: CheckState): string {
   if (state === "passed") return pageStateText.passed;
   return state === "failed" ? pageStateText.failed : pageStateText.quiet;

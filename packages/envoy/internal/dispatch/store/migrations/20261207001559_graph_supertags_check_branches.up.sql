@@ -45,22 +45,25 @@
 -- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
 -- bounded write, so this migration writes each tuple as a literal row, with no `on conflict`, and
 -- each type or attribute node it changes by an update of its primary key to a literal, and it reads
--- no row to write one. It sorts above 20261202010918_pull_request_link_reads, whose `create
--- sequence`, a statement of a kind off the census's keep-on list, takes the census's size
--- exemptions from every later pending migration while it is pending, and above
--- 20261203165024_question_revisions_graph_nodes_triggers and
--- 20261203165025_question_revisions_graph_tuples_triggers, whose `create trigger` statements on
--- graph_nodes and graph_tuples touch both tables with more than bounded writes, so that while
--- either is pending the census admits no later pending migration for bounded writes of that
--- table. Over a store where any of them is pending, the census therefore refuses this migration
--- where graph_nodes or graph_tuples is above its limit, so this migration's release note requires
--- the first release that holds 20261203165024 and 20261203165025, and a release that holds
--- 20261202010918, to be applied first.
+-- no row to write one. Its release requires a release holding every existing migration through
+-- 20261206140100_refs_forms_store_relay_trigger applied first, including the lower-numbered
+-- 20261130181700_artifact_reviews_carries_version. This includes
+-- 20261202010918_pull_request_link_reads, whose `create sequence` takes the census's size
+-- exemptions from every later pending migration, and 20261203165024 and 20261203165025, whose
+-- triggers touch graph_nodes and graph_tuples with more than bounded writes. It also includes
+-- every earlier migration that creates or replaces a view, function, procedure or trigger, or
+-- enables or disables a trigger or rule: questionEarlier refuses such pending code changes even
+-- on another table, since it reads no code body. After 20261203165025 those are 20261203165026,
+-- 20261203165027, 20261203183106, 20261203200310, 20261204124951, 20261205103100,
+-- 20261205103101, 20261206010000, 20261206010001, 20261206010100, 20261206010101 and
+-- 20261206140100. While any required migration is pending the census can refuse this migration
+-- where graph_nodes or graph_tuples is above its limit. The step ends at 20261206140100, the last
+-- earlier code-changing migration by number, not at 20261203165025.
 -- The rows are stated here rather than read from the file, since a migration states what the
 -- database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, in the deploy step after 20261203165025
+-- after a backfill, with the census at a one-byte limit, in the deploy step after 20261206140100
 -- (appliedBeforeLaterMigrations in cmd/dispatch/supertag_nodes_test.go), and
 -- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema applies it after
 -- 20261201075933, 20261201081635 and 20261201193844 over a backfilled store of the release before

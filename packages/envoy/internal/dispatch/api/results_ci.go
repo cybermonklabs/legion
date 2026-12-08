@@ -194,7 +194,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if err != nil {
 		return nil, err
 	}
-	reads := s.readCIHeads(ctx, heads, names)
+	var reads []ciHeadRead
+	if len(heads) > 0 {
+		reads = s.readCIHeads(ctx, heads, names)
+	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(active))
 	for _, p := range active {
 		if p.unordered {

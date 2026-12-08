@@ -30,7 +30,6 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - `not_derived_at`: `--at` names a commit that is no head Dispatch reads the run at; the line's sentence names those heads.
   Read the results again with `--at` at one of them, or with no `--at`.
-  A read with `--at` reads that one commit's history and applies no check's `branches` and no state not yet due, so decide your round from the read with no `--at`.
 
 - `neutral`, `skipped` or `cancelled`: the run concluded and proved nothing.
 
@@ -70,4 +69,4 @@ When the head's checks have settled and no run of the name answers:
 ## What the evidence is
 
 The named job is the check's proof at the head, and no role repeats it, even when it is a unit or integration suite.
-It proves only that the job passed there: the tester, or the reviewer with no tester step, still proves the real surface with the checks CI cannot run.
+It proves only that the job passed there: the tester, or the implementer with no tester step, still proves the real surface with the checks CI cannot run.
