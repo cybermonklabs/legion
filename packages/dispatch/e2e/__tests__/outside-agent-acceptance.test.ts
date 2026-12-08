@@ -893,8 +893,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           expect(each.seen).toEqual([]);
         }
       },
-      // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      // The three runs, two at once and then the third (runStandIns), each a bounded child under
+      // the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
     test(
@@ -946,8 +947,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
         expect(rowsOf(local.stdout).get("pins-end")?.got).toContain("OUTSIDE_PINS_REPO is unset");
       },
-      // The five runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short"] })
+      // The five runs, two at once, then two more at once, then the fifth (runStandIns), each a
+      // bounded child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] }, "short")
     );
 
     test(
@@ -993,8 +995,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           "the sweep's fills hold no full member's answer that can fail for GET /api/v1/github/app-installation/{owner}/{repo}"
         );
       },
-      // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      // The three runs, two at once and then the third (runStandIns), each a bounded child under
+      // the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
     test(
@@ -1058,8 +1061,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           "the sweep exited 2: UNKNOWN: GET /api/v1/example is a route the deployment's own index lists and routes.txt lacks"
         );
       },
-      // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
+      // child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
     test(
@@ -1093,8 +1097,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           expect(rowsOf(run.stdout).get("sweep")?.got).toContain(said);
         });
       },
-      // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      // The three runs, two at once and then the third (runStandIns), each a bounded child under
+      // the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
     test(
@@ -1129,8 +1134,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           expect(rowsOf(run.stdout).get("sweep")?.got).toContain(bad);
         });
       },
-      // The five runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short"] })
+      // The five runs, two at once, then two more at once, then the fifth (runStandIns), each a
+      // bounded child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] }, "short")
     );
 
     test(
@@ -1196,8 +1202,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           }))
         );
       },
-      // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      // The three runs, two at once and then the third (runStandIns), each a bounded child under
+      // the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
     test(
@@ -1232,8 +1239,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           "the sweep beside this leg wrote fills of another version than 4"
         );
       },
-      // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
+      // child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
     test(
@@ -1275,8 +1283,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
         expect(rowsOf(retried.stdout).get("T4")?.got).toContain("reads FAIL");
       },
-      // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
+      // child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
     // The leg links, at its start, the real program behind each tool its helper, its probe and
@@ -1376,8 +1385,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         }).toMatchObject({ verdicts: { P5: "FAIL" } });
         expect(rowsOf(duplicated.stdout).get("P5")?.got).toContain("what P5 read first");
       },
-      // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
+      // child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
     test(
@@ -1484,8 +1494,13 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(rowsOf(refused.stdout).get("T1")?.got).toContain("only the public leg approves");
       },
-      // The six runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+      // The six runs, two at once, then two more at once, then the last two at once
+      // (runStandIns), each a bounded child under the short bound.
+      rowLimit(
+        { atOnce: ["short", "short"] },
+        { atOnce: ["short", "short"] },
+        { atOnce: ["short", "short"] }
+      )
     );
 
     test(
@@ -1726,8 +1741,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(local.stdout).get("public")?.got).toContain("OUTSIDE_PUBLIC_COMMAND");
         expect(existsSync(join(local.state, "workflow-args"))).toBe(false);
       },
-      // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      // The four runs, two at once and then the other two at once (runStandIns), each a bounded
+      // child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
     );
 
     test(
@@ -1805,22 +1821,29 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
             "the run left no outside-edge-grants.tsv"
           );
         }
-      }
+      },
+      // The one run, a bounded child under the short bound.
+      rowLimit("short")
     );
 
-    test("grants require a holder command, not the full member's grant list", async () => {
-      const [run] = await runStandIns(browserRun({ self: "absent" }));
-      if (run === undefined) throw new Error("one run, want one");
-      expect(verdictsOf(run.stdout)).toMatchObject({ grants: "UNKNOWN", gate: "UNKNOWN" });
-      expect(run.code).toBe(2);
-      expect(rowsOf(run.stdout).get("grants")?.got).toContain(
-        "OUTSIDE_GRANTS_SELF_COMMAND is unset"
-      );
-      expect(
-        JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id
-      ).toBeUndefined();
-      expect(run.seen).not.toContain("GET /api/v1/credential-grants");
-    });
+    test(
+      "grants require a holder command, not the full member's grant list",
+      async () => {
+        const [run] = await runStandIns(browserRun({ self: "absent" }));
+        if (run === undefined) throw new Error("one run, want one");
+        expect(verdictsOf(run.stdout)).toMatchObject({ grants: "UNKNOWN", gate: "UNKNOWN" });
+        expect(run.code).toBe(2);
+        expect(rowsOf(run.stdout).get("grants")?.got).toContain(
+          "OUTSIDE_GRANTS_SELF_COMMAND is unset"
+        );
+        expect(
+          JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id
+        ).toBeUndefined();
+        expect(run.seen).not.toContain("GET /api/v1/credential-grants");
+      },
+      // The one run, a bounded child under the short bound.
+      rowLimit("short")
+    );
 
     const unsafeHolderReads = [
       ["failed command", holderSelf(), 1],
@@ -1852,22 +1875,27 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       unsafeHolderReads.flatMap(([fault, stdout, exit]) =>
         (["before", "after"] as const).map((phase) => ({ fault, phase, stdout, exit }))
       )
-    )("grants reject $fault $phase the workflow", async ({ phase, stdout, exit }) => {
-      const [run] = await runStandIns(browserRun({ self: { [phase]: { stdout, exit } } }));
-      if (run === undefined) throw new Error("one run, want one");
-      expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
-        verdicts: { grants: "UNKNOWN", gate: "UNKNOWN" },
-      });
-      expect(run.code).toBe(2);
-      const inputs = JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8"));
-      expect(inputs.grants_probe_id).toBe(phase === "before" ? undefined : serviceGrant);
-      expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
-        "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
-      );
-      expect(run.seen).not.toContain("GET /api/v1/credential-grants");
-      expect(`${run.stdout}${run.stderr}`).not.toContain("trailing");
-      expect(`${run.stdout}${run.stderr}`).not.toContain("holder adapter private diagnostic");
-    });
+    )(
+      "grants reject $fault $phase the workflow",
+      async ({ phase, stdout, exit }) => {
+        const [run] = await runStandIns(browserRun({ self: { [phase]: { stdout, exit } } }));
+        if (run === undefined) throw new Error("one run, want one");
+        expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
+          verdicts: { grants: "UNKNOWN", gate: "UNKNOWN" },
+        });
+        expect(run.code).toBe(2);
+        const inputs = JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8"));
+        expect(inputs.grants_probe_id).toBe(phase === "before" ? undefined : serviceGrant);
+        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
+          "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
+        );
+        expect(run.seen).not.toContain("GET /api/v1/credential-grants");
+        expect(`${run.stdout}${run.stderr}`).not.toContain("trailing");
+        expect(`${run.stdout}${run.stderr}`).not.toContain("holder adapter private diagnostic");
+      },
+      // The one run, a bounded child under the short bound.
+      rowLimit("short")
+    );
 
     test.each([
       {
@@ -1900,20 +1928,25 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         }),
         verdict: "PASS",
       },
-    ])("grants retain holder and probe: $change", async ({ after, verdict }) => {
-      const [run] = await runStandIns(browserRun({ self: { after: { stdout: after } } }));
-      if (run === undefined) throw new Error("one run, want one");
-      expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
-        verdicts: { grants: verdict, gate: verdict },
-      });
-      expect(run.code).toBe(verdict === "PASS" ? 0 : 2);
-      expect(
-        JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id
-      ).toBe(serviceGrant);
-      expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
-        "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
-      );
-    });
+    ])(
+      "grants retain holder and probe: $change",
+      async ({ after, verdict }) => {
+        const [run] = await runStandIns(browserRun({ self: { after: { stdout: after } } }));
+        if (run === undefined) throw new Error("one run, want one");
+        expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
+          verdicts: { grants: verdict, gate: verdict },
+        });
+        expect(run.code).toBe(verdict === "PASS" ? 0 : 2);
+        expect(
+          JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id
+        ).toBe(serviceGrant);
+        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
+          "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
+        );
+      },
+      // The one run, a bounded child under the short bound.
+      rowLimit("short")
+    );
 
     test(
       "the owner's acts by the owner's browser session, with the called origin's Origin: every row passes with no owner command; a write sent another Origin is refused 403 ORIGIN_REFUSED, which the rows name; and with neither, the rows read UNKNOWN naming both",
@@ -1970,8 +2003,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(existsSync(join(neither.state, "workflow-args"))).toBe(false);
       },
-      // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      // The three runs, two at once and then the third (runStandIns), each a bounded child under
+      // the short bound.
+      rowLimit({ atOnce: ["short", "short"] }, "short")
     );
 
     test.each([
@@ -2026,34 +2060,43 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         } finally {
           prepared.dispatch.stop();
         }
-      }
+      },
+      // The leg, a bounded child under the short bound.
+      rowLimit("short")
     );
 
-    test("outside-agent-grants.sh runs adapter argv without globbing or shell evaluation", async () => {
-      const prepared = await prepareStandIn(scratch, browserRun({}));
-      const marker = join(scratch("adapter-marker"), "must-not-exist");
-      const words = `${prepared.state}/* ; touch ${marker}`;
-      try {
-        const run = await runLeg(join(prepared.leg, "..", "outside-agent-grants.sh"), [], {
-          PATH: prepared.env.PATH ?? "",
-          HOME: prepared.env.HOME ?? "",
-          ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
-          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-          OUTSIDE_GRANTS_SELF_COMMAND: `${prepared.env.OUTSIDE_GRANTS_SELF_COMMAND} ${words}`,
-        });
-        expect({ code: run.code, stdout: run.stdout }).toEqual({
-          code: 0,
-          stdout: `grant ${serviceGrant}\n`,
-        });
-        expect(readFileSync(join(prepared.state, "self-adapter-calls"), "utf8")).toBe(`${words}\n`);
-        expect(readFileSync(join(prepared.state, "self-reads"), "utf8")).toBe(
-          "before\tkey-dir:existing-service-pod\n"
-        );
-        expect(existsSync(marker)).toBe(false);
-      } finally {
-        prepared.dispatch.stop();
-      }
-    });
+    test(
+      "outside-agent-grants.sh runs adapter argv without globbing or shell evaluation",
+      async () => {
+        const prepared = await prepareStandIn(scratch, browserRun({}));
+        const marker = join(scratch("adapter-marker"), "must-not-exist");
+        const words = `${prepared.state}/* ; touch ${marker}`;
+        try {
+          const run = await runLeg(join(prepared.leg, "..", "outside-agent-grants.sh"), [], {
+            PATH: prepared.env.PATH ?? "",
+            HOME: prepared.env.HOME ?? "",
+            ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+            BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+            OUTSIDE_GRANTS_SELF_COMMAND: `${prepared.env.OUTSIDE_GRANTS_SELF_COMMAND} ${words}`,
+          });
+          expect({ code: run.code, stdout: run.stdout }).toEqual({
+            code: 0,
+            stdout: `grant ${serviceGrant}\n`,
+          });
+          expect(readFileSync(join(prepared.state, "self-adapter-calls"), "utf8")).toBe(
+            `${words}\n`
+          );
+          expect(readFileSync(join(prepared.state, "self-reads"), "utf8")).toBe(
+            "before\tkey-dir:existing-service-pod\n"
+          );
+          expect(existsSync(marker)).toBe(false);
+        } finally {
+          prepared.dispatch.stop();
+        }
+      },
+      // The leg, a bounded child under the short bound.
+      rowLimit("short")
+    );
 
     test(
       "the workflow rows: a skipped window step, a late cookie, a check's FAIL, a check's missing exit and the driver's limits each hold their own row",
@@ -2107,8 +2150,13 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(verdictsOf(noLimit.stdout)).toMatchObject({ limits: "UNKNOWN" });
         expect(rowsOf(noLimit.stdout).get("limits")?.got).toContain("holds no limit row");
       },
-      // The six runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+      // The six runs, two at once, then two more at once, then the last two at once
+      // (runStandIns), each a bounded child under the short bound.
+      rowLimit(
+        { atOnce: ["short", "short"] },
+        { atOnce: ["short", "short"] },
+        { atOnce: ["short", "short"] }
+      )
     );
   }
 );
