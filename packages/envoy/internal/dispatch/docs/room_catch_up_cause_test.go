@@ -39,7 +39,7 @@ import (
 func TestANotifiedCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing.T) {
 	t.Parallel()
 	service, database, artifactID, room := newHookedResidentRoom(t)
-	notes := runCatchUps(t, service)
+	notes := runCatchUpsOnClock(t, service, clocktest.Held())
 	tx, version := holdOwnWrite(t, service, database, artifactID)
 
 	// Another process's notification: a bare announcement, as an old build's write sends.
@@ -70,7 +70,9 @@ func TestASweptCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing.T)
 
 	// Room sync starts with the write in its window, so its first LISTEN's sweep meets it.
 	notes := watchCatchUps(t, service)
-	listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
+	hub := newListenerHub(service)
+	hub.Clock = clocktest.Held()
+	listening, _ := startRoomSync(t, hub, newRoomSync(service))
 	waitNote(t, notes.reads, artifactID, "the first LISTEN's sweep's read")
 	awaitVerdictUnderLock(t, database, "the sweep's catch-up")
 	if err := tx.Commit(context.Background()); err != nil {
@@ -176,7 +178,7 @@ func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished
 		}
 		return nil
 	}
-	notes := runCatchUps(t, service)
+	notes := runCatchUpsOnClock(t, service, clocktest.Held())
 	catchUps.mu.Lock()
 	lane := catchUps.lane
 	catchUps.mu.Unlock()
@@ -254,7 +256,7 @@ func holdLoadPastANotification(t *testing.T) heldLoad {
 	fake := clocktest.New(time.Now())
 	catchUps := service.catchUps
 	catchUps.now = fake.Now
-	notes := runCatchUps(t, service)
+	notes := runCatchUpsOnClock(t, service, clocktest.Held())
 	// Registered after the service's shutdown, the cleanup that lets the load go runs first.
 	letLoad, loaded := holdRoomLoad(t, service, artifactID)
 
@@ -399,7 +401,9 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 
 		// Room sync starts with the write in its window, so its first LISTEN's sweep meets it.
 		notes := watchCatchUps(t, service)
-		listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
+		hub := newListenerHub(service)
+		hub.Clock = clocktest.Held()
+		listening, _ := startRoomSync(t, hub, newRoomSync(service))
 		waitNote(t, notes.reads, artifactID, "the first LISTEN's sweep's read")
 		awaitVerdictUnderLock(t, database, "the sweep's catch-up")
 		if err := tx.Commit(context.Background()); err != nil {

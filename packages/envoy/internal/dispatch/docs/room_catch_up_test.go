@@ -59,12 +59,6 @@ func watchCatchUps(t *testing.T, service *Service) catchUpNotes {
 	return notes
 }
 
-// runCatchUps is runCatchUpsOnClock on the real clock.
-func runCatchUps(t *testing.T, service *Service) catchUpNotes {
-	t.Helper()
-	return runCatchUpsOnClock(t, service, nil)
-}
-
 // runCatchUpsOnClock watches service's catch-up and runs its room sync on a listener hub whose
 // waits run on hubClock. It returns once the first LISTEN stands and the sweep after it has run.
 func runCatchUpsOnClock(t *testing.T, service *Service, hubClock clock.Clock) catchUpNotes {

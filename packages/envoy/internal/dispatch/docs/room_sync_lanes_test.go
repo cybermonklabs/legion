@@ -26,7 +26,7 @@ func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *
 	task, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	seedServiceText(t, task, artifactID, "before")
 	waitForLandedAppends(t, task, artifactID)
-	runRoomSync(t, newRoomSync(task))
+	runRoomSyncOnClock(t, newRoomSync(task), clocktest.Held())
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 
 	task.catchUps.mu.Lock()

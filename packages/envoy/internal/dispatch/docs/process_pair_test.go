@@ -29,7 +29,7 @@ import (
 // connect browsers to. Task B's room appends pass gateB, which is open until a test holds it
 // (gatedAppends), so an update task B's room applied stays unstored for as long as a test needs
 // (room_query_test.go). Neither process runs room sync; a test that needs it runs it
-// (processPair.runRoomSync, runCatchUps).
+// (processPair.runRoomSyncOnClock, runCatchUpsOnClock).
 type processPair struct {
 	database   *store.Store
 	artifactID string
@@ -140,12 +140,6 @@ func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Log
 		taskA: taskA, serverA: serverA,
 		taskB: taskB, serverB: serverB, gateB: gateB,
 	}
-}
-
-// runRoomSync is runRoomSyncOnClock on the real clock.
-func (pair processPair) runRoomSync(t *testing.T) {
-	t.Helper()
-	pair.runRoomSyncOnClock(t, nil)
 }
 
 // runRoomSyncOnClock runs both processes' room sync, as cmd/dispatch does, each on a listener hub

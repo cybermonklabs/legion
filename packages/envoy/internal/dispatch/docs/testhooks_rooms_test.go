@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -101,8 +102,8 @@ func TestRoomCountersCountTheAwarenessAnotherProcessesNotificationsMakeTheRoomTa
 	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	pair.taskA.hooks = newTestHooks()
 	pair.taskB.hooks = newTestHooks()
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 
@@ -198,6 +199,9 @@ func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testi
 	pair := newProcessPair(t)
 	pair.taskA.hooks = newTestHooks()
 	hub := newListenerHub(pair.taskA)
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	hubClock := clocktest.New(start)
+	hub.Clock = hubClock
 	var dials atomic.Int32
 	up := make(chan struct{})
 	dial := hub.Dial
@@ -235,6 +239,12 @@ func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testi
 	`, ListenerApplicationPrefix+pair.taskA.ProcessID()); err != nil {
 		t.Fatalf("end task A's listener connection: %v", err)
 	}
+	// The jittered redial backoff is earlier than the close bound and the connected idle
+	// deadline. Move only once that backoff is armed, leaving every later hub timer held.
+	backoff := hubClock.AwaitArmedWhere(t, "task A's listener to arm its redial backoff", func(armed []time.Time) bool {
+		return len(armed) > 0 && armed[0].Before(start.Add(pglisten.DefaultPingTimeout))
+	})
+	hubClock.Set(backoff[0])
 	testwait.Until(t, "task A's listener to dial again after losing its connection", func() (int32, bool) {
 		attempts := dials.Load()
 		return attempts, attempts >= 2

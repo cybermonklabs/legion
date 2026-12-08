@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -68,12 +69,6 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 	return connected, stop
 }
 
-// runRoomSync is runRoomSyncOnClock on the real clock.
-func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
-	t.Helper()
-	return runRoomSyncOnClock(t, rs, nil)
-}
-
 // runRoomSyncOnClock runs rs on a listener hub of its service's (newListenerHub, startRoomSync)
 // whose waits run on hubClock (pglisten.Hub.Clock; nil is the real clock) and returns once its
 // first LISTEN stands: a notification sent before that reaches nobody. stop returns once the hub
@@ -104,8 +99,8 @@ func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
 		t.Fatalf("the two services' process ids are %q and %q, want two distinct ids", taskA.processID, taskB.processID)
 	}
 
-	runRoomSync(t, newRoomSync(taskA))
-	stopB := runRoomSync(t, newRoomSync(taskB))
+	runRoomSyncOnClock(t, newRoomSync(taskA), clocktest.Held())
+	stopB := runRoomSyncOnClock(t, newRoomSync(taskB), clocktest.Held())
 	if err := taskA.roomSyncSender.Notify(ctx, documentAwarenessChannel, "{}"); err != nil {
 		t.Fatalf("send through task A's sender: %v", err)
 	}
@@ -150,7 +145,7 @@ func TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction(t *testin
 	heard := make(chan string, 4)
 	listenerB := newRoomSync(taskB)
 	listenerB.awareness = func(_ context.Context, payload string) { heard <- payload }
-	runRoomSync(t, listenerB)
+	runRoomSyncOnClock(t, listenerB, clocktest.Held())
 
 	ctx := store.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.Begin(ctx)

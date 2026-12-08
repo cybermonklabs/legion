@@ -98,7 +98,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPairOnClock(t, "Text.\n", nil, clocktest.Held())
-	pair.runRoomSync(t)
+	pair.runRoomSyncOnClock(t, clocktest.Held())
 	history := historyCountOf(t, pair.taskA, pair.artifactID)
 
 	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
@@ -122,7 +122,7 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	// Production's wait, which the silent member costs.
 	service.roomQueries.wait = roomQueryWait
 	seedServiceText(t, service, artifactID, "Text.\n")
-	runRoomSync(t, newRoomSync(service))
+	runRoomSyncOnClock(t, newRoomSync(service), clocktest.Held())
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
@@ -159,7 +159,7 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Text.\n")
-	runRoomSync(t, newRoomSync(service))
+	runRoomSyncOnClock(t, newRoomSync(service), clocktest.Held())
 	history := historyCountOf(t, service, artifactID)
 	listenerConnection(t, service, service.ProcessID())
 	registerProcess(t, service.store, service.buildCommit)
