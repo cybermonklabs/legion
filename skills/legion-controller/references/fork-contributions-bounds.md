@@ -37,6 +37,9 @@ Spacing, here and at step 2, reads the published journal's newest two days' file
 ## Filtered reads
 
 Read no unfiltered list where a filtered read answers the question.
+Do not read pull request comment lists.
+Read this route's prior decision and verdict node ID from its fork record.
+A head with no recorded verdict node needs a fresh technical read, not a comment search.
 
 - The required checks, at steps 5 and 14, by name: the `required_status_checks` of one read of `gh api repos/<owner>/<name>/rules/branches/<base>`, then for each name one `gh api 'repos/<owner>/<name>/commits/<sha>/check-runs?check_name=<check>&per_page=100'`.
 
