@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
@@ -124,9 +125,9 @@ function ThreadsPage(): ReactNode {
 /** Threads with the record `id` open, signed in as the reader the fixtures were read for. */
 function renderRecord(id: string) {
   answerThreads();
+  serveListViews();
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "listAgents").mockResolvedValue([]),
   ];
   const view = render(
     <MemoryRouter initialEntries={[threadsAt(id)]}>
@@ -302,7 +303,6 @@ function detailsModel(): MarginSheetModel {
       actionFailure: undefined,
       answeredAsksPending: false,
       arriving: false,
-      asksPending: false,
       commentsError: false,
       commentsPending: false,
       decisions: [],

@@ -285,7 +285,7 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 390 });
   const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  mocks.views.inbox.serve([ask]);
   const getAsk = mockAskReads([ask]);
   const view = renderDrawer();
   try {
@@ -341,7 +341,6 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
-    getInbox.mockRestore();
   }
 });
 
@@ -357,7 +356,7 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 390 });
   const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  mocks.views.inbox.serve([ask]);
   const getAsk = mockAskReads([ask]);
   const view = renderDrawer();
   try {
@@ -391,7 +390,6 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
-    getInbox.mockRestore();
   }
 });
 
@@ -407,7 +405,7 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 390 });
   const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  mocks.views.inbox.serve([ask]);
   const getAsk = mockAskReads([ask]);
   let view = renderDrawer();
   try {
@@ -428,11 +426,11 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     view.unmount();
 
     // With no question in the drawer: `n` writes a new message.
-    getInbox.mockResolvedValue([]);
+    mocks.views.inbox.serve([]);
     view = renderDrawer();
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     await screen.findByRole("dialog", { name: "Inbox" });
-    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    await screen.findByText("Nothing needs you");
     expect(screen.queryByTestId("ask-ask-a")).not.toBeInTheDocument();
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true);
@@ -443,6 +441,5 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
-    getInbox.mockRestore();
   }
 });

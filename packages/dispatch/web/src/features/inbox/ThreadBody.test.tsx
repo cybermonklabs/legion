@@ -1022,7 +1022,7 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
 });
 
 test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Which checks have you read?"),

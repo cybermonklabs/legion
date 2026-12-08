@@ -8026,7 +8026,7 @@ for (const width of ["the reading column", "a row's own card"] as const) {
         options: [{ label: "Ship" }, { label: "Hold" }],
       }),
     ];
-    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    mocks.views.inbox.serve(rows);
     const getAsk = mockAskReads(rows);
     const getIssue = mockIssueReads();
     const { cardScope, narrow, unmount } = inboxAt(width);
@@ -8046,7 +8046,6 @@ for (const width of ["the reading column", "a row's own card"] as const) {
       unmount();
       narrow();
       getAsk.mockRestore();
-      getInbox.mockRestore();
       getIssue.mockRestore();
     }
   });
@@ -8063,7 +8062,7 @@ for (const width of ["the reading column", "a row's own card"] as const) {
         options: [{ label: "Ship" }, { label: "Hold" }],
       }),
     ];
-    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    mocks.views.inbox.serve(rows);
     const getAsk = mockAskReads(rows);
     const getIssue = mockIssueReads();
     const { listScope, narrow, unmount } = inboxAt(width);
@@ -8096,7 +8095,6 @@ for (const width of ["the reading column", "a row's own card"] as const) {
       unmount();
       narrow();
       getAsk.mockRestore();
-      getInbox.mockRestore();
       getIssue.mockRestore();
     }
   });

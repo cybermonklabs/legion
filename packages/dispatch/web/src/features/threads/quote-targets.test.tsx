@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -279,9 +280,9 @@ function LiveViews(): ReactNode {
 test("a session's live view offers no Quote reply", async () => {
   const user = userEvent.setup();
   const sockets = installFakeLiveSockets();
+  serveRegistry([sessionAgent]);
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
-    spyOn(api, "listAgents").mockResolvedValue([sessionAgent]),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     answerAgentStates().mockImplementation(async (_session, input) => ({
