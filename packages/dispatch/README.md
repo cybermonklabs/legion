@@ -47,6 +47,10 @@ This search includes rows beyond those already drawn on the page and has no neig
 With no row left, the view opens at its top.
 Back closes an open Outline sheet before the row takes focus.
 
+A reader's press or key holds the focused Spec row at its screen position while content around it changes.
+The hold observes content changes as well as page resizing, so equal-height additions above and deletions below still keep the row in place.
+If the row loses focus without a reader act, the hold ends without scrolling or restoring focus.
+
 ## Code in Markdown
 
 Documents, comments, asks, messages, agent turns and compact previews share one syntax highlighter.
