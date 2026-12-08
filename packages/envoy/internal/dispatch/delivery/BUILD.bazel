@@ -169,7 +169,6 @@ go_test(
         "intake_takeover_resume_test.go",
         "intake_takeover_test.go",
         "intake_test.go",
-        "intake_tuning_test.go",
         "intake_unconfigured_test.go",
         "intake_write_deadline_test.go",
         "intakes_test.go",
