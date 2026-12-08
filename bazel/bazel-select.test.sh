@@ -1021,6 +1021,20 @@ check "  naming the unit and why" \
 
 echo "case: finite runner matrices retain irrelevant runtime-selected leg axes and every setup call"
 matrix_root=$(repo unit-matrices)
+cat > "$matrix_root/.github/workflows/ci.yaml" <<'YAML'
+on: pull_request
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+  daemon-go:
+    needs: changes
+    uses: ./.github/workflows/ci-job-daemon-go.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+      job: daemon-go
+YAML
 cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
 on:
   workflow_call:
@@ -1028,20 +1042,23 @@ on:
       ci-ok-changes:
         type: string
         default: '{}'
+      job:
+        type: string
 jobs:
   daemon-go-legs:
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes).outputs.bazel_units)['daemon-go'].legs }}
+        config: [race]
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}
     env:
       BAZEL_UNIT: daemon-go/legs[3]
       BAZEL_TARGETS: //packages/daemon/...
     steps:
       - uses: ./.github/actions/setup-bazel
         with:
-          job: daemon-go
+          job: ${{ inputs.job }}
           restore-disk-cache: 'false'
       - uses: ./.github/actions/setup-bazel
         with:
@@ -1050,13 +1067,17 @@ jobs:
         with:
           job: daemon-go
           unit: legs
-          flags: --config=race
+          changes: ${{ inputs.ci-ok-changes }}
+          leg: ${{ matrix.leg }}
+          flags: --config=${{ matrix.config }}
 YAML
 matrix_units=$(cd "$matrix_root" && "$select_script" units)
 check "both finite runners remain in the inventory without selected-leg outputs" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.runs_on)' <<<"$matrix_units")" '["ubuntu-24.04","ubuntu-24.04-arm"]')"
 check "the unresolved leg axis remains symbolic rather than deleting either cache user" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.unresolved_matrix | has("leg"))' <<<"$matrix_units")" '[true,true]')"
+check "the runtime leg axis is not replaced by the fail-open branch's concrete legs" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.matrix | has("leg"))' <<<"$matrix_units")" '[false,false]')"
 check "each raw restore flag is kept per call, including the repository-only restore" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs[0].setup_bazel_calls' <<<"$matrix_units")" '[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":false},{"job":"","restore_cache":false,"restore_disk_cache":true}]')"
 check "the concrete matrix and build configuration are kept on both runs" \
@@ -1078,6 +1099,57 @@ matrix_status=0
 matrix_err=$(cd "$matrix_root" && "$select_script" units 2>&1 >/dev/null) || matrix_status=$?
 check "an unresolved runner axis fails instead of silently dropping a cache user" "$(is "$matrix_status" 1)"
 check "the refusal identifies the unknown run shape" "$(contains "$matrix_err" 'matrix.runner affects the run shape but cannot be resolved')"
+
+echo "case: unresolved runtime inputs and leg axes cannot supply a runner, cache key, restore flag or configuration"
+runtime_axis='${{ fromJSON(inputs.ci-ok-changes) }}'
+for dynamic in '${{ inputs.ci-ok-changes }}' '${{ matrix.leg }}'; do
+  for field in runner cache-job restore-cache restore-disk-cache config; do
+    runner=ubuntu-24.04
+    cache_job=daemon-go
+    restore_cache=true
+    restore_disk_cache=true
+    flags=--config=race
+    case "$field" in
+      runner) runner=$dynamic ;;
+      cache-job) cache_job=$dynamic ;;
+      restore-cache) restore_cache=$dynamic ;;
+      restore-disk-cache) restore_disk_cache=$dynamic ;;
+      config) flags="--config=$dynamic" ;;
+    esac
+    cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<YAML
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+        default: '{}'
+jobs:
+  daemon-go:
+    runs-on: $runner
+    strategy:
+      matrix:
+        leg: $runtime_axis
+    env:
+      BAZEL_UNIT: daemon-go/legs[3]
+      BAZEL_TARGETS: //packages/daemon/...
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: $cache_job
+          restore-cache: '$restore_cache'
+          restore-disk-cache: '$restore_disk_cache'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          flags: $flags
+YAML
+    matrix_status=0
+    matrix_err=$(cd "$matrix_root" && "$select_script" units 2>&1 >/dev/null) || matrix_status=$?
+    check "$field from $dynamic: refuses the unknown shape" "$(is "$matrix_status" 1)"
+    check "  reports the units inventory failure" "$(contains "$matrix_err" '::error::bazel-select units:')"
+  done
+done
 
 echo "case: batched answer: one tests(//...) query for all test units, plus //... only when a build unit needs it"
 root=$(repo batched)

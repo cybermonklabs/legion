@@ -9,6 +9,7 @@ job's class two ways. It needs jq on PATH, as the shell readers do.
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -31,3 +32,21 @@ def classes(document: dict, program: Path = PROGRAM) -> dict:
     if done.returncode != 0:
         raise Unreadable(done.stderr.strip() or f"jq exited {done.returncode}")
     return json.loads(done.stdout)
+
+
+def native_fallbacks(document: dict, classified: dict | None = None) -> dict:
+    """Jobs selected by policy rather than their own graph output, mapped to that output.
+
+    A reference to another output can suppress a native call when a modelled lane replaces it.
+    Only the selector's answer for this job's own output makes the admission graph-backed.
+    This classifies callers, not every execution unit of a reusable workflow they call.
+    """
+    selected = (classified if classified is not None else classes(document))["selected_by"]
+    outputs = (document.get("jobs", {}).get("changes") or {}).get("outputs") or {}
+    return {
+        job: output
+        for job, output in selected.items()
+        if output in outputs and not re.search(
+            rf"\bsteps\.select\.outputs\.{re.escape(output)}\b", str(outputs[output]), re.I
+        )
+    }

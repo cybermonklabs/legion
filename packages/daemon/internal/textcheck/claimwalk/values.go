@@ -918,6 +918,14 @@ func (r *ssaValueReader) call(call *ssa.Call, index int, frame *ssaReadFrame) (o
 			if err != nil {
 				return nil, err
 			}
+			// The call's declared result type is the type the caller reads, even
+			// where the callee's return expression has a different defined type.
+			if index < function.Signature.Results().Len() {
+				resultType := function.Signature.Results().At(index).Type()
+				for i := range alternatives {
+					alternatives[i].data.typ = resultType
+				}
+			}
 			out = append(out, alternatives...)
 		}
 	}

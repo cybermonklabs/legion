@@ -1254,11 +1254,11 @@ root=$(fixture cache-action-shared-repo-key-drift)
 action_cache_fixture "$root"
 replace "$root/.github/workflows/ci-caches.yaml" \
   'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
-  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}'
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[app]-${{ github.sha }}'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the fill job, the action and both keys" \
-  "$(contains "$out" 'job bazel-repository saves family bazel-repository under key .*\[.*matrix\.job.*\].*, but action .github/actions/setup-bazel/action.yml restores it under')"
+  "$(contains "$out" 'job bazel-repository saves family bazel-repository under key .*\[app\].*, but action .github/actions/setup-bazel/action.yml restores it under')"
 
 echo "case: a fill saving a composite action's cache from another path drifts from the action"
 root=$(fixture cache-action-shared-repo-path-drift)
@@ -1378,8 +1378,8 @@ dynamic_action_fill() {
     ln -s "$script_dir/../../bazel/$file" "$1/bazel/$file"
   done
   for job in app image; do
-    replace "$1/.github/workflows/ci.yaml" "  $job:" \
-      "  $job:"$'\n    env:\n      BAZEL_UNIT: '"$job/test"$'\n      BAZEL_TARGETS: //mod:app_test'
+    replace "$1/.github/workflows/ci.yaml" $'\n  '"$job:"$'\n' \
+      $'\n  '"$job:"$'\n    env:\n      BAZEL_UNIT: '"$job/test"$'\n      BAZEL_TARGETS: //mod:app_test\n'
   done
   replace "$1/.github/workflows/ci-caches.yaml" $'  bazel:\n    runs-on: ubuntu-24.04' \
     $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04'
@@ -1424,7 +1424,7 @@ replace "$root/.github/workflows/ci.yaml" $'  image:\n    env:\n      BAZEL_UNIT
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the existing producer and its failed read" \
-  "$(contains "$out" 'cannot read repository input: matrix: .*the units cannot be read')"
+  "$(contains "$out" 'file=bazel/bazel-select\.sh::cannot read repository input: units: .*the units cannot be read')"
 
 echo "case: native matrix axes, excludes and includes keep each input's own key"
 root=$(fixture cache-action-native-matrix)
@@ -1438,6 +1438,72 @@ replace "$root/.github/workflows/ci-caches.yaml" '        include: [{job: image}
 run_check "$root"
 check "an excluded job with no include is unserved" "$(is "$status" 1)"
 check "names image, not app" "$(contains "$out" 'job image restores cache family bazel-disk.*but no save')"
+
+echo "case: unit and native cache matrices match concrete values in excludes and includes"
+matching_rows=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$work" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, sys.argv[1])
+from ci_workflow_rules import cache_matrix_rows
+
+selector = Path(sys.argv[1]).resolve().parents[1] / "bazel/bazel-select.sh"
+root = Path(sys.argv[2]) / "matrix-matching"
+workflows = root / ".github/workflows"
+workflows.mkdir(parents=True)
+matrices = {
+    "exclude-case": {"os": ["Ubuntu"], "exclude": [{"os": "ubuntu"}]},
+    "include-case": {"os": ["Ubuntu"], "include": [{"os": "ubuntu", "extra": "added"}]},
+    "exclude-missing": {"os": ["ubuntu"], "exclude": [{"missing": None}]},
+    "exclude-all": {"os": ["ubuntu"], "exclude": [{"os": "ubuntu"}]},
+    "include-only": {"include": [{"os": "ubuntu"}, {"os": "windows"}]},
+    "ordinary": {
+        "os": ["ubuntu", "windows"],
+        "version": [1, 2],
+        "exclude": [{"os": "windows", "version": 1}],
+        "include": [
+            {"os": "ubuntu", "extra": "first"},
+            {"os": "ubuntu", "extra": "last"},
+            {"os": "windows", "version": 1, "extra": "restored"},
+            {"os": "macos", "version": 3},
+        ],
+    },
+}
+results = {}
+for name, matrix in matrices.items():
+    job = {"runs-on": "${{ matrix.os }}", "strategy": {"matrix": matrix},
+           "env": {"BAZEL_UNIT": "matching/test", "BAZEL_TARGETS": "//mod:app_test"}}
+    document = {"jobs": {"matching": job}}
+    (workflows / "ci.yaml").write_text(yaml.safe_dump(document))
+    done = subprocess.run(["bash", str(selector), "units"], cwd=root,
+                          capture_output=True, text=True, check=True)
+    results[name] = {"native": cache_matrix_rows(document, job, {}),
+                     "selector": [run["matrix"] for run in json.loads(done.stdout)["matching"]["test"]["runs"]]}
+print(json.dumps(results, separators=(",", ":")))
+PY
+)
+check "a differently cased exclusion leaves the original value in both readers" \
+  "$(jq -r '.["exclude-case"] | [.native, .selector] | all(. == [{"os":"Ubuntu"}])' <<<"$matching_rows")"
+check "a differently cased include adds a row instead of overwriting an original value" \
+  "$(jq -r '.["include-case"] | [.native, .selector] | all(. == [{"os":"Ubuntu"},{"os":"ubuntu","extra":"added"}])' <<<"$matching_rows")"
+check "a missing property does not match an exclusion's null" \
+  "$(jq -r '.["exclude-missing"] | [.native, .selector] | all(. == [{"os":"ubuntu"}])' <<<"$matching_rows")"
+check "an exact exclusion can remove every row" \
+  "$(jq -r '.["exclude-all"] | [.native, .selector] | all(. == [])' <<<"$matching_rows")"
+check "an include-only matrix keeps every included row" \
+  "$(jq -r '.["include-only"] | [.native, .selector] | all(. == [{"os":"ubuntu"},{"os":"windows"}])' <<<"$matching_rows")"
+check "products, partial matches, added-value updates and re-inclusion have the same concrete results" \
+  "$(jq -r '.ordinary | [.native, .selector] | all(. == [
+    {"os":"ubuntu","version":1,"extra":"last"},
+    {"os":"ubuntu","version":2,"extra":"last"},
+    {"os":"windows","version":2},
+    {"os":"windows","version":1,"extra":"restored"},
+    {"os":"macos","version":3}
+  ])' <<<"$matching_rows")"
 
 # suite_bazel_cache <root>: the called workflow's rows job restores its own disk cache, and
 # the fill saves that key beside app's. Each composite call must be served on its own.

@@ -122,7 +122,8 @@
 #       each unit's steps give its targets, and bazel/cache-fill.sh builds each job's units where
 #       they run.
 #       Finite matrices produce one run per concrete runner shape, using ci_router_outputs'
-#       expression evaluator. Runtime-selected leg axes that cannot change that shape stay in
+#       expression evaluator. A bazel-test call's changes and leg select work at runtime, not
+#       its runner/cache/configuration shape. Runtime-selected axes used only there stay in
 #       unresolved_matrix; an unknown runner, cache key or configuration fails the inventory
 #       instead of dropping a cache user.
 #       Each run also reports its concrete matrix and setup_bazel_calls: each call's evaluated
@@ -300,8 +301,8 @@ def job_workflows():
 def caller_inputs(path, owner):
     """Workflow-call inputs on each path from this CI job to the unit's workflow.
 
-    Runtime values stay symbolic. Only a value needed for a runner, a cache key or a build
-    configuration has to be resolved by the run-shape reader below.
+    Runtime inputs are absent from the static context, not expression strings masquerading as
+    values. Reading one refuses evaluation; only runner/cache/configuration reads must resolve.
     """
     from ci_router_outputs import Evaluator, Refused, interpolate
 
@@ -323,7 +324,7 @@ def caller_inputs(path, owner):
             try:
                 passed[name] = interpolate(value, Evaluator({"inputs": inputs}))
             except Refused:
-                passed[name] = value
+                passed.pop(name, None)
         if destination == str(path):
             found.append(passed)
         else:
@@ -338,14 +339,23 @@ def caller_inputs(path, owner):
 
 def run_contexts(path, sub, owner):
     """Finite matrix shapes, keeping irrelevant runtime-selected leg axes symbolic."""
-    from ci_router_outputs import Evaluator, Refused, equal, interpolate
+    from ci_router_outputs import Evaluator, Refused, interpolate
 
-    shape = json.dumps({
-        "runs-on": sub.get("runs-on", ""),
-        "calls": [step.get("with") or {} for step in sub.get("steps") or []
-                  if isinstance(step, dict) and str(step.get("uses", "")).endswith(("/actions/setup-bazel", "/actions/bazel-test"))],
-    })
-    needed = set(re.findall(r"\bmatrix\.([A-Za-z0-9_-]+)", shape, re.I))
+    # Track only the inputs run_of reads. In particular, bazel-test's changes and leg choose
+    # work on this run; they cannot change its runner, cache ownership or build configuration.
+    shape = [sub.get("runs-on", "")]
+    for step in sub.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        uses = str(step.get("uses", ""))
+        if uses.endswith("/actions/setup-bazel"):
+            fields = ("job", "restore-cache", "restore-disk-cache")
+        elif uses.endswith("/actions/bazel-test"):
+            fields = ("job", "unit", "list-only", "command", "flags")
+        else:
+            continue
+        shape.extend((step.get("with") or {}).get(field, "") for field in fields)
+    needed = set(re.findall(r"\bmatrix\.([A-Za-z0-9_-]+)", json.dumps(shape), re.I))
     for inputs in caller_inputs(path, owner):
         context = {"inputs": inputs}
         matrix = (sub.get("strategy") or {}).get("matrix") or {}
@@ -361,12 +371,6 @@ def run_contexts(path, sub, owner):
             raise Failed(f"{path}: a run-shape matrix is not an object")
         axes = {}
         for key, value in matrix.items():
-            # A selected-leg matrix is not the domain of possible runners. Do not evaluate it
-            # against empty changes outputs and mistake "no selected legs" for no cache user.
-            if (isinstance(value, str) and re.search(r"\b(?:needs\.|inputs\.ci-ok-changes\b)", value)
-                    and key not in needed and (key not in ("include", "exclude") or not needed)):
-                unresolved[key] = value
-                continue
             try:
                 value = interpolate(value, Evaluator(context)) if isinstance(value, str) else value
             except Refused as error:
@@ -381,14 +385,15 @@ def run_contexts(path, sub, owner):
         if any(not isinstance(row, dict) for row in includes + excludes):
             raise Failed(f"{path}: matrix include/exclude entries must be objects")
         originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
+        # Match concrete matrix values, as cache_matrix_rows does, not expression ==.
         rows = [(row, dict(row)) for row in originals
-                if not any(all(key in row and equal(row[key], value) for key, value in excluded.items())
+                if not any(all(key in row and row[key] == value for key, value in excluded.items())
                            for excluded in excludes)]
         added = []
         for included in includes:
             matched = False
             for original, row in rows:
-                if all(key not in original or equal(original[key], value) for key, value in included.items()):
+                if all(key not in original or original[key] == value for key, value in included.items()):
                     row.update(included)
                     matched = True
             if not matched:

@@ -19,19 +19,9 @@
 #
 # The legs are balanced from measured times: a leg takes as long as its longest package, or as
 # its packages' sum over the runner's four cores when that is longer, and go test starts its
-# packages in the order they are given, so each leg lists its longest first. The daemon's times
-# beside its packages are the medians of the four green merge groups after the Postgres service ran
-# with crash
-# safety off (#5515, 2026-11-25 14:32Z-16:27Z: runs 45634905903, 45640650357, 45646796488 and
-# 45651378097, daemon-go jobs 139278625735, 139299288707, 139321421329, 139337574002 and
-# daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
-# ran under a second or has no test. internal/ghroute had run in no merge group when it was listed,
-# so its time is one pull-request run's, 45683245721 (daemon-go job 139449902589).
-# internal/testenvoy had run in no merge group when it was listed, so its time is one pull-request
-# run's, 46655994905 (daemon-go job 142675319216), which printed
-# `ok github.com/sjawhar/legion/daemon/internal/testenvoy 7.603s`.
-# Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
-# why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
+# packages in the order they are given, so each leg lists its longest first.
+# Rebalance from the times the native legs' own runs print.
+# why: .github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated
 packages/daemon:
   # daemon-go (.github/workflows/ci-job-daemon-go.yaml, job daemon-go-legs): plain, every package
   # but the race step's and the text checks, in three legs. The step's packages compete for two
@@ -515,9 +505,8 @@ packages/envoy:
       - modelreplay
   # Original envoy race partition, retained for validation of the native plain partition.
   envoy-go-race:
-    # The listener, in two legs, a group of its tests each
-    # (.github/go-legs/packages/envoy/cmd/listener.yaml, modelled 442 s a group): alone in one leg
-    # it took 902 s, the lane's time.
+    # The listener, in two legs, a group of its tests each (modelled 442 s a group):
+    # alone in one leg it took 902 s, the lane's time.
     1:
       - cmd/listener: 1
     2:
@@ -550,9 +539,8 @@ packages/envoy:
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
-    # The Dispatch store, in two legs, a group of its tests each
-    # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,
-    # beside delivery, it took 583-654 s in the 12 green merge groups of 2026-11-27 10:48Z-16:49Z,
+    # The Dispatch store, in two legs, a group of its tests each (modelled 295 s a group):
+    # whole, beside delivery, it took 583-654 s in the 12 green merge groups of 2026-11-27 10:48Z-16:49Z,
     # the lane's time, and its serial tests took 362 s of its 630 s in run 46045787549. The last
     # leg also runs the forced-order steps, which run no leg's packages.
     5:
@@ -561,7 +549,7 @@ packages/envoy:
       - internal/dispatch/store: 2
   # envoy-go-race-api (.github/workflows/ci-job-envoy-go-race-api.yaml, job
   # envoy-go-race-api-legs): one package, internal/dispatch/api, in three legs, a group of its
-  # tests each (.github/go-legs/packages/envoy/internal/dispatch/api.yaml). The whole package took
+  # tests each. The whole package took
   # 999-1,043 s alone at main 3ebc542c, its 2,900 tests 8 at a time (run 45782644966), and the
   # groups are dealt from that run to model 357 s each.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs

@@ -101,6 +101,24 @@ func Send(ctx context.Context, tx querier, e encoder) {
 	refusesTheSend(t, root, source, err, texts)
 }
 
+// A defined string type returned by an input call keeps that type at the call
+// result, so a package variable initialized from it is not mistaken for a
+// plain string variable that a linker flag could set.
+func TestSSADefinedStringCallResultKeepsItsDeclaredType(t *testing.T) {
+	t.Parallel()
+	source := supersetSource("", `type builtSQL string
+func ownTokenSQL() string { return "select token from claims where a" }
+var text = builtSQL(ownTokenSQL())
+func Read(ctx context.Context, tx querier) { tx.Query(ctx, string(text)) }
+`)
+	root, texts, err := walkSupersetTexts(t, source)
+	if err != nil {
+		t.Fatalf("the defined string call result must be readable: %v", err)
+	}
+	holdsEveryText(t, texts, "select token from claims where a")
+	_ = root
+}
+
 // fmt.Sprint calls the String method of the value it is given, so a write
 // in String runs during p's initialization, before text reads q.Parts: the
 // walk refuses that read, and so the send, or lists the text the write
