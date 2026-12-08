@@ -1812,8 +1812,9 @@ type renderedDocument struct {
 }
 
 // assembleRenderedBlocks reuses the markdown, offsets and sources of that exact tree when
-// rendered supplies them. Otherwise it records them in one render. Tokens and descendants
-// always come from the validated tree.
+// rendered supplies them: rendered is a whole rendering (wholeReplicaRendering), which always
+// carries its sources. Otherwise it records them in one render. Tokens and descendants always
+// come from the validated tree.
 func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *replicaRendering) (renderedDocument, error) {
 	if rendered == nil {
 		return renderedBlocksWithSources(tree, rows)
@@ -1822,11 +1823,7 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 	if err != nil {
 		return renderedDocument{}, err
 	}
-	var sources TextSources
-	if rendered.sources != nil {
-		sources = *rendered.sources
-	}
-	return facts.document(rendered.markdown, rendered.offsets, rows, sources), nil
+	return facts.document(rendered.markdown, rendered.offsets, rows, *rendered.sources), nil
 }
 
 // renderedBlocks is documentBlocks with each table's rows already listed (pmdoc.TableRows), and the
