@@ -945,7 +945,9 @@ fact gh "$(readlink "$realbin/gh")"`;
 
 const realMise = process.env["LEGION_TEST_MISE_BIN"];
 const realMiseHost = hostGate({
-  reason: realMise ? "" : "LEGION_TEST_MISE_BIN must name the real mise executable for resolver tests.",
+  reason: realMise
+    ? ""
+    : "LEGION_TEST_MISE_BIN must name the real mise executable for resolver tests.",
 });
 
 host.describe("real_bin_path with the real mise configuration loader", () => {
@@ -960,10 +962,7 @@ host.describe("real_bin_path with the real mise configuration loader", () => {
     mkdirSync(home);
     symlinkSync(realpathSync(realMise), join(miseBin, "mise"));
     writeFileSync(join(outer, "mise.toml"), '[tools]\nnode = "0.0.0"\n');
-    writeFileSync(
-      join(checkout, "mise.toml"),
-      '[tools]\n"aqua:koalaman/shellcheck" = "0.11.0"\n'
-    );
+    writeFileSync(join(checkout, "mise.toml"), '[tools]\n"aqua:koalaman/shellcheck" = "0.11.0"\n');
     const r = run(
       `root=$CHECKOUT
 cd "$root/packages/daemon"
