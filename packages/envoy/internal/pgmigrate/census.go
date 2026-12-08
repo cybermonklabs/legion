@@ -34,13 +34,15 @@ import (
 // whatever the table holds and fires no event trigger, where each of the table's enabled triggers
 // is on reviewedTriggers or, on graph_tuples, the census proves that none of its three question
 // triggers runs for the writes (questionTupleTriggers), which it proves only where each statement
-// of the migration is a write of literals or a timeout setting and no earlier pending migration
-// names graph_tuples but in such an insert, names another relation the migration names but in a
-// write of literals, or makes code (questionTriggersUnfired). An earlier pending migration that
-// can create or alter an event trigger unseen voids it too, since such a statement can also change
-// the table the census read. Sizes and lock holders are still reported, holders still refuse, and
-// no table above the limit is counted: an exact count that large during a deploy is load for
-// nothing.
+// of the migration is a bounded insert into graph_tuples none of whose rows they run for, a
+// bounded write of another ordinary table (an update of it by its primary key sets no column of
+// the key and none a foreign key references, so it starts no ON UPDATE action) or a timeout
+// setting, and no earlier pending migration names graph_tuples but in such an insert, names a
+// relation that a statement of the migration names but in a bounded write of it, or makes code
+// (questionTriggersUnfired). An earlier pending migration that can create or alter an event
+// trigger unseen voids it too, since such a statement can also change the table the census read.
+// Sizes and lock holders are still reported, holders still refuse, and no table above the limit is
+// counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30
 
 // BoundedWriteRows is the most rows a bounded write may insert or update (boundedWrites): an

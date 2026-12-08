@@ -391,19 +391,22 @@ var productionTemplate struct {
 	// database behind; err is why the build failed, which fails each test that asks.
 	server, name string
 	err          error
-	// applied and askWaitsOnPerson are what each productionStore holds of the build.
+	// applied and askWaitsOnPerson are what the build answered (buildProductionTemplate), which
+	// each productionStore holds.
 	applied          []Migration
 	askWaitsOnPerson Migration
 }
 
 // buildProductionTemplate builds productionTemplate on server, the URL of a server's postgres
-// database. It creates the database as a file copy of template1 with JIT off, as testdb.DatabaseOn
-// creates a test's (docs/testing/a-database-a-go-test-creates.md), migrates it
-// (migrateProductionTemplate), closes it to connections, since Postgres copies no database a
-// session is connected to, and writes one line to stderr, with how long the build took. It has no
-// test: the template outlives the test whose call builds it, so each connect and statement ends
-// where a wait of TestMain gives up (testwait.MainGiveUpAt), which is no later than any test's.
-func buildProductionTemplate(server string) error {
+// database, and answers what migrateProductionTemplate answers: the migrations it applied and
+// 20261203111020, which it did not. It creates the database as a file copy of template1 with JIT
+// off, as testdb.DatabaseOn creates a test's (docs/testing/a-database-a-go-test-creates.md),
+// migrates it (migrateProductionTemplate), closes it to connections, since Postgres copies no
+// database a session is connected to, and writes one line to stderr, with how long the build took.
+// It has no test: the template outlives the test whose call builds it, so each connect and
+// statement ends where a wait of TestMain gives up (testwait.MainGiveUpAt), which is no later than
+// any test's.
+func buildProductionTemplate(server string) (applied []Migration, askWaitsOnPerson Migration, err error) {
 	p := &productionTemplate
 	started := time.Now()
 	end, bounded := testwait.MainGiveUpAt()
@@ -414,37 +417,39 @@ func buildProductionTemplate(server string) error {
 	defer cancel()
 	adminURL, err := testdb.WithConnectEnd(server, end, bounded)
 	if err != nil {
-		return err
+		return nil, Migration{}, err
 	}
 	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
-		return fmt.Errorf("connect to the server's postgres database: %w", err)
+		return nil, Migration{}, fmt.Errorf("connect to the server's postgres database: %w", err)
 	}
 	defer admin.Close(context.Background())
 	name, err := testdb.NewDatabaseName("pgmigrate_production_template")
 	if err != nil {
-		return err
+		return nil, Migration{}, err
 	}
 	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
-		return fmt.Errorf("create the template database %s: %w", name, err)
+		return nil, Migration{}, fmt.Errorf("create the template database %s: %w", name, err)
 	}
 	p.name = name
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
-		return fmt.Errorf("turn JIT off on the template database %s: %w", name, err)
+		return nil, Migration{}, fmt.Errorf("turn JIT off on the template database %s: %w", name, err)
 	}
-	if err := migrateProductionTemplate(ctx, adminURL, name); err != nil {
-		return fmt.Errorf("migrate the template database %s: %w", name, err)
+	applied, askWaitsOnPerson, err = migrateProductionTemplate(ctx, adminURL, name)
+	if err != nil {
+		return nil, Migration{}, fmt.Errorf("migrate the template database %s: %w", name, err)
 	}
 	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections false"); err != nil {
-		return fmt.Errorf("close the template database %s to connections: %w", name, err)
+		return nil, Migration{}, fmt.Errorf("close the template database %s to connections: %w", name, err)
 	}
 	fmt.Fprintf(os.Stderr, "pgmigrate: built the production catalog's template %s, once for this test binary: applied %d of the store's migrations, through %d but %d, in %s\n",
-		name, len(p.applied), storeMigrationsThrough, askWaitsOnPersonVersion, time.Since(started).Round(time.Millisecond))
-	return nil
+		name, len(applied), storeMigrationsThrough, askWaitsOnPersonVersion, time.Since(started).Round(time.Millisecond))
+	return applied, askWaitsOnPerson, nil
 }
 
 // migrateProductionTemplate migrates the database name on the server adminURL names, over a
-// connection of its own that it closes before it returns. It loads every migration of
+// connection of its own that it closes before it returns, and answers the migrations it applied, in
+// version order, and 20261203111020 as Load read it. It loads every migration of
 // ../dispatch/store/migrations through 20261203165025, as Load reads the directory, except
 // 20261203111020, and applies them in version order as the store's runner does. A transactional
 // one runs through Exec in a transaction that records its version, a marked one through
@@ -452,31 +457,30 @@ func buildProductionTemplate(server string) error {
 // its connection. schema_migrations holds the versions alone, which is all RecordedVersions reads,
 // so a census of the set reads 20261203111020 as its one pending migration. graph_tuples holds the
 // three question triggers of 20261203165025 and no other enabled trigger.
-func migrateProductionTemplate(ctx context.Context, adminURL, name string) error {
-	p := &productionTemplate
+func migrateProductionTemplate(ctx context.Context, adminURL, name string) (applied []Migration, askWaitsOnPerson Migration, err error) {
 	server, err := url.Parse(adminURL)
 	if err != nil {
 		// url.Parse's own error quotes the URL, which carries a credential.
-		return errors.New("the server's URL does not parse")
+		return nil, Migration{}, errors.New("the server's URL does not parse")
 	}
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, name))
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return nil, Migration{}, fmt.Errorf("connect: %w", err)
 	}
 	defer conn.Close(context.Background())
 	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key)"); err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
+		return nil, Migration{}, fmt.Errorf("create schema_migrations: %w", err)
 	}
 	migrations, err := Load(os.DirFS("../dispatch/store"), "migrations")
 	if err != nil {
-		return fmt.Errorf("load the store's migrations: %w", err)
+		return nil, Migration{}, fmt.Errorf("load the store's migrations: %w", err)
 	}
 	for _, m := range migrations {
 		if m.Version > storeMigrationsThrough {
 			break
 		}
 		if m.Version == askWaitsOnPersonVersion {
-			p.askWaitsOnPerson = m
+			askWaitsOnPerson = m
 			continue
 		}
 		const record = "insert into schema_migrations (version) values ($1)"
@@ -498,14 +502,14 @@ func migrateProductionTemplate(ctx context.Context, adminURL, name string) error
 			err = ResetSession(ctx, conn)
 		}
 		if err != nil {
-			return fmt.Errorf("apply %s: %w", m.Name, err)
+			return nil, Migration{}, fmt.Errorf("apply %s: %w", m.Name, err)
 		}
-		p.applied = append(p.applied, m)
+		applied = append(applied, m)
 	}
-	if p.askWaitsOnPerson.Name != "20261203111020_graph_supertags_ask_waits_on_person.up.sql" {
-		return fmt.Errorf("the store's migrations hold no 20261203111020_graph_supertags_ask_waits_on_person.up.sql (read %q)", p.askWaitsOnPerson.Name)
+	if askWaitsOnPerson.Name != "20261203111020_graph_supertags_ask_waits_on_person.up.sql" {
+		return nil, Migration{}, fmt.Errorf("the store's migrations hold no 20261203111020_graph_supertags_ask_waits_on_person.up.sql (read %q)", askWaitsOnPerson.Name)
 	}
-	return nil
+	return applied, askWaitsOnPerson, nil
 }
 
 // runDroppingProductionTemplate runs the package's tests (run) and then, where a test made
@@ -562,7 +566,7 @@ func productionCatalog(t *testing.T, ctx context.Context) productionStore {
 	p := &productionTemplate
 	p.once.Do(func() {
 		p.server = server
-		p.err = buildProductionTemplate(server)
+		p.applied, p.askWaitsOnPerson, p.err = buildProductionTemplate(server)
 	})
 	if p.err != nil {
 		t.Fatalf("build the production catalog's template: %v", p.err)
@@ -642,6 +646,11 @@ func (s productionStore) setUp(t *testing.T, ctx context.Context, statements ...
 // it beside a safe insert is within the one-byte limit and the census judges graph_tuples alone.
 const censusNotes = "create table census_notes (id integer, flag integer)"
 
+// censusKeyed is an ordinary table with a primary key, whose index puts it above the one-byte
+// limit, so the census judges a write of it by the bounded-write rule (boundedWrites) as well as
+// beside graph_tuples' question triggers (questionWrite): a bounded write of it refuses neither.
+const censusKeyed = "create table census_keyed (id integer primary key, flag integer)"
+
 // graphTupleInsert begins an insert into graph_tuples that gives every column but seq, in the order
 // 20261203111020 names them.
 const graphTupleInsert = "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted) values "
@@ -677,11 +686,17 @@ func cannotProve(why string) string {
 	return ", and the census cannot prove that none of them runs for the migration's writes of graph_tuples: " + why
 }
 
-// firingRow is why a census cannot prove that no question trigger runs for row of statement, both
-// counted from 1: the row is a copied_from tuple to an ask.
-func firingRow(row, statement int) string {
-	return fmt.Sprintf("row %d of statement %d is a copied_from tuple to an ask, which graph_tuples_question_revisions_inserted runs for", row, statement)
+// firingRow is why a census cannot prove that no question trigger runs for row of an insert into
+// graph_tuples, counted from 1, in words that follow "inserts into graph_tuples, and ": the row is
+// a copied_from tuple to an ask.
+func firingRow(row int) string {
+	return fmt.Sprintf("its row %d is a copied_from tuple to an ask, which graph_tuples_question_revisions_inserted runs for", row)
 }
+
+// namedOnlyInAWrite is what the proof's refusal of a statement of an earlier pending migration that
+// names graph_tuples, or a relation that a statement of the migration names, says after the name
+// and its spelling and before the statement's kind (questionEarlier).
+const namedOnlyInAWrite = ", and an earlier pending migration may name it only in an insert or an update the proof reads whole: "
 
 // pendingTuples is the census of the report's last pending migration, the case's own, and of
 // graph_tuples within it. It fails t unless the census read graph_tuples in the database and above
@@ -816,7 +831,7 @@ func TestCensusRefusesACopiedFromTupleToAnAskBesideTheQuestionTriggers(t *testin
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refusedTuples(t, store.census(t, ctx, caseMigration("graph_tuples_copied_from_ask", row.sql)),
-				boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(firingRow(1, 1)))
+				boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration inserts into graph_tuples, and "+firingRow(1)))
 		})
 	}
 }
@@ -829,7 +844,7 @@ func TestCensusRefusesAMixedTupleInsertBesideTheQuestionTriggers(t *testing.T) {
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
 	mixed := caseMigration("graph_tuples_mixed", graphTupleInsert+safeTupleRow+",\n"+copiedFromAskRow)
-	refusedTuples(t, store.census(t, ctx, mixed), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(firingRow(2, 1)))
+	refusedTuples(t, store.census(t, ctx, mixed), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration inserts into graph_tuples, and "+firingRow(2)))
 }
 
 // An insert whose kind or to_kind the census cannot read as a bare string constant is refused
@@ -855,13 +870,13 @@ func TestCensusRefusesATupleInsertWhoseKindsAreNotBareStrings(t *testing.T) {
 		{"an insert whose column list leaves kind out",
 			"insert into graph_tuples (from_kind, from_id, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted) values " +
 				`('supertag', 'callout', 'value', 'false', now(), '{"kind": "system", "id": "census-proof"}'::jsonb, 0, null, true)`,
-			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration names no kind in its column list")}},
+			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration inserts into graph_tuples, and its column list names no kind")}},
 		{"an insert that gives to_kind as default", graphTupleInsert +
 			`('supertag', 'callout', 'waits_on_person', default, 'false', now(), '{"kind": "system", "id": "census-proof"}'::jsonb, 0, null, true)`,
 			[]string{boundedWritesRule, "and an insert whose values hold DEFAULT is not one (row 1, column to_kind)"}},
 		{"an insert that gives kind as a cast Postgres truncates to copied_from", graphTupleInsert +
 			`('block', 'b1', 'copied_fromX'::varchar(11), 'ask', '5eed0000-0000-4000-8000-000000000001', now(), '{"kind": "system", "id": "census-proof"}'::jsonb, 1, null, true)`,
-			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("row 1 of statement 1 gives kind as something other than a bare string constant")}},
+			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration inserts into graph_tuples, and its row 1 gives kind as something other than a bare string constant")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refusedTuples(t, store.census(t, ctx, caseMigration("graph_tuples_kinds", row.sql)), row.says...)
@@ -878,7 +893,7 @@ func TestCensusRefusesASafeTupleInsertBesideAnUpdateOfGraphTuples(t *testing.T) 
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
 	beside := caseMigration("graph_tuples_insert_and_update", safeTupleInsert+";\n"+tuplesUpdateByKey+";")
-	refusedTuples(t, store.census(t, ctx, beside), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 2 of the migration, an update, is no insert"))
+	refusedTuples(t, store.census(t, ctx, beside), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 2 of the migration updates graph_tuples, and an update is no insert"))
 }
 
 // The census proves that no question trigger runs for a safe insert only while graph_tuples'
@@ -1017,7 +1032,7 @@ func TestCensusRefusesAnUpdateAndADeleteOfGraphTuplesBesideTheQuestionTriggers(t
 		says      []string
 	}{
 		{"an update by the primary key", tuplesUpdateByKey,
-			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration, an update, is no insert")}},
+			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration updates graph_tuples, and an update is no insert")}},
 		{"a delete by the primary key beside a safe insert", safeTupleInsert + ";\n" + deleteByKey + ";",
 			[]string{boundedWritesRule, "and delete is not one"}},
 		{"a delete by the primary key alone", deleteByKey, []string{boundedWritesRule, "and delete is not one"}},
@@ -1082,8 +1097,12 @@ func TestCensusRefusesASafeTupleInsertBesideAnotherStatementThatNamesGraphTuples
 // that calls it; a new table, a plpgsql trigger function that inserts such a tuple, a trigger on
 // the table and an insert into it; a view; a select; a drop of graph_tuples and a drop of its
 // deleted trigger, each spelled public . graph_tuples, which the census's reader of touched tables
-// does not read as the table; and an update of census_notes, an ordinary table, whose WHERE calls
-// census_probe, a function outside pg_catalog that the setup creates. A call of a procedure, a DO
+// does not read as the table; and a write of census_keyed, an ordinary table, that is no bounded
+// write of it, whose refusal says why: an update whose WHERE calls census_probe, a function
+// outside pg_catalog that the setup creates, compares the key by ===, an operator the setup
+// creates over census_eq, another such function, or casts the key to census_dom, a domain whose
+// check calls census_probe; an update by flag, a column outside the primary key; an update that
+// sets flag to an expression; and an insert whose rows a query gives. A call of a procedure, a DO
 // block, a prepare of a firing insert and a reset of every setting are refused as every bounded
 // write beside them is, and the refusal says what the migration does. None of them admits
 // graph_tuples.
@@ -1091,7 +1110,11 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 	t.Parallel()
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
-	store.setUp(t, ctx, censusNotes, "create function census_probe(integer) returns boolean language sql immutable as $$ select true $$")
+	store.setUp(t, ctx, censusNotes, censusKeyed,
+		"create function census_probe(integer) returns boolean language sql immutable as $$ select true $$",
+		"create function census_eq(integer, integer) returns boolean language sql immutable as $$ select $1 = $2 $$",
+		"create operator === (leftarg = integer, rightarg = integer, function = census_eq)",
+		"create domain census_dom as integer check (census_probe(value))")
 	firing := graphTupleInsert + copiedFromAskRow
 	proofRefuses := func(why string) []string {
 		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(why)}
@@ -1102,6 +1125,10 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 	voided := func(does string) []string {
 		return []string{boundedWritesRule, "and the migration " + does + ", and the census cannot read what such a statement changes of the table before the writes run"}
 	}
+	keyedWrite := func(why string) []string {
+		return proofRefuses(`statement 2 of the migration writes "census_keyed", and ` + why)
+	}
+	const notByKey = "an update whose WHERE clause is not its primary key (id) compared with = or IN to literals is not one"
 	for _, row := range []struct {
 		name, sql string
 		says      []string
@@ -1119,8 +1146,18 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 			proofRefuses(`statement 2 of the migration names graph_tuples as "public"."graph_tuples", which the census's reader of touched tables does not read as a touch of the table`)},
 		{"a drop of the deleted question trigger on public . graph_tuples", "drop trigger graph_tuples_question_revisions_deleted on public . graph_tuples;",
 			proofRefuses(`statement 2 of the migration names graph_tuples as "public"."graph_tuples"."graph_tuples_question_revisions_deleted", which the census's reader of touched tables does not read as a touch of the table`)},
-		{"an update of an ordinary table whose where clause calls a function outside pg_catalog", "update census_notes set flag = 1 where census_probe(id);",
-			proofRefuses(`statement 2 of the migration calls "census_probe", which is no call of pg_catalog the census admits beside the question triggers`)},
+		{"an update of an ordinary table whose where clause calls a function outside pg_catalog", "update census_keyed set flag = 1 where census_probe(id);",
+			keyedWrite(notByKey)},
+		{"an update of an ordinary table whose where clause compares its key by an operator outside pg_catalog", "update census_keyed set flag = 1 where id === 1;",
+			keyedWrite(notByKey)},
+		{"an update of an ordinary table whose where clause casts its key to a domain whose check calls a function outside pg_catalog",
+			"update census_keyed set flag = 1 where id::census_dom = 1;", keyedWrite(notByKey)},
+		{"an update of an ordinary table by a column outside its primary key", "update census_keyed set flag = 2 where flag = 1;",
+			keyedWrite("an update by flag, which is not its primary key (id), is not one")},
+		{"an update of an ordinary table that sets a column to an expression", "update census_keyed set flag = flag + 1 where id = 1;",
+			keyedWrite("an update that sets a column to something other than a literal (a constant, a cast of one, a SQL value function or a call of no argument of a pg_catalog function) is not one")},
+		{"an insert into an ordinary table whose rows a query gives", "insert into census_keyed (id, flag) select 1, 1;",
+			keyedWrite("an insert whose rows come from a query, not from a VALUES list, is not one")},
 		{"a call of a procedure", "call census_procedure();", voided("calls a procedure")},
 		{"a DO block that inserts a firing tuple", "do $$ begin " + firing + "; end $$;", voided("runs a DO block")},
 		{"a prepare of a firing insert", "prepare census_fires as " + firing + ";", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
@@ -1133,23 +1170,33 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 }
 
 // A safe insert is admitted beside the other statements the proof reads whole: a set local of
-// lock_timeout and a reset of statement_timeout; and an insert of literal rows into census_notes,
-// an ordinary table the database already holds, and an update of it that sets a literal by a WHERE
-// whose one call is of abs, a function of pg_catalog. Each migration then runs on the catalog, in a
-// transaction the test rolls back.
+// lock_timeout and a reset of statement_timeout; and an insert of literal rows into census_keyed,
+// an ordinary table the database already holds, and an update of it by its primary key that sets
+// a literal. census_keyed is above the one-byte limit, and the census admits it for its two
+// bounded writes, so the migration has no refusal at all. Each migration then runs on the
+// catalog, in a transaction the test rolls back.
 func TestCensusAdmitsASafeTupleInsertBesideTimeoutsAndLiteralWritesOfAnOrdinaryTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
-	store.setUp(t, ctx, censusNotes)
-	for _, row := range []struct{ name, sql string }{
-		{"a set local of lock_timeout and a reset of statement_timeout", "set local lock_timeout = '5s';\n" + safeTupleInsert + ";\nreset statement_timeout;"},
+	store.setUp(t, ctx, censusKeyed)
+	for _, row := range []struct {
+		name, sql   string
+		keyedWrites int
+	}{
+		{"a set local of lock_timeout and a reset of statement_timeout", "set local lock_timeout = '5s';\n" + safeTupleInsert + ";\nreset statement_timeout;", 0},
 		{"an insert into and an update of an ordinary table",
-			safeTupleInsert + ";\ninsert into census_notes (id, flag) values (1, 1), (2, -1);\nupdate census_notes set flag = 3 where id = abs(-1);"},
+			safeTupleInsert + ";\ninsert into census_keyed (id, flag) values (1, 1), (2, -1);\nupdate census_keyed set flag = 3 where id = 1;", 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			m := caseMigration("graph_tuples_beside_literal_writes", row.sql)
-			admittedTuples(t, store.census(t, ctx, m), 1)
+			entry := admittedTuples(t, store.census(t, ctx, m), 1)
+			if row.keyedWrites > 0 {
+				keyed, ok := tableNamed(entry, "census_keyed")
+				if !ok || !keyed.Exists || keyed.Bytes <= 1 || keyed.BoundedWrites != row.keyedWrites {
+					t.Fatalf("the census read census_keyed as %+v (found %v); want it above the one-byte limit and admitted for %d bounded writes", keyed, ok, row.keyedWrites)
+				}
+			}
 			runsRolledBack(t, ctx, store.conn, m)
 		})
 	}
@@ -1161,8 +1208,8 @@ func TestCensusAdmitsASafeTupleInsertBesideTimeoutsAndLiteralWritesOfAnOrdinaryT
 // census finds in its catalog whatever the pending migrations hold; an insert into a partitioned
 // table; and an insert into a table no migration creates. An insert into a table an earlier
 // pending migration creates is refused too, and its refusal names the earlier migration's create
-// table first: an earlier pending migration may name a relation the migration names only in a
-// write of literals.
+// table first: an earlier pending migration may name a relation that a statement of the migration
+// names only in an insert or an update the proof reads whole.
 func TestCensusRefusesASafeTupleInsertBesideAWriteOfARelationThatIsNoOrdinaryTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1182,7 +1229,7 @@ func TestCensusRefusesASafeTupleInsertBesideAWriteOfARelationThatIsNoOrdinaryTab
 		{"an insert into a table no migration creates", "", "insert into census_absent (id) values (1)", relation(`"census_absent"`, "which resolves to no relation")},
 		{"an insert into a table an earlier pending migration creates", "create table census_new (id integer)", "insert into census_new (id) values (1)",
 			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the earlier pending migration " + earlierMigration("census_new", "").Name +
-				", which applies before " + caseMigration("graph_tuples_beside_relation", "").Name + `, names census_new as "census_new", and an earlier pending migration may name it only in an insert or an update that writes literals, since the migration names it too: create table is not one`)}},
+				", which applies before " + caseMigration("graph_tuples_beside_relation", "").Name + `, names census_new as "census_new"` + namedOnlyInAWrite + "create table is not one")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			migrations := []Migration{caseMigration("graph_tuples_beside_relation", safeTupleInsert+";\n"+row.sql)}
@@ -1205,13 +1252,21 @@ func TestCensusRefusesASafeTupleInsertBesideAWriteOfARelationThatIsNoOrdinaryTab
 //     update of the key it references, which updates graph_tuples; spelled graph_tuples, the reader
 //     of touched tables reads it, and the census refuses it as a change of the table;
 //   - an insert into public . graph_tuples of a copied_from tuple to an ask, and of a value that is
-//     no literal; spelled graph_tuples, the firing insert is a change of the table too;
+//     no literal, each refused as an insert of the migration's own is; spelled graph_tuples, the
+//     firing insert is a change of the table too;
 //   - a function and a procedure that insert such a tuple, a trigger of census_notes, a trigger
 //     of census_notes enabled, and a view over census_notes;
-//   - a statement other than a write of literals that names census_notes, which the migration then
-//     writes: a trigger, a default set on a column or given to an added one, a check, and a foreign
-//     key of census_other that references it ON UPDATE CASCADE, the default and the check calling
-//     census_flag, which the setup creates to insert a copied_from tuple to an ask;
+//   - a statement other than an insert or an update the proof reads whole that names census_notes,
+//     which the migration then writes: a trigger, a default set on a column or given to an added
+//     one, a check, and a foreign key of census_other that references it ON UPDATE CASCADE, the
+//     default and the check calling census_flag, which the setup creates to insert a copied_from
+//     tuple to an ask;
+//   - an insert into census_keyed whose rows a query gives, which the migration then writes too,
+//     refused as an insert of the migration's own is;
+//   - a check calling census_flag added to census_refs, which the migration does not name, and
+//     whose foreign keys reference census_keys ON UPDATE CASCADE, then an update of census_keys
+//     that sets its primary key or the unique column the other key references: the update would
+//     run the check on census_refs, and the refusal names it, as no bounded update of census_keys;
 //   - and a rule, an event trigger, a policy of census_notes and a check added to census_flags, the
 //     domain of a column of census_domained, after each of which the census admits no bounded
 //     write at all, and whose refusal names the earlier migration and what it does.
@@ -1219,7 +1274,9 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 	t.Parallel()
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
-	store.setUp(t, ctx, censusNotes, "create table census_keys (id text primary key)", "create table census_other (id integer, note_id integer)",
+	store.setUp(t, ctx, censusNotes, censusKeyed, "create table census_keys (id text primary key, code integer unique)",
+		"create table census_refs (id integer primary key, key_id text references census_keys (id) on update cascade, key_code integer references census_keys (code) on update cascade)",
+		"create table census_other (id integer, note_id integer)",
 		"create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$",
 		"create function census_flag() returns integer language plpgsql as $$ begin "+graphTupleInsert+copiedFromAskRow+"; return 1; end $$",
 		"create domain census_flags as integer", "create table census_domained (id integer, flag census_flags)")
@@ -1228,15 +1285,19 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 	earlier := earlierMigration("graph_tuples_route", "").Name
 	at := "statement 1 of the earlier pending migration " + earlier + ", which applies before " + caseMigration("graph_tuples_after_route", "").Name + ","
 	named := func(spelling, why string) []string {
-		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + " names graph_tuples as " + spelling +
-			", and an earlier pending migration may name it only in a bounded insert none of whose rows the question triggers run for: " + why)}
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + " names graph_tuples as " + spelling + namedOnlyInAWrite + why)}
+	}
+	tuplesInserted := func(why string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + " inserts into graph_tuples, and " + why)}
 	}
 	code := func(does string) []string {
 		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + " " + does + ", whose code a write of the migration can run while the census does not read it")}
 	}
 	notesNamed := func(why string) []string {
-		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + ` names census_notes as "census_notes"` +
-			", and an earlier pending migration may name it only in an insert or an update that writes literals, since the migration names it too: " + why)}
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + ` names census_notes as "census_notes"` + namedOnlyInAWrite + why)}
+	}
+	keysWritten := func(why string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(`statement 2 of the migration writes "census_keys", and ` + why)}
 	}
 	changed := []string{boundedWritesRule, "and the earlier pending migration " + earlier + " touches graph_tuples with more than bounded writes"}
 	voided := func(does string) []string {
@@ -1259,10 +1320,10 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 			"update census_keys set id = 'b' where id = 'a'", named(`"public"."graph_tuples"`, "alter table is not one")},
 		{"a foreign key on update cascade from graph_tuples, then an update of the key it references", cascade,
 			"update census_keys set id = 'b' where id = 'a'", changed},
-		{"an insert of a firing tuple into public . graph_tuples", qualified(firing), "", named(`"public"."graph_tuples"`, firingRow(1, 1))},
+		{"an insert of a firing tuple into public . graph_tuples", qualified(firing), "", tuplesInserted(firingRow(1))},
 		{"an insert of a value that is no literal into public . graph_tuples",
 			qualified(graphTupleInsert) + `('supertag', 'callout', 'waits_on_person', 'value', 'false', now(), jsonb_build_object('kind', 'system'), 0, null, true)`, "",
-			named(`"public"."graph_tuples"`, "an insert whose values hold something other than a literal (a constant, a cast of one, a SQL value function or a call of no argument of a pg_catalog function) is not one (row 1, column who)")},
+			tuplesInserted("an insert whose values hold something other than a literal (a constant, a cast of one, a SQL value function or a call of no argument of a pg_catalog function) is not one (row 1, column who)")},
 		{"an insert of a firing tuple into graph_tuples", firing, "", changed},
 		{"a function that inserts a firing tuple", "create function census_fires() returns trigger language plpgsql as $$ begin " + firing + "; return new; end $$", "",
 			code("creates or replaces a function")},
@@ -1282,6 +1343,15 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 		{"a foreign key of another table that references an ordinary table on update cascade, then an update of its key",
 			"alter table census_other add constraint census_other_notes foreign key (note_id) references census_notes (id) on update cascade not valid",
 			"update census_notes set id = 2 where id = 1", notesNamed("alter table is not one")},
+		{"an insert into an ordinary table whose rows a query gives, then an insert into it", "insert into census_keyed (id, flag) select 1, 1",
+			"insert into census_keyed (id, flag) values (3, 3)",
+			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + ` writes "census_keyed", and an insert whose rows come from a query, not from a VALUES list, is not one`)}},
+		{"a check added to a table whose foreign key cascades an update of another, then an update of that table's primary key",
+			"alter table census_refs add constraint census_refs_fires check (census_flag() = 1) not valid",
+			"update census_keys set id = 'b' where id = 'a'", keysWritten("an update that sets id, a column of its primary key (id), is not one")},
+		{"a check added to a table whose foreign key cascades an update of another, then an update of the unique column it references",
+			"alter table census_refs add constraint census_refs_fires check (census_flag() = 1) not valid",
+			"update census_keys set code = 2 where id = 'a'", keysWritten("an update that sets code, which a foreign key references, is not one")},
 		{"a view over an ordinary table", "create view census_view as select * from census_notes", "", code("creates or replaces a view")},
 		{"a rule that inserts a firing tuple, then an insert into its table", "create rule census_notes_fires as on insert to census_notes do also " + firing,
 			"insert into census_notes (id, flag) values (1, 1)", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
@@ -1326,8 +1396,9 @@ func TestCensusAdmitsASafeTupleInsertAfterAnEarlierPendingSafeTupleInsert(t *tes
 // its key that sets a literal and a safe insert into graph_tuples, are both admitted beside the
 // question triggers: 20261203111020, as the store's file holds it, and a later one that updates
 // another supertag node. The later migration names graph_nodes too, and an earlier pending
-// migration may name a relation the migration names in an insert or an update that writes
-// literals, so the rule that refuses the routes around the proof through such a relation
+// migration may name a relation that a statement of the migration names in a bounded insert into
+// it or a bounded update of it by its primary key, so the rule that refuses the routes around the
+// proof through such a relation
 // (TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof) refuses no release
 // of type migrations. Each migration then runs on the catalog, in a transaction the test rolls
 // back.
