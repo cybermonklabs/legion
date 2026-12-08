@@ -268,7 +268,7 @@ export class DispatchServiceError extends Error {
  * write's 2xx is the write table's (`answerEvent`), and `readRoute` and `sendRoute`, which send a
  * route their caller wrote, give a 2xx's body that is not Dispatch's JSON back as it came
  * (`#route`). `answer` says what came back and `advice` what asking again can do, judged from the
- * method and the status alone; the message joins them. A caller that knows more about what its
+ * request's effect and the status. The message joins them. A caller that knows more about what its
  * own request did gives `answer` advice of its own instead. `code` is `HTTP_<status>`, as for any
  * refusal that names no code.
  */
@@ -1219,7 +1219,7 @@ const WAIT_OUT_JITTER_MS = 250;
 /**
  * The least time a wait-out leaves between the end of its wait and the client's deadline
  * (`#deadlineAt`), since the send after the wait needs time before the deadline: cut off in flight
- * by the client's own signal, a GET ends in a bare timeout rather than the refusal and its advice,
+ * by the client's own signal, a read ends in a bare timeout rather than the refusal and its advice,
  * and a PUT, a DELETE or `sendRoute`'s write that Dispatch refused before anything ran ends as a
  * `DispatchWriteUnsettledError`. 1 s is the time the client leaves a request after its credential
  * at the default deadline (`credentialDeadline`, src/bearer.ts).
@@ -1253,14 +1253,14 @@ function refusalError(
  * document writer queue) was sent before the request ran, so any method may send it again. A
  * `503 DATABASE_BUSY` (a bound of the server's own ended a call before the database answered it)
  * or `503 REQUEST_TIMEOUT` (the read deadline) can still come after an earlier statement of a
- * write committed, so only a GET, the one read `#send` sends, is sent again after it; a PUT, a
- * DELETE or `sendRoute`'s write, none of which carries a key, reads it as a write that may have
- * taken effect (`#send`). A `500 COMMIT_OUTCOME_UNKNOWN` is never waited out: the write may have
- * landed. Every other answer is the caller's at once. A POST or a PATCH reaches `#send` only as
- * `sendRoute`'s write, which carries no key, so it is sent again after a 429 alone. Every other
- * write goes through `#sendWrite`, which asks it again under its key as its table says
- * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs it
- * once.
+ * write committed, so only a GET is sent again after it. A read-only POST returns that refusal
+ * without a retry. A PUT, a DELETE or `sendRoute`'s write, none of which carries a key, reads it
+ * as a write that may have taken effect (`#send`). A `500 COMMIT_OUTCOME_UNKNOWN` is never waited
+ * out: the write may have committed. Every other answer is the caller's at once. A POST or PATCH
+ * through `#send`, including a read-only POST, is sent again after a 429 alone. Keyed POST/PATCH
+ * calls go through `#sendWrite`, which asks again under the same key as its table says
+ * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs the
+ * write once.
  * A GET also waits out `503 SEARCH_BUSY`, which refuses a search before its meaning statement runs.
  */
 function waitsOut(method: string, status: number, code: string | undefined): boolean {
@@ -1583,11 +1583,11 @@ const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispa
 
 /**
  * What asking again can do once a gateway answered a request with `status`, `writes` saying
- * whether the request is a write: any method but `GET`, less a `POST` whose route stores nothing
- * (`rowStores` of its `WriteCall.row`). A status that cannot clear answers the same request the
- * same way. One that can (`gatewayClears`) may clear for a read, and for a 2xx, which reaches here
- * only for a read, a PUT or a DELETE, none of which writes twice: a keyed write's 2xx is the write
- * table's, and `#route` gives every 2xx's body that is
+ * whether the request is a write. A GET, `#json`'s read-only POST and a keyed POST whose route
+ * stores nothing (`rowStores` of its `WriteCall.row`) are reads. A status that cannot clear
+ * answers the same request the same way. One that can (`gatewayClears`) may clear for a read,
+ * and for a 2xx, which reaches here only for a read, a PUT or a DELETE, none of which writes
+ * twice: a keyed write's 2xx is the write table's, and `#route` gives every 2xx's body that is
  * not Dispatch's JSON back as it came, or refuses one that holds a credential it presented
  * (`DispatchCredentialEchoError`), so the 2xx of `sendRoute`'s write never reaches here. A write
  * answered so may already have taken effect only when the request may have reached Dispatch
@@ -3827,7 +3827,8 @@ export class DispatchClient {
       throw error;
     }
   }
-  /** An unkeyed request: a GET, a read-only POST, or a PUT/DELETE write. It takes no row or
+  /** An unkeyed request: a GET, a read-only POST, or a PUT/DELETE write. GET and POST failures
+   *  are read failures, without changing the HTTP method or its retry rules. It takes no row or
    *  key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
    *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
    *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
@@ -3843,6 +3844,7 @@ export class DispatchClient {
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
     const url = this.#url(path, query, read.asOf);
+    const writes = method === "PUT" || method === "DELETE";
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     return this.#noRoute(async () => {
@@ -3852,9 +3854,12 @@ export class DispatchClient {
         encoded,
         undefined,
         signal,
-        headers
+        headers,
+        writes
       );
-      return this.#answerAtCut(url, response, read, () => this.#response<T>(method, url, response));
+      return this.#answerAtCut(url, response, read, () =>
+        this.#response<T>(method, url, response, writes)
+      );
     }, signal);
   }
 
@@ -4149,9 +4154,10 @@ export class DispatchClient {
    * presentation, so the call fails in the broker's own words, which name `agent-secrets login`
    * after a revoke. It returns the answer, the headers of the presentation that drew it, and every
    * presentation before that one (`SentRequest.earlierPresentations`): the dead token's, where it
-   * told the credential, and each waited-out send's, so `#route` checks a 2xx against each. Every
-   * other write (POST or PATCH) goes through `#sendWrite` instead. `headers` go out on each
-   * presentation beside the credential's own.
+   * told the credential, and each waited-out send's, so `#route` checks a 2xx against each.
+   * Keyed POST/PATCH calls go through `#sendWrite` instead. `headers` go out on each presentation
+   * beside the credential's own. `writes` defaults to any method but GET. `#json` overrides it
+   * for a read-only POST, without changing the method sent or the waits `waitsOut` permits.
    *
    * A PUT, a DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
    * a write all the same, with no key to ask again under, so the following endings, after which
@@ -4167,7 +4173,7 @@ export class DispatchClient {
    * answer or during its body, and a transport failure that reached no server (`reachedNothing`,
    * or a CONNECT the airlock proxy refused, `AirlockTunnelRefusedError`). A gateway's 5xx or 408
    * stays its `DispatchGatewayError`, whose advice already says the write may or may not have
-   * reached Dispatch. A GET is never unsettled: each of its other endings is thrown as it came.
+   * reached Dispatch. A read is never unsettled: each of its other endings is thrown as it came.
    */
   async #send(
     method: string,
@@ -4175,19 +4181,20 @@ export class DispatchClient {
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    writes = method !== "GET"
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
-      let sent = await this.#sendOnce(method, url, body, accept, signal, headers);
+      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         // The presentation the dead token went out in, so the credential drops that token alone.
         toldStale = true;
         this.#credential.stale(undefined, sent.presented);
         earlierPresentations.push(sent.presented);
-        sent = await this.#sendOnce(method, url, body, accept, signal, headers);
+        sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
       }
       const { answer } = sent;
       const refusal = await refusalToWaitOut(method, answer);
@@ -4238,8 +4245,8 @@ export class DispatchClient {
       }
       earlierPresentations.push(sent.presented);
     }
-    if (method === "GET" || !mayHaveReachedServer(current.answer.status)) return current;
-    const refusal: unknown = await this.#response(method, url, current.answer).catch(
+    if (!writes || !mayHaveReachedServer(current.answer.status)) return current;
+    const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
       (error: unknown) => error
     );
     if (
@@ -4254,18 +4261,19 @@ export class DispatchClient {
 
   /** One request of `#send`'s (a read, a PUT, a DELETE or `sendRoute`'s write), presenting the
    *  credential for it, and the headers it presented; `signal` aborts it beside the client's own
-   *  signal, and `headers` are the request's own. A write's answer comes back with its body read
-   *  whole inside the request, under that same signal; a read's comes back unread, for its caller
-   *  to read. A write that got no definitive answer is thrown as `#send` says: as a
-   *  `DispatchWriteUnsettledError` of one attempt, naming the request and how it ended, or as the
-   *  failure itself. */
+   *  signal, and `headers` are the request's own. `writes` has the same default as `#send`.
+   *  A write's answer comes back with its body read whole under that same signal. A read's comes
+   *  back unread, for its caller to read. A write that got no definitive answer is thrown as
+   *  `#send` says: a `DispatchWriteUnsettledError` of one attempt, naming the request and how it
+   *  ended, or the failure itself. */
   async #sendOnce(
     method: string,
     url: string,
     body: EncodedBody | undefined,
     accept: string,
     signal: AbortSignal | undefined,
-    headers: Readonly<Record<string, string>> | undefined
+    headers: Readonly<Record<string, string>> | undefined,
+    writes = method !== "GET"
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
     // The call's own deadline and the client's, which the credential is given too, less the
     // request's reserve (`#credentialSignal`): a broker credential waiting on a pod's missing
@@ -4296,7 +4304,7 @@ export class DispatchClient {
         ...(body === undefined ? {} : { body: body.content }),
       });
     } catch (error) {
-      if (method === "GET") throw error;
+      if (!writes) throw error;
       const stop = stoppedEvent(limit, true, error);
       if (
         stop === "cancelled-in-flight" ||
@@ -4318,7 +4326,7 @@ export class DispatchClient {
     // cannot be carried by a `Response` made here, so it is handed on as it
     // came.
     const { status, statusText, headers: answerHeaders } = answer;
-    if (method === "GET" || NULL_BODY_STATUSES.has(status) || status < 200 || status > 599) {
+    if (!writes || NULL_BODY_STATUSES.has(status) || status < 200 || status > 599) {
       return { answer, presented };
     }
     // The answer's headers came and its body may not, whole: the request reached whatever
@@ -4367,8 +4375,9 @@ export class DispatchClient {
    * the table as every other; where the deadline ends a pause before anything of the write may
    * have landed, the write stands at its last answer, which says why nothing was stored.
    *
-   * Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every POST and PATCH route, so
-   * a repeat under the key is answered from the key rather than run again: a write asks again after
+   * Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on POST and PATCH routes except
+   * `NoRequestKey` computations. A repeat under a key is answered from that key rather than run
+   * again: a write asks again after
    * any answer that is no definitive one, a transport failure and a silence cut alike, and asks
    * nothing else first. A failing answer that names the request's key back (`keyEchoed`), one of
    * Dispatch's own 5xx, 429 or `409 KEY_IN_FLIGHT`, says the layer judged it.
@@ -4909,9 +4918,19 @@ export class DispatchClient {
    * that writes nothing made nothing, so `#writingNothing` reads that replayed 2xx as no landing
    * and asks again.
    */
-  async #response<T>(method: string, url: string, response: Response): Promise<T> {
+  async #response<T>(
+    method: string,
+    url: string,
+    response: Response,
+    writes = method !== "GET"
+  ): Promise<T> {
     const text = await response.text();
-    return this.#payloadOf<T>(method, url, { response, text, json: parsedJson(response, text) });
+    return this.#payloadOf<T>(
+      method,
+      url,
+      { response, text, json: parsedJson(response, text) },
+      writes
+    );
   }
 
   /** `#response`'s reading of an answer whose body was read already: `text`, and `json` its parse

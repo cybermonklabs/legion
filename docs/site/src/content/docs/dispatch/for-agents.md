@@ -195,6 +195,8 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.
+It sends no `Idempotency-Key` because Dispatch neither stores nor replays this read-only answer.
+Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are read failures, never possible writes.
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
@@ -556,9 +558,11 @@ answers for it (or `GET /api/v2`), and a deployment ends it on a date it sets, a
 at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
-Every `POST` and `PATCH` an agent makes through a named `dispatch` command is keyed: each write
-that a command other than `dispatch proxy` makes carries an `Idempotency-Key` header of its own,
-and the command asks again under that key when an attempt fails on the way, gets no answer for 20
+Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
+The `dispatch delivery-rank` POST is an unkeyed read, not a write that can remain unsettled.
+Raw `dispatch api` requests also carry no key.
+Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
+The command asks again under that key when an attempt fails on the way, gets no answer for 20
 seconds while none of its body is going out, Dispatch answers 5xx, 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first, and
@@ -567,8 +571,9 @@ the whole command within 60. Once an attempt got no answer for 20 seconds or was
 command does, so the command keeps asking every 3 seconds or less (longer only when Dispatch's
 `Retry-After` asks), starting no ask in the last 5 seconds of its 60, to collect the answer; an
 upload of a megabyte or more, whose every ask sends the whole file again, keeps the five attempts.
-Every Dispatch that carries `b1c42d1d7d` judges the key on every `POST` and `PATCH` route, so the
-command asks nothing before it asks again. Dispatch makes the write once per key, so the command
+Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
+except read-only computations declared `NoRequestKey`, such as delivery rank.
+The command asks nothing before it repeats a keyed call. Dispatch makes the write once per key, so the command
 never makes a write twice. A repeat of a comment's or an issue message's create, a broadcast or a
 message to a session is answered with what the write made, read now; a repeat of a comment's edit,
 resolve, reopen, accept, reject or reply, or of an issue message's edit or reply, with that post as
@@ -593,7 +598,8 @@ other ending, a last answer that is Dispatch's own 5xx among them (which it send
 and can send after the write committed), says the write may or may not have taken effect: read it
 back before you run the command again, since a new command is a new key. A refusal Dispatch
 decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
-prints that refusal and none of those words: the write did not take effect. Reads, the `PUT` of
+prints that refusal and none of those words: the write did not take effect.
+Reads, including `dispatch delivery-rank`'s POST, the `PUT` of
 `dispatch follow`, the `PUT` and `DELETE` of `dispatch project-update`, the `DELETE` of
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
 `dispatch delete-comment` and `dispatch delete-message`, carry no key. Each is sent again after
@@ -606,6 +612,7 @@ may not have taken effect too when it failed in transport after it went out, its
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to check whether it did
 before retrying it.
+The read-only delivery-rank POST returns 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
@@ -621,7 +628,9 @@ are keyed and asked again like a write, but a failure of either is told as a rea
 those words. A script that calls the API directly can send its own key on any `POST`, `PATCH`, `PUT`
 or `DELETE` of `/api/v2` but the `PUT` and `DELETE` of the exceptions above, and on any `POST` or
 `PATCH` of `/api/v1`: 1 to 128 letters, digits, `.`, `_`, `:` and `-`, the same on every retry of
-one write and new for every new write. Dispatch keeps
+one write and new for every new write.
+The delivery-rank POST at either version stores and replays no answer, even if the caller sends a key.
+For keyed routes, Dispatch keeps
 each key's answer for 24 hours; the same key with a different request is refused `422 KEY_REUSED`,
 and so is one key sent to a `/api/v1` route and then to its `/api/v2` route, which are two routes
 and so two requests. On `/api/v2` a repeat of a comment's or an issue message's edit or delete, or

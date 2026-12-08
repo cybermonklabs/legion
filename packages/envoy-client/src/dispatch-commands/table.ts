@@ -24,6 +24,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
@@ -36,7 +37,6 @@ import {
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
 import {
   claimCommand,
-  deliveryRankCommand,
   issueCommand,
   issuesCommand,
   issueUpdateCommand,

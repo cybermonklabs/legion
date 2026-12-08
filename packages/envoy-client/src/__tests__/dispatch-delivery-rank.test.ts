@@ -200,6 +200,25 @@ describe("dispatch delivery-rank through the real CLI with block-mode AskGate", 
     expectRequest(body);
   });
 
+  test("a real 503 DATABASE_BUSY preserves its code and exits 1 without write advice", async () => {
+    status = 503;
+    answer = { code: "DATABASE_BUSY", error: "The database is busy." };
+    const result = await run([
+      "delivery-rank",
+      "--project",
+      "CORE",
+      "--body-json",
+      JSON.stringify(INPUT),
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("DATABASE_BUSY");
+    expect(result.stdout).toContain("The database is busy.");
+    expect(result.stdout + result.stderr).not.toMatch(
+      /unsettled|write|committed|check whether|taken effect/i
+    );
+    expectRequest(INPUT);
+  });
+
   test.each([
     ["malformed JSON", "{"],
     ["null body", "null"],

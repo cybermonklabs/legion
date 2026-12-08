@@ -2,7 +2,6 @@ import type {
   Advised,
   CheckResultRecorded,
   ClaimedIssue,
-  DeliveryRankRequest,
   DuplicateCandidate,
   Issue,
   IssueComponents,
@@ -624,15 +623,6 @@ export async function relatedCommand(context: CommandContext): Promise<DispatchT
     }).join("\n"),
     details: { project, suggestions },
   };
-}
-
-/** `dispatch delivery-rank`: a read-only POST whose complete answer stays JSON. */
-export async function deliveryRankCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client } = context;
-  const project = stringArg(args, "project");
-  // The contract checked the route's object shape before this command runs.
-  const answer = await client.deliveryRank(project, args.body as DeliveryRankRequest);
-  return { text: JSON.stringify(answer, null, 2), details: { project, answer } };
 }
 
 /** A Unicode format character (Cf), which `breaksRow` quotes. */
