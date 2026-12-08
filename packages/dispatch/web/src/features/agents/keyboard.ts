@@ -10,6 +10,7 @@ import type { ListMarks } from "../../components/MultiSelect";
 import { abortOnReaderAct, claimUnacted } from "../../lib/reader-acts";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching } from "../shell/roving";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 
 /** The page renders these handles and this module acts on them; one spelling of each, so a
  *  reader who moves one knows where it is read. */
@@ -169,6 +170,9 @@ export function useAgentsKeymap(
     });
   };
   useKeymapScope("agents");
+  // Quote reply on words of a message in an open row (`threads/quote-reply.ts`). The page draws no
+  // ask, so it has no Define.
+  useSelectionBarKeys("agents", { asks: false });
   useKeymap("agents", [
     // Shadows the `global` scope's `/`, which elsewhere opens the search dialog on its hits alone:
     // a session this page already lists is faster to find by typing here than by searching
