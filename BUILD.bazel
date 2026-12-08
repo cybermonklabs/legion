@@ -343,6 +343,19 @@ exports_files(
     ],
 )
 
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".github/merge-group-cancels.cases.json",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
+        "//packages/envoy/mergegroupcancel:__pkg__",
+    ],
+)
+
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it.
 # keep
 exports_files(
