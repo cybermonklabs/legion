@@ -1442,6 +1442,7 @@ go_test(
         "results_ci_at_commit_test.go",
         "results_ci_each_head_test.go",
         "results_ci_each_repository_test.go",
+        "results_ci_repo_created_test.go",
         "results_currency_test.go",
         "results_daemon_fixtures_test.go",
         "results_default_branch_unmerged_test.go",
