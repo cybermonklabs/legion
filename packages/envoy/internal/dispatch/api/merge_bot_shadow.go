@@ -418,14 +418,13 @@ func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {
 // entries of its own group and every group ahead of it in that read.
 func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 	for _, read := range reads {
-		var entries []mergebot.QueueEntry
-		for _, group := range read.Groups {
-			entries = append(entries, group.Entries...)
+		cumulative := mergebot.CumulativeMembers(read.Groups)
+		for i, group := range read.Groups {
 			if group.GroupSHA == "" {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {
-				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: slices.Clone(entries)}
+				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: slices.Clone(cumulative[i])}
 			}
 		}
 	}
