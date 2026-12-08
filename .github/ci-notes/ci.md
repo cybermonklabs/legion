@@ -4270,11 +4270,11 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 
 ## The real-process memory tests, and why they are a job of their own
 
-The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
-row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
-resident memory from /proc, and together they run past go test's default ten-minute deadline,
-which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag, so
-envoy-go's unit run leaves them out and this job runs them with a deadline of its own. It runs
+The real-process memory tests (packages/envoy/cmd/dispatch, LEGION-481) start Dispatch processes,
+drive them over HTTP or the document websocket and measure resident memory from /proc or live
+heap from the collector's trace. The suite once took envoy-go red at go test's default ten-minute
+deadline (run 37116639565). The tests build only under the `memory` tag, so envoy-go's unit
+run leaves them out and this job runs them with a deadline of its own. It runs
 only the tests the tag adds: `-tags memory ./cmd/dispatch` would run the package's untagged
 tests a second time, envoy-go's unit step having run them already, so the -run comes from
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
