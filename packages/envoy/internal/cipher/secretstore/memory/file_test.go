@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
 )
 
 // writeFile writes content to a memory secrets file of t's own and answers its path.

@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // cutMarker is the marker Cause ends a cut text with, n being the storable text's length.

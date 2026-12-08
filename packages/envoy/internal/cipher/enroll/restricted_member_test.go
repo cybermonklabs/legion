@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
 // TestARestrictedMembersLauncherEnrollsNothing is Create's member-kind rule against a

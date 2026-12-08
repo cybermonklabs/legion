@@ -9,7 +9,7 @@
 // apart; nothing here declares a second copy of one.
 package going
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
 // Event is one frame of an answer's stream. Data is one of the payload types below, and the
 // stream's writer marshals it as the frame's data.

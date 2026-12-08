@@ -9,13 +9,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/testparallel"
+	"github.com/cybermonklabs/legion/packages/envoy/testparallel"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/testbinary"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbinary"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
 // daemonTestParallelism is how many of this package's tests run at once when the command line

@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/selection"
 )
 
 func command(t *testing.T, root string, args []string, wantCode int, wantOut, wantErr string) {

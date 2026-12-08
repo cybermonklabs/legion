@@ -6,7 +6,7 @@ go_library(
         "gotree.go",
         "testrepo.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/testrepo",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/testrepo",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",

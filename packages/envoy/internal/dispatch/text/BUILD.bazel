@@ -14,7 +14,7 @@ go_library(
         "storable_text.go",
     ],
     embedsrcs = ["dashboard-pages.json"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/weborigin",

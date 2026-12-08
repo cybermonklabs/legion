@@ -31,9 +31,9 @@ prints **zero** `--- FAIL` lines.
 ## Evidence
 
 sjawhar/legion#2674, measured in an issue pod across four implementing rounds at four heads:
-613.8 s, 627.7 s, 652.9 s and 717.6 s for `github.com/sjawhar/envoy/cmd/listener` alone, every run
+613.8 s, 627.7 s, 652.9 s and 717.6 s for `github.com/cybermonklabs/legion/packages/envoy/cmd/listener` alone, every run
 green, against the 600 s default.
 The same command without `-timeout` reported
-`FAIL github.com/sjawhar/envoy/cmd/listener 600.110s` with `panic: test timed out after 10m0s`,
+`FAIL github.com/cybermonklabs/legion/packages/envoy/cmd/listener 600.110s` with `panic: test timed out after 10m0s`,
 naming a subtest that had run for 0 s, and no `--- FAIL` line anywhere in its output.
 `-p 1` did not help; raising the limit did, at the same head and with the same code.

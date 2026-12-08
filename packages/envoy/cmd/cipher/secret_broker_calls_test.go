@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 // recordBrokerCalls puts a recorder in front of the broker AGENT_SECRETS_URL names for the rest

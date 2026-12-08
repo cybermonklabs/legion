@@ -12,7 +12,7 @@ import (
 	markdowntext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // longestWholeReferenceRunes is the longest reference HeadRefs keeps whole, in runes: the text it

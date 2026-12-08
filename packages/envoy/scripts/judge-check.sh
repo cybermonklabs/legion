@@ -1171,7 +1171,7 @@ check_k10b() {
 		grep -qF "$sdk" "$WORK_DIR/imports.txt" && found="$found $sdk"
 	done
 	local has_agentloop=1
-	grep -qxF "github.com/sjawhar/envoy/agentloop" "$WORK_DIR/imports.txt" && has_agentloop=0
+	grep -qxF "github.com/cybermonklabs/legion/packages/envoy/agentloop" "$WORK_DIR/imports.txt" && has_agentloop=0
 	# The one net/http in the package is the Dispatch read. The file that calls the model
 	# (model.go) is checked for itself, since a provider call made with the standard library
 	# would import no SDK at all.
@@ -1183,14 +1183,14 @@ check_k10b() {
 	observe "its net/http is in [$http_files] alone, the judge's Dispatch read; model.go, the file that calls the model, imports $(cd "$ENVOY_DIR/internal/cipher/judge" && sed -n '/^import (/,/^)/p' model.go | tr -d '\t"' | tr '\n' ' ')"
 	assert "$([ "$has_agentloop" = 0 ] && [ -z "$found" ] && [ -z "$model_http" ] && echo 0 || echo 1)" \
 		"the judge package imports agentloop and no provider SDK directly, and makes no HTTP call to a model provider of its own" \
-		"its direct imports hold github.com/sjawhar/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
+		"its direct imports hold github.com/cybermonklabs/legion/packages/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
 
 	# --- The negative control: the same package with one import added. ---
 	local scratch="$WORK_DIR/scratch"
 	mkdir -p "$scratch/judge"
 	cp "$ENVOY_DIR"/internal/cipher/judge/*.go "$scratch/judge/"
 	rm -f "$scratch/judge"/*_test.go
-	printf 'module github.com/sjawhar/envoy\n\ngo 1.25.0\n' >"$scratch/go.mod"
+	printf 'module github.com/cybermonklabs/legion/packages/envoy\n\ngo 1.25.0\n' >"$scratch/go.mod"
 	printf 'package judge\n\nimport _ "github.com/anthropics/anthropic-sdk-go"\n' >"$scratch/judge/scratch_provider.go"
 	local control_imports control_found=""
 	control_imports="$(cd "$scratch" && GOWORK=off GOFLAGS=-mod=mod GOPROXY=off go list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"

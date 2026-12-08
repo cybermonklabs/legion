@@ -20,9 +20,9 @@ import (
 	"net/http/httptrace"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // The codes the proxy port's own answers name: the refusal line and the count read them, one for

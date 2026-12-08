@@ -1,6 +1,6 @@
 package github
 
-import "github.com/sjawhar/envoy/internal/cipher/exchange"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 
 // WorkflowEntry lists one GitHub workflow of one repository on one ref, and what a run of it may
 // write. Repository, Workflow and Ref are required, and so are Project and Person, or Job in

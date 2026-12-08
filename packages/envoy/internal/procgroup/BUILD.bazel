@@ -9,7 +9,7 @@ go_library(
         "procgroup_other.go",
         "procgroup_unix.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/procgroup",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/procgroup",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

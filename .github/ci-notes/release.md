@@ -110,8 +110,8 @@ that. The list is written here by hand; this is the command that prints its envo
 run from packages/daemon, once for each target .github/go-release-targets.json lists (a file a
 build constraint keeps to one target links its imports into that target's binary alone), whenever
 what the binary links moves:
-  CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
-    sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
+  CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/cybermonklabs/legion/packages/envoy' |
+    sed 's#^github.com/cybermonklabs/legion/packages/envoy#packages/envoy#' | sort
 Two checks hold the list. packages/daemon/cmd/legion/release_list_test.go
 (TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
 and fails naming each package the list misses, with the targets that link it, or that no target
