@@ -368,15 +368,17 @@ func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.
 // running the migration's SQL and committing its version once the lock is released. A concurrent
 // build or existing concurrent drop always has its own proof, under a one-second index build
 // bound, holding a writer on its table. An absent index keeps the statement's other effects: a
-// holder blocks their SQL on an existing touched relation instead. A transactional migration has
-// its proof from a holder run that already exhausted its attempts.
+// holder blocks their SQL on an existing touched relation instead (retryBlocker). A transactional
+// migration has its proof from a holder run that already exhausted its attempts.
 // Where release traffic blocks none of its statements, a session blocks the statement itself
 // where the migration's shape allows one (renamedIndex), and otherwise holds ACCESS EXCLUSIVE on
-// an existing relation it touches, which may block the runner's first lock on it: the attempts
-// then time out in the first-lock phase, before the runner sends the migration's SQL, and the log
-// says so. Where the migration touches no existing relation, the proof does not apply, and the
-// discovery run applied it. Version-table preparation and the advisory key, which come before the
-// migration's attempt, never stand in for it (run fails a run whose holders blocked them).
+// an existing relation it touches (retryBlocker), which may block the runner's first lock on a
+// table: the attempts then time out in the first-lock phase, before the runner sends the
+// migration's SQL, and the log says so. Where the migration touches no existing relation, the
+// proof does not apply, and the discovery run applied it. Version-table preparation and the
+// advisory key, which come before the migration's attempt, never stand in for it (run fails a run
+// whose holders blocked them), so a migration whose only existing relation is the version table
+// fails its proof. A holder statement PostgreSQL refuses fails its run (startHolders).
 func (c *checker) retryProof(ctx context.Context, t *target, result migrationResult) (*runResult, string) {
 	if t.Migration.NonTransactional {
 		var table relationInfo
@@ -385,15 +387,7 @@ func (c *checker) retryProof(ctx context.Context, t *target, result migrationRes
 		if drop := t.concurrentDrop(); drop.Name != "" {
 			if drop.Absent {
 				holder = holdAccessExclusive
-				for _, effect := range result.Selection.Touched {
-					if effect.Name == versionTable {
-						continue
-					}
-					if _, ok := holderStatement(holder, effect); ok {
-						table = effect
-						break
-					}
-				}
+				table = retryBlocker(t, result.Selection.Touched)
 				if table.OID == 0 {
 					if len(result.Selection.Touched) > 0 {
 						failed := runResult{Options: runOptions{Kind: "retry proof"}, Failures: []string{"retry proof: the absent-target drop has existing effects, but no SQL blocker distinct from the runner's version-table preparation"}}
@@ -437,13 +431,51 @@ func (c *checker) retryProof(ctx context.Context, t *target, result migrationRes
 		proof := c.run(ctx, t, runOptions{Kind: "lock proof", Relation: index, Holders: []string{holdCatalogRow}, ExpectRetries: true, ExpectPhase: phaseSQL})
 		return &proof, ""
 	}
-	for _, relation := range result.Selection.Touched {
-		if _, ok := holderStatement(holdAccessExclusive, relation); ok {
-			proof := c.run(ctx, t, runOptions{Kind: "lock proof", Relation: relation, Holders: []string{holdAccessExclusive}, ExpectRetries: true})
-			return &proof, ""
-		}
+	if relation := retryBlocker(t, result.Selection.Touched); relation.OID != 0 {
+		proof := c.run(ctx, t, runOptions{Kind: "lock proof", Relation: relation, Holders: []string{holdAccessExclusive}, ExpectRetries: true})
+		return &proof, ""
+	}
+	if len(result.Selection.Touched) > 0 {
+		failed := runResult{Options: runOptions{Kind: "lock proof"}, Failures: []string{"retry proof: the migration has existing effects, but no SQL blocker distinct from the runner's version-table preparation"}}
+		return &failed, ""
 	}
 	return nil, "retry proof: the migration touches no existing relation a session can hold, so no lock can block it and the proof does not apply; the discovery run applied it"
+}
+
+// retryBlocker chooses a physical blocker without changing the table identities used by the
+// safety rules. An owned sequence alone does not take a lock on its table, so hold the sequence
+// itself when no statement requests its table. Otherwise prefer a table or view, then a
+// materialized view, then an unowned sequence. The version table is runner preparation, never
+// the proof's blocker.
+func retryBlocker(t *target, touched []relationInfo) relationInfo {
+	for _, statement := range t.Statements {
+		for _, request := range statement.Requests {
+			sequence, ok := t.Catalog.byName[request.Relation]
+			if !ok || request.Created || sequence.Kind != "S" || sequence.Parent == 0 {
+				continue
+			}
+			owner, ok := t.Catalog.owner(sequence.OID)
+			if !ok || owner.Name == versionTable {
+				continue
+			}
+			tableRequested := slices.ContainsFunc(t.Statements, func(s pgmigrate.StatementLock) bool {
+				return slices.ContainsFunc(s.Requests, func(r pgmigrate.RelationLockRequest) bool {
+					return !r.Created && r.Relation == owner.Name
+				})
+			})
+			if !tableRequested {
+				return sequence
+			}
+		}
+	}
+	for _, kinds := range []string{"rpfv", "m", "S"} {
+		for _, relation := range touched {
+			if relation.Name != versionTable && strings.Contains(kinds, relation.Kind) {
+				return relation
+			}
+		}
+	}
+	return relationInfo{}
 }
 
 // renamedIndex is an existing index the migration renames (ALTER INDEX ... RENAME), as the

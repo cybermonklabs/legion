@@ -346,6 +346,142 @@ func TestStatementLocksKeepsConcurrentDropIdentityAndAbsentNoop(t *testing.T) {
 	}
 }
 
+// PostgreSQL's own nextval(regclass) takes ROW EXCLUSIVE on the sequence its argument names, and
+// the reader reads that sequence from the argument without running the call: a string constant,
+// bare or cast to regclass or text, as a column default stores it, which the catalog resolves as a
+// regclass input reads it (a bare name folds to lower case, quoted and schema-qualified parts stay
+// whole, digits are an OID), under the bound in force at the call. Only pg_catalog's nextval takes
+// that lock: another schema's function of the name, called by its qualified name, is read by its
+// body alone, and a visible user overload the call may resolve to instead is read beside it. An
+// argument that is no constant, and a name the catalog does not hold, each keep every existing
+// table under an unknown bound, and no sequence is guessed.
+//
+// CREATE TABLE stores a column default and runs none of it: a nextval there takes ACCESS SHARE on
+// the sequence where the default holds it as a regclass constant, a string bare or cast to
+// regclass, as CREATE TABLE does, and no lock and no fallback where the default names it only when
+// it runs, a string cast to text first or a computed argument. A write of the new table later in
+// the migration runs the default, which the reader then reads as a call that runs.
+func TestStatementLocksReadsTheSequenceThatNextvalAdvances(t *testing.T) {
+	t.Parallel()
+	conn := lockReaderCatalog(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `create sequence loose_seq;
+		create schema "Seq.Schema";
+		create sequence "Seq.Schema"."Odd Seq";
+		create table serial_owner(id bigserial);
+		create table seq_audit(id int);
+		create schema seqs;
+		create function seqs.nextval(regclass) returns bigint language sql as $$ select count(*) from seq_audit $$;
+		create function seqs.sequence_default() returns bigint language sql as $$ select nextval('loose_seq') $$`); err != nil {
+		t.Fatal(err)
+	}
+	var looseOID uint32
+	if err := conn.QueryRow(ctx, "select 'loose_seq'::regclass::oid").Scan(&looseOID); err != nil {
+		t.Fatal(err)
+	}
+	read := func(t *testing.T, sql string) StatementLock {
+		t.Helper()
+		statements, err := StatementLocks(ctx, conn, "set local lock_timeout = '500ms'; "+sql, LockTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return statements[len(statements)-1]
+	}
+	// existing is what s requests on relations the schema holds, each of which must be under the
+	// known 500ms in force; a request on the table the migration creates is left out.
+	existing := func(t *testing.T, s StatementLock, created string) []string {
+		t.Helper()
+		var got []string
+		for _, request := range s.Requests {
+			if request.Created && request.Relation == created {
+				continue
+			}
+			got = append(got, request.Relation+" "+request.Mode)
+			if request.Created || !request.Timeout.Known || request.Timeout.Duration != 500*time.Millisecond {
+				t.Errorf("request = %+v, want an existing relation under the known 500ms in force", request)
+			}
+		}
+		return got
+	}
+	check := func(t *testing.T, sql string, want []string) {
+		t.Helper()
+		s := read(t, sql)
+		if got := existing(t, s, ""); !slices.Equal(got, want) || len(s.Reasons) != 0 {
+			t.Errorf("requests = %v, reasons = %v, want exactly %v without fallback", got, s.Reasons, want)
+		}
+	}
+	loose := []string{"loose_seq RowExclusiveLock"}
+	for _, row := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"bare_name", "select nextval('loose_seq')", loose},
+		{"bare_name_folds_case_and_spaces", "select nextval(' LOOSE_SEQ ')", loose},
+		{"public_qualified", "select nextval('public.loose_seq')", loose},
+		{"qualified_builtin_regclass_cast", "select pg_catalog.nextval('loose_seq'::regclass)", loose},
+		{"text_cast", "select nextval('loose_seq'::text)", loose},
+		{"oid_argument", fmt.Sprintf("select nextval('%d')", looseOID), loose},
+		{"quoted_schema_and_name", `select nextval('"Seq.Schema"."Odd Seq"'::regclass)`, []string{`"Seq.Schema"."Odd Seq" RowExclusiveLock`}},
+		{"column_default", "insert into serial_owner default values", []string{"serial_owner RowExclusiveLock", "serial_owner_id_seq RowExclusiveLock"}},
+		{"other_schemas_namesake", "select seqs.nextval('loose_seq')", []string{"seq_audit AccessShareLock"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			check(t, row.sql, row.want)
+		})
+	}
+	const create = "create table stored_default (id bigint default nextval("
+	for _, row := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"stored_default_bare", create + "'loose_seq'))", []string{"loose_seq AccessShareLock"}},
+		{"stored_default_regclass_cast", create + "'loose_seq'::regclass))", []string{"loose_seq AccessShareLock"}},
+		{"stored_default_text_cast", create + "'loose_seq'::text))", nil},
+		{"stored_default_text_then_regclass_cast", create + "('loose_seq'::text)::regclass))", nil},
+		{"stored_default_computed", create + "format('%s', 'loose_seq')::regclass))", nil},
+		{"write_runs_the_stored_default", create + "'loose_seq'::text)); insert into stored_default default values", loose},
+		{"stored_function_body_is_not_run", "create table stored_default (id bigint default seqs.sequence_default())", nil},
+		{"write_runs_a_stored_function_body", "create table stored_default (id bigint default seqs.sequence_default()); insert into stored_default default values", loose},
+		{"set_default_bare", "alter table serial_owner alter column id set default nextval('loose_seq')", []string{"loose_seq AccessShareLock", "serial_owner AccessExclusiveLock"}},
+		{"set_default_text_cast", "alter table serial_owner alter column id set default nextval('loose_seq'::text)", []string{"serial_owner AccessExclusiveLock"}},
+		{"set_default_computed", "alter table serial_owner alter column id set default nextval(format('%s','loose_seq')::regclass)", []string{"serial_owner AccessExclusiveLock"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := read(t, row.sql)
+			if got := existing(t, s, "stored_default"); !slices.Equal(got, row.want) || len(s.Reasons) != 0 {
+				t.Errorf("requests on existing relations = %v, reasons = %v, want exactly %v without fallback", got, s.Reasons, row.want)
+			}
+		})
+	}
+	for _, row := range []struct{ name, sql string }{
+		{"computed_argument", "select nextval(format('%s', 'loose_seq'))"},
+		{"name_the_catalog_does_not_hold", "select nextval('missing_seq')"},
+		{"write_runs_a_computed_stored_default", create + "format('%s', 'loose_seq')::regclass)); insert into stored_default default values"},
+		{"write_runs_a_changed_computed_default", "alter table serial_owner alter column id set default nextval(format('%s','loose_seq')::regclass); insert into serial_owner default values"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := read(t, row.sql)
+			if len(s.Reasons) == 0 {
+				t.Errorf("no fallback reason for %s; want the fallback recorded", row.sql)
+			}
+			for _, table := range []string{"serial_owner", "seq_audit"} {
+				if _, request, ok := MatchStatementLock([]StatementLock{s}, table, "AccessExclusiveLock"); !ok || request.Timeout.Known {
+					t.Errorf("fallback for %s = %+v, found %t; want an unknown ACCESS EXCLUSIVE request", table, request, ok)
+				}
+			}
+			if _, request, ok := MatchStatementLock([]StatementLock{s}, "loose_seq", "RowExclusiveLock"); ok {
+				t.Errorf("an unread argument was read as loose_seq: %+v", request)
+			}
+		})
+	}
+	t.Run("visible_user_overload", func(t *testing.T) {
+		if _, err := conn.Exec(ctx, `create function public.nextval(text) returns bigint language sql as $$ select count(*) from seq_audit $$`); err != nil {
+			t.Fatal(err)
+		}
+		check(t, "select nextval('loose_seq')", []string{"loose_seq RowExclusiveLock", "seq_audit AccessShareLock"})
+	})
+}
+
 // Descendant requests keep the operation's mode, bound and effects, ONLY excludes them, and each
 // operation reaches the children PostgreSQL gives it: an INSERT or COPY routes into partitions but
 // never into an ordinary parent's children; an index, a row trigger or a key's reference recurses

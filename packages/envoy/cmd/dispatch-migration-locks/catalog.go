@@ -20,11 +20,12 @@ const versionTable = "schema_migrations"
 // index's table, a toast table's owner, an owned sequence's table. A view and an unowned sequence
 // belong to none.
 type relationInfo struct {
-	OID     uint32
-	Name    string
-	Relname string
-	Kind    string
-	Parent  uint32
+	OID       uint32
+	Name      string
+	Relname   string
+	Kind      string
+	Parent    uint32
+	OwnerRole string
 }
 
 // catalog is the relations of one database before a migration runs. Every scenario's database is
@@ -44,7 +45,8 @@ const catalogQuery = `
 				where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.refclassid = 'pg_class'::regclass
 					and d.deptype in ('a', 'i') order by d.refobjid limit 1)
 			when c.relkind = 't' then (select o.oid from pg_class o where o.reltoastrelid = c.oid limit 1)
-		end, 0)
+		end, 0),
+		case when c.relkind = 'S' then pg_get_userbyid(c.relowner) else '' end
 	from pg_class c join pg_namespace n on n.oid = c.relnamespace
 	where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_temp' and n.nspname !~ '^pg_toast_temp'`
 
@@ -55,7 +57,7 @@ func readCatalog(ctx context.Context, q pgmigrate.Querier) (catalog, error) {
 	}
 	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (relationInfo, error) {
 		var r relationInfo
-		err := row.Scan(&r.OID, &r.Name, &r.Relname, &r.Kind, &r.Parent)
+		err := row.Scan(&r.OID, &r.Name, &r.Relname, &r.Kind, &r.Parent, &r.OwnerRole)
 		r.Name = strings.TrimPrefix(r.Name, "public.")
 		return r, err
 	})

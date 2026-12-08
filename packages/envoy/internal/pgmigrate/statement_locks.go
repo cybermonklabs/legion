@@ -169,9 +169,14 @@ type rawRelationRequest struct {
 	moves                bool
 }
 
+// functionCall keeps the name, arity and unevaluated arguments used to resolve a call's effects.
+// stored marks a column default declared by CREATE TABLE or SET DEFAULT: binding can take a
+// dependency lock, but only a later write executes the default (relationWalk.relation).
 type functionCall struct {
-	name pgx.Identifier
-	argc int
+	name   pgx.Identifier
+	argc   int
+	args   []*pg_query.Node
+	stored bool
 }
 
 func relationName(v *pg_query.RangeVar) string {
@@ -219,6 +224,40 @@ func identifierName(parts pgx.Identifier) string {
 	return strings.Join(rendered, ".")
 }
 
+// sequenceArgument is the text of the one argument of a nextval(regclass) call where the call
+// writes it as a constant: a string, bare or cast to regclass, or to text, which PostgreSQL casts
+// to regclass, as nextval('s') and a column default's nextval('s'::regclass) do. The catalog reads
+// that text as a regclass input reads it (relationWalk.relation): a name, quoted or qualified, or
+// an OID. early says PostgreSQL reads it so as it parses the call, a regclass constant, since the
+// string's own type, its innermost cast's, is regclass, or none, which the call's regclass
+// parameter then gives it; a string cast to text first is read only when the call runs. ok is
+// false for any other argument, whose sequence is known only when the call runs.
+func sequenceArgument(args []*pg_query.Node) (text string, early, ok bool) {
+	if len(args) != 1 {
+		return "", false, false
+	}
+	arg := args[0]
+	early = true
+	for cast := arg.GetTypeCast(); cast != nil; cast = arg.GetTypeCast() {
+		target := cast.GetTypeName()
+		name := names(target.GetNames())
+		if len(name) == 2 && name[0] == "pg_catalog" {
+			name = name[1:]
+		}
+		if len(name) != 1 || name[0] != "regclass" && name[0] != "text" || target.GetSetof() || target.GetPctType() ||
+			len(target.GetTypmods()) > 0 || len(target.GetArrayBounds()) > 0 {
+			return "", false, false
+		}
+		early = name[0] == "regclass"
+		arg = cast.GetArg()
+	}
+	constant := arg.GetAConst()
+	if constant == nil || constant.GetIsnull() || constant.GetSval() == nil {
+		return "", false, false
+	}
+	return constant.GetSval().GetSval(), early, true
+}
+
 func rawStatementLocks(s statement) rawLockEffects {
 	var out rawLockEffects
 	if !s.namesOK {
@@ -237,8 +276,21 @@ func rawStatementLocks(s statement) rawLockEffects {
 		out.concurrentDrop = identifierName(names(drop.GetObjects()[0].GetList().GetItems()))
 	}
 	targets := map[*pg_query.RangeVar]bool{}
-	var multiArrayUnnests map[*pg_query.FuncCall]bool
+	var multiArrayUnnests, stored map[*pg_query.FuncCall]bool
 	ctes := cteRangeVars(root)
+	markStored := func(expression *pg_query.Node) {
+		if expression == nil {
+			return
+		}
+		walk(expression.ProtoReflect(), func(m protoreflect.Message) {
+			if call, ok := m.Interface().(*pg_query.FuncCall); ok {
+				if stored == nil {
+					stored = make(map[*pg_query.FuncCall]bool)
+				}
+				stored[call] = true
+			}
+		})
+	}
 	add := func(v *pg_query.RangeVar, mode string, write rowWrite, read, rowLock, index bool, children childReach) {
 		if v == nil {
 			return
@@ -307,6 +359,9 @@ func rawStatementLocks(s statement) rawLockEffects {
 				cmd := c.GetAlterTableCmd()
 				required := int32(8)
 				switch cmd.GetSubtype() {
+				case pg_query.AlterTableType_AT_ColumnDefault:
+					// SET DEFAULT stores the expression; ADD COLUMN may execute its default.
+					markStored(cmd.GetDef())
 				case pg_query.AlterTableType_AT_EnableTrig, pg_query.AlterTableType_AT_DisableTrig, pg_query.AlterTableType_AT_EnableAlwaysTrig, pg_query.AlterTableType_AT_EnableReplicaTrig, pg_query.AlterTableType_AT_EnableTrigAll, pg_query.AlterTableType_AT_DisableTrigAll, pg_query.AlterTableType_AT_EnableTrigUser, pg_query.AlterTableType_AT_DisableTrigUser:
 					required = 6
 				case pg_query.AlterTableType_AT_ValidateConstraint:
@@ -352,6 +407,15 @@ func rawStatementLocks(s statement) rawLockEffects {
 			name := relationName(n.GetRelation())
 			out.created = append(out.created, name)
 			add(n.GetRelation(), "AccessExclusiveLock", 0, false, false, false, noChildren)
+			// CREATE TABLE stores each column's default and runs none of it: no row exists yet.
+			for _, element := range n.GetTableElts() {
+				for _, c := range element.GetColumnDef().GetConstraints() {
+					if c.GetConstraint().GetContype() != pg_query.ConstrType_CONSTR_DEFAULT {
+						continue
+					}
+					markStored(c.GetConstraint().GetRawExpr())
+				}
+			}
 		case *pg_query.CreateTableAsStmt:
 			out.created = append(out.created, relationName(n.GetInto().GetRel()))
 			add(n.GetInto().GetRel(), "AccessExclusiveLock", 0, false, false, false, noChildren)
@@ -450,7 +514,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 				// are identical, so resolve them once; walk still visits every argument.
 				out.calls = append(out.calls, functionCall{name: pgx.Identifier{"pg_catalog", "unnest"}, argc: 1})
 			} else {
-				out.calls = append(out.calls, functionCall{name: names(n.GetFuncname()), argc: len(n.GetArgs())})
+				out.calls = append(out.calls, functionCall{name: names(n.GetFuncname()), argc: len(n.GetArgs()), args: n.GetArgs(), stored: stored[n]})
 			}
 		}
 	})

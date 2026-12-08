@@ -3459,6 +3459,12 @@ Each operation follows its own inheritance and partition rules; an UPDATE that m
 The reader follows PostgreSQL 18's rewrite of direct, undecorated, unqualified multi-array `unnest(...)` items in `FROM` into single-array `pg_catalog.unnest(...)` calls.
 It still follows dependencies inside every argument and resolves other call forms normally.
 An unresolved function still keeps every existing table and reports the fallback reason.
+A call that the catalog resolves to PostgreSQL's own `nextval(regclass)` requests `ROW EXCLUSIVE` on the sequence that its constant argument names, which the catalog resolves as a `regclass` input reads the text, quoting, schema and OID included, so the reader finds the sequence that a migration's SQL or a DDL event trigger's SQL advances without running either.
+A function of another schema or argument type that is named `nextval` is read by its own body alone.
+An argument that is not a constant, or text that names no relation the catalog holds, one the migration itself creates among them, keeps every existing table and reports the fallback reason.
+`CREATE TABLE` and `ALTER COLUMN SET DEFAULT` store column defaults without running them, so a `nextval` there advances nothing and takes no `ROW EXCLUSIVE`.
+They take `ACCESS SHARE` on a relation that a default names as a `regclass` constant, and the reader requests that lock on the sequence of a `nextval` whose argument is a string bare or cast to `regclass`.
+A string cast to `text` first, or an argument computed at run time, names its sequence only when the default runs, so the definition adds no sequence lock or fallback; a later write reads the stored calls as calls that run.
 A relation name that the release builds at run time keeps every existing table.
 The reader resolves the index of a marked `DROP INDEX CONCURRENTLY IF EXISTS` by its exact name, quoting and schema included, so an index of that name in another schema is not its target.
 A target that exists gives the drop `SHARE UPDATE EXCLUSIVE` on the index's table.
@@ -3506,13 +3512,19 @@ Each failure names the migration, the table, the lock mode and the rule, with it
 `set local lock_timeout = '500ms'` in the migration, before the statement, for the write bound, and one transaction per table, or a table of its own, for the other three rules.
 The job's step summary names the base, the newest release's commit, the setup files and, for each added migration, each table, each lock mode, each request's bound, each wait and each verdict.
 
-With a session holding its lock through every attempt, the job also proves the runner's bounded retry for each added migration that touches an existing table:
+With a session holding its lock through every attempt, the job also proves the runner's bounded retry for each added migration that touches an existing relation:
 three attempts, a failed exit and no row in `schema_migrations`, then, once the lock is released, a fresh process on the same database that runs the migration and completes.
 A transactional migration takes that proof from a holder run whose holders outlasted every attempt.
-Where the release's reads and writes block none of its statements, the proof's session blocks the statement where the migration's shape allows, and otherwise holds `ACCESS EXCLUSIVE` on a table that the migration touches.
-That lock can block the runner's first lock, before any of the migration's SQL is sent, and the log then names the first-lock phase and does not claim that the migration's SQL ran.
+Where the release's reads and writes block none of its statements, the proof's session blocks the statement where the migration's shape allows, and otherwise holds a relation that the migration touches `ACCESS EXCLUSIVE`, in a transaction that it rolls back, so each lock that the migration takes there waits.
+It holds a table or a view with `LOCK TABLE`, failing those a materialized view with `REFRESH MATERIALIZED VIEW … WITH NO DATA`, which runs none of the view's query, and failing those a sequence with `ALTER SEQUENCE … OWNER TO` its catalog owner.
+Keeping the sequence's owner preserves its ownership link while PostgreSQL takes `ACCESS EXCLUSIVE`; plain reads, `nextval` and early-bound default references then wait.
+The four safety rules still map an owned sequence to its table, but a retry proof holds the actual sequence where the SQL requests no lock on that table.
+The log names the role (`current_user`) of each holder session.
+A holder statement that PostgreSQL refuses, such as an owner change by a role that neither owns the sequence nor is a superuser, fails the run with PostgreSQL's error and that role.
+A transactional migration whose only existing relation is `schema_migrations` fails its proof, since a session there blocks the runner's preparation of its version table.
+A table's `ACCESS EXCLUSIVE` can block the runner's first lock, before any of the migration's SQL is sent, and the log then names the first-lock phase and does not claim that the migration's SQL ran.
 A concurrent build's proof, and the proof of a concurrent drop whose target exists, hold a writer on the index's table.
-The proof of a concurrent drop whose target is absent holds `ACCESS EXCLUSIVE` on an existing table that the statement's other effects touch, so their SQL waits inside the drop's attempts.
+The proof of a concurrent drop whose target is absent holds, in the same way, an existing relation other than `schema_migrations` that the statement's other effects touch, so their SQL waits inside the drop's attempts.
 In these proofs, only the failed process gets a lock bound of one second (`apply --index-build-timeout`), so its three attempts take seconds.
 The log names the phase, `index-build` or `concurrent-drop`, with the bound that the failed process ran under.
 Every safety run, and the proof's fresh process, keeps production's five-minute bound (`pgmigrate.IndexBuildLockTimeout`), and the log names both bounds.

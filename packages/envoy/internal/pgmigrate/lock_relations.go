@@ -30,9 +30,9 @@ func RelationsRead(ctx context.Context, q Querier, sql string) (RelationReading,
 	return NewRelationResolver(q).RelationsRead(ctx, sql)
 }
 
-// RelationsRead includes relations read, written or row-locked by the SQL, and the effects of its
-// views, functions, column defaults, inheritance, triggers and foreign keys. It executes catalog
-// queries only, never this SQL or its defaults.
+// RelationsRead includes relations read, written or row-locked by the SQL, the sequences its
+// nextval calls advance, and the effects of its views, functions, column defaults, inheritance,
+// triggers and foreign keys. It executes catalog queries only, never this SQL or its defaults.
 func (r *RelationResolver) RelationsRead(ctx context.Context, sql string) (RelationReading, error) {
 	statements, err := r.StatementLocks(ctx, sql, LockTimeout)
 	if err != nil {
@@ -83,6 +83,7 @@ type relationWalk struct {
 	views           map[string]*pg_query.Node
 	activeFunctions map[string]bool
 	activeRelations map[relationVisit]bool
+	defaults        map[string][]functionCall
 	keys            []foreignKey
 	keysRead        bool
 }
@@ -179,6 +180,17 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 	}
 	if alter := s.tree.GetAlterTableStmt(); alter != nil {
 		from = relationName(alter.GetRelation())
+	}
+	// Keep the new defaults for later writes, without executing them during their definition.
+	if from != "" {
+		for _, call := range raw.calls {
+			if call.stored {
+				if w.defaults == nil {
+					w.defaults = make(map[string][]functionCall)
+				}
+				w.defaults[from] = append(w.defaults[from], call)
+			}
+		}
 	}
 	if from != "" {
 		var added []foreignKey
@@ -413,6 +425,15 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 			}
 		}
 	}
+	if request.write&(insertsRows|updatesRows) != 0 {
+		// Defaults created or changed earlier in this walk run when the table is written.
+		for _, call := range w.defaults[name] {
+			call.stored = false
+			if err := w.call(call, entry, bound); err != nil {
+				return err
+			}
+		}
+	}
 	if request.write&(insertsRows|updatesRows) != 0 && w.r.q != nil && !w.created[name] {
 		// Read expressions, never evaluate them. The ordinary call path follows both catalog
 		// functions and replacement definitions from earlier statements in this walk.
@@ -533,12 +554,18 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 	last := call.name[len(call.name)-1]
 	if last == "set_config" {
 		entry.Functions = append(entry.Functions, identifierName(call.name))
-		*bound = unknownLockTimeout("call to " + call.name.Sanitize())
+		if !call.stored {
+			*bound = unknownLockTimeout("call to " + call.name.Sanitize())
+		}
 		return nil
 	}
 	name := identifierName(call.name)
 	local := w.functions[name]
 	for _, f := range local {
+		if call.stored {
+			entry.Functions = append(entry.Functions, f.name)
+			continue
+		}
 		if err := w.function(f, entry, bound); err != nil {
 			return err
 		}
@@ -588,11 +615,36 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 		return w.fallback(entry, bound, "unresolved function "+name)
 	}
 	for _, f := range functions {
-		if err := w.function(f, entry, bound); err != nil {
+		if call.stored {
+			entry.Functions = append(entry.Functions, f.name)
+		} else if err := w.function(f, entry, bound); err != nil {
 			return err
+		}
+		if f.builtin && f.language == "internal" && f.body == "nextval_oid" {
+			if err := w.nextval(call, entry, bound); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// nextval handles only the catalog-resolved internal nextval_oid, not a namesake. The catalog
+// resolves its constant argument through to_regclass; no argument or SQL effect is evaluated.
+// Execution requests ROW EXCLUSIVE. A stored default instead binds an early regclass constant
+// under ACCESS SHARE; a late-bound text/computed argument takes no sequence lock at definition.
+// A later write replays stored calls as execution, retaining fallback for unresolved targets.
+func (w *relationWalk) nextval(call functionCall, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	sequence, early, ok := sequenceArgument(call.args)
+	switch {
+	case call.stored && !(ok && early):
+		return nil
+	case call.stored:
+		return w.relation(rawRelationRequest{name: sequence, mode: "AccessShareLock"}, entry, bound, "")
+	case !ok:
+		return w.fallback(entry, bound, "unresolved sequence argument of "+identifierName(call.name))
+	}
+	return w.relation(rawRelationRequest{name: sequence, mode: "RowExclusiveLock"}, entry, bound, "")
 }
 
 func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *EffectiveLockTimeout) error {

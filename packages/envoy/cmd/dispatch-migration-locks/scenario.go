@@ -291,14 +291,23 @@ func readChildLog(output string) ([]childAttempt, string) {
 // release's read lock (ACCESS SHARE, by a read of the relation) or its write lock (ROW EXCLUSIVE),
 // or a lock proof's ACCESS EXCLUSIVE or catalog row. Each statement returns before the next
 // starts, and READ COMMITTED keeps no snapshot past it, so a holder holds its lock and no old
-// snapshot.
+// snapshot. Each holder's transaction ends in a rollback (release), which undoes a lock proof's
+// REFRESH or owner change; a sequence writer's nextval is not undone. roles is each session's
+// current_user, read in its transaction before its statement, which the run's log names.
 type holders struct {
 	conns    []*pgx.Conn
 	kinds    []string
+	roles    []string
 	released bool
 }
 
-// holderStatement is the statement a holder or a probe of kind runs on relation.
+// holderStatement is the statement a holder or a probe of kind runs on relation. LOCK TABLE
+// refuses a materialized view and a sequence, so each takes its lock through a statement of its
+// own kind: a sequence's ROW EXCLUSIVE through nextval; a materialized view's ACCESS EXCLUSIVE
+// through REFRESH ... WITH NO DATA, which runs none of the view's query; and a sequence's ACCESS
+// EXCLUSIVE through ALTER SEQUENCE ... OWNER TO its catalog owner. Keeping that owner also
+// preserves a sequence's link to its table. PostgreSQL still checks the holder's privileges;
+// startHolders names any refusal and the session's effective role.
 func holderStatement(kind string, relation relationInfo) (string, bool) {
 	switch kind {
 	case holdRead:
@@ -315,6 +324,10 @@ func holderStatement(kind string, relation relationInfo) (string, bool) {
 		switch relation.Kind {
 		case "r", "p", "f", "v":
 			return "lock table " + relation.Name + " in access exclusive mode", true
+		case "m":
+			return "refresh materialized view " + relation.Name + " with no data", true
+		case "S":
+			return "alter sequence " + relation.Name + " owner to " + pgx.Identifier{relation.OwnerRole}.Sanitize(), true
 		}
 		return "", false
 	case holdCatalogRow:
@@ -329,7 +342,9 @@ func holderStatement(kind string, relation relationInfo) (string, bool) {
 
 // startHolders opens one session for each of kinds on relation in database, each in a READ
 // COMMITTED transaction that has taken its lock when this returns. A kind the relation takes no
-// such lock for (a write lock on a materialized view) is skipped.
+// such lock for (a write lock on a materialized view) is skipped. A holder statement PostgreSQL
+// refuses is an error that names the holder, its relation, the session's current_user and
+// PostgreSQL's error, SQLSTATE included, which fails the run.
 func startHolders(ctx context.Context, s *server, database string, relation relationInfo, kinds []string) (*holders, error) {
 	h := &holders{}
 	for _, kind := range kinds {
@@ -347,9 +362,15 @@ func startHolders(ctx context.Context, s *server, database string, relation rela
 			h.release()
 			return nil, fmt.Errorf("begin the %s holder on %s: %w", kind, relation.Name, err)
 		}
+		var role string
+		if err := conn.QueryRow(ctx, "select current_user::text").Scan(&role); err != nil {
+			h.release()
+			return nil, fmt.Errorf("read the role of the %s holder on %s: %w", kind, relation.Name, err)
+		}
+		h.roles = append(h.roles, role)
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			h.release()
-			return nil, fmt.Errorf("the %s holder on %s: %s: %w", kind, relation.Name, statement, err)
+			return nil, fmt.Errorf("the %s holder on %s, as role %s: %s: %w", kind, relation.Name, role, statement, err)
 		}
 	}
 	return h, nil
@@ -749,7 +770,11 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 			return result
 		}
 		defer h.release()
-		result.Notes = append(result.Notes, fmt.Sprintf("%s: holders %s on %s in READ COMMITTED, granted before the child started (pids %v)", label, strings.Join(h.kinds, " and "), o.Relation.Name, h.pids()))
+		held := make([]string, len(h.kinds))
+		for i, kind := range h.kinds {
+			held[i] = kind + " (as role " + h.roles[i] + ")"
+		}
+		result.Notes = append(result.Notes, fmt.Sprintf("%s: holders %s on %s in READ COMMITTED, granted before the child started (pids %v)", label, strings.Join(held, " and "), o.Relation.Name, h.pids()))
 	}
 	var p *probes
 	if o.Probes {
@@ -877,8 +902,10 @@ func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 		e.RunnerLogged = append(e.RunnerLogged, a.LockTimeout)
 	}
 	table := o.Relation.Name
-	if owner, ok := t.Catalog.owner(o.Relation.OID); ok {
-		table = owner.Name
+	if o.Relation.Kind != "S" {
+		if owner, ok := t.Catalog.owner(o.Relation.OID); ok {
+			table = owner.Name
+		}
 	}
 	for _, phase := range e.Phases {
 		if phase != phaseSQL {

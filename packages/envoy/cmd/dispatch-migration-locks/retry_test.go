@@ -107,7 +107,7 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 	replaced := pgmigrate.Identity{Name: "20261207130000_things_vacuum.up.sql", Checksum: strings.Repeat("a", 64)}
 	for _, row := range []struct {
 		name, file, sql string
-		setupSQL       string
+		setupSQL        string
 		// proof is the label of the run that proves the retry, and holder its holder.
 		proof, holder string
 		phase         string
@@ -160,9 +160,9 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 			index:             "things_kind",
 		},
 		{
-			name:              "concurrent_index_drop",
-			file:              "20261207160000_drop_messages_body.up.sql",
-			sql:               "-- pgmigrate:non-transactional\ndrop index concurrently if exists messages_body;\n",
+			name: "concurrent_index_drop",
+			file: "20261207160000_drop_messages_body.up.sql",
+			sql:  "-- pgmigrate:non-transactional\ndrop index concurrently if exists messages_body;\n",
 			// run drops its database before returning, so record the index's absence in that
 			// database at the version commit, with the same backend and transaction as its audit.
 			setupSQL: fmt.Sprintf(`create index messages_body on messages (body);
