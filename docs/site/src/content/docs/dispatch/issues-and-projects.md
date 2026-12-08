@@ -222,16 +222,14 @@ A move or a clear that makes no issue P0 needs no scope. A move to no parent nev
 
 ### Assignee
 
-The assignee is the person every ask on the issue waits on until somebody hands that ask to
-another person, and whose Inbox lists those asks. An issue nobody holds leaves its asks on the
-project's default assignee, so every ask reaches somebody.
-Change it from the issue header. The choices are **Unassigned** and every login allowed to sign in.
-An agent that creates an issue without naming one gets the person its token acts for, else the
-parent's assignee when the parent is in the same project, else the project's default assignee: the
-person you name in the projects table in **Settings → Projects**, who takes every issue the chain
-leaves without an owner. Every project names one, so every new issue has an assignee. A person
-moves a project's default on that page, and an agent names the first one in the call that creates
-the project.
+An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
+assignee, or on the project's default assignee while nobody holds the issue. Every project names a
+default, so every ask reaches somebody.
+Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
+to sign in. An issue created without an assignee takes the person its token acts for, else its
+parent's assignee in the same project, else its project's default. An API create with
+`unassigned: true` leaves the issue unassigned. A person moves a project's default in
+**Settings → Projects**.
 
 ### Labels
 
