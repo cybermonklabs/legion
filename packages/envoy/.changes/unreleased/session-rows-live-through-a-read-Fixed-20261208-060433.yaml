@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A listener no longer drops a live session from `GET /v1/sessions`, from its one-session reads or
+  from its live count while its session copy does not follow the bucket: a re-read under way, or a
+  disconnect before one, inside the stale bound. The copy cannot see the heartbeats that renew a
+  session then, so each row's age is measured at the moment the copy stopped following. Once a read
+  completes, or the copy passes its stale bound, each row is judged by its age at the time of the
+  reading again.
