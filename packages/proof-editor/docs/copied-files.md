@@ -222,7 +222,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
     Dispatch owns the language table, Shiki worker, request queue and read-only styles.
 
-69. The selection bar's frame read.
+69. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
+
+70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
+
+71. The selection bar's frame read.
     `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
     The read takes the current view and range, skips a hidden or destroyed bar, a touch selection or an invalid range, and reuses no coordinates from earlier frames.
     `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers keep their own reads.
