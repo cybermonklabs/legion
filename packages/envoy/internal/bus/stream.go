@@ -1194,9 +1194,7 @@ const (
 // answers, and answers "stream not found" until it has created its own copy (nats-server v2.15.1
 // server/jetstream_api.go, jsStreamInfoRequest). So that read is taken again every
 // bucketAppliedInterval while a member answers so, until one answers anything else, ctx ends or
-// the start's hang guard passes (awaitApplied); no bound of its own ends it. A second listener
-// started 25 ms after the first exited at that answer, `connect to NATS and reconcile the
-// ENVOY_NOTIFICATIONS stream: nats: stream not found`
+// the start's hang guard passes (awaitApplied); no bound of its own ends it
 // (TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated). Two that both find no id write
 // the same one, derived from what both read. A third race is settled here: a server that
 // leaves one of two starts' stream reads or creates unanswered, which each request below is sent

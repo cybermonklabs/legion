@@ -16,8 +16,7 @@ import (
 // found" until it has created its copy (nats-server v2.15.1 server/jetstream_api.go,
 // jsStreamInfoRequest). That start reads again until a member answers with the stream, so both
 // starts succeed, and each client reads the one stream the first start created, under the id it
-// was created with. A second listener started 25 ms after the first exited at that answer:
-// `connect to NATS and reconcile the ENVOY_NOTIFICATIONS stream: nats: stream not found`.
+// was created with.
 func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
