@@ -625,6 +625,22 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
+	"merge_group_cancel_calls": {
+		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
+			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
+		rows: []map[string]string{
+			{"state": "'answered'"},
+			{"state": "'attempting'"},
+		},
+	},
+	"merge_group_cancel_events": {
+		meets: "merge_group_cancel_events_action_check, merge_group_cancel_events_check4 and " +
+			"merge_group_cancel_events_check5, an owned event and a decided event",
+		rows: []map[string]string{
+			{"action": "'checks_requested'", "decided_at": "null", "outcome": "null"},
+			{"action": "'destroyed'", "decided_at": "'2026-01-03 00:00:00+00'", "outcome": "'seed outcome'"},
+		},
+	},
 	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
 	"message_blocks": {
 		meets: "message_blocks_check, a block at a position and a block removed",
