@@ -460,7 +460,7 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 	if err := checkRoleNames(name, madeRoles(args.ExecutionRoleArn == nil, args.TaskRoleArn == nil), args.NamePrefix); err != nil {
 		return listenerSettings{}, err
 	}
-	if err := checkCloudMapNames(name, or(args.CloudMapServiceName, name), args.CloudMapNamespaceId == nil); err != nil {
+	if err := checkCloudMapNames(name, args.CloudMapServiceName != "", args.CloudMapNamespaceId == nil); err != nil {
 		return listenerSettings{}, err
 	}
 	return listenerSettings{
