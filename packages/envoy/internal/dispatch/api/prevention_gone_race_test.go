@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding holds open, in a transaction,
@@ -86,11 +87,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("commit the index pass: %v", err)
 	}
 	if appended == nil {
-		select {
-		case appended = <-answered:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the append to %s did not answer within 30 s of the index pass's commit", rig.otherIssueCheck)
-		}
+		appended = testwait.Receive(t, "the append to "+rig.otherIssueCheck+" to answer after the index pass's commit", answered)
 	}
 
 	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, refs.BlockNodeKind, rig.otherIssueCheckNode); err != nil || !held || node.State != graphstore.StateGone {

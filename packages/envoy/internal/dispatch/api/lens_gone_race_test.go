@@ -4,10 +4,10 @@ import (
 	"context"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // holdGone takes the node target names to gone in a transaction it holds open - writeNodeState,
@@ -57,11 +57,7 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		t.Fatalf("commit the gone of %s: %v", target.address, err)
 	}
 	if answer == nil {
-		select {
-		case answer = <-answered:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("%s did not answer within 30 s of the gone's commit", name)
-		}
+		answer = testwait.Receive(t, name+" to answer after the gone's commit", answered)
 	}
 	return answer
 }

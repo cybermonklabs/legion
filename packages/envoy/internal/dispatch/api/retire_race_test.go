@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // retireDuring retires artifactID through docs.RetireDocument in a transaction that holds the
@@ -40,11 +41,7 @@ func retireDuring(t *testing.T, database *store.Store, deps Deps, artifactID str
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the retirement: %v", err)
 	}
-	select {
-	case <-request.done:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the write never answered once the retirement committed")
-	}
+	testwait.Receive(t, "the write to answer once the retirement committed", request.done)
 	return request.response
 }
 

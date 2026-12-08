@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding retires the document of
@@ -59,11 +60,7 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 		t.Fatalf("commit the retirement: %v", err)
 	}
 	if appended == nil {
-		select {
-		case appended = <-answered:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the append to %s did not answer within 30 s of the retirement's commit", rig.otherIssueCheck)
-		}
+		appended = testwait.Receive(t, "the append to "+rig.otherIssueCheck+" to answer after the retirement's commit", answered)
 	}
 	t.Logf("the append to %s while its document was being retired: status=%d body=%s",
 		rig.otherIssueCheck, appended.Code, appended.Body.String())

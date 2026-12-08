@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A Keep acts on the decision's own node: it is two appends on the
@@ -370,18 +372,9 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("let %s go on: %v", race.what, err)
 		}
-		var write, keep *httptest.ResponseRecorder
-		select {
-		case write = <-written:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("%s answered nothing 30s after it was let go", race.what)
-		}
+		write := testwait.Receive(t, fmt.Sprintf("%s to answer after it was let go", race.what), written)
 		requireAgentWrite(t, race.what, write, race.want)
-		select {
-		case keep = <-kept:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the Keep that waited behind %s answered nothing 30s after the write committed", race.what)
-		}
+		keep := testwait.Receive(t, fmt.Sprintf("the Keep that waited behind %s to answer after the write committed", race.what), kept)
 		if keep.Code != race.status || !strings.Contains(keep.Body.String(), race.code) {
 			t.Fatalf("the Keep that waited behind %s answers status=%d body=%s, want %d %s", race.what, keep.Code, keep.Body.String(), race.status, race.code)
 		}

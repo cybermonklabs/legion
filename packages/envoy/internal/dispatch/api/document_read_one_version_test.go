@@ -574,22 +574,16 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				t.Cleanup(func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
-				parked, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				if err := f.documents.AwaitLiveWriteParked(parked, artifactID, docs.PauseAfterCommit); err != nil {
+				if err := f.documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
 					t.Fatalf("bob's edit never parked between its commit and its publish: %v", err)
 				}
 				answer := f.read(t, read, artifactID)
 				if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
 					t.Fatalf("release bob's parked edit = %t, %v", released, err)
 				}
-				select {
-				case response := <-edited:
-					if response.Code != http.StatusOK {
-						t.Fatalf("bob's edit: status=%d body=%s", response.Code, response.Body.String())
-					}
-				case <-time.After(10 * time.Second):
-					t.Fatal("bob's edit did not finish once released")
+				response := testwait.Receive(t, "bob's edit to finish once released", edited)
+				if response.Code != http.StatusOK {
+					t.Fatalf("bob's edit: status=%d body=%s", response.Code, response.Body.String())
 				}
 				f.requireTheVersionOfItsText(t, read, artifactID, answer, readWant{})
 			})

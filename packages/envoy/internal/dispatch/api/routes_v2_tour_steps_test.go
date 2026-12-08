@@ -7,13 +7,13 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() { addTourSteps("steps", stepsTourSteps) }
@@ -280,19 +280,13 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	again := tour.request(t, route, stepWriteOf(issue, run, tourStepStart()), "")
 	go func() { answered <- tour.serve(again) }()
-	select {
-	case response := <-answered:
-		if response.Code != http.StatusOK {
-			t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
-		}
-		if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
-			answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
-			t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
-		}
-	case <-time.After(10 * time.Second):
-		_ = holding.Rollback(t.Context())
-		<-answered
-		t.Fatal("the start again waited on the lock of the run's row: it wrote, where an equal write writes nothing")
+	response := testwait.Receive(t, "the start again to answer without waiting on the lock of the run's row: an equal write writes nothing", answered)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
+	}
+	if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
+		answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
+		t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
 	}
 	if err := holding.Rollback(t.Context()); err != nil {
 		t.Fatalf("release the run's row: %v", err)
@@ -373,18 +367,13 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 		t.Run(again.name, func(t *testing.T) {
 			release := holdLock(t, tour.database, `select id from workflow_nodes where kind = $1 and id = $2 for update`,
 				again.kind, again.id)
+			defer release()
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")
 			go func() { answered <- tour.serve(sending) }()
-			select {
-			case response := <-answered:
-				if response.Code != http.StatusOK || !again.stands(t, response) {
-					t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
-				}
-			case <-time.After(10 * time.Second):
-				release()
-				<-answered
-				t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", again.name)
+			response := testwait.Receive(t, again.name+" to answer without waiting on the lock of the record's row: an equal write writes nothing", answered)
+			if response.Code != http.StatusOK || !again.stands(t, response) {
+				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
 			}
 		})
 	}

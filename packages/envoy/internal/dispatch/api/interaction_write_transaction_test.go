@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // installInteractionWriteProbes installs, in the test's own database (storetest.Open cloned it for
@@ -262,13 +262,7 @@ func heldOpen(t *testing.T, database *store.Store, table string, write func(on *
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the write commit: %v", err)
 	}
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(10 * time.Second):
-		t.Fatal("the write held open never committed")
-		return nil
-	}
+	return testwait.Receive(t, "the write held open to commit", done)
 }
 
 // requireAProjectedRowIsWrittenInItsNodesTransaction proves the one transaction by failing it
@@ -468,13 +462,8 @@ func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, data
 	if err != nil {
 		t.Fatalf("append the first writer's frame: %v", err)
 	}
-	select {
-	case err := <-secondDone:
-		if err != nil {
-			t.Fatalf("append the second writer's frame: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the second writer never appended its frame")
+	if err := testwait.Receive(t, "the second writer to append its frame", secondDone); err != nil {
+		t.Fatalf("append the second writer's frame: %v", err)
 	}
 	t.Logf("the two writers took sequences %d and %d", first, second)
 	if first != 1 || second != 2 {

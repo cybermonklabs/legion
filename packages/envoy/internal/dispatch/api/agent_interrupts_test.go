@@ -733,12 +733,8 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	if err := source.Watch(interruptTestSession); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case frame := <-live:
-		expectTurn("live", frame, 1, currentTurn)
-	case <-time.After(busTimeout):
-		t.Fatal("timed out waiting for the stand-in's live turn frame")
-	}
+	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
+	expectTurn("live", frame, 1, currentTurn)
 
 	expectReplay("before Stop", 2, currentTurn)
 	expectInterrupt(t, postInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")

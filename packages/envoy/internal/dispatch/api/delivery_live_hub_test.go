@@ -662,19 +662,6 @@ func (c *fakeLiveConn) eventNext(t *testing.T, database *store.Store, what strin
 	return horizontest.WaitInProcess(t, what, c.frames, database).frame
 }
 
-// none fails when the conn is sent a frame within within, a span on the wall clock. A row on a clock
-// standing still proves an absence from the hub's state instead (requireNothingSent,
-// requireNothingSentPastQuiet).
-func (c *fakeLiveConn) none(t *testing.T, within time.Duration, after string) {
-	t.Helper()
-	select {
-	case sent := <-c.frames:
-		raw, _ := json.Marshal(sent.frame)
-		t.Fatalf("after %s, a frame nobody should be sent: %s", after, raw)
-	case <-time.After(within):
-	}
-}
-
 // empty fails when the conn holds a frame. Its caller has waited for the fact that would have
 // sent one, the hub owing nothing (hubRig.requireNothingSent) or its having heard a notification
 // (hubRig.waitFreshnessHeard), and every frame is queued before that fact holds, so a frame here

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A Keep of a heading of an issue's decisions document takes the
@@ -62,12 +63,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the retirement: %v", err)
 	}
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-kept:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the Keep answered nothing 30s after the retirement committed")
-	}
+	response := testwait.Receive(t, "the Keep to answer after the retirement committed", kept)
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
 		t.Fatalf("the Keep that waited behind the retirement answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
 	}
@@ -211,21 +207,11 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the step's pass go on: %v", err)
 	}
-	var result pass
-	select {
-	case result = <-passed:
-	case <-time.After(60 * time.Second):
-		t.Fatal("the step's pass answered nothing 60s after it was let go")
-	}
+	result := testwait.Receive(t, "the step's pass to answer after it was let go", passed)
 	if result.err != nil || len(result.failed) > 0 || len(result.done) != 1 || result.done[0].Decisions != 1 || result.done[0].Left != 0 || !result.done[0].Retired {
 		t.Fatalf("the pass did %+v, %+v, %v, want the heading's section a decision, the ask's section converted and the document retired", result.done, result.failed, result.err)
 	}
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-kept:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the Keep answered nothing 30s after the pass committed")
-	}
+	response := testwait.Receive(t, "the Keep to answer after the pass committed", kept)
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
 		t.Fatalf("the Keep that waited behind the conversion of its section answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
 	}

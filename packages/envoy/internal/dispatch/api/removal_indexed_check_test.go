@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,14 +37,6 @@ var removalIndexedColumns = []artifactColumn{
 	{table: "user_document_reads", column: "artifact_id"},
 	{table: "write_suggestions", column: "source_artifact_id"},
 }
-
-// removalIndexedLockTimeout is the lock_timeout the removal's transaction sets once it holds the
-// issue's owner lock: artifactRemovalLockTimeout, 5 s. removalIndexedSlack is what the test allows
-// past it for the refusal to reach its answer.
-const (
-	removalIndexedLockTimeout = 5 * time.Second
-	removalIndexedSlack       = 5 * time.Second
-)
 
 // removalIndexedPlan is the generic plan (explaintest.GenericPlan) of the read the check of the
 // foreign key on key makes when a row of artifacts is deleted, the rows of key's table whose
@@ -131,14 +125,16 @@ func requireRemovalIndexMigrations(t *testing.T) {
 //
 // Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
 // (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
-// exclusive mode: the removal answers a status other than 204 within its lock_timeout and
-// removalIndexedSlack more, and the document's row stands. The second transaction ends once that
-// time has passed, whatever the removal answered, and the removal sent again answers 204.
+// exclusive mode. The removal sets its five-second lock_timeout, fails with PostgreSQL's
+// lock_not_available (55P03), and rolls back while that lock remains held. Its HTTP refusal may
+// arrive later on a loaded machine. The document's row stands, and a removal after release
+// answers 204.
 func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	requireRemovalIndexMigrations(t)
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	trace := &statementTrace{}
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
 
 	keys := everyArtifactKey(t, database)
 	t.Logf("%d foreign keys reference artifacts (id)", len(keys))
@@ -190,6 +186,7 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		after    time.Duration
 	}
 	answered := make(chan answer, 1)
+	mark := len(trace.recorded())
 	sent := time.Now()
 	go func() {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil)
@@ -198,31 +195,40 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		answered <- answer{response: response, after: time.Since(sent)}
 	}()
-	bound := removalIndexedLockTimeout + removalIndexedSlack
-	var refused *answer
-	select {
-	case got := <-answered:
-		refused = &got
-	case <-time.After(bound):
+	refused := testwait.Receive(t, "the removal to answer at its lock_timeout while user_document_reads stands locked", answered)
+	if refused.response.Code != http.StatusInternalServerError {
+		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 500 INTERNAL from its lock_timeout: %s",
+			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
-	// The lock is held until the bound has passed, whatever the removal answered.
-	if wait := bound - time.Since(sent); wait > 0 {
-		time.Sleep(wait)
+	recorded := trace.recorded()[mark:]
+	var timeoutPID uint32
+	for _, event := range recorded {
+		var failure *pgconn.PgError
+		if event.ended && errors.As(event.err, &failure) && failure.Code == "55P03" {
+			timeoutPID = event.pid
+		}
+	}
+	if timeoutPID == 0 {
+		t.Fatalf("the removal's statements ended with %v, want lock_not_available (55P03) at its lock_timeout", recorded)
+	}
+	bounded, rolledBack := false, false
+	for _, event := range recorded {
+		if event.pid != timeoutPID || !event.ended || event.err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(event.sql)) {
+		case "set local lock_timeout = '5s'":
+			bounded = true
+		case "rollback":
+			rolledBack = true
+		}
+	}
+	if !bounded || !rolledBack {
+		t.Fatalf("the removal's backend %d set its five-second lock_timeout: %t, rolled back: %t; statements: %v",
+			timeoutPID, bounded, rolledBack, recorded)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the transaction that holds user_document_reads: %v", err)
-	}
-	if refused == nil {
-		select {
-		case late := <-answered:
-			t.Fatalf("the removal waited %.1f s on a held lock, past its lock_timeout of %s", late.after.Seconds(), removalIndexedLockTimeout)
-		case <-time.After(testwait.Remaining(t, 30*time.Second)):
-			t.Fatalf("the removal waited %.1f s on a held lock, past its lock_timeout of %s", time.Since(sent).Seconds(), removalIndexedLockTimeout)
-		}
-	}
-	if refused.response.Code == http.StatusNoContent {
-		t.Fatalf("the removal answered 204 after %.1f s while user_document_reads stood locked, want it refused: the lock it waits behind held nothing of it, so the case proves nothing",
-			refused.after.Seconds())
 	}
 	t.Logf("the removal behind the held lock answered %d after %.1f s: %s", refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	var stands bool
