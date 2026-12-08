@@ -148,6 +148,19 @@ func TestRankAcrossProjects(t *testing.T) {
 		for _, row := range all {
 			byKey[row.Key] = row
 		}
+		isBelowFirst := func(row model.IssueSummary) bool {
+			for row.Parent != nil {
+				if *row.Parent == first {
+					return true
+				}
+				parent, present := byKey[*row.Parent]
+				if !present {
+					t.Fatalf("fixture parent %s is missing", *row.Parent)
+				}
+				row = parent
+			}
+			return false
+		}
 		statesAdvance := func(row model.IssueSummary) bool {
 			return slices.ContainsFunc(row.Advances, func(advance model.IssueAdvance) bool {
 				return advance.ID == priority && !advance.Inherited
@@ -212,6 +225,8 @@ func TestRankAcrossProjects(t *testing.T) {
 					rows["as_of"] = []rankListFilterRow{{query: url.Values{"as_of": {cut.String()}}}}
 				} else {
 					orderKey, shape = "sort", reflect.TypeOf(issueListV2Query{})
+					rows["roots"] = []rankListFilterRow{{query: url.Values{"roots": {"true"}}, keep: func(row model.IssueSummary) bool { return row.Parent == nil }}}
+					rows["ancestor"] = []rankListFilterRow{{query: url.Values{"ancestor": {first}}, keep: isBelowFirst}}
 					rows["updated_from"] = []rankListFilterRow{{query: url.Values{"updated_from": {stamp}}, keep: func(row model.IssueSummary) bool { return !row.UpdatedAt.Before(watermark) }}}
 					rows["updated_to"] = []rankListFilterRow{{query: url.Values{"updated_to": {stamp}}, keep: func(row model.IssueSummary) bool { return row.UpdatedAt.Before(watermark) }}}
 					rows["closed_from"] = []rankListFilterRow{{query: url.Values{"closed_from": {stamp}}, keep: func(row model.IssueSummary) bool { return row.ClosedAt != nil && !row.ClosedAt.Before(watermark) }}}

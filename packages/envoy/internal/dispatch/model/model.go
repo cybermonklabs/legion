@@ -1102,10 +1102,11 @@ type IssueSummary struct {
 	// Parent is the issue's parent; a row of GET /api/v2/issues or GET /api/v2/projects/{key}/issues
 	// answers it null where its reader may not read that parent, and the issue reads as a root.
 	Parent *string `json:"parent"`
-	// Ancestors is on a row of a Whole-subtree page of those two routes (ancestor=) alone: the keys
-	// of the issues above the issue, nearest first, as its stored row of issue_resolved holds them,
-	// cut before the first entry its reader may not read (CutAncestry), and absent where that row
-	// holds no chain (unknown) and on every other page's row.
+	// Ancestors is on every row of those two routes, whatever the page, its order or its hierarchy
+	// filter: the keys of the issues above the issue, nearest first, as its stored row of
+	// issue_resolved holds them, cut before the first entry its reader may not read (CutAncestry),
+	// so [] for a root and for an issue whose parent its reader may not read. It is absent where
+	// that row holds no chain (unknown), never [] for one, and on every row of GET /api/v1/issues.
 	Ancestors []string `json:"ancestors,omitzero"`
 	BlockedBy []string `json:"blocked_by"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and

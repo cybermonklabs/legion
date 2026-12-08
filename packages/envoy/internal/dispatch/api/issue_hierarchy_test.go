@@ -154,26 +154,38 @@ func requireHierarchyMember(t *testing.T, what string, object map[string]json.Ra
 // may not read c3, g2 is a root, c3 has no children, p's subtree holds neither g2 nor h, and c3's
 // subtree is empty; for alice they are all where the tree puts them. Each page of a subtree
 // answers the same total and the pages together hold it, each issue once; a subtree with a label
-// excluded drops g1 and keeps k below it; each row's parent is the stored one only where its
-// reader may read it, and each subtree row's ancestors end before the first issue the reader may
-// not read, absent where the stored chain is unknown. Any two of the three filters are refused.
+// excluded drops g1 and keeps k below it. Every row of every one of those pages, and of the lists
+// with no hierarchy filter, answers its parent only where its reader may read it and its ancestors
+// ending before the first issue its reader may not read: [] for the roots p and, to bob, g2, whose
+// parent he may not read; [g2] for bob's h, whose stored chain runs on through c3; the whole chain
+// where the reader may read it all; and absent where the stored chain is unknown, for q, a root,
+// as for an issue under c2. Any two of the three filters are refused.
 //
 // Negative controls, each one line of the code reverted: the roots arm of issueListFiltersV2 ($24)
 // fails "roots" for bob (g2 missing); the readable-parent arm ($3) fails "parent=c3" for bob (g2
 // listed); the ProjectClause on the walk's step (issueSubtreeTermV2) fails "ancestor=p" for bob
 // (g2 and h listed); listingRowsV2's parent cut back to "i.parent_key" fails bob's g2 row on the
-// roots page (parent "CC-1"); the cut in issueListAncestorsCutV2 back to stored_chain.ancestors
-// fails bob's h row (ancestors [g2, c3, p]); and hierarchyFiltersNamed's refusal removed fails the
-// refusals.
+// roots page (parent "CC-1"); listingRowsV2's ancestors back to false, the cut column on
+// Whole-subtree pages alone, fails bob's g2 row on the roots page (ancestors absent, want []); a
+// scan that answers [] for an unknown chain fails q's row on the roots page (ancestors [], want
+// absent); the cut in issueListAncestorsCutV2 back to stored_chain.ancestors fails bob's h row
+// (ancestors [g2, c3, p]); and hierarchyFiltersNamed's refusal removed fails the refusals.
 func TestTheHierarchyFiltersListWhatEachReaderMayRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	tree := seedHierarchyTree(t, handler, database)
 	unknown := tree.underC2[0]
-	if _, err := database.Pool.Exec(t.Context(), `update issue_resolved set ancestors = null where issue_key = $1`, unknown); err != nil {
-		t.Fatalf("leave %s's stored chain unknown: %v", unknown, err)
+	for _, issue := range []string{unknown, tree.q} {
+		left, err := database.Pool.Exec(t.Context(), `update issue_resolved set ancestors = null where issue_key = $1`, issue)
+		if err != nil {
+			t.Fatalf("leave %s's stored chain unknown: %v", issue, err)
+		}
+		if left.RowsAffected() != 1 {
+			t.Fatalf("leave %s's stored chain unknown: %d stored rows, want 1", issue, left.RowsAffected())
+		}
 	}
 	subtreeOfP := append([]string{tree.c1, tree.c2, tree.g1, tree.k}, tree.underC2...)
+	everyIssue := append([]string{tree.p, tree.q, tree.c3, tree.g2, tree.h}, subtreeOfP...)
 	inProject := func(project string, keys []string) []string {
 		kept := []string{}
 		for _, key := range keys {
@@ -188,12 +200,16 @@ func TestTheHierarchyFiltersListWhatEachReaderMayRead(t *testing.T) {
 		name, query, login string
 		want               []string
 	}{
+		{"every issue for bob", "", hierarchyOutside,
+			slices.DeleteFunc(slices.Clone(everyIssue), func(key string) bool { return key == tree.c3 })},
+		{"every issue for alice", "", hierarchyMember, everyIssue},
 		{"roots for bob", "roots=true", hierarchyOutside, []string{tree.p, tree.q, tree.g2}},
 		{"roots for alice", "roots=true", hierarchyMember, []string{tree.p, tree.q}},
 		{"parent=p for bob", "parent=" + tree.p, hierarchyOutside, []string{tree.c1, tree.c2}},
 		{"parent=p for alice", "parent=" + tree.p, hierarchyMember, []string{tree.c1, tree.c2, tree.c3}},
 		{"parent=c3 for bob", "parent=" + tree.c3, hierarchyOutside, []string{}},
 		{"parent=c3 for alice", "parent=" + tree.c3, hierarchyMember, []string{tree.g2}},
+		{"parent=g2 for bob", "parent=" + tree.g2, hierarchyOutside, []string{tree.h}},
 		{"ancestor=p for bob", "ancestor=" + tree.p, hierarchyOutside, subtreeOfP},
 		{"ancestor=p for alice", "ancestor=" + tree.p, hierarchyMember, append(slices.Clone(subtreeOfP), tree.c3, tree.g2, tree.h)},
 		{"ancestor=p without L for bob", "ancestor=" + tree.p + "&without_label=L", hierarchyOutside,
@@ -202,13 +218,50 @@ func TestTheHierarchyFiltersListWhatEachReaderMayRead(t *testing.T) {
 		{"ancestor=c3 for alice", "ancestor=" + tree.c3, hierarchyMember, []string{tree.g2, tree.h}},
 		{"ancestor=g2 for bob", "ancestor=" + tree.g2, hierarchyOutside, []string{tree.h}},
 	}
+
+	// cut is the parent and the ancestors a row answers its reader, raw, "absent" for none, on
+	// every page that lists the row.
+	type cut struct{ parent, ancestors string }
+	chain := func(keys ...string) string { return hierarchyJSON(t, keys) }
+	key := func(value string) string { return hierarchyJSON(t, value) }
+	aliceReads := map[string]cut{
+		tree.p:  {"null", "[]"},
+		tree.q:  {"null", "absent"},
+		tree.c1: {key(tree.p), chain(tree.p)},
+		tree.c2: {key(tree.p), chain(tree.p)},
+		tree.c3: {key(tree.p), chain(tree.p)},
+		tree.g1: {key(tree.c1), chain(tree.c1, tree.p)},
+		tree.g2: {key(tree.c3), chain(tree.c3, tree.p)},
+		tree.h:  {key(tree.g2), chain(tree.g2, tree.c3, tree.p)},
+		tree.k:  {key(tree.g1), chain(tree.g1, tree.c1, tree.p)},
+	}
+	for _, below := range tree.underC2 {
+		aliceReads[below] = cut{key(tree.c2), chain(tree.c2, tree.p)}
+	}
+	aliceReads[unknown] = cut{key(tree.c2), "absent"}
+	bobReads := maps.Clone(aliceReads)
+	delete(bobReads, tree.c3)
+	bobReads[tree.g2] = cut{"null", "[]"}
+	bobReads[tree.h] = cut{key(tree.g2), chain(tree.g2)}
+	reads := map[string]map[string]cut{hierarchyMember: aliceReads, hierarchyOutside: bobReads}
+
 	for _, route := range []struct{ base, project string }{{"/api/v2/issues?", ""}, {"/api/v2/projects/AA/issues?", "AA"}} {
 		for _, order := range []string{"sort=rank", "sort=-updated&group=project"} {
 			for _, row := range rows {
 				t.Run(route.base+order+"/"+row.name, func(t *testing.T) {
-					got := hierarchyKeys(hierarchyRows(t, handler, route.base+order+"&"+row.query, row.login))
-					if want := inProject(route.project, row.want); !slices.Equal(got, want) {
-						t.Errorf("%s%s&%s as %s lists %v, want %v", route.base, order, row.query, row.login, got, want)
+					target := route.base + order
+					if row.query != "" {
+						target += "&" + row.query
+					}
+					listed := hierarchyRows(t, handler, target, row.login)
+					if got, want := hierarchyKeys(listed), inProject(route.project, row.want); !slices.Equal(got, want) {
+						t.Errorf("%s as %s lists %v, want %v", target, row.login, got, want)
+					}
+					for _, issue := range hierarchyKeys(listed) {
+						want := reads[row.login][issue]
+						what := fmt.Sprintf("%s as %s, %s", target, row.login, issue)
+						requireHierarchyMember(t, what, listed[issue], "parent", want.parent)
+						requireHierarchyMember(t, what, listed[issue], "ancestors", want.ancestors)
 					}
 				})
 			}
@@ -220,26 +273,6 @@ func TestTheHierarchyFiltersListWhatEachReaderMayRead(t *testing.T) {
 			}
 		}
 	}
-
-	chain := func(keys ...string) string { return hierarchyJSON(t, keys) }
-	key := func(value string) string { return hierarchyJSON(t, value) }
-	roots := hierarchyRows(t, handler, "/api/v2/issues?sort=rank&roots=true", hierarchyOutside)
-	requireHierarchyMember(t, "bob's g2 on Roots only", roots[tree.g2], "parent", "null")
-	requireHierarchyMember(t, "bob's g2 on Roots only", roots[tree.g2], "ancestors", "absent")
-	children := hierarchyRows(t, handler, "/api/v2/issues?sort=rank&parent="+tree.c3, hierarchyMember)
-	requireHierarchyMember(t, "alice's g2 under c3", children[tree.g2], "parent", key(tree.c3))
-	ofP := hierarchyRows(t, handler, "/api/v2/issues?sort=rank&ancestor="+tree.p, hierarchyMember)
-	requireHierarchyMember(t, "alice's g2 in p's subtree", ofP[tree.g2], "parent", key(tree.c3))
-	requireHierarchyMember(t, "alice's g2 in p's subtree", ofP[tree.g2], "ancestors", chain(tree.c3, tree.p))
-	requireHierarchyMember(t, "alice's h in p's subtree", ofP[tree.h], "ancestors", chain(tree.g2, tree.c3, tree.p))
-	requireHierarchyMember(t, "alice's k in p's subtree", ofP[tree.k], "ancestors", chain(tree.g1, tree.c1, tree.p))
-	requireHierarchyMember(t, "an unknown chain in p's subtree", ofP[unknown], "ancestors", "absent")
-	outsideOfP := hierarchyRows(t, handler, "/api/v2/issues?sort=-updated&group=project&ancestor="+tree.p, hierarchyOutside)
-	requireHierarchyMember(t, "bob's k in p's subtree", outsideOfP[tree.k], "ancestors", chain(tree.g1, tree.c1, tree.p))
-	requireHierarchyMember(t, "bob's c2 in p's subtree", outsideOfP[tree.c2], "ancestors", chain(tree.p))
-	ofG2 := hierarchyRows(t, handler, "/api/v2/issues?sort=rank&ancestor="+tree.g2, hierarchyOutside)
-	requireHierarchyMember(t, "bob's h in g2's subtree", ofG2[tree.h], "parent", key(tree.g2))
-	requireHierarchyMember(t, "bob's h in g2's subtree", ofG2[tree.h], "ancestors", chain(tree.g2))
 }
 
 // hierarchyEventTree is the three issues of c-hierarchy an event's cut reads: p, a root of AA; c3

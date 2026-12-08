@@ -2,7 +2,9 @@ kind: Added
 body: |-
   The v2 issue-list contracts describe repeatable `assignee` and `without_label` filters and
   the `visible_projects` envelope member. The test-hook contracts describe the project
-  visibility write, available only with test hooks enabled.
+  visibility write, available only with test hooks enabled. Both list routes' descriptions say
+  every row carries its reader-cut `ancestors`, `[]` for a root and for an issue whose parent the
+  reader may not read, and absent only while the stored chain is unknown.
 time: 2026-12-06T12:40:42Z
 custom:
     Issue: pr7559

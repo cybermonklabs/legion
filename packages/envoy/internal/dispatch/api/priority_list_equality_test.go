@@ -199,7 +199,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the /api/v2 text of source %d it must send", target, source)
 		}
 		page := &issuePage{}
-		walked := listStatementAnswer(t, mergeBase, listIssuesV2PageQuery, sent.arguments, page)
+		walked := listStatementAnswer(t, mergeBase, listIssuesV2PageQuery, sent.arguments, page, true)
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}
@@ -208,9 +208,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			{"resolved", listingTextsV2.resolved.paged},
 		} {
 			holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
-				listStatementAnswer(t, mergeBase, text.sql, sent.arguments, page), walked)
+				listStatementAnswer(t, mergeBase, text.sql, sent.arguments, page, true), walked)
 			holdToAnswer(t, target, "the "+text.name+" text's answer under the generic plan", "the walking text's",
-				listStatementAnswer(t, generic, text.sql, sent.arguments, page), walked)
+				listStatementAnswer(t, generic, text.sql, sent.arguments, page, true), walked)
 		}
 	}
 
@@ -576,18 +576,20 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
-	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
+	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page, false)
 	served := listAnswer{body: response.Body.Bytes()}
 	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
 	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
-	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
+	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page, false), want)
 	return want, listing
 }
 
 // listStatementAnswer runs one listing statement on s's connections, through the scan the route
 // reads it with, and encodes the rows as the route writes them: the page it cut beside its count,
-// or every row.
-func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage) listAnswer {
+// or every row. ancestors is the statement's row shape as readIssueListing is told it: true for an
+// /api/v2 text, whose rows end in their cut ancestors (listingRows.ancestors), and false for an
+// /api/v1 text and main's.
+func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, ancestors bool) listAnswer {
 	t.Helper()
 	var (
 		issues []model.IssueSummary
@@ -595,9 +597,9 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 		err    error
 	)
 	if page != nil {
-		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments, false)
+		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments, ancestors)
 	} else {
-		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments, false)
+		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments, ancestors)
 		total = len(issues)
 	}
 	if err != nil {

@@ -201,9 +201,9 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"reverses the groups. Creation pages without grouping walk issues_created_order; last-update and priority "+
 	"pages sort the filtered rows. "+
 	"Each is one row: its own fields (%s), its parent null where the reader may not read the parent (the "+
-	"issue then reads as a root), on an ancestor= page its ancestors, the issues above it nearest first, ending "+
-	"before the first one the reader may not read and absent where the chain is not yet known, its route's "+
-	"reach (route_status, route_holder, "+
+	"issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending "+
+	"before the first one the reader may not read, so [] for a root and for an issue whose parent the reader "+
+	"may not read, and absent where the chain is not yet known, its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
 	"offset; total counting every issue the filters match.",
@@ -774,11 +774,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	inSQL := routeStatus == ""
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	var listQuery string
-	subtree := ancestor != ""
 	switch {
-	case subtree:
+	case ancestor != "":
 		// A Whole-subtree page reads the walk below the anchor by key in every order, rank's
-		// included (subtreeListingTextsV2), and answers each row's cut ancestors.
+		// included (subtreeListingTextsV2).
 		order := issueListOrdering{sort: filters.Sort, group: filters.Group}
 		if order.needsPriority() {
 			order.storedPriority = s.issueResolvedFilled(r.Context())
@@ -806,7 +805,9 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, subtree, routeStatus)
+	// Every /api/v2 text answers each row's cut ancestors in its trailing column, whatever its
+	// page (listingRows.ancestors).
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, true, routeStatus)
 	if !ok {
 		return
 	}

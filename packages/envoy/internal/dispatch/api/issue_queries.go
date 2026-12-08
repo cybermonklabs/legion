@@ -304,6 +304,11 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 // columns the page is ordered by, and the select and the walk read the page's issues by their
 // keys.
 //
+// The unpaged stored and resolved texts read each address through a fenced lateral probe
+// (issueListFilteredByProbe), rather than letting the planner hash every issue's wide listing
+// columns to recover the matched rows. The address term keeps generate_subscripts' row estimate
+// and materializes the individual addresses, so a lateral cache key cannot hold the whole array.
+//
 // An empty page still carries the count the caller asked for, so `listed` answers one issue of
 // the filtered set marked `in_page` false when the page holds nothing, and scanIssuePage drops
 // it without resolving it; an empty filtered set answers no row at all, and the total is then 0.
@@ -436,8 +441,8 @@ const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
 // order is the shared page/answer ordering; its zero value keeps the v1/default lifecycle order.
 // A present rank page uses pageFilters to read the ordered index before resolving any issue;
 // its count is a separate read in this statement, under the same snapshot. shape is the version's
-// rows (listingRows): the terms its filters read, the parent each row answers, and whether the
-// text is a Whole-subtree page's.
+// rows (listingRows): the terms its filters read, the parent each row answers, whether each row
+// answers its cut ancestors, and whether the text is a Whole-subtree page's.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order issueListOrdering, pageFilters string, shape listingRows) string {
 	indexedPage := pageFilters != ""
 	parameter := parameters + 1
@@ -469,9 +474,15 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	switch source {
 	case listingStored:
 		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		if !paged {
+			filtered = issueListFilteredByProbe
+		}
 		walk, valueTerms = walked(issueComponentsTermsOn)
 	case listingResolved:
 		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		if !paged {
+			filtered = issueListFilteredByProbe
+		}
 		values, valueTerms = listingValuesResolved, issueComponentsTermsResolved
 	case listingAtCut:
 		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
@@ -510,7 +521,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	// read from the ordered index (pageFilters) has no `filtered` term and resolves only its keys.
 	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
 	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values, shape.parent)
-	if shape.subtree {
+	if shape.ancestors {
 		columns += ",\n\t       " + issueListAncestorsCutV2
 	}
 	if paged {
@@ -592,6 +603,32 @@ func issueListFiltered(filters, columns, pinnedJoin string) string {
 		from (select array_agg(address) as addresses from matched) m
 		cross join generate_subscripts(m.addresses, 1) as place(n)
 		join issues i on i.ctid = m.addresses[place.n]
+	)`
+}
+
+// issueListFilteredByProbe is the unpaged membership-backed listing's read-back of the matched
+// issues. Keep the same filters and fixed-width address array as issueListFiltered, but fetch
+// each row by its address in a lateral fenced by offset 0, as the subtree's key probes are
+// fenced (issueListFilteredOverSubtree). The extra term projects each address before the probe,
+// so its only outer reference is one tid, not the array and its subscript.
+func issueListFilteredByProbe(filters, columns, pinnedJoin string) string {
+	return `matched as (
+		select i.ctid as address
+		from issues i` + pinnedJoin + `
+		` + filters + `
+	), matched_addresses as materialized (
+		select m.addresses[place.n] as address
+		from (select array_agg(address) as addresses from matched) m
+		cross join generate_subscripts(m.addresses, 1) as place(n)
+	), filtered as (
+		select ` + columns + `
+		from matched_addresses a
+		cross join lateral (
+			select ` + columns + `
+			from issues i
+			where i.ctid = a.address
+			offset 0
+		) i
 	)`
 }
 
@@ -794,13 +831,14 @@ var issueSubtreeTermV2 = `subtree as (
 // reader, as Roots only lists it.
 var issueListParentCutV2 = `case when ` + issueReadableSQL("i.parent_key", "row_parent") + ` then i.parent_key end`
 
-// issueListAncestorsCutV2 is the trailing column of a Whole-subtree page's row (ancestor=): the
-// chain above the issue, nearest first, as its stored row of issue_resolved holds it
-// (issue_resolved.ancestors), cut before its first entry the reader may not read (each entry read
-// by key, issueReadableSQL, a gone one unreadable), as model.CutAncestry cuts an event's: so that
-// entry and every one above it are left out, and a chain whose first entry is hidden reads as the
-// empty one. It is null, an unknown chain, where the row holds no chain or there is no row. It is
-// read in the page's own statement, by key, with no walk.
+// issueListAncestorsCutV2 is the trailing column of every /api/v2 listing row, whatever its page,
+// order, grouping or hierarchy filter: the chain above the issue, nearest first, as its stored row
+// of issue_resolved holds it (issue_resolved.ancestors), cut before its first entry the reader may
+// not read (each entry read by key, issueReadableSQL, a gone one unreadable), as model.CutAncestry
+// cuts an event's: so that entry and every one above it are left out, and a chain whose first
+// entry is hidden reads as the empty one, as a root's does. It is null, an unknown chain, where the
+// row holds no chain or there is no row. It is read in the page's own statement, by key, with no
+// walk, so it reads no subtree and changes no filter.
 var issueListAncestorsCutV2 = `(select stored_chain.ancestors[1:coalesce((
 			select (min(entry.place) - 1)::int
 			from unnest(stored_chain.ancestors) with ordinality as entry(key, place)
@@ -810,24 +848,26 @@ var issueListAncestorsCutV2 = `(select stored_chain.ancestors[1:coalesce((
 
 // listingRows is what one version's listing text answers on each row and reads its rows from,
 // beside its filters (issueListingQuery): the WITH members its filters read, written first with
-// the comma after them ("" for none); the column each row answers as its parent; and, for a
-// Whole-subtree page, that `matched` reads the walk's issues by key rather than scanning issues
-// (issueListFilteredOverSubtree) and that each row answers its cut ancestors in a trailing column
-// (issueListAncestorsCutV2, which scanIssuePage and scanIssueSummaries read when told to).
+// the comma after them ("" for none); the column each row answers as its parent; whether each row
+// answers its cut ancestors in a trailing column (issueListAncestorsCutV2, which scanIssuePage and
+// scanIssueSummaries read when told to); and, for a Whole-subtree page, that `matched` reads the
+// walk's issues by key rather than scanning issues (issueListFilteredOverSubtree).
 type listingRows struct {
-	terms   string
-	parent  string
-	subtree bool
+	terms     string
+	parent    string
+	ancestors bool
+	subtree   bool
 }
 
 var (
-	// listingRowsV1 is /api/v1's: no term, and each row's stored parent.
+	// listingRowsV1 is /api/v1's: no term, each row's stored parent, and no ancestors.
 	listingRowsV1 = listingRows{parent: "i.parent_key"}
 	// listingRowsV2 is the rows of every /api/v2 page but a Whole-subtree one: the walk its
-	// filters read, and each row's parent cut for its reader.
-	listingRowsV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2}
-	// listingRowsSubtreeV2 is a Whole-subtree page's (ancestor=, subtreeListingTextsV2).
-	listingRowsSubtreeV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, subtree: true}
+	// filters read, and each row's parent and ancestors cut for its reader.
+	listingRowsV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true}
+	// listingRowsSubtreeV2 is a Whole-subtree page's (ancestor=, subtreeListingTextsV2):
+	// listingRowsV2's rows, read from the walk below the anchor.
+	listingRowsSubtreeV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true, subtree: true}
 )
 
 // issueListProjectFilter and issueListOpenFilter are the project ($1) and `open` ($6) arms of
@@ -1855,8 +1895,8 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
 // does not stand in routeStatus left out where the request names one. A route_status read cuts
 // its page itself from what is left, since that filter runs here, after the read. ancestors is
-// whether listQuery answers each row's cut ancestors in a trailing column (a Whole-subtree
-// page's, listingRows.subtree). It writes a refusal itself and answers false.
+// whether listQuery answers each row's cut ancestors in a trailing column (every /api/v2 text's
+// and no /api/v1 one's, listingRows.ancestors). It writes a refusal itself and answers false.
 func (s *server) readIssueListing(
 	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL, ancestors bool, routeStatus string,
 ) ([]model.IssueSummary, int, bool) {
@@ -1977,12 +2017,15 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 	}
 	defer rows.Close()
 	issues := []model.IssueSummary{}
+	var row issueSummaryRow
+	targets := row.targets()
+	if ancestors {
+		targets = append(targets, &row.issue.Ancestors)
+	}
 	for rows.Next() {
-		var row issueSummaryRow
-		targets := row.targets()
-		if ancestors {
-			targets = append(targets, &row.issue.Ancestors)
-		}
+		// Reuse the scan destinations, not the decoded values: each result must retain its own
+		// pointers and slice backing storage after the next row is scanned.
+		row = issueSummaryRow{}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
@@ -2009,13 +2052,14 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 	defer rows.Close()
 	issues := []model.IssueSummary{}
 	total := 0
+	var row issueSummaryRow
+	var inPage bool
+	targets := row.targets(&total, &inPage)
+	if ancestors {
+		targets = append(targets, &row.issue.Ancestors)
+	}
 	for rows.Next() {
-		var row issueSummaryRow
-		var inPage bool
-		targets := row.targets(&total, &inPage)
-		if ancestors {
-			targets = append(targets, &row.issue.Ancestors)
-		}
+		row = issueSummaryRow{}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}

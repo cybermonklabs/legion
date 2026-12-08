@@ -8,6 +8,11 @@ body: |-
   `issues_created_order` index covers creation time and key. `dispatch-seed` accepts explicit
   `--projects` and `--issues` counts down to one, including a report with no parent issue,
   while keeping its existing defaults.
+  Each row of both v2 issue lists answers `parent` null where the caller may not read the
+  parent, and every row, on every page, in every order and under any hierarchy filter or none,
+  carries its nearest-first `ancestors` from `issue_resolved`, ending before the first issue the
+  caller may not read: `[]` for a root and for an issue whose parent the caller may not read,
+  and absent only while the stored chain is unknown.
   Every issue-owned event also stores its own `parent` and known nearest-first `ancestors` in
   `issue_list`. The append reads ancestry in the same by-key lookup of `issue_resolved` as resolved
   priority and leaves it absent while pending or unknown. A nullable ancestry column and an

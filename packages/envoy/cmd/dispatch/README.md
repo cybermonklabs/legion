@@ -8305,7 +8305,9 @@ Each item below names a path with its method and identity, then its purpose.
   `ancestor=<key>` keeps the whole subtree below the named issue through `parent_key`, across projects, up to 32 links and never the issue itself, walking from an issue the caller may read and stepping only into issues it may read (`issueSubtreeTermV2`, which reads each step's children through `issues_parent_key` and the walk's issues by key, so it reads the subtree and not the table).
   So an issue under one the caller may not see is in no subtree above that issue.
   The three are alternatives: a request naming two is `400 INVALID_QUERY` naming both.
-  Each row's `parent` is null where the caller may not read it; a row of an `ancestor=` page also carries `ancestors`, nearest first, from `issue_resolved.ancestors`, ending before the first issue the caller may not read, and absent where the stored chain is unknown.
+  Each row's `parent` is null where the caller may not read it.
+  Every row, on every page, in every order and group and under any hierarchy filter or none, also carries `ancestors`, nearest first, from `issue_resolved.ancestors`, ending before the first issue the caller may not read (`issueListAncestorsCutV2`, read by key in the page's own statement, with no walk).
+  So a root and an issue whose parent the caller may not read carry `[]`; `ancestors` is absent only where the stored chain is unknown, and `/api/v1/issues` answers none.
   Ungrouped creation pages use `issues_created_order` on `(created_at desc, key desc)`; priority and last update sort the filtered rows, with no index on `issues.updated_at`.
   A project's list answers `404 PROJECT_NOT_FOUND` when the project does not exist or the caller may not see it.
   With `DISPATCH_TEST_HOOKS=1`, each answer of either list carries `Server-Timing: app;dur=<ms>`, from the handler chain's start through its last write.
