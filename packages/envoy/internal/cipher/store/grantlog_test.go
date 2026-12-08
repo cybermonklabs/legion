@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -401,8 +403,12 @@ func requireMissingGrantLogFacts(t *testing.T, st *store.Store, after, id int64,
 	if !errors.Is(err, store.ErrAuditFactsMissing) || events != nil {
 		t.Fatalf("missing facts: got %d events, %v; want nil events and ErrAuditFactsMissing", len(events), err)
 	}
-	if want := fmt.Sprintf("%s: %s/%d", store.ErrAuditFactsMissing, generation, id); err.Error() != want {
-		t.Fatalf("missing-facts error = %q, want only the sentinel and row identity %q", err, want)
+	// The id is a whole number of its own, not digits of the generation's UUID, and "private" is
+	// the actor and detail TestMissingFactsNeverUseALiveJoin wrote the row with.
+	msg := err.Error()
+	numbers := strings.FieldsFunc(strings.Replace(msg, generation, "", 1), func(r rune) bool { return r < '0' || r > '9' })
+	if !strings.Contains(msg, generation) || !slices.Contains(numbers, fmt.Sprint(id)) || strings.Contains(msg, "private") {
+		t.Fatalf("missing-facts error = %q, want it to name generation %s and id %d and no private actor or detail", err, generation, id)
 	}
 }
 

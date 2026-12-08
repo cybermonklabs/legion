@@ -238,19 +238,18 @@ func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEv
 		if missing {
 			return nil, fmt.Errorf("%w: %s/%d", ErrAuditFactsMissing, ev.SourceGeneration, ev.ID)
 		}
-		var f audit.Facts
+		// The facts decode as audit.Facts, so a key that is no fact is ignored as before, but the
+		// secrets decode straight into the event's own type: the outer field hides the embedded one
+		// for the same key, and the slice is decoded once and never copied.
+		var f struct {
+			audit.Facts
+			Secrets []GrantLogSecret `json:"secrets,omitzero"`
+		}
 		if err := json.Unmarshal(facts, &f); err != nil {
 			return nil, err
 		}
-		ev.Session = GrantLogSession(f.Session)
-		ev.Person, ev.Service, ev.ClaimedService = f.Person, f.Service, f.ClaimedService
-		if f.Secrets != nil {
-			ev.Secrets = make([]GrantLogSecret, len(f.Secrets))
-			for i, secret := range f.Secrets {
-				ev.Secrets[i] = GrantLogSecret(secret)
-			}
-		}
-		ev.State, ev.Approver, ev.DecidedBy = f.State, f.Approver, f.DecidedBy
+		ev.Session, ev.Person, ev.Service, ev.ClaimedService = GrantLogSession(f.Session), f.Person, f.Service, f.ClaimedService
+		ev.Secrets, ev.State, ev.Approver, ev.DecidedBy = f.Secrets, f.State, f.Approver, f.DecidedBy
 		ev.LifetimeSeconds, ev.Reason, ev.Detail = f.LifetimeSeconds, f.Reason, f.Detail
 		if frozenAt.Valid {
 			ev.FactsFrozenAt = frozenAt.Time
