@@ -77,6 +77,8 @@ func TestARefreshOfAFinishedDirectorySendsNoIssueReads(t *testing.T) {
 	whole, refreshed := filepath.Join(dirs, "whole"), filepath.Join(dirs, "refreshed")
 	fixture := newFixture(t, whole)
 	dispatch := newIssueReuseDispatch(t, fixture)
+	fixture.cfg.Logs = append(fixture.cfg.Logs, writeInput(t, t.TempDir(), "slot.jsonl",
+		`{"time":"2001-03-05T08:50:00Z","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"returning"}],"taken":[],"passed":[]}`+"\n"))
 	before, err := Collect(context.Background(), fixture.cfg)
 	if err != nil {
 		t.Fatalf("the collection: %v", err)
@@ -104,6 +106,11 @@ func TestARefreshOfAFinishedDirectorySendsNoIssueReads(t *testing.T) {
 	}
 	requireIssueEventKeys(t, refreshed, []string{"ACME-1", "ACME-9", "LATEST-1", "OTHERA-1", "TOP-1"})
 	sameRawDirectories(t, whole, refreshed)
+	w, err := raw.Build(refreshed, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCarriedSlot(t, w, "ACME-1", "returning")
 }
 
 // No reusable events is still a full read, not permission to treat metadata as events. A 404

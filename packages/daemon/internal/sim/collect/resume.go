@@ -95,6 +95,7 @@ type marker struct {
 	Provider     string   `json:"provider"`
 	Manifests    []string `json:"manifests"`
 	CarriedGates string   `json:"carriedGates,omitempty"`
+	CarriedSlots string   `json:"carriedSlots,omitempty"`
 }
 
 // markerOf is the marker of the configuration cfg.
@@ -221,6 +222,9 @@ func (c *collection) marker() marker {
 	}
 	if c.files[raw.RawCarriedGatesFile] != "" || c.takes(raw.RawCarriedGatesFile) {
 		held.CarriedGates = raw.RawCarriedGatesFile
+	}
+	if c.files[raw.RawCarriedSlotsFile] != "" || c.takes(raw.RawCarriedSlotsFile) {
+		held.CarriedSlots = raw.RawCarriedSlotsFile
 	}
 	return held
 }
@@ -554,6 +558,8 @@ func kindOf(name string) (rawKind, bool) {
 		return ofLines(func(line []byte) error { _, err := raw.ParseLogLine(line); return err })
 	case raw.RawCarriedGatesFile:
 		return ofLines(func(line []byte) error { _, _, err := raw.ParseCarriedGateLine(line); return err })
+	case raw.RawCarriedSlotsFile:
+		return ofLines(func(line []byte) error { _, _, err := raw.ParseCarriedSlotLine(line); return err })
 	case raw.RawLauncherFile:
 		return ofLines(func(line []byte) error { _, err := raw.ParseLauncherEntry(line); return err })
 	case raw.RawProviderFile:

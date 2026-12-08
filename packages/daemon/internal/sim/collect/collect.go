@@ -144,7 +144,7 @@ type Config struct {
 	// and corrects pod starts, teardowns and UID-specific replacement or absence observations.
 	// Every other in-reach log line stays where it stands, byte for byte. Files whose other
 	// lines differ, or whose pod lines change the issues named, are refused before any write.
-	// Pre-reach gate registrations and changes are added separately and change no git want.
+	// Pre-reach gate facts and outstanding slot grants are carried separately and change no git want.
 	// The provider's record, every answer of Dispatch and GitHub and every git verdict the
 	// directory holds are kept as any resume keeps them. It needs Resume, and a directory this
 	// collector marked whose log is whole.
@@ -328,6 +328,8 @@ type collection struct {
 	lines         lineFacts
 	gates         []carriedGate
 	gatheredGates bool
+	slots         map[string]carriedSlotMove
+	gatheredSlots bool
 	issues        map[string]*issueFacts
 	// work is what the record this collection has written makes of the work the window holds:
 	// the issue each pull request is of, and the end of each stretch of each issue's recorded
@@ -459,6 +461,9 @@ func (c *collection) read(ctx context.Context) error {
 		return err
 	}
 	if err := c.writeCarriedGates(); err != nil {
+		return err
+	}
+	if err := c.writeCarriedSlots(); err != nil {
 		return err
 	}
 	return c.readGitHub(ctx)

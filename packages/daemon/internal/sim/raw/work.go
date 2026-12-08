@@ -54,7 +54,7 @@ func ReadWork(dir string, manifest RawManifest) (RecordedWork, error) {
 	if err != nil {
 		return RecordedWork{}, fmt.Errorf("raw.ReadWork: %w", err)
 	}
-	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.events)
+	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.events)
 	renames := renamedRepositories(manifest.Renamed, folds)
 	trace.canonicalRepos(renames)
 	return recordedWork(manifest.Project, &trace, renames, headRefs(data)), nil

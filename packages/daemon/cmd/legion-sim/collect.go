@@ -302,7 +302,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"Within the log reach, add and correct pod starts, teardowns and UID-specific replacement or absence observations. "+
 			"Keep every other log line unchanged. Refuse files whose other lines differ, or whose pod lines change the "+
 			"issues named by the log. A refusal leaves the log and collect.json unchanged. "+
-			"Also add pre-reach gate registrations and changes in a separate carried file. They change no git want. "+
+			"Also recompute outstanding pre-reach slot grants and carry earlier gate registrations and changes in separate files. "+
+			"They change no git want. "+
 			"Write the launcher lines again. Keep the provider record, cached Dispatch and GitHub answers and git verdicts")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+

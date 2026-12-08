@@ -82,7 +82,8 @@ func TestARefreshAddsCarriedGatesWithoutChangingCachedInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := gateHistory()
-	source := strings.Join(history, "\n") + "\n"
+	grant := `{"time":"2001-03-05T08:50:00Z","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":[],"passed":[]}`
+	source := strings.Join(history, "\n") + "\n" + grant + "\n"
 	exported := writeInput(t, t.TempDir(), "gates.jsonl", source)
 	cfg := fixture.cfg
 	cfg.Logs = append(slices.Clone(cfg.Logs), exported)
@@ -94,7 +95,7 @@ func TestARefreshAddsCarriedGatesWithoutChangingCachedInputs(t *testing.T) {
 	checkCarriedGates(t, out, history[1:], source)
 	after := rawFiles(t, out)
 	for name, held := range before {
-		if name == raw.RawManifestFile || name == collectMarkerFile || name == raw.RawCarriedGatesFile {
+		if name == raw.RawManifestFile || name == collectMarkerFile || name == raw.RawCarriedGatesFile || name == slotCarryPath {
 			continue
 		}
 		if !bytes.Equal(held, after[name]) {
@@ -115,6 +116,7 @@ func TestARefreshAddsCarriedGatesWithoutChangingCachedInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireCarriedSlot(t, refreshed, "ACME-1", "queued_root")
 	if !reflect.DeepEqual(unrefreshed.Issues["ACME-1"].Timeline.MergeStateReads, refreshed.Issues["ACME-1"].Timeline.MergeStateReads) {
 		t.Error("the carried gates changed the window's reads of a merge state")
 	}
@@ -201,4 +203,23 @@ func checkCarriedGates(t *testing.T, out string, want []string, source string) {
 	if string(marker["carriedGates"]) != `"carried/gates.jsonl"` {
 		t.Errorf("collect.json does not name carried gate file: %s", marker["carriedGates"])
 	}
+}
+
+func TestCarriedGatePayloadBytesSurviveCollectionAndRefresh(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	registered := `{ "time" : "2001-03-05T08:40:00Z", "msg" : "workflow: design gate registered", "issue" : "ACME-1", "artifact" : "art\u002d1", "version" : 1, "open" : true, "changes_requested" : false, "step" : "spec", "gated_steps" : ["spec"] }`
+	source := registered + "\n" + `{"time":"2001-03-05T08:59:00Z","msg":"not kept","padding":"` + strings.Repeat("x", 1<<16) + `"}` + "\n"
+	fixture.cfg.Logs = append(fixture.cfg.Logs, writeInput(t, t.TempDir(), "spaced-gate.jsonl", source))
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatal(err)
+	}
+	checkCarriedGates(t, out, []string{registered}, source)
+	cfg := fixture.cfg
+	cfg.Resume, cfg.RefreshLogs = true, true
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	checkCarriedGates(t, out, []string{registered}, source)
 }

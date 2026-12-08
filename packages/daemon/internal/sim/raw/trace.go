@@ -246,7 +246,7 @@ type traceBuilder struct {
 // one trace, in the order of time. rawEvents is the trace's to take: the events of each issue
 // are merged into one list and the issue's own list is released as it is merged, so that the
 // events of a window of any size are held once and not twice.
-func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, rawEvents map[string][]readEvent) traceResult {
+func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, slots []carriedSlot, rawEvents map[string][]readEvent) traceResult {
 	start := manifest.From.Add(-time.Duration(manifest.Before))
 
 	held := make(map[string]bool)
@@ -326,6 +326,7 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		b.onLine(filteredLines[j])
 		j++
 	}
+	b.seedCarriedSlots(slots)
 	b.finish()
 	b.unreadGateHistory()
 	return *b.t

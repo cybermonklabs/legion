@@ -49,9 +49,9 @@ type gatheredPod struct {
 const namedLinesShown = 3
 
 // refreshCorrects opens each refusal of the lines a refresh is given: what a refresh corrects, and
-// what it leaves to the carried gates.
+// what it leaves to the separate carried files.
 const refreshCorrects = "collect: --refresh-logs corrects pod starts and ends alone within the log reach. " +
-	"Pre-reach gate facts are carried separately and change no git want."
+	"Pre-reach gate facts and outstanding slot grants are carried separately and change no git want."
 
 // namedLines is how many lines of one kind a refresh refuses, and the first of them, named.
 type namedLines struct {

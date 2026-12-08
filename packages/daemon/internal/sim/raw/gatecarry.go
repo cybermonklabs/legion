@@ -1,8 +1,6 @@
 package raw
 
 import (
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,23 +12,13 @@ import (
 // RawCarriedGatesFile holds pre-reach gate facts apart from the log of work in the reach.
 const RawCarriedGatesFile = "carried/gates.jsonl"
 
-// CarriedGateLine retains one gate line verbatim and the sha256 of its gathered source file.
-// The raw manifest also checks the digest of the carried file itself.
-type CarriedGateLine struct {
-	SourceSHA256 string          `json:"sourceSha256"`
-	Line         json.RawMessage `json:"line"`
-}
-
 // ParseCarriedGateLine refuses anything other than a sourced registration, opening or closing.
-func ParseCarriedGateLine(content []byte) (CarriedGateLine, LogLine, error) {
-	var held CarriedGateLine
+func ParseCarriedGateLine(content []byte) (SourcedLine, LogLine, error) {
+	var held SourcedLine
 	if err := decodeStrict(content, &held); err != nil {
 		return held, nil, err
 	}
-	if sum, err := hex.DecodeString(held.SourceSHA256); err != nil || len(sum) != 32 {
-		return held, nil, fmt.Errorf("carried gate has invalid source sha256 %q", held.SourceSHA256)
-	}
-	line, err := ParseLogLine(held.Line)
+	line, err := held.parse()
 	if err != nil {
 		return held, nil, err
 	}

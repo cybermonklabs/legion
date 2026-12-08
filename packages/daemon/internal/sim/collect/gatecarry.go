@@ -12,7 +12,7 @@ import (
 )
 
 type carriedGate struct {
-	source               raw.CarriedGateLine
+	source               raw.SourcedLine
 	issue                string
 	eventTime            time.Time
 	step, artifact, kind string
@@ -22,7 +22,7 @@ type carriedGate struct {
 // the carried file holds it, whose bytes it copies, since the pass over the gathered log hands it
 // the line in the buffer it reads the next line into. That pass fills SourceSHA256 after the file
 // has been read and checked whole.
-func (c *collection) carryGate(source raw.CarriedGateLine, parsed raw.LogLine) {
+func (c *collection) carryGate(source raw.SourcedLine, parsed raw.LogLine) {
 	key, event, ok := raw.GateFact(parsed)
 	if !ok {
 		return
@@ -101,11 +101,7 @@ func (c *collection) writeCarriedGates() error {
 			continue
 		}
 		seen[identity] = true
-		encoded, err := json.Marshal(g.source)
-		if err != nil {
-			return fmt.Errorf("collect: encode carried gate: %w", err)
-		}
-		lines = append(lines, encoded)
+		lines = append(lines, g.source.Encode())
 	}
 	if len(lines) == 0 {
 		// An existing file still belongs to the directory, even when a later generation cleared it.

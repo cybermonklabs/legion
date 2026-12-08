@@ -10,9 +10,12 @@ body: |-
     credential comes from the secrets broker runs it with no token file; with `--resume` it
     carries on a collection that stopped and sends no request again for a file it already wrote, and
     with `--refresh-logs` beside it reads the gathered logs again for the pod starts and teardowns
-    they lacked and for the earlier gate history, keeping every other line of `log.jsonl` and every
-    answer and git verdict it holds. `build` writes the window file, and `score` reads each measure
-    from the record with no simulation. `run` runs the window under rules named as
+    they lacked, the earlier gate history and outstanding pre-reach slot grants, keeping every other
+    line of `log.jsonl` and every answer and git verdict it holds. Slot carry preserves each grant's
+    payload bytes and source digest, and the kind an admission pass gave it; it seeds only issues
+    that ordinary inputs identify, and changes no caps, parts, boots or git wants. `build` writes
+    the window file, and `score` reads each measure from the record with no simulation. `run`
+    runs the window under rules named as
     `main+cap=150+p0bound=20`, and `rules` lists every rule with the parameters it takes. `fit` and
     `forecast` hold one window out and forecast it from models fitted on the other windows. Each run
     names the assumptions its measures rest on, and the new page "The simulator" says how to collect a

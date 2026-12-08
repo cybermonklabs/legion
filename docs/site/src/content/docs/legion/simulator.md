@@ -54,12 +54,21 @@ mkdir -p "$TMPDIR/window" && cd "$TMPDIR/window"
 
 The collection reads the daemon's lines from local files, one JSON object a line or one JSON array a file, gzipped or not.
 Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
-Include the earlier gate history of trees that already exist when the reach begins.
+Include the earlier gate history and slot grants and releases of issues that already exist when the reach begins.
 For each tree's current generation, the collection keeps the last registration of each design step and its later gate changes.
 A root's generation starts at a `todo` that is its first status and at each `todo` written over a status out of the workflow (`triage`, `backlog`, `icebox` or `done`); a `todo` written over a status in the workflow, the retry of a held root among them, starts none.
 It writes those original lines with their source digests in `carried/gates.jsonl`, apart from `log.jsonl`.
-`collect.json` names that carried file, and `raw.json` checks its digest.
-No other work before the reach enters the window.
+For each issue, it also keeps the latest pre-reach slot grant with no later pre-reach release, in recorded time order.
+Canonical slot lines and the grants and releases of each admission pass count; candidates passed over do not.
+It writes the selected issue keys with each original grant payload and its complete gathered-source digest in `carried/slots.jsonl`, storing a shared pass payload once.
+The carried records are JSONL objects with `sourceSha256` and `line`; a slot record also has an `issues` list selecting the surviving grants.
+`line` is the original JSON object, or a JSON string of its exact bytes when a multiline payload needs quoting to keep the record on one line.
+`collect.json` names both carried files when present, and `raw.json` checks their digests.
+The reader seeds a carried slot at `From - Before`, with `Before=true`, after ordinary inputs have identified its issue.
+A grant of an admission pass keeps the kind the pass gave it.
+A canonical `slot taken` line carries no kind: its kind comes from an earlier line that the carry does not keep.
+A grant whose issue is absent becomes an unreadable input with its identity, not an invented issue.
+No other work before the reach enters the window, and neither carry changes caps, parts, boots, down spans or kept-message types.
 
 
 The daemon's own lines:
@@ -359,7 +368,7 @@ The collector writes that metadata before the dependent events file becomes reus
 A resume sends neither a detail request nor an events request for an issue whose events file it reuses.
 An issue with no reusable events file still gets a full detail and events read, and a 404 still records a missing issue.
 The merge queue's settings are read again.
-A resume that takes `log.jsonl` and finds no `carried/gates.jsonl` beside it, as a run that stopped between the two leaves, reads the gathered lines again, held to their manifests, for the gate facts before the reach alone.
+A resume that takes `log.jsonl` and finds either carried file missing, as a run that stopped before writing it leaves, reads the gathered lines again, held to their manifests, for the missing pre-reach carry alone.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
@@ -466,7 +475,7 @@ It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken
 A pod's lifetime ends at its teardown, at UID-specific proof that it is absent or replaced, or at the issue's leave.
 A launch in another pod also ends the old lifetime.
 Without those lines, the reader can charge a dead pod until a later launch or the window's end.
-Gather the missing pod lines and earlier gate history, then resume with `--refresh-logs` beside `--resume`:
+Gather the missing pod lines, earlier gate history and earlier slot grants and releases, then resume with `--refresh-logs` beside `--resume`:
 
 ```sh
 sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded window' collect \
@@ -487,8 +496,11 @@ The pod lines may name no issue that no other line names, and may leave unnamed 
 A refresh that breaks one of these rules is refused, naming the lines or the issues, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
 The refresh writes `carried/gates.jsonl` again from the gate facts it holds and those the files given hold, under the generation rule of step 1.
 A line it holds that the rule keeps stays as its bytes stand, and a registration that the rule of an earlier collector left out comes back where a file given holds it.
+It recomputes `carried/slots.jsonl` from the supplied gathered files under the slot rule of step 1; a later pre-reach release cancels an older grant even when its file is read first.
+Each retained payload keeps its exact bytes and the digest of the complete source file.
+An existing carried file remains owned and manifested even if recomputation leaves it empty.
 Those facts change no git want, so cached git verdicts remain valid.
-The reader uses them only to seed gates, without changing boots or down spans.
+The reader uses them only to seed gates and slot holdings, without changing caps, parts, boots, down spans, last-line observations or kept-message types.
 
 
 The launcher's lines are written again from the files given.

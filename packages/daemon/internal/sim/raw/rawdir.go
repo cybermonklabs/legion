@@ -53,6 +53,7 @@ type rawDirData struct {
 	manifest     RawManifest
 	logLines     []LogLine
 	carriedGates []LogLine
+	carriedSlots []carriedSlot
 	launcher     []LauncherLine
 	events       map[string][]readEvent
 	settings     []SettingsEvent
@@ -452,6 +453,30 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 				return fmt.Errorf("line %d: carried gate is not before log reach %s", lineNo, reach)
 			}
 			d.carriedGates = append(d.carriedGates, parsed)
+			return nil
+		})
+	case RawCarriedSlotsFile:
+		reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
+		seen := map[string]bool{}
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
+			held, parsed, err := ParseCarriedSlotLine(line)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", lineNo, err)
+			}
+			if !parsed.Head().Time.Before(reach) {
+				return fmt.Errorf("line %d: carried slot is not before log reach %s", lineNo, reach)
+			}
+			grants := slotGrants(parsed)
+			for _, issue := range held.Issues {
+				if seen[issue] {
+					return fmt.Errorf("line %d: carried slot repeats issue %s", lineNo, issue)
+				}
+				seen[issue] = true
+				kind := grants[issue]
+				d.carriedSlots = append(d.carriedSlots, carriedSlot{
+					issue: issue, kind: kind, at: parsed.Head().Time, sourceSHA256: held.SourceSHA256,
+				})
+			}
 			return nil
 		})
 	case RawLauncherFile:

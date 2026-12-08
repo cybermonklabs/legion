@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -127,7 +126,7 @@ func TestARefreshWritesTheCarriedGatesAgainUnderTheGenerationRule(t *testing.T) 
 	// The file the earlier rule wrote, which fenced the root's generation at the retry and so
 	// carried the criteria registration alone.
 	sum := sha256.Sum256([]byte(source))
-	earlier, err := json.Marshal(raw.CarriedGateLine{SourceSHA256: hex.EncodeToString(sum[:]), Line: json.RawMessage(lines[1])})
+	earlier, err := json.Marshal(map[string]any{"sourceSha256": fmt.Sprintf("%x", sum), "line": json.RawMessage(lines[1])})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +180,7 @@ func TestARefreshAfterOneThatFencedEveryCarriedLineKeepsTheEmptyFile(t *testing.
 	}
 	// The file an earlier rule wrote, which carried that registration.
 	sum := sha256.Sum256([]byte(source))
-	earlier, err := json.Marshal(raw.CarriedGateLine{SourceSHA256: hex.EncodeToString(sum[:]), Line: json.RawMessage(registered)})
+	earlier, err := json.Marshal(map[string]any{"sourceSha256": fmt.Sprintf("%x", sum), "line": json.RawMessage(registered)})
 	if err != nil {
 		t.Fatal(err)
 	}
