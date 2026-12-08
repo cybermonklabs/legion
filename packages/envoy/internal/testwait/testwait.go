@@ -49,10 +49,12 @@
 // caller takes, copied under that value's lock. After the failure of a test's wait that gave up,
 // at the margin (gaveUp) or at Eventually's own end, the test's output carries the goroutine stacks
 // as the wait gave up, the dump Go's alarm would print had the wait not given up before it: the
-// waiting goroutine's, then those its test started, bounded (shared.Fail). A wait that began
-// past its end did not wait, so its failure is collateral: it prints a line that says so and names
-// the longest completed testwait wait recorded so far, or says none is recorded yet, and the stacks
-// after that line only where no give-up of the binary has printed them yet (shared.Diagnostics).
+// waiting goroutine's, then those its test started, those whose creator is no longer running and
+// the test binary's own, up to a bound; the goroutines other running tests started are counted,
+// not printed (shared.Fail). A wait that began past its end did not wait, so its failure is
+// collateral: it prints a line that says so and names the longest completed testwait wait recorded
+// so far, or says none is recorded yet, and the stacks after that line only where no give-up of the
+// binary has printed them yet (shared.Diagnostics).
 // A wait with a failure text of its own that takes its bound from Bounded, Remaining, Left or
 // Context gets the same stacks: its test's cleanup prints them, read as the test ended, when the
 // test has failed after that bound ended (shared.Watch). A watcher first made after its test's
@@ -154,9 +156,9 @@ const eventuallySpare = time.Second
 // (eventuallySpare) when that is sooner, and a minute after it began under -timeout 0. So it is the
 // one wait here that does not give up at the margin. Its failure names the end that came
 // ("testwait: <test>: gave up waiting for <what> after Eventually's one minute", or "... 1s before
-// the test binary's deadline"), and fails t through the shared tail (fail), as every other wait's
-// give-up here does, so the goroutine stacks as it gave up follow that line. A row whose fact can
-// take longer than a minute calls Until, which has no minute.
+// the test binary's deadline"), and fails t through the shared tail (fail), as each wait the
+// margin ends does (gaveUp), so the goroutine stacks as it gave up follow that line. A row whose
+// fact can take longer than a minute calls Until, which has no minute.
 func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
 	waits := currentClock()
@@ -387,8 +389,8 @@ func deadlineOf(t testing.TB) (time.Time, bool) {
 
 // Context gives a context whose deadline is the binary's deadline less the margin (GiveUpAt),
 // cancelled when t ends. Under -timeout 0 it has no deadline. Its deadline is watched
-// (shared.Watch): a test that fails after a call under it gave up prints the goroutine stacks as
-// that deadline came.
+// (shared.Watch): where a test fails after a call under it gave up, the test's cleanup prints the
+// goroutine stacks, read as the test ended.
 func Context(t testing.TB) context.Context {
 	end, bounded := GiveUpAt(t)
 	if !bounded {

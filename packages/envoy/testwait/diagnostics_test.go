@@ -18,7 +18,8 @@ type firstField struct {
 // itself prints <cycle> where it meets itself. A slice of structs and a slice over its first
 // struct's first field share an address but not a type, so neither is a cycle of the other: the
 // inner slice prints, and its own element, the inner slice again, is the cycle. A pointer to a
-// struct and a pointer to its first field print no false cycle either.
+// struct whose unexported first field, an array, holds a pointer to that array, at the struct's own
+// address, prints that pointer as its address: a pointer alias, not a cycle.
 func TestDescribeBoundsSharedSlicesAndKeysCyclesByType(t *testing.T) {
 	level := []any{}
 	for range 30 {
@@ -52,8 +53,8 @@ func TestDescribeBoundsSharedSlicesAndKeysCyclesByType(t *testing.T) {
 }
 
 // Collateral diagnostics name the longest completed wait recorded before them, whatever its place
-// among them: here a short wait, the long one, then a shorter one after it. A wait that has not
-// begun by its end calls no unrelated testwait wait its cause.
+// among them: here a short wait, the long one, then a shorter one after it. With none recorded, a
+// wait that began after its end says no completed testwait give-up is recorded yet.
 func TestDiagnosticsNamesTheLongestCompletedWait(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)

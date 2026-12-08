@@ -7,13 +7,13 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// This file holds the waits and constants main had before the one wait of testwait.go, with
-// main's behaviour, for the tests of the Envoy module that have not moved to that wait yet. Their
-// callers are tests of other packages (this package's own tests only hold UntilPolling to its pace
-// and sleep a Poll), and internal/testnats, whose waits on a server's own fact keep main's end
-// through Holds at Poll's pace: 30 s before the test binary's deadline, or halfway to it when less
-// than a minute is left (testnats' testDeadline), which is then later than the moment every wait of
-// testwait.go but Eventually gives up.
+// This file holds the waits and constants main had before the one wait of testwait.go, for the
+// tests of the Envoy module that have not moved to that wait yet. Their callers are tests of other
+// packages (this package's own tests only hold UntilPolling to its pace and sleep a Poll), and
+// internal/testnats, whose waits on a server's own fact keep main's end through Holds at Poll's
+// pace: 30 s before the test binary's deadline, or halfway to it when less than a minute is left
+// (testnats' testDeadline), which is then later than the moment every wait of testwait.go but
+// Eventually gives up.
 // The change that moves a package's tests onto the one wait moves its callers off these, and each
 // goes with its last caller.
 
@@ -62,9 +62,9 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
-// spare is the caller's, not this package's margin. The bound it gives is watched (shared.Watch): a
-// test that fails after its wait gave up at that bound's end prints the goroutine stacks as that
-// end came.
+// spare is the caller's, not this package's margin. The bound it gives is watched (shared.Watch):
+// where a test fails after its wait gave up at that bound's end, the test's cleanup prints the
+// goroutine stacks, read as the test ended.
 // Callers not yet moved still use this; it goes with its last caller.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {

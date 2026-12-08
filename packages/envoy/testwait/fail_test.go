@@ -76,8 +76,9 @@ func TestDoubleGiveUpsChild(t *testing.T) {
 	t.Run("goexit", func(t *testing.T) {
 		double := &goexitDouble{TB: t}
 		done := make(chan struct{})
-		// On the test's own goroutine a Goexit ends the test, which then fails as one that ended
-		// early: the double runs on a goroutine of its own, as failureOf runs it.
+		// On the test's own goroutine a Goexit that is not FailNow's makes testing panic the binary
+		// ("test executed panic(nil) or runtime.Goexit"): the double runs on a goroutine of its own,
+		// as failureOf runs it.
 		go func() {
 			defer close(done)
 			givesUp(double, "a fact the goexit double never sees")

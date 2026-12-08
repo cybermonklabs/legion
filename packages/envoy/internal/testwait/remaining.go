@@ -11,9 +11,9 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// This file holds Remaining and Left, with main's bodies, for the tests of the Envoy module that
-// have not moved to the one wait of testwait.go yet: each takes a spare from its caller, which no
-// wait of testwait.go does.
+// This file holds Remaining and Left for the tests of the Envoy module that have not moved to the
+// one wait of testwait.go yet: each takes a spare from its caller, which no wait of testwait.go
+// does.
 
 // unbounded is Remaining's answer under -timeout 0, which sets no deadline: 1<<60 ns, about 36
 // years, a span no wait reaches that time.Now().Add and a timer still take.
@@ -47,8 +47,8 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 // a goroutine other than the test's, where t.Fatal would end the hook rather than the test: with
 // spare or less of the deadline left it fails nothing and returns, as an error, the line Remaining
 // fails with, "testwait: <test>: " and the cause (spent). Otherwise the span it gives ends at the
-// deadline less spare, which is watched (shared.Watch): a test that fails after its wait gave up
-// there prints the goroutine stacks as that moment came.
+// deadline less spare, which is watched (shared.Watch): where a test fails after its wait gave up
+// there, the test's cleanup prints the goroutine stacks, read as the test ended.
 // A2's callers still use this; A2 deletes it with its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 	return leftOf(t, spare, "Left")

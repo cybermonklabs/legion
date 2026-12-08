@@ -43,10 +43,10 @@ const (
 )
 
 // stackLevels are the GOTRACEBACK levels a capture runs a runtime.Stack child under; none prints
-// no trace. runtime.Stack writes every one of them at level 1 (its doc: "GOTRACEBACK is only about
-// crash dumps"), so the header that names gp and m comes only from a crash dump, which the capture
-// takes under GOTRACEBACK=system alone: crash would also abort the child and could leave a core
-// file behind.
+// no trace. runtime.Stack writes every one of them at level 1 (a comment in its body:
+// "GOTRACEBACK is only about crash dumps"), so the header that names gp and m comes only from a
+// crash dump, which the capture takes under GOTRACEBACK=system alone: crash would also abort the
+// child and could leave a core file behind.
 var stackLevels = []string{"single", "all", "system", "crash"}
 
 // tracebackRole is a goroutine a capture's child parks or runs, as readTrace and stackKey must read
@@ -121,12 +121,12 @@ var tracebackShapes = []tracebackShape{
 // the running goroutine, one locked to its thread, a creator line, the line that counts elided
 // frames, the header that names gp and m, and one with the goroutine's labels after its state (one
 // pair, several pairs, and a quoted value that holds ] and }). Each fixture holds, for each
-// GOTRACEBACK level it was captured under, the trace of a goroutine whose id, creator, state and
-// frames the capture knew; readTrace and stackKey must read each the same, with the frames keyed
-// free of arguments, offsets and frame pointers. With -update, the test first captures the
-// fixtures again: it runs a child under each level but none, which parks a goroutine in each shape
-// and dumps them all with runtime.Stack, and one under GOTRACEBACK=system that ends in a panic,
-// whose dump names gp and m.
+// GOTRACEBACK level it was captured under, the trace of each of its goroutines (system-header.txt
+// two, labelled.txt three), whose id, creator, state and frames the capture knew; readTrace and
+// stackKey must read each the same, with the frames keyed free of arguments, offsets and frame
+// pointers. With -update, the test first captures the fixtures again: it runs a child under each
+// level but none, which parks a goroutine in each shape and dumps them all with runtime.Stack, and
+// one under GOTRACEBACK=system that ends in a panic, whose dump names gp and m.
 func TestTracebackFixtures(t *testing.T) {
 	if *update {
 		captureTracebacks(t)
@@ -213,7 +213,7 @@ type capturedGoroutine struct {
 }
 
 // captureTracebacks runs a runtime.Stack child under each of stackLevels and the crash child, all
-// at once, each a minute long at most, and writes each shape's fixture from what they captured.
+// at once, and writes each shape's fixture from what they captured.
 func captureTracebacks(t *testing.T) {
 	t.Helper()
 	deadline, ok := t.Deadline()

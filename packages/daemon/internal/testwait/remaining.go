@@ -22,9 +22,9 @@ const giveUpMargin = margin
 const unboundedRemaining = time.Duration(1 << 60)
 
 // deadlineOf is where Remaining and Receive read the test binary's deadline: t.Deadline. Only the
-// children of TestRemainingWithinTheMarginFailsTheTestByName and TestReceiveFailsNamingWhenItGaveUp
-// replace it, with a deadline of their own, so each child shows its wait's end while its own alarm
-// is what is left of its parent's deadline: no starved child reaches that alarm first.
+// package's own tests replace it, with a deadline of their own, so each child shows its wait's end
+// while its own alarm is what is left of its parent's deadline: no starved child reaches that alarm
+// first.
 var deadlineOf = (*testing.T).Deadline
 
 // Remaining is how long a wait that begins now in t may last: the test binary's deadline, the one
@@ -34,12 +34,12 @@ var deadlineOf = (*testing.T).Deadline
 // still leaves its test the margin to fail in and run its cleanups. With giveUpMargin or less
 // left there is no span a wait could run on, so Remaining fails t there, on one line naming the
 // deadline and the margin, and returns nothing; after that line comes the one a wait begun past
-// its end prints (diagnostics): that its give-up is collateral, and the longest completed testwait
-// wait recorded so far, or that none is recorded yet, then the goroutine stacks where no give-up of
-// the binary has printed them yet. Otherwise the span it gives ends at the deadline less
-// giveUpMargin, which is watched (shared.Watch): a test that fails after its wait gave up there
-// prints the goroutine stacks as that moment came. It calls t.Fatalf, so it must be called from
-// the goroutine running the test.
+// its end prints (shared.Diagnostics): that its give-up is collateral, and the longest completed
+// testwait wait recorded so far, or that none is recorded yet, then the goroutine stacks where no
+// give-up of the binary has printed them yet. Otherwise the span it gives ends at the deadline less
+// giveUpMargin, which is watched (shared.Watch): where a test fails after its wait gave up there,
+// the test's cleanup prints the goroutine stacks, read as the test ended. It calls t.Fatalf, so it
+// must be called from the goroutine running the test.
 func Remaining(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, ok := deadlineOf(t)

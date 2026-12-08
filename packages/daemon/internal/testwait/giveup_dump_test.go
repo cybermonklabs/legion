@@ -14,12 +14,12 @@ import (
 // failure come the goroutine stacks as it gave up, the waiting goroutine's first, naming the
 // function the wait was called from, and then the goroutine the test started that holds the fact
 // back; and its last read prints the time an exported pointer field holds, and <nil>, not their
-// addresses. A wait that holds prints no stacks, and a later wait begun past the margin says it
-// prints none.
-// The child plants each wait's deadline (plantedDeadline) on a stepped clock, so the margin passes
-// at a step of the child. This row's file uses only the package's API that has no stack dump, so
-// the same row, run through an overlay at a commit without the dump, fails by name. It logs the
-// child's whole output, which is what a reader of a give-up sees.
+// addresses. A wait that holds prints no stacks, and a later wait begun past the margin prints its
+// collateral line and no stacks of its own.
+// The child plants the until wait's deadline (plantedDeadline) on a stepped clock, so its margin
+// passes at a step of the child. This row's file uses only the package's API that has no stack
+// dump, so the same row, run through an overlay at a commit without the dump, fails by name. It
+// logs the child's whole output, which is what a reader of a give-up sees.
 func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 	child := exec.Command(os.Args[0], "-test.run=^TestAGiveUpDumpChild$", "-test.timeout="+Remaining(t).String(), "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")

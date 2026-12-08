@@ -130,9 +130,9 @@ func holdsTheSpentFactBack(started chan<- struct{}, release <-chan struct{}) {
 	<-release
 }
 
-// A traceback at GOTRACEBACK=system or crash names gp and m before its state. readTrace keeps the
-// goroutine id, and stackKey removes the machine-specific arguments and frame fields from the
-// grouping key.
+// A crash dump at GOTRACEBACK=system or crash names gp and m before a goroutine's state; a
+// runtime.Stack trace names neither. readTrace keeps the goroutine id, and stackKey removes the
+// machine-specific arguments and frame fields from the grouping key.
 func TestReadTraceParsesSystemHeader(t *testing.T) {
 	trace := "goroutine 7 gp=0x123 m=0 [select, 2 minutes]:\n" +
 		"example.wait(0x1)\n\t/src/example.go:12 +0x5 fp=0x1 sp=0x2 pc=0x3\n" +

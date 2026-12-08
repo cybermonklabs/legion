@@ -468,9 +468,9 @@ func (r *hubRig) waitFreshnessHeard(t *testing.T, what string, matches func(deli
 	})
 }
 
-// deliveryFreshnessSnapshot is the freshness value the wait hands testwait by value. The hub owns
-// the pointers in deliveryFreshnessHeard, so it copies the values while it holds its lock rather
-// than asking testwait's diagnostic renderer to follow live pointers after the lock is gone.
+// deliveryFreshnessSnapshot is the freshness reading the wait hands testwait: the times and the
+// error behind deliveryFreshnessHeard's unexported pointers, copied under the hub's lock, so a
+// give-up prints them as text. Describe prints those pointers as their addresses.
 type deliveryFreshnessSnapshot struct {
 	lastEventAt, lastReconcileAt, lastError string
 	unfetchable                             int

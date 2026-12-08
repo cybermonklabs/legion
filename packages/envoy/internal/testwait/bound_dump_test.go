@@ -19,17 +19,17 @@ const boundRowEnv = "TESTWAIT_BOUND_ROW"
 
 // A wait with a failure text of its own, whose bound comes from Bounded, shows a reader where it
 // waited: after the test fails with the wait's own text, the test's output carries the goroutine
-// stacks read as that bound ended, the waiting goroutine's first, naming the function that waited,
-// then the goroutine the test started that holds the fact back, under a line that names the bound
-// by the line that took it, and then a line with when the test ended. That holds for a
-// bound that is Bounded's clamp to the test binary's deadline less a spare, and for a span of the
-// wait's own, 2 s, that ends first. Where two spans end one after the other in a test that had
-// not failed, the stacks name the later one's line. A test that passes prints none, though its
-// bound's end came while it still ran. Each child runs under the -timeout this test's deadline
-// leaves (childTimeout); a clamped wait asks for all but two seconds of it as spare, so its bound
-// ends two seconds after the child began its tests, whenever the machine runs it. This row's file
-// uses only what the package had before the bounds were watched, so the same row run at a commit
-// without them fails by name. It logs each child's whole output.
+// stacks its cleanup read as the test ended, the waiting goroutine's first, naming the function
+// that waited, then the goroutine the test started that holds the fact back, under a line that
+// names the bound and the file that took it, and then a line with when the test ended. That holds
+// for a bound that is Bounded's clamp to the test binary's deadline less a spare, and for a span
+// of the wait's own, 2 s, that ends first. Where two spans end one after the other in a test that
+// had not failed, the stacks name the line that took the later one. A test that passes prints
+// none, though its bound's end came while it still ran. Each child runs under the -timeout this
+// test's deadline leaves (childTimeout); a clamped wait asks for all but two seconds of it as
+// spare, so its bound ends two seconds after the child began its tests, whenever the machine runs
+// it. This row's file uses only what the package had before the bounds were watched, so the same
+// row run at a commit without them fails by name. It logs each child's whole output.
 func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 	timeout := childTimeout(t)
 	spare := timeout - 2*time.Second
@@ -176,7 +176,7 @@ func TestABoundedWaitChild(t *testing.T) {
 		awaitWithItsOwnSpan(t, make(chan struct{}))
 	case "two":
 		holdBack("two spans of 200ms end in a test that has already failed")
-		t.Error("an early failure, so each span's end is read")
+		t.Error("an early failure")
 		awaitTheFirstSpan(t)
 		awaitTheSecondSpan(t)
 	case "latest":

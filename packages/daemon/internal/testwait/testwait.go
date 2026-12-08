@@ -22,21 +22,24 @@
 // nothing behind an unexported field (no method of its value, no pointer it holds) and no struct,
 // slice or map behind any pointer below the top (describe). A reading that holds such an exported
 // pointer to a value a goroutine still writes must be a snapshot its caller takes, copied under
-// that value's lock. After the failure of any wait here that gives up, Receive's included, the
-// test's output carries the goroutine stacks as the wait gave up, the dump Go's alarm would print
-// had the wait not given up before it: the waiting goroutine's, then those its test started,
-// bounded (shared.Fail). A wait with a failure text of its own that takes its bound from Bounded,
-// Remaining or Context gets the same stacks: its test's cleanup prints them, read as the test
-// ended, when the test has failed after that bound ended (shared.Watch). A watcher first made
-// after its test's body ended keeps no span, but still watches deadline bounds.
+// that value's lock. After the failure of an Eventually, Until or Receive that gives up, the test's
+// output carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the
+// wait not given up before it: the waiting goroutine's, then those its test started, those whose
+// creator is no longer running and the test binary's own, up to a bound; the goroutines other
+// running tests started are counted, not printed (shared.Fail). WithinPolling and ReceiveWithin
+// fail with their own text and print none. A wait with a failure text of its own that takes its
+// bound from Bounded, Remaining or Context gets the same stacks: its test's cleanup prints them,
+// read as the test ended, when the test has failed after that bound ended (shared.Watch). A
+// watcher first made after its test's body ended keeps no span, but still watches deadline
+// bounds.
 //
 // A wait whose fact never comes can hold its test binary until the deadline less the margin. A
 // later wait can then begin after its own end, ask once and fail. Its failure says it is collateral,
 // how long it waited, how far after that caller's end it began, and names the longest completed
-// testwait wait recorded so far; it does not claim the first line in time order was the cause.
-// Where no give-up of the binary has printed the goroutine stacks yet, they follow that line.
-// Under a -timeout of 30 s or less every wait begins after its end, so no completed testwait wait
-// is recorded and the line says that plainly.
+// testwait wait recorded so far. Where no give-up of the binary has printed the goroutine stacks
+// yet, they follow that line. Under a -timeout of 30 s or less every Eventually, Until, Context and
+// Remaining begins after its end; Receive's margin is then a quarter of the -timeout (marginOf), so
+// it still waits, and Bounded's span is the caller's.
 package testwait
 
 import (
@@ -89,8 +92,9 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 }
 
 // Context gives a context whose deadline is the binary's deadline less the margin, cancelled when
-// t ends. Under -timeout 0 it has no deadline. Its deadline is watched (shared.Watch): a test that
-// fails after a call under it gave up prints the goroutine stacks as that deadline came.
+// t ends. Under -timeout 0 it has no deadline. Its deadline is watched (shared.Watch): where a test
+// fails after a call under it gave up, the test's cleanup prints the goroutine stacks, read as the
+// test ended.
 func Context(t testing.TB) context.Context {
 	end, bounded := giveUpAt(t)
 	if !bounded {
@@ -107,9 +111,9 @@ func Context(t testing.TB) context.Context {
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
 // A wait with a span or a spare of its own takes those; Eventually and Receive have none. spare is
-// the caller's, not this package's margin. The bound it gives is watched (shared.Watch): a test
-// that fails after its wait gave up at that bound's end prints the goroutine stacks as that end
-// came.
+// the caller's, not this package's margin. The bound it gives is watched (shared.Watch): where a
+// test fails after its wait gave up at that bound's end, the test's cleanup prints the goroutine
+// stacks, read as the test ended.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
@@ -320,8 +324,8 @@ func RequireGaveUp(t testing.TB, output, what string, timeout time.Duration) {
 // poll asks holds at the package's pace until it reports true. Once the moment giveUpAt names has
 // passed and holds still reports false, gaveUp fails t, with reading's text when the wait has one.
 // A wait that begins with that moment already passed (spent) asks once, and the line printed after
-// its failure says it is collateral (diagnostics): the deadline was spent before this wait began,
-// by an earlier wait that never held or by the run itself.
+// its failure says it is collateral (shared.Diagnostics): the deadline was spent before this wait
+// began, by an earlier wait that never held or by the run itself.
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
 	started := waitClock.Now()
@@ -332,10 +336,9 @@ func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 }
 
 // waitClock is the time Receive, poll, asked and gaveUp read and the timer they wait on: the real
-// one. Only this package's own tests replace it (TestEventuallyHasNoCapOfItsOwn, and the children
-// of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure and TestReceiveFailsNamingWhenItGaveUp),
-// with a clock that moves only as a wait waits, so a wait's span is read without that span of
-// real time. No test of this package that reads waitClock runs in parallel.
+// one. Only this package's own tests replace it, with a clock that moves only as a wait waits, so a
+// wait's span is read without that span of real time. No test of this package that reads
+// waitClock runs in parallel.
 var waitClock clock = realClock{}
 
 // asked asks holds at the package's pace until it reports true, and reports whether it did. Once

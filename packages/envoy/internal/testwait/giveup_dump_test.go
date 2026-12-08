@@ -14,9 +14,10 @@ import (
 // failure come the goroutine stacks as it gave up, the waiting goroutine's first, naming the
 // function the wait was called from, and then the goroutine the test started that holds the fact
 // back; and its last read prints the time an exported pointer field holds, and <nil>, not their
-// addresses. A wait that holds prints no stacks, and a later wait begun past the margin says it
-// prints none.
-// The child's waits read a clock it moves (stepClock), so the margin passes at a step of the child.
+// addresses. A wait that holds prints no stacks, and a later wait begun at the margin prints its
+// collateral line and no stacks of its own.
+// The child's until and receive waits read a clock it moves (stepClock), so their margin passes at
+// a step of the child.
 // This row's file uses only the package's API that has no stack dump, so the same row, run through
 // an overlay at a commit without the dump, fails by name. It logs the child's whole output, which
 // is what a reader of a give-up sees.
@@ -39,7 +40,7 @@ func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 	// The count comes first: at a commit without the stacks it is this row's first failure, the one
 	// its forced run records.
 	if n := strings.Count(stdout.String(), "the goroutine stacks as the wait gave up: "); n != 1 {
-		t.Errorf("the child printed the goroutine stacks %d times, want once: for the wait that gave up, and not for the wait that held or the one begun past the margin", n)
+		t.Errorf("the child printed the goroutine stacks %d times, want once: for the wait that gave up, and not for the wait that held or the one begun at the margin", n)
 	}
 	gaveUp := "testwait: " + name + "until: gave up waiting for the fact that never comes 30s before the test binary's deadline; last read: " +
 		"{Heard:2026-11-25 10:18:06 +0000 UTC Missing:<nil>}"
@@ -92,7 +93,7 @@ type heardReading struct {
 // wait holds; its second starts a goroutine that holds the fact back, takes that goroutine's word
 // that it runs inside holdsTheFactBack (so the goroutine's stack names it however late the machine
 // runs it), and waits, from awaitTheFactThatNeverComes, until its clock reaches the margin; its
-// third begins past the margin. It runs only when the parent re-executes this binary.
+// third begins at the margin. It runs only when the parent re-executes this binary.
 func TestAGiveUpDumpChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds")
@@ -140,10 +141,7 @@ func holdsTheFactBack(started chan<- struct{}, release <-chan struct{}) {
 // The child's waits read a clock it moves (stepClock): its first wait gives up at the margin, an
 // hour after it began there; the child then moves the clock 5 s past the margin, and its second
 // wait, begun there, moves it 2 s more at its one reading and gives up. So that wait's line says it
-// began 5 s after its end and waited 2 s, and names the first as having waited its hour. A wait
-// that read its start or its give-up on the wall clock, which in the child stands minutes before the
-// margin, named a negative span there ("it began -8m59.988s after the test binary's deadline less
-// 30s") and the wall clock's few milliseconds for each wait.
+// began 5 s after its end and waited 2 s, and names the first as having waited its hour.
 func TestACollateralGiveUpReadsItsSpansOnItsWaitsClock(t *testing.T) {
 	child := exec.Command(os.Args[0], "-test.run=^TestACollateralGiveUpChild$", "-test.timeout="+childTimeout(t).String(), "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")

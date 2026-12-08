@@ -47,7 +47,8 @@ type inventoryKind int
 
 const (
 	// entryGivesUp is a member whose wait gives up through the shared tail, which prints the
-	// goroutine stacks after its failure; its row is a give-up row.
+	// goroutine stacks after its failure, or, for a wait begun past its end, the collateral line
+	// (remaining_spent's, which prints no stacks of its own); its row is a give-up row.
 	entryGivesUp inventoryKind = iota
 	// entryWatched is a member that hands its caller a bound the watch reads, which prints the
 	// stacks when a wait of the caller's own that took it fails; its row is a watched row.
@@ -188,7 +189,8 @@ var inventoryRows = map[string]inventoryRow{
 // hands out a watched bound, or why it is neither. A member the table does not hold, an entry whose
 // member the package no longer has, a give-up or watched entry whose row the child does not hold,
 // and an entry that is neither with no reason each fail this test by name, so a wait a later change
-// adds is in the table, and so in a row of TestEachWaitThatGivesUpPrintsTheStacks, before it merges.
+// adds is in the table before it merges, and in a row of TestEachWaitThatGivesUpPrintsTheStacks
+// where it gives up or hands out a watched bound.
 func TestTheGiveUpTableNamesEveryExportedFunction(t *testing.T) {
 	exported := exportedMembers(t)
 	held := make(map[string]bool, len(giveUpInventory))

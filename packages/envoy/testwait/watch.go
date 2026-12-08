@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// spanGrace is how long after a span ends a failure can still be that span's give-up. A test that
-// already failed before it took the span is not diagnosed under the span.
+// spanGrace is how long after a span ends the test's cleanup can reach the watch and still read
+// the stacks under that span. A test that already failed before it took the span is not diagnosed
+// under the span.
 const spanGrace = time.Second
 
 // Bound is one bound an internal testwait package handed to a wait. A deadline bound ends at the
@@ -250,7 +251,8 @@ func (w *watcher) finish(t testing.TB, key any) {
 }
 
 // latest is the latest bound that ended and can explain this failure. A span is excluded where the
-// test had already failed before it began, or the test failed later than spanGrace after it ended.
+// test had already failed before it began, or where the cleanup reached the watch (now) later than
+// spanGrace after the span ended.
 func (w *watcher) latest(now time.Time) (observedBound, bool) {
 	var latest observedBound
 	found := false

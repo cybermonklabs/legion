@@ -17,9 +17,7 @@ import (
 // spent wait of another test that gives up before that test ends names it in its collateral line.
 // The child's "bound" test takes the bound Bounded clamps to the deadline less a spare, all but two
 // seconds of the child's -timeout, and runs on past its end; once it has ended, the parallel "spent"
-// test gives up a spent Remaining, and its line names the bound's wait. Before a bound was recorded
-// at its end, it was recorded only in its test's cleanup, and the line said no completed give-up
-// was recorded yet.
+// test gives up a spent Remaining, and its line names the bound's wait.
 func TestASpentWaitNamesADeadlineBoundThatEndedWhileItsTestRuns(t *testing.T) {
 	timeout := childTimeout(t)
 	child := exec.Command(os.Args[0], "-test.run=^TestABoundEndsChild$", "-test.timeout="+timeout.String(), "-test.v")
@@ -46,7 +44,8 @@ func TestASpentWaitNamesADeadlineBoundThatEndedWhileItsTestRuns(t *testing.T) {
 	if at < 0 {
 		t.Fatal("the spent wait printed no collateral line")
 	}
-	// The bound ends two seconds after the child began, less the moments before its test took it.
+	// The bound ends two seconds after the child began; its span is that less the moments before its
+	// test took it.
 	named := "the longest completed testwait give-up recorded so far waited "
 	bound := ": TestABoundEndsChild/bound, waiting for a wait of its own until the end of the bound of "
 	site := " testwait.Bounded gave at bound_end_test.go:"

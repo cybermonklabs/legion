@@ -60,7 +60,8 @@ type pair struct {
 // address, and a value with a String method prints by no method. A slice or map met again inside
 // its own printing prints <cycle>, a value only at the same address does not, and the text stops at
 // 4 KiB with a mark that says so. Where a row's reading prints otherwise under %+v, its control
-// says so, so the row proves Describe, not the reading, made the difference.
+// says so, so the row proves Describe, not the reading, made the difference; the cycle rows, the
+// pointer alias row and the 4 KiB rows have no control.
 func TestAReadingPrintsWhatItsPointersHoldNotTheirAddresses(t *testing.T) {
 	at := time.Date(2026, 11, 25, 10, 18, 6, 0, time.UTC)
 	failed := "the listener's read failed"
@@ -159,7 +160,7 @@ func TestAReadingPrintsWhatItsPointersHoldNotTheirAddresses(t *testing.T) {
 			{"a slice that holds itself", items, "[<cycle> 1]"},
 			{"a slice that holds a shorter slice at its own address, which holds itself", halves, "[[<cycle>] <nil>]"},
 			{"a map held twice beside itself, not inside", map[string]any{"a": inner, "b": inner}, "map[a:map[x:1] b:map[x:1]]"},
-			{"a pointer to a struct and a pointer to its first field, at one address", first, "&{n:7 P:7}"},
+			{"a pointer alias, not a cycle: a struct's exported pointer to its first field, at the struct's address", first, "&{n:7 P:7}"},
 		} {
 			if got := Describe(row.reading); got != row.want {
 				t.Errorf("%s: Describe printed %s, want %s", row.why, got, row.want)

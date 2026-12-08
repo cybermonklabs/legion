@@ -99,11 +99,10 @@ func TestEventuallyHasNoCapOfItsOwn(t *testing.T) {
 // A wait that gives up writes its line to stderr and fails the test with the same text, which
 // carries the wait's last reading where it has one, the reading it read last however many it
 // read. A wait that starts once the margin has passed, a wait in a cleanup included, asks once and
-// fails, and its line says the moment had passed before it began, so the first give-up line in
-// time order, the one without that note, names the cause. The child plants each wait's deadline
-// (plantedDeadline) and runs under what is left of this binary's own deadline, so its alarm is no
-// end a slow child reaches before its waits give up: a child that ran into its alarm had a wait
-// that did not give up.
+// fails, and the line after its failure says it is collateral and names the first wait, the longest
+// completed one. The child plants each wait's deadline (plantedDeadline) and runs under what is
+// left of this binary's own deadline, so its alarm is no end a slow child reaches before its waits
+// give up: a child that ran into its alarm had a wait that did not give up.
 func TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure(t *testing.T) {
 	child := exec.Command(os.Args[0], "-test.run=^TestTheWaitsGiveUpChild$", "-test.timeout="+Remaining(t).String(), "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")
