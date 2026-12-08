@@ -165,6 +165,7 @@ var requestHelpers = []helper{
 	{pkg: busPackage, recv: "KeyWatcher", name: "Stop", label: "KeyWatcher.Stop", place: true},
 	// The role lane's forward: its publish and its reply wait.
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredTo", label: "Client.StartRequestStoredTo", place: true},
+	{pkg: busPackage, recv: "Client", name: "StartRequestStoredWithin", label: "Client.StartRequestStoredWithin", place: true},
 	{pkg: busPackage, recv: "PendingForward", name: "Wait", label: "PendingForward.Wait", place: true},
 	// The KeyValue's open of its bucket.
 	{pkg: busPackage, name: "wrapKeyValue", label: "wrapKeyValue", place: true},
@@ -296,26 +297,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // listFields are the fields of go list's packages the census reads.
-const listFields = "Dir,ImportPath,Name,Export,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,Imports,ImportMap,ForTest,Standard,DepOnly,Module,Error,DepsErrors"
+const listFields = "Dir,ImportPath,Name,Export,GoFiles,CgoFiles,Imports,ImportMap,ForTest,Standard,DepOnly,Module,Error,DepsErrors"
 
 // listedPackage is what the census reads of one package go list names.
 type listedPackage struct {
-	Dir          string
-	ImportPath   string
-	Name         string
-	Export       string
-	GoFiles      []string
-	CgoFiles     []string
-	TestGoFiles  []string
-	XTestGoFiles []string
-	Imports      []string
-	ImportMap    map[string]string
-	ForTest      string
-	Standard     bool
-	DepOnly      bool
-	Module       *struct{ Path, Dir string }
-	Error        *struct{ Err string }
-	DepsErrors   []*struct{ Err string }
+	Dir        string
+	ImportPath string
+	Name       string
+	Export     string
+	GoFiles    []string
+	CgoFiles   []string
+	Imports    []string
+	ImportMap  map[string]string
+	ForTest    string
+	Standard   bool
+	DepOnly    bool
+	Module     *struct{ Path, Dir string }
+	Error      *struct{ Err string }
+	DepsErrors []*struct{ Err string }
 }
 
 // census is one run's reading of the module.
@@ -327,10 +326,9 @@ type census struct {
 	// goarch is the GOARCH the listing was built for, whose sizes the type checks use; "" for the
 	// census's own.
 	goarch string
-	// plain are the packages of the plain build, the module's and their dependencies, by import
-	// path, and exports their export data files; packages are the module's, sorted, and nats
-	// nats.go's, in go list's order, which lists each package after its dependencies.
-	plain    map[string]*listedPackage
+	// exports are the export data files of the plain build's packages, by import path;
+	// packages are the module's, sorted, and nats nats.go's, in go list's order,
+	// which lists each package after its dependencies.
 	exports  map[string]string
 	packages []*listedPackage
 	nats     []*listedPackage
@@ -389,7 +387,7 @@ func (c *census) report(o options, stdout, stderr io.Writer) int {
 // package of the module, and each call of the wrappers in one of a package the census keeps.
 func (c *census) callers(stdout, stderr io.Writer) {
 	requests := c.requestSet()
-	if c.plain[natsModule] != nil && len(c.legacy) == 0 {
+	if _, ok := c.exports[natsModule]; ok && len(c.legacy) == 0 {
 		c.unknownf("%s: declares no interface %s, whose methods are the wrappers' calls", natsModule, legacyContext)
 	}
 	leftOut := c.leftOut()
@@ -536,7 +534,6 @@ func (c *census) list(args, env []string) {
 	if err != nil {
 		c.unknownf("go %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
-	c.plain = map[string]*listedPackage{}
 	c.exports = map[string]string{}
 	c.variants = map[string][]*listedPackage{}
 	decoder := json.NewDecoder(bytes.NewReader(output))
@@ -553,7 +550,6 @@ func (c *census) list(args, env []string) {
 			c.variants[p.ForTest] = append(c.variants[p.ForTest], p)
 		case isTestMain(p):
 		default:
-			c.plain[p.ImportPath] = p
 			c.exports[p.ImportPath] = p.Export
 			if p.Module != nil && p.Module.Path == natsModule {
 				c.nats = append(c.nats, p)
@@ -831,7 +827,7 @@ func (c *census) requestSet() map[string]string {
 		}
 	}
 	members := map[string]bool{}
-	if c.plain[natsModule] != nil {
+	if _, ok := c.exports[natsModule]; ok {
 		for _, name := range requestSeeds {
 			k := keyOf(natsModule, "Conn", name)
 			if !declared[k] {
@@ -1026,14 +1022,18 @@ func testFilesOf(root string) ([]testFile, error) {
 // buildLine is the //go:build line of the Go file at path, read with go/build/constraint, and the
 // tags it names; a file with // +build lines alone has them joined by "; ", and "" none.
 func buildLine(path string) (string, []string, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return "", nil, err
 	}
+	defer file.Close()
+	lines := bufio.NewScanner(file)
+	// Allow any header line length, as os.ReadFile did.
+	lines.Buffer(nil, int(^uint(0)>>1))
 	var plus []string
 	var exprs []constraint.Expr
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
+	for lines.Scan() {
+		line := strings.TrimSpace(lines.Text())
 		if strings.HasPrefix(line, "package ") {
 			break
 		}
@@ -1048,6 +1048,9 @@ func buildLine(path string) (string, []string, error) {
 			return line, exprTags(expr), nil
 		}
 		plus, exprs = append(plus, line), append(exprs, expr)
+	}
+	if err := lines.Err(); err != nil {
+		return "", nil, err
 	}
 	var tags []string
 	for _, expr := range exprs {
@@ -1679,11 +1682,7 @@ func methodValueName(fn *types.Func) string {
 // reads before any //line directive.
 func (c *census) position(fset *token.FileSet, pos token.Pos) (string, int) {
 	position := fset.PositionFor(pos, false)
-	file := position.Filename
-	if relative, err := filepath.Rel(c.dir, file); err == nil && filepath.IsLocal(relative) {
-		file = relative
-	}
-	return filepath.ToSlash(file), position.Line
+	return c.relative(position.Filename), position.Line
 }
 
 // writeSites writes sites sorted by file, then line, then text.

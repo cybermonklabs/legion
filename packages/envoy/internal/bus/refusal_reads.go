@@ -58,7 +58,8 @@ func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nat
 // refusalReads is a JetStream context whose requests read the record of owner, the client that
 // owns its connection, found once when it is built; nil when no client owns it. conn is that
 // connection, whose server's version decides which subject a consumer's create is sent to
-// (consumerCreateSubject).
+// (consumerCreateSubject). Publish leaves sendStored to read its own refusals; the embedded
+// namedRequests takes its watch.
 type refusalReads struct {
 	nats.JetStreamContext
 	owner     *Client
@@ -265,9 +266,4 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 			return r.JetStreamContext.AccountInfo(opts...)
 		})
 	})
-}
-
-// Publish leaves sendStored to read its own refusals. The embedded namedRequests takes its watch.
-func (r refusalReads) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
-	return r.JetStreamContext.Publish(subject, data, opts...)
 }

@@ -167,7 +167,9 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 // storedOn is how many messages the stream holds on subject, read on a connection of its own.
 func storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
-	js, err := testnats.Connect(t, testnats.URL(t)).JetStream()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

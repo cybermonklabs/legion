@@ -1,11 +1,11 @@
 package bus
 
 import (
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,16 +64,7 @@ func TestAStoppedClientsReconnectCallbackLetsItsLockGoBeforeItReadsTheReconnectC
 // goroutineOf is the stack of the goroutine whose stack holds caller, read off every goroutine's
 // stack, or "" when none does.
 func goroutineOf(caller string) string {
-	buf := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	for goroutine := range strings.SplitSeq(string(buf), "\n\n") {
+	for _, goroutine := range goroutinetest.Traces() {
 		if strings.Contains(goroutine, caller) {
 			return goroutine
 		}

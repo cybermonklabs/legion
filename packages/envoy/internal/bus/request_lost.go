@@ -148,7 +148,7 @@ func (w *connWatch) lost() bool {
 // not the reconnect that follows. A pull or a request sent again while the server still held the
 // one the drop cut off would draw the server's answer to both, a message it delivered to the
 // lost pull waiting out the consumer's ack wait; so a caller that answers the loss by sending
-// again sends nothing before the reconnect (R4), by when the server has dropped the old
+// again sends nothing before the reconnect, by when the server has dropped the old
 // connection's requests with it. Its reads of the connection's state wait for nats.go's connection
 // lock, which nats.go holds through a reconnect's dial and handshake, so a watch makes them beside
 // the life (lostAtEvent).

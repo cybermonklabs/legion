@@ -3,10 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,16 +26,7 @@ func TestALifeEndsAtTheDropWhileNatsGosCallbacksAreHeld(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	disconnected := conn.DisconnectErrHandler()
-	conn.SetDisconnectErrHandler(func(nc *nats.Conn, err error) {
-		<-release
-		if disconnected != nil {
-			disconnected(nc, err)
-		}
-	})
+	holdCallbacks(t, conn)
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	started := make(chan struct{})

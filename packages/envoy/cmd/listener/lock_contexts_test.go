@@ -59,17 +59,14 @@ var unmarkedScopes = map[string]string{
 }
 
 // heldFreshContexts are the fresh contexts a function the walk reaches makes, each keyed by the
-// function and its call (freshContext.call), with the number of call sites and why none is a context
-// a request waits for a reconnect under with a lock held. A count that changes fails too, in either
-// direction, so a function here that makes one more, or one fewer, is read again rather than let
-// through on the old reason.
+// function and its call (freshContext.call), with the number of call sites. A count that changes
+// fails too, in either direction, so a function here that makes one more, or one fewer, is read
+// again rather than let through on the old count.
 var heldFreshContexts = map[string]heldFresh{}
 
-// heldFresh is one fresh context a function under a lock makes: how many call sites make it, and
-// why that is no wait its caller's lock is held across.
+// heldFresh is the number of call sites making a fresh context in a function under a lock.
 type heldFresh struct {
 	sites int
-	why   string
 }
 
 // freshContexts are the standard library's ways to make a context that carries none of its caller's:

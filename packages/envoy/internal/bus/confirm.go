@@ -166,8 +166,8 @@ func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before
 }
 
 // flushFailed is confirmFlushed's error for a flush nats.go failed: the publish before it was
-// written to the connection, so the server may hold it (publishConfirmedOn). Its text is the one
-// this error has always had, and it unwraps to nats.go's error.
+// written to the connection, so the server may hold it (publishConfirmedOn). It unwraps to
+// nats.go's error.
 type flushFailed struct {
 	subject string
 	err     error

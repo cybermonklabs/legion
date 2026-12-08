@@ -27,7 +27,9 @@ func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 // connection of its own.
 func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
-	js, err := testnats.Connect(t, testnats.URL(t)).JetStream()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

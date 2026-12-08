@@ -266,8 +266,6 @@ func streamConn(js nats.JetStreamContext) *nats.Conn {
 			js = wrapped.JetStreamContext
 		case contextRequests:
 			js = wrapped.JetStreamContext
-		case namedRequests:
-			return wrapped.conn
 		case jetStreamConn:
 			return wrapped.connection()
 		default:

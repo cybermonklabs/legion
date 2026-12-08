@@ -179,9 +179,6 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 // the next Rewatch moves it off: an attempt on that handle meanwhile answers its close, which
 // lasts (kvErrorLasts), so the write backs off and gives the Rewatch room.
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
-	if !errors.Is(lost, bus.ErrRequestLostWithConnection) {
-		return false
-	}
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
 	if !bus.Reconnected(waitCtx, lost) {

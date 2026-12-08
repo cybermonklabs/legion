@@ -247,18 +247,16 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	if _, err := c.publishStoredRaw(ctx, subject, data, "", nats.ExpectLastSequencePerSubject(0)); err != nil {
-		if IsCASConflict(err) {
+	_, err = c.publishStoredRaw(ctx, subject, data, "", nats.ExpectLastSequencePerSubject(0))
+	if err == nil || IsCASConflict(err) {
+		return nil
+	}
+	if errors.Is(err, ErrUnacknowledged) {
+		if _, readErr := c.LastStoredMessage(ctx, subject); readErr == nil {
 			return nil
 		}
-		if errors.Is(err, ErrUnacknowledged) {
-			if _, readErr := c.LastStoredMessage(ctx, subject); readErr == nil {
-				return nil
-			}
-		}
-		return fmt.Errorf("bus: write the handover record %s: %w", subject, err)
 	}
-	return nil
+	return fmt.Errorf("bus: write the handover record %s: %w", subject, err)
 }
 
 // WriteTakeoverRecordAt publishes record on stored's subject while that subject's newest message

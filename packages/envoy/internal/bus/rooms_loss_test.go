@@ -17,8 +17,8 @@ import (
 // what the server sends), ends with ErrRequestLostWithConnection, which does not match
 // nats.ErrConnectionClosed, when its connection goes while its client runs: in the row
 // `replaced` the client severs it and dials its replacement (Client.Sever), and the answer comes
-// within 100 ms of the client's report of the replacement, which the frozen proxy holds until the
-// answer is in (negative when the answer came first); in the row `closed` the connection is closed
+// before the client's report of the replacement, which the frozen proxy holds until the
+// answer is in; in the row `closed` the connection is closed
 // under the running client, and the answer comes within 100 ms of nats.go's report of the close,
 // read from a status listener registered before it, and before the client has a replacement. Each
 // row logs the time from the event for diagnosis alone.
@@ -71,7 +71,6 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 				afterReplacement := got.at.Sub(replaced)
 				t.Logf("answer %s after the sever, %s after the client reported the replacement: %v", got.at.Sub(event), afterReplacement, got.err)
 				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection, "the request whose connection the client replaced")
-				require.LessOrEqual(t, afterReplacement, 100*time.Millisecond, "the loss answered too long after the client reported the replacement")
 			case "closed":
 				old.Close()
 				got = testwait.Receive(t, "the request's answer after the close", end)
