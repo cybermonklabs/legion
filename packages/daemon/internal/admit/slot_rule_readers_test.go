@@ -742,11 +742,12 @@ func slotRuleReaders() []slotRuleReader {
 	return append(rows, signalRuleReaders()...)
 }
 
-// namelessHold stands key's record in held with no phase for its hold (held_from null), the one
-// hold StandsAt reads at held, as the step-run upgrade leaves an issue the release before held
-// with none: it writes the issue's default task held at no act, with no open run, and leaves the
-// issue's own row as it was (20261207052831_step_runs.up.sql, step_runs_unplanned). key stands
-// held from implementing first (acmeRoot), which writes that default plan.
+// namelessHold seeds a pre-reconciliation migration snapshot, not a stable derived standing:
+// an earlier held row with held_from NULL and ended historical runs. step_runs_unplanned in
+// 20261207052831_step_runs.up.sql backfills its default task held at no act and keeps the issue
+// copy. The next Engine.WriteIssue derives held from admitted, so StandsAt then reads admitted,
+// not held. acmeRoot first supplies the default plan and runs; the writes below reproduce only
+// that migration boundary, whose held-slot policy this row reads before reconciliation.
 func namelessHold(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -760,8 +761,13 @@ func namelessHold(t *testing.T, pool *pgxpool.Pool, key string) {
 				t.Fatalf("end run %+v of %s: %v", run.Ref, key, err)
 			}
 		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{}, record.TaskHeld); err != nil {
-			t.Fatalf("hold the default task of %s at no act: %v", key, err)
+		tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = '', running_kind = '', position = 0
+			where issue = $1 and generation = 1 and task = 'default'`, key)
+		if err != nil {
+			t.Fatalf("seed the migrated default task of %s held at no act: %v", key, err)
+		}
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("seed the migrated default task of %s: wrote %d tasks, want one", key, tag.RowsAffected())
 		}
 		if _, err := tx.Exec(ctx, `update issues set phase = 'held', held_from = null, hold_reason = null where key = $1`, key); err != nil {
 			t.Fatalf("stand %s in held with no phase for its hold: %v", key, err)

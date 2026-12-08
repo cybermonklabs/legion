@@ -43,16 +43,17 @@ func capNotices(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind) int {
 // its counts by move and the cap value it told at none. The issue stands where it stood (seedAt).
 func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	var next record.Issue
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(t.Context(), tx, "LEGION-208")
 		if err != nil {
 			return err
 		}
+		next = *issue
 		return workBackEngine(3).ClearGeneration(t.Context(), tx, *issue, time.Now().UTC())
 	})
-	next := issueRecord(t, pool, "LEGION-208")
 	next.Generation++
-	seedAt(t, pool, *next, next.Phase)
+	seedAt(t, pool, next, next.Phase)
 }
 
 // The architect is told once for each value review_round_cap holds, and not on every round at or

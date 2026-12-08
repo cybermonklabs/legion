@@ -50,13 +50,9 @@ func conflictingHead(t *testing.T, pool *pgxpool.Pool) string {
 func standsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
 	t.Helper()
 	root := standingRoot(at, status)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		stored, err := record.NewStore().Issue(t.Context(), tx, root.Key)
-		if stored != nil {
-			root.Generation = stored.Generation
-		}
-		return err
-	})
+	if stored := issueRecord(t, pool, root.Key); stored != nil {
+		root.Generation = stored.Generation
+	}
 	seedAt(t, pool, root, at)
 }
 
