@@ -9,7 +9,11 @@ import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
 } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import {
+  DISPATCH_TOOL_DEADLINE_MS,
+  DISPATCH_WRITE_RETRY,
+  DispatchClient,
+} from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -176,7 +180,7 @@ export function codexDispatchClient(
   fetchImpl: typeof fetch = fetch,
 ): DispatchClient {
   return new DispatchClient(active.url, active.credential, fetchImpl, {
-    signal: AbortSignal.timeout(ms),
+    deadlineMs: ms,
     userAgent: CODEX_ENVOY_USER_AGENT,
   })
 }
@@ -220,7 +224,14 @@ export function dispatchToolDefinition() {
   }
 }
 
-const DISPATCH_TOOL_TIMEOUT_MS = 120_000
+/** How long the plugin lets its `dispatch` command run before it kills it: 13 min 20 s. The
+ *  command's client starts a write within its default deadline, and a write Dispatch may still be
+ *  running extends that deadline once, to Dispatch's run window and the last answer's silence
+ *  bound (`DISPATCH_WRITE_RETRY`); the default deadline once more is the room the process has to
+ *  start before its first request and to exit after its last. A kill sooner ends a write Dispatch
+ *  still runs, and the agent cannot tell whether it landed. */
+const DISPATCH_TOOL_TIMEOUT_MS =
+  2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
 
 /** Runs the plugin's own `dispatch` command (`dist/dispatch.js`) with this server's Bun, outside
  *  Codex's sandbox, and answers its exit code and everything it printed, in order. */
