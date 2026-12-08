@@ -91,27 +91,25 @@ jobs:
     # same listener build (.github/workflows/ci-caches.yaml fills it on a push to main). Without
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
-    # 25 minutes: before the build graph, with the untagged vet, the check of dispatchd-test's
-    # OpenAPI document and nine darwin tag sets under testhooks, runs took 11.5 and 13.6 min, and
-    # one reached the 15-minute bound in the darwin vet; half again on 16 is 25. With the graph's
-    # four units in this one job, the job took 1,448 s in run 47984429760 and 1,503 s in run
-    # 48001661794 against those 25 minutes (1,500 s), every step passing: each step that runs
-    # bazel waits for the one Bazel server, so in the second run the untagged vet (262 s) and the
-    # check of dispatchd-test's OpenAPI documents (75 s) ran after the darwin vet (671 s). Those
-    # two run in envoy-go-build-production-vet below, on a runner of its own beside this job,
-    # which keeps the units envoy-go-build, services and vet-darwin: the second run's steps less
-    # their 337 s come to about 1,166 s, 19.4 minutes, and no run of this layout is measured yet.
-    # The darwin vet of that run vetted the whole module under each of its nine tag sets. The vet
-    # vets the whole module under the first set only, and under each later set the packages that
-    # hold the files that set is the first to compile: from a Go cache warmed with main's sets, as
-    # this job restores it, a build Job timed it at 270 s against 761 s for the whole module under
-    # each set (set 1 159 s against 173 s, set 2 52 s against 129 s, sets 3-9 7.5-8.7 s against
-    # 57-74 s each), and on a cache a vet of the same tree warmed at 11 s against 61 s
-    # (.github/ci-notes/ci-job-envoy-go-build.md#which-builds-the-checks-compile). No run of this
-    # job with it is measured yet. It leaves room for the pmdoc differential's 3-minute limit.
-    timeout-minutes: 25
+    # 15 minutes, the bound of this job on the build graph this file runs on; no work moved here
+    # raises it. With the graph's four units in this one job and every darwin set vetting the
+    # whole module, the job took 1,448 s in run 47984429760 and 1,503 s in run 48001661794, every
+    # step passing: each step that runs bazel waits for the one Bazel server, so the untagged vet
+    # (262 s) and the check of dispatchd-test's OpenAPI documents (75 s) ran after the darwin vet
+    # (671 s). Those two run in envoy-go-build-production-vet below, on a runner of its own beside
+    # this job, which keeps the units envoy-go-build, services and vet-darwin. The darwin vet now
+    # vets the whole module under the first tag set only, and under each later set the packages
+    # that hold the files that set is the first to compile: from a Go cache warmed with main's
+    # sets, as this job restores it, a build Job timed it at 270 s against 761 s for the whole
+    # module under each set (set 1 159 s against 173 s, set 2 52 s against 129 s, sets 3-9 7.5-8.7 s
+    # against 57-74 s each), and on a cache a vet of the same tree warmed at 11 s against 61 s
+    # (.github/ci-notes/ci-job-envoy-go-build.md#which-builds-the-checks-compile). The second run's
+    # 1,503 s less the 337 s that moved is 1,166 s, and its darwin vet's 671 s at that 270/761 is
+    # about 238 s, so the job comes to about 733 s, 12.2 minutes; no run of this layout is
+    # measured yet. It leaves room for the pmdoc differential's 3-minute limit.
+    timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-go-build/envoy-go-build
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/architecture/notes:notes_test
@@ -404,7 +402,8 @@ jobs:
     # 48001661794, 5.6 minutes, in a Bazel server that job's earlier steps had started. Here the
     # first of them starts the server, after setup-go, the go-envoy restore and setup-bazel's
     # restores, and no run of this job is measured yet: 15 minutes is the two steps' time twice
-    # over, and nearly 4 minutes more for that setup.
+    # over, and nearly 4 minutes more for that setup, and no more than the 15 minutes of
+    # envoy-go-build, the job its work came from.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

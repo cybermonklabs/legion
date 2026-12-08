@@ -10,11 +10,11 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 The job envoy-go-build runs every step but two, with the units `envoy-go-build`, `services` and `vet-darwin`.
 The job envoy-go-build-production-vet runs the other two: "Vet the production build untagged" (unit `production-vet`, `//packages/envoy:go_vet_production`) and "Check dispatchd-test's OpenAPI documents are generated from the route table" (`bazel build --config=ci --config=testhooks //packages/envoy/cmd/dispatch:dispatch`, then that binary's `openapi --check`).
 One Bazel server runs one command at a time, so each step of a job that runs bazel waits for the one before it.
-With all four units in envoy-go-build, that job took 1,448 s in run 47984429760 and 1,503 s in run 48001661794 against its 25 minutes (1,500 s), every step passing.
+With all four units in envoy-go-build, that job took 1,448 s in run 47984429760 and 1,503 s in run 48001661794, every step passing, under a 25-minute bound that the build graph's 15 minutes replaces.
 In the second (job 147264908552) the darwin vet took 671 s, and the untagged vet (262 s) and the OpenAPI check (75 s) ran after it.
-In a job of their own those two run in their own Bazel server, beside the darwin vet, and envoy-go-build keeps its 25 minutes for the rest: that run's steps less their 337 s come to about 1,166 s.
+In a job of their own those two run in their own Bazel server, beside the darwin vet: that run's steps less their 337 s come to about 1,166 s, and with the darwin vet held to each later set's packages (below) to about 733 s, within envoy-go-build's 15 minutes.
 envoy-go-build-production-vet sets up what its two steps read and nothing else: setup-go and the go-envoy restore for the host `go vet ./...` the vet's target runs, and setup-bazel with envoy-go-build's disk cache, kept per ci.yaml job and runner, and with the host go's GOCACHE, GOMODCACHE and GOROOT exported for the vet.
-Its 15 minutes is the two steps' 5.6 minutes twice over and nearly 4 more for that setup and for the first Bazel command's start of the server, which no run of the job has measured yet.
+Its 15 minutes is the two steps' 5.6 minutes twice over and nearly 4 more for that setup and for the first Bazel command's start of the server, which no run of the job has measured yet, and no more than the 15 minutes of envoy-go-build, the job its work came from.
 Each of the two jobs ends with its own ci-ok report for envoy-go-build (.github/actions/ci-ok-report): the report posts the failing ci-ok of a merge-group run only for its own job's failure or cancellation, so a failure of envoy-go-build-production-vet reaches the queue at once only through a report of its own.
 
 ## Which steps run in the pool, and in what order
