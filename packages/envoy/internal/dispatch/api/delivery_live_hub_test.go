@@ -453,14 +453,18 @@ func (r *hubRig) requireNothingSent(t *testing.T, conn *fakeLiveConn, after stri
 // waitFreshnessHeard waits until the freshness the hub has heard matches, which what names. The
 // hub applies a delivery_freshness notification and sends the frame a changed verdict needs in one
 // hold of its lock (applyFreshness), so once it has heard one, every frame that notification sends
-// is queued on the open conns.
+// is queued on the open conns. Only a reading that does not match is copied into a snapshot, which
+// a give-up prints; the reading that matches returns a zero one, which nothing reads.
 func (r *hubRig) waitFreshnessHeard(t *testing.T, what string, matches func(deliveryFreshnessHeard) bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (deliveryFreshnessSnapshot, bool) {
 		r.hub.mu.Lock()
 		defer r.hub.mu.Unlock()
 		heard := r.hub.generation.fresh
-		return snapshotFreshness(heard), matches(heard)
+		if matches(heard) {
+			return deliveryFreshnessSnapshot{}, true
+		}
+		return snapshotFreshness(heard), false
 	})
 }
 
