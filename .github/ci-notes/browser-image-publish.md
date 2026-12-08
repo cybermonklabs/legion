@@ -13,13 +13,28 @@ It builds, labels and loads a local candidate, then runs `.github/scripts/browse
 The probe starts PostgreSQL as UID 1001, loads vector, stops PostgreSQL, runs `weed version` and checks browser directories.
 It uses `--ipc=host --init` and does not launch Chromium, Firefox or WebKit.
 Native input-keyed reuse decides whether the target executes. No registry label skips a build.
-Its data include the Docker context, build workflow, hash module and helper.
+Its data include the Docker context, build workflow, hash module, helper, pinned archives, PGDG key and input-staging command.
 The helper is outside the Docker context and participates in `recipe_sha256`.
 The main-only publisher uses the reusable `browser-image.yaml` build and the same loaded-image probe.
 Only that publisher requests an OCI archive. Candidates push nothing and export no large archive.
 The reusable build and its caller grant only `contents: read`.
 The workflow check enforces that ceiling on the build and every caller.
 The separate push and attestation jobs hold publication rights and use `cache-mode: none`.
+
+The original Debian archives are pinned by filename, size and SHA-256 in `.github/docker/browser-packages.lock.json`.
+Bazel fetches them and the pinned PGDG key before the image target executes.
+The native helper verifies and dereferences those runfiles into a real-file context.
+The reusable workflow runs `browser-inputs prepare` before its timed Build step.
+Four workers download the inputs, with at most three retries for transport errors, HTTP 429 and HTTP 5xx.
+Requests have a 20-second limit, each file has a one-minute deadline and preparation has a 150-second overall deadline.
+Size or digest mismatches permit neither retries nor URL fallback.
+Both modes reject stale files in the output archive directory and write the manifest in lock order.
+The package-lock test holds the recorded base image to the Dockerfile's final `FROM`.
+Both builds pass the prepared directory as the named context `browser_inputs`.
+The Dockerfile verifies the checksums and exact archive set before installing offline with maintainer scripts enabled and `--network=none`.
+It uses the pinned BuildKit image's bundled frontend, without an external syntax image.
+Non-amd64 Bazel hosts receive an empty archive repository instead of fetching the amd64 closure.
+The native target keeps its 300-second limit; the reusable Build step keeps three minutes and its job keeps ten.
 
 After a recipe change merges, this workflow builds that recipe on `main`, publishes the image and
 attests it on `refs/heads/main`.

@@ -69,6 +69,11 @@ var (
 	releaseAsset = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/releases/download/([^/]+)/[^/]+$`)
 )
 
+// ValidSHA256 reports whether digest is exactly 64 lower-case hexadecimal characters.
+func ValidSHA256(digest string) bool {
+	return hexDigest.MatchString(digest)
+}
+
 // goSDKFact is the key of rules_go's go_sdk extension among MODULE.bazel.lock's facts.
 const goSDKFact = "@@rules_go+//go:extensions.bzl%go_sdk"
 
@@ -157,7 +162,7 @@ func (r *reader) fail(format string, args ...any) string {
 }
 
 func (r *reader) field(row, field string) string {
-	found, ok := rowNamed(r.rows, row)
+	found, ok := RowNamed(r.rows, row)
 	if !ok {
 		return r.fail("%s holds no %s row, which the worker image's build takes its pin from", CIToolsPath, row)
 	}
@@ -170,7 +175,7 @@ func (r *reader) field(row, field string) string {
 
 func (r *reader) digest(row, field string) string {
 	value := r.field(row, field)
-	if value != "" && !hexDigest.MatchString(value) {
+	if value != "" && !ValidSHA256(value) {
 		return r.fail("%s: the %s row's %s is %q, which is not 64 lower-case hex characters", CIToolsPath, row, field, value)
 	}
 	return value
@@ -191,7 +196,7 @@ func (r *reader) githubTool(row string) string {
 	if version == "" {
 		return ""
 	}
-	found, _ := rowNamed(r.rows, row)
+	found, _ := RowNamed(r.rows, row)
 	for _, field := range githubAddressFields {
 		match := releaseAsset.FindStringSubmatch(found.Fields[field])
 		if match == nil {
@@ -229,7 +234,7 @@ func goPin(goWork string, lock []byte) (version, sha256 string, err error) {
 	if len(archive) != 2 || archive[0] != want {
 		return "", "", fmt.Errorf("%s holds no linux_amd64 archive %s under %s %s, the Go release %s names: a Bazel command run after %s moved writes it there", ModuleLockPath, want, goSDKFact, version, GoWorkPath, GoWorkPath)
 	}
-	if !hexDigest.MatchString(archive[1]) {
+	if !ValidSHA256(archive[1]) {
 		return "", "", fmt.Errorf("%s: the SHA-256 of %s is %q, which is not 64 lower-case hex characters", ModuleLockPath, want, archive[1])
 	}
 	return version, archive[1], nil

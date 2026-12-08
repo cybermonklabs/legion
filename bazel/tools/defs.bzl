@@ -31,6 +31,13 @@ TOOLS = {
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
     "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
+    "browser_inputs": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@browser_deb_archives//:root"},
+    ),
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
     "changie": struct(path = ["@changie//:changie"]),

@@ -20,6 +20,12 @@ if [ -z "${BROWSER_CANDIDATE:-}" ]; then
   BROWSER_CANDIDATE=browser-candidate:$candidate_key
 fi
 if [ "$mode" = build ]; then
+  # Docker contexts must contain real files, not the symlinks of Bazel's runfiles tree.
+  "${BROWSER_INPUTS:?the target declares browser-inputs}" stage \
+    --lock .github/docker/browser-packages.lock.json --ci-tools .github/ci-tools.yaml \
+    --debs-dir "${BROWSER_DEB_ARCHIVES_ROOT:?the target declares the archive directory}" \
+    --pgdg-key "${BROWSER_PGDG_KEY:?the target declares the PGDG key}" \
+    --out "$TEST_TMPDIR/browser-inputs"
   build=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - "$dockerfile" <<'PY'
 import sys
 from pathlib import Path
@@ -49,6 +55,7 @@ PY
   BUILDX_METADATA_PROVENANCE=disabled DOCKER_BUILD_SUMMARY=false docker buildx build \
     --builder "$builder" --file "$dockerfile" --platform linux/amd64 --provenance=false \
     --label "legion.browser-image.source-sha256=$source_hash" \
+    --build-context "browser_inputs=$TEST_TMPDIR/browser-inputs" \
     --output "type=docker,name=$BROWSER_CANDIDATE" "$(dirname "$dockerfile")"
 fi
 

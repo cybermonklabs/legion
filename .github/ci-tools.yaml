@@ -968,9 +968,10 @@ pins:
   # runtime-base stage holds to this digest (PGDG_KEY_SHA256) before apt reads one index signed by
   # it. The version is the key's id; a rotated or re-exported key fails that read and gets read by
   # a person.
-  # .github/docker/browser.Dockerfile's ARG PGDG_KEY_SHA256 repeats this digest as its default,
-  # since that image's build reads no row; a bump writes it in the same commit, and
-  # tools/bazelci/pins's TestBrowserImageKeyIsThePgdgKeyRow fails while it holds another digest.
+  # browser_pgdg_key and browser-inputs read this row to prepare the browser build's key.
+  # .github/docker/browser.Dockerfile's ARG PGDG_KEY_SHA256 repeats the digest so a key rotation
+  # changes the recipe hash too; tools/bazelci/pins's TestBrowserImageKeyIsThePgdgKeyRow holds
+  # that default to this row.
   - name: pgdg-key
     version: ACCC4CF8
     url: https://www.postgresql.org/media/keys/ACCC4CF8.asc

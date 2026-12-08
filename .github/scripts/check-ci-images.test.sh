@@ -1609,6 +1609,7 @@ case "$1 ${2:-}" in
     touch "$DOCKER_STATE/builder" "$DOCKER_STATE/created" ;;
   'buildx build')
     [ -f "$DOCKER_STATE/builder" ]
+    [ -f "$DOCKER_STATE/staged" ]
     [ "$BUILD_STATUS" = 0 ] || exit "$BUILD_STATUS"
     touch "$DOCKER_STATE/loaded" ;;
   'run --rm')
@@ -1626,6 +1627,22 @@ case "$1 ${2:-}" in
   *) echo "unexpected Docker command: $*" >&2; exit 29 ;;
 esac
 SH
+# Staging is tested by browser-inputs; these cases exercise the Docker lifecycle only.
+cat > "$work/candidate-bin/browser-inputs" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = stage ]
+shift
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --lock|--ci-tools|--debs-dir|--pgdg-key) shift 2 ;;
+    --out) mkdir -p "$2/debs"; shift 2 ;;
+    *) echo "unexpected browser-inputs argument: $1" >&2; exit 29 ;;
+  esac
+done
+touch "$DOCKER_STATE/staged"
+SH
+chmod +x "$work/candidate-bin/browser-inputs"
 chmod +x "$work/candidate-bin/docker"
 # run_candidate <state> <env assignments and command...>: records the real helper's exit status.
 run_candidate() {
@@ -1634,6 +1651,8 @@ run_candidate() {
   mkdir -p "$state"
   set +e
   out=$(env -u TEST_TMPDIR PATH="$work/candidate-bin:$PATH" DOCKER_STATE="$state" \
+    TEST_SRCDIR="$work" BROWSER_INPUTS="$work/candidate-bin/browser-inputs" \
+    BROWSER_DEB_ARCHIVES_ROOT="$work/candidate-archives" BROWSER_PGDG_KEY="$work/candidate-key.asc" \
     BROWSER_CANDIDATE=browser-candidate:fixture BUILD_STATUS=0 PROBE_STATUS=0 "$@" 2>&1)
   status=$?
   set -e
@@ -1642,6 +1661,7 @@ state="$work/candidate-success"
 run_candidate "$state" TEST_TMPDIR="$root" \
   bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
 check "the candidate build and probe succeed" "$(is "$status" 0)"
+check "the build stages its pinned inputs before Docker" "$([ -f "$state/staged" ] && echo true || echo false)"
 check "the built image reaches the successful probe" \
   "$([ -f "$state/loaded" ] && [ -f "$state/probed" ] && echo true || echo false)"
 check "the successful probe's builder is removed" \

@@ -16,6 +16,10 @@ on:
       - .github/workflows/browser-image-publish.yaml
       - .github/scripts/ci_images.py
       - .github/scripts/browser-image.sh
+      - .github/ci-tools.yaml
+      - tools/go.mod
+      - tools/bazelci/cmd/browser-inputs/**
+      - tools/bazelci/pins/*.go
 
 permissions: {}
 

@@ -1072,17 +1072,17 @@ echo "case: a file computed into a build's inputs is data, and then read like th
 # the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
-# computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
-# copy whose COMPUTED_BUILD_INPUTS names one reviewed file.
+# computed_input <root> <workflow file> <job id> <paths...>: replaces the symlinked checker with a
+# copy whose COMPUTED_BUILD_INPUTS names the reviewed files.
 computed_input() {
   local root=$1
   rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
-  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" <<'PYEOF'
+  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "${@:2}" <<'PYEOF'
 import sys
-source, destination, workflow, job, path = sys.argv[1:6]
+source, destination, workflow, job, *paths = sys.argv[1:]
 text = open(source).read()
 anchor = "COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [\n"
-entry = f"    ({workflow!r}, {job!r}, {path!r}, 'the argument a reviewer read'),\n"
+entry = "".join(f"    ({workflow!r}, {job!r}, {path!r}, 'the argument a reviewer read'),\n" for path in paths)
 assert anchor in text
 open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
 PYEOF
@@ -1147,22 +1147,138 @@ run_check "$root"
 check "V5 docker/bake-action is refused" "$(is "$status" 1)"
 check "  and names the list to add it to" "$(contains "$out" 'add this action to NON_BUILDING_ACTIONS')"
 
-echo "case: the build action's with: keys are an allowlist too"
-# The oracle's repro: build-contexts names another tree the build reads, so dropping that tree
-# from the filter would otherwise pass.
-root=$(fixture with-build-contexts)
-python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
+echo "case: named build contexts are resolved, not allowlisted"
+build_context() {
+  python3 - "$1/.github/workflows/image.yaml" "$2" <<'PYEOF'
 import sys
-path = sys.argv[1]
+path, value = sys.argv[1:]
 text = open(path).read()
+lines = "".join(f"            {line}\n" for line in value.splitlines())
 open(path, "w").write(text.replace(
     "          file: docker/Dockerfile\n",
-    "          file: docker/Dockerfile\n          build-contexts: other=packages/other\n",
+    "          file: docker/Dockerfile\n          build-contexts: |\n" + lines,
 ))
 PYEOF
+}
+
+# A context that no instruction references cannot silently exempt its files from coverage.
+root=$(fixture with-build-contexts)
+build_context "$root" "other=packages/other"
 run_check "$root"
-check "build-contexts is refused" "$(is "$status" 1)"
-check "  and says what to do" "$(contains "$out" 'an input this check has not read')"
+check "an unreferenced build context is refused" "$(is "$status" 1)"
+check "  and names the missing reference" "$(contains "$out" 'context other has no COPY or RUN mount reference')"
+
+for instruction in 'COPY --from=other . /other' \
+  'COPY --from=other ["readme.md", "/other/readme.md"]' \
+  'RUN --mount=type=bind,from=other,source=.,target=/other cat /other/readme.md'; do
+  root=$(fixture "context-reference-$(printf '%s' "$instruction" | sha256sum | cut -c1-12)")
+  build_context "$root" "other=packages/other"
+  printf '%s\n' "$instruction" >> "$root/docker/Dockerfile"
+  run_check "$root"
+  check "an uncovered repository context is refused: $instruction" "$(is "$status" 1)"
+  check "  and names the uncovered repository file" "$(contains "$out" 'packages/other/readme.md is built')"
+  sed -i 's|      - "docker/\*\*"|      - "docker/**"\n      - "packages/other/**"|' \
+    "$root/.github/workflows/image.yaml"
+  run_check "$root"
+  check "covering its actual sources passes" "$(is "$status" 0)"
+done
+
+root=$(fixture context-subpath)
+build_context "$root" "other=packages"
+echo 'COPY --from=other app/src/index.ts /one.ts' >> "$root/docker/Dockerfile"
+run_check "$root"
+check "a named context owes only the source the instruction reads" "$(is "$status" 0)"
+
+root=$(fixture context-instruction-apostrophes)
+build_context "$root" "other=packages"
+cat >> "$root/docker/Dockerfile" <<'DOCKER'
+ENV GREETING=it's
+CMD ["echo", "don't parse this as shell text"]
+COPY --from=other app/src/index.ts /one.ts
+DOCKER
+run_check "$root"
+check "non-source instructions keep literal apostrophes" "$(is "$status" 0)"
+
+root=$(fixture context-stage-override)
+build_context "$root" "web=packages/other"
+run_check "$root"
+check "a context cannot replace a FROM stage without being modeled" "$(is "$status" 1)"
+check "  and names the override" "$(contains "$out" 'context web supplies or overrides a FROM stage')"
+
+root=$(fixture context-duplicate)
+build_context "$root" $'other=packages/other\nother=packages/app'
+run_check "$root"
+check "duplicate context names fail" "$(is "$status" 1)"
+check "  and say why" "$(contains "$out" 'build-contexts repeats context other')"
+
+computed_context() {
+  local root=$1 workflow=$2 job=$3 name=$4 value=$5
+  shift 5
+  computed_input "$root" "$workflow" "$job" "$@"
+  python3 - "$root/.github/scripts/check-image-trigger-paths.sh" "$workflow" "$job" "$name" "$value" <<'PYEOF'
+import sys
+path, workflow, job, name, value = sys.argv[1:]
+text = open(path).read()
+anchor = "COMPUTED_BUILD_CONTEXTS: dict[tuple[str, str, str], str] = {\n"
+entry = f"    {(workflow, job, name)!r}: {value!r},\n"
+assert anchor in text
+open(path, "w").write(text.replace(anchor, anchor + entry, 1))
+PYEOF
+}
+
+for value in '${{ runner.temp }}/prepared' /tmp/prepared docker-image://example/image:tag ../outside; do
+  root=$(fixture "context-undeclared-$(printf '%s' "$value" | sha256sum | cut -c1-12)")
+  build_context "$root" "prepared=$value"
+  echo 'RUN --mount=type=bind,from=prepared,target=/inputs true' >> "$root/docker/Dockerfile"
+  run_check "$root"
+  check "a non-repository context needs a declaration: $value" "$(is "$status" 1)"
+  check "  and names the data table" "$(contains "$out" 'declared in COMPUTED_BUILD_CONTEXTS with this exact')"
+done
+
+root=$(fixture computed-context)
+mkdir -p "$root/scripts"
+echo 'producer' > "$root/scripts/prepare.go"
+echo 'package lock' > "$root/scripts/packages.lock.json"
+value='${{ runner.temp }}/prepared'
+build_context "$root" "prepared=$value"
+echo 'RUN --mount=type=bind,from=prepared,source=.,target=/inputs true' >> "$root/docker/Dockerfile"
+computed_context "$root" .github/workflows/image.yaml docker prepared "$value" \
+  scripts/prepare.go scripts/packages.lock.json
+run_check "$root"
+check "a declared computed context still owes every producer input" "$(is "$status" 1)"
+check "  and names its uncovered program" "$(contains "$out" "does not cover scripts/prepare.go (computed into this build's inputs)")"
+check "  and its uncovered lock" "$(contains "$out" "does not cover scripts/packages.lock.json (computed into this build's inputs)")"
+sed -i 's|      - "docker/\*\*"|      - "docker/**"\n      - "scripts/prepare.go"|' \
+  "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "covering only one producer does not pass" "$(is "$status" 1)"
+check "  and still names the lock" "$(contains "$out" 'does not cover scripts/packages.lock.json')"
+sed -i 's|      - "docker/\*\*"|      - "docker/**"\n      - "scripts/packages.lock.json"|' \
+  "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "covering every declared producer passes" "$(is "$status" 0)"
+check "  and prints the declaration it used" "$(contains "$out" 'listed in COMPUTED_BUILD_INPUTS: .github/workflows/image.yaml: jobs.docker reads scripts/prepare.go - the argument a reviewer read')"
+sed -i 's|runner.temp }}/prepared|runner.temp }}/different|' "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "changing the value does not inherit the old declaration" "$(is "$status" 1)"
+
+root=$(fixture computed-context-missing-input)
+build_context "$root" "prepared=$value"
+echo 'COPY --from=prepared . /inputs' >> "$root/docker/Dockerfile"
+computed_context "$root" .github/workflows/image.yaml docker prepared "$value" scripts/gone.go
+run_check "$root"
+check "a missing declared producer fails" "$(is "$status" 1)"
+check "  and says which input is missing" "$(contains "$out" 'COMPUTED_BUILD_INPUTS names scripts/gone.go, which this tree has not got')"
+
+root=$(fixture computed-context-wrong-job)
+build_context "$root" "prepared=$value"
+echo 'COPY --from=prepared . /inputs' >> "$root/docker/Dockerfile"
+computed_context "$root" .github/workflows/image.yaml other prepared "$value" package.json
+run_check "$root"
+check "a declaration keyed to another job does not apply" "$(is "$status" 1)"
+check "  and refuses the stale entry" "$(contains "$out" 'which reaches no matching Dockerfile reference')"
+
+echo "case: unknown build action inputs are still refused"
 
 root=$(fixture with-secret-files)
 python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
