@@ -119,16 +119,13 @@ export interface AgentHistory {
    * between two records that an earlier reply showed side by side: Oh My Pi stamps a steered
    * message when it is queued and publishes it after the tool batch, among whose results it can
    * sort. While the view's relay subscription is live, every record the host publishes reaches the
-   * view live, or the subscription ends (`ended`: the relay fell behind or dropped the view). So a
-   * proof that two records are adjacent holds only within the connection in which one replay or
-   * one page delivered them side by side: two records it gave next to each other, or a page's last
-   * record and the record after the cursor it read (`recordAfterCursor`). Live arrival proves
-   * nothing. Every end of the connection drops every proof (`pauseHistory`), a cursor's first turn
-   * included, and only the replays and pages read after it prove again.
-   *
-   * One exception remains: a reconnect of Dispatch's own NATS connection does not end the view
-   * yet, so a frame published during that reconnect can be lost with no end, and a proof made
-   * before it is kept. LINUX-2834's pull request makes the relay end the view then.
+   * view live, or the subscription ends (`ended`: the relay fell behind or dropped the view, or
+   * Dispatch lost its own NATS connection). So a proof that two records are adjacent holds only
+   * within the connection in which one replay or one page delivered them side by side: two
+   * records it gave next to each other, or a page's last record and the record after the cursor
+   * it read (`recordAfterCursor`). Live arrival proves nothing. Every end of the connection drops
+   * every proof (`pauseHistory`), a cursor's first turn included, and only the replays and pages
+   * read after it prove again.
    *
    * What each end does, by the same rule:
    * - `recordAfterCursor` is no proof, and stays. It names the record a cursor was issued before,
@@ -478,7 +475,7 @@ export function anchorPendingGap(
       (message) => compareMessages(message, older) > 0 && Object.hasOwn(applied, `m:${message.id}`)
     );
     if (newer === undefined) return history;
-    // A live frame after a replay timeout does not prove continuity with the retained turns.
+    // A live frame before the replay does not prove continuity with the retained turns.
     return { ...history, gaps: [...history.gaps, { kind: "waiting", newer, older }] };
   }
   const { error, keptIds, older, replayBefore, walkedBeforeEnd } = pendingGap;
@@ -596,8 +593,8 @@ export function acceptHistoryReplay(
   // retained turns again.
   if (history.pendingGap?.walkedBeforeEnd) history = { ...history, pendingGap: undefined };
   const records = recordCoverage(frames, history.predecessors);
-  // The first request can time out before any turns arrived. A bounded retry must account
-  // for turns the view received live in the meantime, even without a new responder event.
+  // Turns can arrive live before a replay the view asked for while it held none. Accepting the
+  // replay must account for them, even without a new responder event.
   const retained = history.beforeReplay;
   const kept =
     boundary !== undefined ? [] : retained?.length ? retained : previous.conversation.messages;
