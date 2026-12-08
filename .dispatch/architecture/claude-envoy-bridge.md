@@ -34,6 +34,8 @@ Its bundles inline `@legion/cipher-client` with the rest of the workspace, so th
 
 Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
 
+At a main-conversation turn's end (`Stop`), both Claude Code (`hooks/hooks.json`) and Codex (`codex/hooks/hooks.json`, with `--host codex`) run `dist/session-hook.js stop-open-asks` (20 s timeout) to read `GET /api/v1/asks/open?author_session=<session_id>` and, through `@legion/envoy-client/stale-asks`, continue the turn once with `{"decision":"block","reason":...}` when any open ask is at or past the threshold (24 hours by default, `ENVOY_STALE_ASK_HOURS` in hours, `0` disabling) and outside its per-ask cooldown stored in `stale-asks.json` in the session's Dispatch state directory. It short-circuits before Dispatch config resolution, `!` token commands, and HTTP on `stop_hook_active: true`, on `ENVOY_STALE_ASK_HOURS=0`, and when the `update-answered` marker is present (`src/update-answered-marker.ts`, written by the channel server after `legion` tool's `ready_for_update` answers and removed on the next `UserPromptSubmit` before the claim gate).
+
 The `interrupt` compatibility case in `tests/agent-stream-control.test.ts` drives the existing control handler.
 It verifies that the handler sends no answer to Stop and still answers a later replay with the conversation.
 The live Stop rig in `scripts/e2e/dispatch-live-stop.sh` checks the other older clients.
