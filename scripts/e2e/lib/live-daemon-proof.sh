@@ -222,6 +222,34 @@ require_nats_server() {
   note "nats-server $("$nats_bin" --version)"
 }
 
+# start_nats_broker keeps its pid and port in the run's state for cleanup and the driver.
+# A caller that starts it again keeps its existing address claim and store.
+start_nats_broker() {
+  mkdir -p "$work/nats-store"
+  # Both logs are this run's, whatever an evidence directory a caller named already holds: the port
+  # below is read back out of the broker's.
+  : >"$evidence/nats.log"
+  : >"$evidence/daemon.log"
+  # The port is the kernel's own pick (`-p -1`), read back from the line the server logs once it is
+  # listening: the server binds it before anything else can take it, which no free-port pick can
+  # promise, and a pod with no `ss` runs the proof all the same. The address is the run's own
+  # (claim_nats_host), so no client of another stack on this machine reaches the server.
+  if [ -z "$nats_host" ]; then
+    claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
+  fi
+  "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
+  nats_pid=$!
+  for _ in $(seq 1 120); do
+    grep -q 'Server is ready' "$evidence/nats.log" && break
+    kill -0 "$nats_pid" 2>/dev/null || fail "the nats-server exited at startup; see $evidence/nats.log"
+    sleep 0.5
+  done
+  grep -q 'Server is ready' "$evidence/nats.log" || fail "the nats-server was not ready within 60s; see $evidence/nats.log"
+  port_nats=$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/nats.log")
+  [ -n "$port_nats" ] || fail "the nats-server logged no client port; see $evidence/nats.log"
+  note "JetStream on nats://$nats_host:$port_nats, store $work/nats-store, log $evidence/nats.log"
+}
+
 cleanup() {
   local status=$?
   if [ -n "$nats_pid" ] && kill -0 "$nats_pid" 2>/dev/null; then
@@ -255,27 +283,7 @@ live_daemon_proof() {
   pass
 
   begin broker
-  mkdir -p "$work/nats-store"
-  # Both logs are this run's, whatever an evidence directory a caller named already holds: the port
-  # below is read back out of the broker's.
-  : >"$evidence/nats.log"
-  : >"$evidence/daemon.log"
-  # The port is the kernel's own pick (`-p -1`), read back from the line the server logs once it is
-  # listening: the server binds it before anything else can take it, which no free-port pick can
-  # promise, and a pod with no `ss` runs the proof all the same. The address is the run's own
-  # (claim_nats_host), so no client of another stack on this machine reaches the server.
-  claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
-  "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
-  nats_pid=$!
-  for _ in $(seq 1 120); do
-    grep -q 'Server is ready' "$evidence/nats.log" && break
-    kill -0 "$nats_pid" 2>/dev/null || fail "the nats-server exited at startup; see $evidence/nats.log"
-    sleep 0.5
-  done
-  grep -q 'Server is ready' "$evidence/nats.log" || fail "the nats-server was not ready within 60s; see $evidence/nats.log"
-  port_nats=$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/nats.log")
-  [ -n "$port_nats" ] || fail "the nats-server logged no client port; see $evidence/nats.log"
-  note "JetStream on nats://$nats_host:$port_nats, store $work/nats-store, log $evidence/nats.log"
+  start_nats_broker
   pass
 
   begin driver
