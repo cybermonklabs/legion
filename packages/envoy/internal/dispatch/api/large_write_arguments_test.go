@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,8 +9,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // largeWriteRig is what a large write is made through: the server's routes, the issue the writes
@@ -168,7 +169,7 @@ func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	options.envoyURL = listener.URL
 	handler, database, _, srv := newRegisteredTestServer(t, options)
 	editor := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
-	t.Cleanup(func() { _ = editor.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), editor) })
 	issue := createInteractionIssue(t, handler, "LARGE", "Large writes", "A spec.")
 	rig := largeWriteRig{
 		handler: handler, database: database, issueKey: issue.Key, specID: issue.PrimaryArtifactID, editor: editor,

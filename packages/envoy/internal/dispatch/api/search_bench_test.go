@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestSearchLatencyOnCorpus measures GET /api/v1/search against a real corpus copy
@@ -78,7 +80,7 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
 	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

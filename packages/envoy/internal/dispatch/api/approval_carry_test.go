@@ -13,9 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A human's approval is what a request to approve again follows. A request opened on a document
@@ -69,7 +71,7 @@ func settlingCarryServer(t *testing.T, settle time.Duration) (http.Handler, *sto
 	var documentService *docs.Service
 	handler, database, deps := newInteractionDeps(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 		documentService = service
 		return service
 	})
