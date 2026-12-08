@@ -730,35 +730,6 @@ type healthAnswer struct {
 // subscription inactive", since no role message is forwarded then. A listener that mounts no
 // GitHub webhook route keeps no CI cache, and its answer carries "ci_cache": "not_applicable".
 //
-// ReadErr's count starts when a read that got past its scan begins waiting past its barrier, and
-// is held to the stale bound: 2 minutes, or half the stream's MaxAge when that is shorter. Each
-// path names the internal/kvwatch test that pins it:
-//
-//   - A wait still under way counts (TestAReadsWaitPastItsBarrierIsBoundedAndReported).
-//   - A read that may still complete adds to the run when its barrier write fails
-//     (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound), when its consumer does not reach
-//     the barrier in time, whatever the stream check after the timeout answers unless it finds
-//     the bucket replaced (TestAReadsWaitPastItsBarrierIsBoundedAndReported,
-//     TestReadErrCountsATimedOutWaitWhoseStreamCheckFails), and when the key list or a leader read
-//     after the barrier fails (TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier,
-//     TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier).
-//   - Only a completed read ends a run of failed reads
-//     (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound). A wait that no failed read
-//     precedes ends with its read (TestReadErrEndsAWaitWhoseReadCompletes), or with its
-//     generation, at a new watch, the watcher's own end or Stop
-//     (TestAWaitItsGenerationEndedIsNoWaitToReadErr).
-//   - Uncounted: a read whose scan timed out (TestReadErrCountsNoReadWhoseScanTimedOut), a read
-//     whose stream check at completion failed after its barrier and leader reads succeeded
-//     (TestReadErrCountsNoReadWhoseStreamCheckAtCompletionFails), a wait that found its
-//     bucket deleted, or deleted and created again, at a timed-out wait's check
-//     (TestReadErrCountsNoWaitThatFoundItsBucketReplaced), or deleted and created again at the
-//     barrier's acknowledgement
-//     (TestReadErrCountsNoWaitThatFoundItsBucketReplacedAtItsAcknowledgement), and the failure of
-//     a read that may no longer complete, such as one the connection dropped under
-//     (TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder). All four, the third at a
-//     timed-out wait's check, leave a run there is as it was
-//     (TestAnUncountedReadLeavesARunAsItWas, a row each, two for the third).
-//
 // A rewatch of the KV caches that keeps failing after a reconnect ends no watcher and clears no
 // cache, so every other check still passes while the caches follow buckets they no longer watch
 // (INFRA-743). The handler therefore reads the client's HookStall, how long the bus's reconnect

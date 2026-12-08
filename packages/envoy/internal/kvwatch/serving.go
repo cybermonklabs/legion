@@ -49,12 +49,7 @@ func (w *Watcher) servable() error {
 
 // ErrUnverified is what ReadErr wraps: for longer than the copy's stale bound, reads of the bucket
 // have failed to settle past their barrier and be verified, or one is still waiting, and none
-// completed. A settlement fails (settleFailed) when the barrier is not written
-// (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound), when the consumer does not reach it in
-// time (TestAReadsWaitPastItsBarrierIsBoundedAndReported,
-// TestReadErrCountsATimedOutWaitWhoseStreamCheckFails), or when the key list or a leader read after
-// it fails (TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier,
-// TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier).
+// completed. Watcher.ReadErr documents the paths that count.
 var ErrUnverified = errors.New("kvwatch: no read could read its bucket past a barrier")
 
 // ReadErr reports reads that have failed to settle past their barrier and be verified, or are

@@ -2641,11 +2641,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			cancelRead()
 		}
 		switch {
-		case errors.Is(err, bus.ErrRefused):
-			// The read reports a refused key as a missing one too, so this test comes first:
-			// writeStoreError answers it as the 413 or 400 it is.
-			writeStoreError(ctx, w, err, http.StatusBadRequest)
-			return
 		case errors.Is(err, nats.ErrKeyNotFound):
 			writeJSONError(w, http.StatusNotFound, "session is not registered")
 			return

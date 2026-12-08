@@ -555,19 +555,10 @@ func listedAndUnmarked(listed, unmarked []string) []string {
 }
 
 // settleFailed ends generation's wait past its barrier, begun at since, without completing the
-// read. The barrier was not written (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound); the
-// consumer did not read past it in time, whatever the stream check after the timeout answered
-// except a replaced bucket (TestAReadsWaitPastItsBarrierIsBoundedAndReported,
-// TestReadErrCountsATimedOutWaitWhoseStreamCheckFails); or, once the consumer was past it, the key
-// list or a leader read of what the read did not deliver failed (finishSettle, verifyUnmarked;
-// TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier,
-// TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier). A read of a watcher whose holder
-// writes no key of its bucket writes no barrier, and fails here only when its key list or a leader
-// read after its scan failed (settleWithoutBarrier, verifyStored), with the same line and the same
-// count. A read that may still complete removes nothing, is read again after the run's next wait
-// and adds to the run ReadErr reports (readAgainUnverified), logged at WARN; one that may not
-// (completeRead) ends as any such read does, and adds nothing
-// (TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder). Readiness is released either way.
+// read. Watcher.ReadErr documents the failure paths. A read that may still complete removes
+// nothing, is read again after the run's next wait and adds to the run ReadErr reports
+// (readAgainUnverified), logged at WARN; one that may not (completeRead) ends as any such read
+// does, and adds nothing. Readiness is released either way.
 func (w *Watcher) settleFailed(generation uint64, read Read, since time.Time, err error) {
 	w.endSettle(generation)
 	w.mu.RLock()
