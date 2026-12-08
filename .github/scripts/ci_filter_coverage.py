@@ -2126,6 +2126,10 @@ ENV_ALLOWED = frozenset({
     # preparation command. They choose runtime preparation, not Go files or test selection.
     "DISPATCH_SUPERSEDE_MANIFEST", "DISPATCH_SUPERSEDE_BUILDS",
     "DISPATCH_SUPERSEDE_HISTORY", "DISPATCH_SUPERSEDE_COMMAND",
+    # The ordinary browser step's intermediate names for the fixture step's runtime outputs and
+    # the migration base. They choose neither the Go files compiled nor the tests selected.
+    "SUPERSEDE_MANIFEST", "SUPERSEDE_BUILDS", "SUPERSEDE_HISTORY", "SUPERSEDE_COMMAND",
+    "SUPERSEDE_MIGRATION_BASE",
     # The fixture wrapper forwards a supplied real migration version to its selector. Go reads
     # this workflow variable nowhere; the selector refuses invalid values without fallback.
     "SUPERSEDES_VERSION",

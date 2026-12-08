@@ -27,6 +27,9 @@
 # never cancelled. A dispatch that names two-builds-previous selects the two-build job and its Go
 # step alone, at a tag or a branch, and is refused on main and beside every-job
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# The scope step refuses a supersede fixture history there too, a superseding version under the
+# ordinary history, and formal-models-deep beside a fixture history, and each refusal is held to
+# the cause the step names, so a reader or YAML failure, which exits 2 too, fails it.
 # A scheduled run selects every job whatever the filters say, and is a group of its own, keyed on
 # its run id, never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
@@ -652,7 +655,13 @@ check "a pull request: neither input, so the API's file list" "$(is "$(filter_st
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
 # release-envoy-listener.yaml's at a release's tag, which selects every job without the input, and
 # one of a branch, whichever way the filters would say. The scope step refuses it beside a dispatch
-# of main or every-job.
+# of main or every-job. Each refusal below reads the reader's report of the scope step's own exit
+# and its ::error:: line, as ci.yaml's scope step words it.
+version_why='step scope exited 1: ::error::two-builds-supersedes-version requires before-l or from-empty'
+alone_why='step scope exited 1: ::error::Previous build or fixture history: use a tag/non-main branch without every-job'
+deep_why='step scope exited 1: ::error::formal-models-deep requires a branch without every-job, two-builds-previous or a fixture history'
+# A migration's version: the scope step reads only whether one is given.
+superseding=20261207080201
 echo "case: a dispatch that names two-builds-previous selects the two-build job and its Go step alone"
 for ref in refs/tags/legion-envoy-v1.2.3 refs/heads/feature; do
   for verdicts in true false; do
@@ -673,6 +682,31 @@ for refused in "--ref refs/heads/main" "--ref refs/heads/feature --input every-j
   "$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
     --input two-builds-previous="$old" > "$work/refused.log" 2>&1 || status=$?
   check "$refused: refused" "$(is "$status" 2)"
+  check "$refused: naming why" "$(contains "$(<"$work/refused.log")" "$alone_why")"
+done
+
+# A fixture history runs the two-build job alone as a named previous build does, so the scope step
+# refuses it where it refuses one. A superseding version is read only under a fixture history, so
+# the step refuses one under the ordinary history, the default, on any ref.
+echo "case: the scope step refuses a fixture history on main or beside every-job, and a superseding version under the ordinary history"
+for history in before-l from-empty; do
+  for refused in "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
+    status=0
+    # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
+    "$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
+      --input two-builds-supersede-history="$history" > "$work/refused.log" 2>&1 || status=$?
+    check "history $history, $refused: refused" "$(is "$status" 2)"
+    check "history $history, $refused: naming why" "$(contains "$(<"$work/refused.log")" "$alone_why")"
+  done
+done
+for refused in "--ref refs/heads/feature" "--ref refs/heads/feature --input two-builds-supersede-history=ordinary" \
+  "--ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous=$old"; do
+  status=0
+  # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
+  "$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
+    --input two-builds-supersedes-version="$superseding" > "$work/refused.log" 2>&1 || status=$?
+  check "a superseding version, $refused: refused" "$(is "$status" 2)"
+  check "a superseding version, $refused: naming why" "$(contains "$(<"$work/refused.log")" "$version_why")"
 done
 
 echo "case: a two-build output without its term, a scope step that selects every job beside it, or a filter step that runs, fails the two-build case"
@@ -701,12 +735,15 @@ done
 check "the filter step is skipped" \
   "$(contains "$(filter_step --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true)" '^runs=false ')"
 for refused in "--ref refs/tags/v1" \
-  "--ref refs/heads/feature --input every-job=true" "--ref refs/heads/feature --input two-builds-previous=$old"; do
+  "--ref refs/heads/feature --input every-job=true" "--ref refs/heads/feature --input two-builds-previous=$old" \
+  "--ref refs/heads/feature --input two-builds-supersede-history=before-l" \
+  "--ref refs/heads/feature --input two-builds-supersede-history=from-empty"; do
   status=0
   # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
   "$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
     --input formal-models-deep=true > "$work/refused.log" 2>&1 || status=$?
   check "$refused: refused" "$(is "$status" 2)"
+  check "$refused: naming why" "$(contains "$(<"$work/refused.log")" "$deep_why")"
 done
 
 echo "case: the filter generation measures a change against the commit it lands onto"

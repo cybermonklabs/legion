@@ -409,16 +409,23 @@ jobs:
       - name: Browser-test each build's page against the other build's server
         # B is the previous build, or the selected fixture's source-bound landed bundle. It serves
         # on the socket the harness holds for it, as A does, so this step names no port for it.
+        # The fixture's outputs come in under names of this step's own: the harness refuses its
+        # DISPATCH_SUPERSEDE_* names set empty, so the run exports them only for a fixture.
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
+          SUPERSEDE_MANIFEST: ${{ steps.supersede-fixture.outputs.manifest }}
+          SUPERSEDE_BUILDS: ${{ steps.supersede-fixture.outputs.builds }}
+          SUPERSEDE_HISTORY: ${{ steps.supersede-fixture.outputs.history }}
+          SUPERSEDE_COMMAND: ${{ steps.supersede-fixture.outputs.command }}
+          SUPERSEDE_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
         run: |
-          if [[ -n "${{ steps.supersede-fixture.outputs.manifest }}" ]]; then
-            export DISPATCH_SUPERSEDE_MANIFEST="${{ steps.supersede-fixture.outputs.manifest }}"
-            export DISPATCH_SUPERSEDE_BUILDS="${{ steps.supersede-fixture.outputs.builds }}"
-            export DISPATCH_SUPERSEDE_HISTORY="${{ steps.supersede-fixture.outputs.history }}"
+          if [[ -n "$SUPERSEDE_MANIFEST" ]]; then
+            export DISPATCH_SUPERSEDE_MANIFEST="$SUPERSEDE_MANIFEST"
+            export DISPATCH_SUPERSEDE_BUILDS="$SUPERSEDE_BUILDS"
+            export DISPATCH_SUPERSEDE_HISTORY="$SUPERSEDE_HISTORY"
             export DISPATCH_PREVIOUS_BUILD="$DISPATCH_SUPERSEDE_BUILDS/landed"
-            export DISPATCH_SUPERSEDE_COMMAND="${{ steps.supersede-fixture.outputs.command }}"
-            export DISPATCH_MIGRATION_BASE="${{ steps.migration-base.outputs.sha }}"
+            export DISPATCH_SUPERSEDE_COMMAND="$SUPERSEDE_COMMAND"
+            export DISPATCH_MIGRATION_BASE="$SUPERSEDE_MIGRATION_BASE"
           fi
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
