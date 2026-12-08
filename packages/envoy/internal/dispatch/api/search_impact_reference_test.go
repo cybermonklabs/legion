@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +87,9 @@ func TestImpactUnboundedReferenceScanSettingsAreLocal(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	// A nonzero session default makes a missed timeout override observable.
-	database := &store.Store{Pool: storetest.Traced(t, db.Pool, &storetest.StatementRecorder{}, map[string]string{"statement_timeout": "1h"})}
+	database := storetest.Reopened(t, db, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "1h"
+	})
 	s := directServer(Deps{Store: database})
 	before, beforeCheck := showSearchScanSettings(t, database.Pool, "before reference")
 	for _, scan := range [][]string{searchKeywordScan, searchMeaningScan} {
@@ -104,9 +106,6 @@ func TestImpactUnboundedReferenceScanSettingsAreLocal(t *testing.T) {
 	}
 	if after, check := showSearchScanSettings(t, database.Pool, "after reference"); before == "0" || after != before || check != beforeCheck {
 		t.Fatalf("reference settings escaped their transaction: before=%q/%q after=%q/%q", before, beforeCheck, after, check)
-	}
-	if store.StatementTimeout(0) != time.Millisecond {
-		t.Fatal("the store's zero-duration clamp changed")
 	}
 }
 

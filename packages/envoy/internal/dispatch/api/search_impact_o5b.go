@@ -94,7 +94,8 @@ func parseO5bChanges(value string) (o5bChanges, error) {
 }
 
 // o5bSettings is what a server reads from DISPATCH_O5B_CHANGES and DISPATCH_O5B_REFERENCE_BOUND
-// once, when it is built (NewDeps), and keeps for its life.
+// once, when it is built (NewDeps), and keeps for its life. With an unbounded reference bound it
+// also reads DISPATCH_O5C_CHANGES, only to refuse an O5c change beside it.
 type o5bSettings struct {
 	changes o5bChanges
 	// referenceBound, where it is not zero, is the statement bound and the request deadline of
@@ -106,8 +107,10 @@ type o5bSettings struct {
 	referenceUnbounded bool
 }
 
-// o5bSettingsFrom reads the two variables through lookup. A reference bound is a whole number
-// of seconds from 1 to 86400, or "unbounded"; either requires no change on.
+// o5bSettingsFrom reads DISPATCH_O5B_CHANGES and DISPATCH_O5B_REFERENCE_BOUND through lookup, and
+// DISPATCH_O5C_CHANGES too where the reference bound is "unbounded". A reference bound is a whole
+// number of seconds from 1 to 86400, which requires no O5b change (o5cChangesFrom refuses it with an
+// O5c change), or "unbounded", which requires no O5b and no O5c change.
 func o5bSettingsFrom(lookup func(string) (string, bool)) (o5bSettings, error) {
 	value, _ := lookup(o5bChangesVariable)
 	changes, err := parseO5bChanges(value)

@@ -36,19 +36,22 @@ Unset or empty means no change.
 Otherwise it is a comma list of `count`, `author`, `batch`, `filter` or `all`.
 Any other token, an empty one included, fails the server's start.
 
-`DISPATCH_O5B_REFERENCE_BOUND=<seconds>`, a whole number from 1 to 86400, retains the finite reference policy for O5b-only runs.
+An O5b-only run uses `--o5b-commit` without `--o5c-commit`.
+`DISPATCH_O5B_REFERENCE_BOUND=<seconds>` sets that cohort's finite reference bound, in whole seconds from 1 to 86400.
 Every search of the present then runs under that many seconds as its statement bound and its request deadline, in place of 15 seconds.
 `DISPATCH_O5B_REFERENCE_BOUND=unbounded` selects the O5c cohort's untimed zero-change O5 reference.
 It sets PostgreSQL's transaction-local `statement_timeout` to literal `0` and adds no request-context deadline.
 It preserves the caller's cancellation and the enclosing process or Job lifetime.
-Both reference policies require `DISPATCH_O5B_CHANGES` and `DISPATCH_O5C_CHANGES` unset or empty; any change with an unbounded reference fails startup, and the runtime refuses an inconsistent setting before sending SQL.
+Either reference setting requires `DISPATCH_O5B_CHANGES` and `DISPATCH_O5C_CHANGES` unset or empty, or the server's start fails.
+The unbounded reference's search also refuses an inconsistent setting before it sends SQL.
 `store.StatementTimeoutSetting(0)` still means 1 ms and is not used to disable the timeout.
 The rarest-words step of a broadened search (`searchRarestWords`, which runs only after a query matched nothing) keeps its own 15-second bound.
 
 The INFO line `dispatch: O5 impact prototype enabled` gains `o5b_changes`: the changes on, sorted and comma-joined (`author,batch,count,filter` for `all`), or `none`.
-A finite reference also names `o5b_reference_bound_s=<n>`; an unbounded reference instead names `o5b_reference_bound=unbounded` with no numeric deadline.
+A finite reference also names `o5b_reference_bound_s=<n>`.
+An unbounded reference instead names `o5b_reference_bound=unbounded` with no numeric deadline.
 An unset reference setting names neither attribute.
-An untagged build checks both variables the same way, but it runs O2's statements and writes no INFO line.
+An untagged build checks these settings too, but runs O2's statements and writes no INFO line.
 A test sets its server's changes itself (`server.o5b`) before its first request.
 
 Each change keeps O5's answer: the ids, their order, `total`, `reachable` and `total_capped`.
@@ -85,18 +88,23 @@ These cases stay on O5's path:
 Unset or empty leaves O5 and O5b unchanged.
 When O5c is on, its base is O5b with `author` and `filter` on and `batch` and `count` off.
 `api.NewDeps` reads this once, refuses unknown tokens, and refuses both change variables set together.
-The finite and unbounded reference settings work only with neither change variable set; neither can be combined with O5c changes.
 The startup INFO line gains `o5c_changes`, sorted and comma-joined (`count,driver,walk` for `all`), or `none`.
 An O5c server also names its effective O5b base as `o5b_changes=author,filter`.
 
 The cohort driver's `--o5c-commit <full SHA>` starts the reference from that O5c child, not either frozen baseline.
 It sets only `DISPATCH_O5B_REFERENCE_BOUND=unbounded` for the reference and requires startup proof of that mode, `o5b_changes=none` and `o5c_changes=none`.
 The driver adds no HTTP-client deadline to the reference requests and refuses any explicit `--o5b-reference-bound` with `--o5c-commit`, including the old default of 1800 seconds.
-Run and reference records name the child source commit and build label; `builds.json` ties that source archive to the shared binary hash.
+`run.json` names the child commit of the reference and of each O5c arm, but no build label.
+`reference/index.json` names the reference's commit and build label.
+`builds.json` names the build label of the reference and of each O5c arm, and ties the child's source archive to the binary hash they share.
 An unfinished or invalid reference supplies no expected answer and no timed speed credit.
 Timed O5, frozen O5b_all and every O5c arm retain 15 seconds.
-The work-screen exporter is separate: its native uncapped count diagnostics retain their own 1800-second bound, never the expected-answer reference's deadline.
-The O5c forecast keeps the measured reference-window estimate, but records no finite reference-phase or total ceiling; an estimate that fits the Job is not a completion guarantee.
+The work-screen exporter runs its native uncapped count diagnostics before the timed cells, outside every timed search and outside the expected-answer reference.
+Each exporter call keeps its own 1800-second statement bound and context deadline, and the driver ends a call's process after 1920 seconds.
+The O5c forecast keeps the measured reference-window estimate, but records no finite reference-phase or total ceiling.
+`forecast-o5c --job-bound <seconds>` compares the whole estimate plus its margin (`--margin`, 0.25 by default) with the Job's actual bound.
+The Job bound defaults to 86400 seconds and cannot exceed that value.
+An estimate that fits is not a completion guarantee.
 
 - **walk:** one score-ordered walk per kind merges each positive word's lists across the readable projects.
   A round reads the next 128 postings of each merged word/kind list, and one check statement checks the candidates of every kind.
@@ -413,7 +421,8 @@ For a server `s`, `pool := s.deps.Store.Pool` supports `pool.Begin(ctx)` and `po
 Open a transaction, apply `impactSnapshotSQL`, and use `r, err := newImpactRead(ctx, tx, p)`.
 That helper runs only `impactPrepareSQL` with `impactPrepareArguments(p)` and then calls the pure `impactReadForQuery(p, tsq, words)` constructor.
 
-The following calls are untimed, on the same snapshot:
+The following calls run outside timed searches on the same snapshot.
+Each exporter call keeps the separate bounds described above:
 
 ```go
 var fullVisible, outside int64
