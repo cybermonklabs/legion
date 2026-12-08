@@ -1296,6 +1296,112 @@ func TestStatementLocksRetainsSQLExecutingBuiltinEffects(t *testing.T) {
 	}
 }
 
+func TestStatementLocksKeepsCommitSettingsPrecise(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table target(id int);
+		create table untouched(id int);
+		create schema shadow;
+		create table shadow.target(id int);
+		create function configured_commit() returns int language sql set synchronous_commit = off as $$ select id from target limit 1 $$;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, before string
+		relations    []string
+		known        bool
+	}{
+		{"set_local", `set local synchronous_commit = off;`, nil, true},
+		{"set_session", `set session synchronous_commit = on;`, nil, true},
+		{"quoted_setting", `set "Synchronous_Commit" = remote_apply;`, nil, true},
+		{"default", `set synchronous_commit = default;`, nil, true},
+		{"reset", `reset synchronous_commit;`, nil, true},
+		{"builtin", `select pg_catalog.set_config('synchronous_commit','off',true);`, nil, false},
+		{"builtin_mixed_case", `select pg_catalog.set_config('Synchronous_Commit','remote_write',false);`, nil, false},
+		{"function_configuration", `select configured_commit();`, []string{"target"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reading, err := RelationsRead(ctx, conn, tc.before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, tc.relations) || len(reading.Reasons) != 0 {
+				t.Errorf("standalone relations = %v, reasons = %v; want %v without fallback", reading.Relations, reading.Reasons, tc.relations)
+			}
+			sql := tc.before + `select * from target`
+			reading, err = RelationsRead(ctx, conn, sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, []string{"target"}) || len(reading.Reasons) != 0 {
+				t.Errorf("relations = %v, reasons = %v; want only target without fallback", reading.Relations, reading.Reasons)
+			}
+			statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(statements) != 2 {
+				t.Fatalf("statements = %d; want setting effect followed by SELECT", len(statements))
+			}
+			last := statements[len(statements)-1]
+			_, request, found := MatchStatementLock([]StatementLock{last}, "target", "AccessShareLock")
+			if !found || len(last.Requests) != 1 {
+				t.Errorf("following SELECT request = %+v, found=%v; want only target AccessShareLock, got %+v", request, found, last.Requests)
+			}
+			for _, s := range statements {
+				if len(s.Reasons) != 0 {
+					t.Errorf("%s: unexpected fallback reasons = %v", s.Text, s.Reasons)
+				}
+				if s.Timeout.Known != tc.known || tc.known && s.Timeout.Duration != LockTimeout || !tc.known && s.Timeout.Reason == "" {
+					t.Errorf("%s: statement bound = %+v; want known=%v", s.Text, s.Timeout, tc.known)
+				}
+				for _, request := range s.Requests {
+					if request.Timeout.Known != tc.known || tc.known && request.Timeout.Duration != LockTimeout || !tc.known && request.Timeout.Reason == "" {
+						t.Errorf("%s: request bound = %+v; want known=%v", s.Text, request, tc.known)
+					}
+				}
+			}
+		})
+	}
+	allTables := []string{"shadow.target", "target", "untouched"}
+	for _, tc := range []struct{ name, before string }{
+		{"search_path_stays_unknown", `set local search_path=shadow;`},
+		{"role_stays_unknown", `set local role none;`},
+		{"session_authorization_stays_unknown", `set session authorization default;`},
+		{"text_setting_stays_unknown", `set local standard_conforming_strings=off;`},
+		{"unknown_setting_stays_unknown", `set local reader.unknown='off';`},
+		{"unknown_set_config_stays_unknown", `select pg_catalog.set_config('reader.unknown','off',true);`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.before + `set local synchronous_commit = off; select * from target`
+			statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := statements[len(statements)-1]
+			for _, table := range allTables {
+				s, request, found := MatchStatementLock([]StatementLock{last}, table, "AccessExclusiveLock")
+				if !found || request.Timeout.Known || request.Timeout.Reason == "" || request.Created || len(s.Reasons) == 0 {
+					t.Errorf("later resolution fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
+				}
+			}
+			if len(last.Requests) != len(allTables) {
+				t.Errorf("later requests = %+v; want only the all-table fallback", last.Requests)
+			}
+			reading, err := RelationsRead(ctx, conn, sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, allTables) || len(reading.Reasons) == 0 {
+				t.Errorf("relations = %v, reasons = %v; want %v with fallback", reading.Relations, reading.Reasons, allTables)
+			}
+		})
+	}
+}
+
 func TestStatementLocksFallsBackAfterResolutionSettingsChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

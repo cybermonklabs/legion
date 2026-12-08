@@ -3637,6 +3637,11 @@ Each operation follows its own inheritance and partition rules; an UPDATE that m
 The reader follows PostgreSQL 18's rewrite of direct, undecorated, unqualified multi-array `unnest(...)` items in `FROM` into single-array `pg_catalog.unnest(...)` calls.
 It still follows dependencies inside every argument and resolves other call forms normally.
 An unresolved function still keeps every existing table and reports the fallback reason.
+The reader keeps relation lookup precise for settings known to leave name lookup and SQL text parsing unchanged: `lock_timeout`, `statement_timeout` and `synchronous_commit`.
+That list applies to `SET` and `RESET`, PostgreSQL's builtin `set_config` with a constant setting name, and function configuration.
+`synchronous_commit` changes WAL durability and commit waiting only.
+Unknown or lookup-changing settings, computed `set_config` names, `RESET ALL` and `DISCARD` keep every existing table and report the fallback reason, even if a later setting is known safe.
+Relation precision does not establish a lock bound: every runtime builtin `set_config` call still makes that bound unknown.
 A call that the catalog resolves to PostgreSQL's own `nextval(regclass)` requests `ROW EXCLUSIVE` on the sequence that its constant argument names, which the catalog resolves as a `regclass` input reads the text, quoting, schema and OID included, so the reader finds the sequence that a migration's SQL or a DDL event trigger's SQL advances without running either.
 A function of another schema or argument type that is named `nextval` is read by its own body alone.
 An argument that is not a constant, or text that names no relation the catalog holds, one the migration itself creates among them, keeps every existing table and reports the fallback reason.

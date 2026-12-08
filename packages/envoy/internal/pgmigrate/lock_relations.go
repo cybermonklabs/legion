@@ -87,7 +87,7 @@ type relationWalk struct {
 	keys            []foreignKey
 	keysRead        bool
 	// Once settings can change name lookup, this catalog connection's unchanged path is
-	// not evidence for later statements. A timeout SET restores only the timeout.
+	// not evidence for later statements. A known-safe setting cannot restore that evidence.
 	resolutionUnknown string
 }
 
@@ -99,9 +99,16 @@ func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
 	}
 }
 
+// relationSafeSetting lists settings known to leave name lookup and SQL text parsing
+// unchanged. synchronous_commit changes only WAL durability and commit waiting.
+func relationSafeSetting(name string) bool {
+	name = strings.ToLower(name)
+	return name == "lock_timeout" || name == "statement_timeout" || name == "synchronous_commit"
+}
+
 func (w *relationWalk) statement(s statement, entry *StatementLock, bound *EffectiveLockTimeout, called bool) error {
 	resolutionChange := s.tree.GetDiscardStmt() != nil
-	if v := s.tree.GetVariableSetStmt(); v != nil && (v.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL || !timeoutSetting(v.GetName())) {
+	if v := s.tree.GetVariableSetStmt(); v != nil && (v.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL || !relationSafeSetting(v.GetName())) {
 		resolutionChange = true
 	}
 	if resolutionChange {
@@ -633,9 +640,9 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 				if len(call.args) > 0 {
 					setting = call.args[0].GetAConst().GetSval().GetSval()
 				}
-				// Reuse the census's safe setting list. A computed name, or any setting
-				// not known to leave name resolution alone, keeps later reads conservative.
-				if !timeoutSetting(setting) {
+				// A computed name, or any setting not known to leave name lookup and
+				// SQL text parsing unchanged, keeps later reads conservative.
+				if !relationSafeSetting(setting) {
 					w.resolutionUnknown = "call to " + f.name + " can change relation resolution"
 					if err := w.fallback(entry, bound, w.resolutionUnknown); err != nil {
 						return err
@@ -685,7 +692,7 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 		if strings.EqualFold(name, "lock_timeout") {
 			*bound = unknownLockTimeout("function configuration of " + f.name)
 		}
-		if !timeoutSetting(name) {
+		if !relationSafeSetting(name) {
 			w.resolutionUnknown = "function configuration of " + f.name + " changes relation resolution"
 			return w.fallback(entry, bound, w.resolutionUnknown)
 		}
