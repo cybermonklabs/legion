@@ -222,9 +222,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
     Dispatch owns the language table, Shiki worker, request queue and read-only styles.
 
-69. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+69. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
-70. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
+70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
+
+71. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+
+72. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
 
 ## The two micromark copies
 
