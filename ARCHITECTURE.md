@@ -70,7 +70,7 @@ Each package below belongs to one of them or is shared by several, and its line 
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
   `scripts/pi-plugin-prepack.sh` puts each skill in exactly one Oh My Pi plugin, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`; a Legion pane installs both plugins, and any other session has only the skills of `@sjawhar/pi-envoy`.
   A skill links into another as `skill://<name>/<path>`, never by a relative path: each plugin's skills install on their own, so a relative link out of one dangles.
-  An agent that a Legion prompt names ships in `packages/pi-legion/agents/` or in `packages/pi-legion/profiles/rebuilt/agents/`, unless Oh My Pi bundles it.
+  An agent that a Legion prompt names ships in `packages/pi-legion/agents/`, unless Oh My Pi bundles it.
   A skill it names ships in `skills/`, in Oh My Pi or in a community package that `packages/pi-shared/src/role-skills.json` names and pi-legion bundles.
   `skills/AGENTS.md` says how to write a skill and the forms in which a prompt names a skill or a task agent.
 

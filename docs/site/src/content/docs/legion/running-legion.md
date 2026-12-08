@@ -191,13 +191,9 @@ out of the merge queue.
 For an issue in `merging`, or held from it but not for its children, a push to its base and the
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-For a project under `role_profile: rebuilt`, and for a legacy project with `LEGION_ALERT_TOPIC`
-set, a cancelled run of a [watched workflow](#legionyaml) also triggers one read of the
-workflow's newest runs on its branch.
-For a project under `role_profile: rebuilt`, each launch also reads its role file,
-`.legion/roles/<role>.md`, at the commit its repository's default branch stands at, and the
-controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the
-project's default repository at that commit.
+A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
+Each launch also reads its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit.
+The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit.
 Nothing else runs on a timer but the rate reading below.
 A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
@@ -629,53 +625,34 @@ What each part is for:
   read for nothing: the loader warns once per project that sets it, `legion start` logs each
   warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
-- **`projects.<KEY>.role_profile`** (optional) selects the project's built-in role prompts, Legion
-  skills, task agents and controller input policy. A project that names no key gets `legacy`, which
-  keeps today's roles; `rebuilt` selects the rebuilt roles:
+- **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
+  Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
-  ```yaml
-  projects:
-    WIDGETS:
-      role_profile: rebuilt
-  ```
+  Every built-in role reads its repository's `.legion/roles/<role>.md` when that file exists.
+  Workers read their issue's repository at its recorded default branch, never the issue's branch.
+  The controller reads its project's default repository in Dispatch at that repository's default branch.
+  It also gets that commit's `.omp/skills/` and `.claude/skills/`, including reference files.
+  `legion controller start` gets the controller's file and skills from the daemon.
+  The file's front matter selects `mode: overlay` or `mode: replace`.
+  Overlay, the default, follows Legion's role text.
+  Replace keeps only Legion's `Working with Legion` section before the repository's text.
+  [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) describes these files.
 
-  Only `rebuilt` reads a repository's role file, `.legion/roles/<role>.md`, and composes it with
-  Legion's own role text as its front matter's `mode` says: after that text for `overlay` or no
-  `mode`, and in its place for `replace`, which keeps only the role's `Working with Legion`
-  section. The architect, planner, implementer, tester, reviewer and merger read the file of their
-  issue's repository at the default branch the issue records, never at the issue's branch. The
-  controller reads the file of the project's default repository in Dispatch at that repository's
-  default branch, with the skills that repository holds in `.omp/skills/` and `.claude/skills/` at
-  the same commit, and `legion controller start` gets both from the daemon. No key names the file,
-  and a repository without one gives the role Legion's text alone
-  ([Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles)
-  says what the file is for).
+  A controller still running legacy is relaunched in its session after its turn ends.
+  Its historical profile comes from the Sandbox's `legion.dev/addresses-controller` annotation
+  or its tmux launch row in `claim_launches`.
+  An older record with no profile counts as legacy.
+  Ready confirms only its own generation's record, never a later launch.
+  Phase workers are not stopped for this upgrade.
+  Their next launch runs rebuilt.
+  Oh My Pi resumes its session with the current prompt.
+  A Claude Code worker whose transcript ran legacy starts a fresh session, because `--resume` would retain its old prompt.
+  Its architect gets a `session-lost` notice and its first task names the session left behind.
+  Restart an operator-launched controller to give it the current resources.
 
-  The daemon reads the setting when it starts, so restart the daemon after you change it. Then:
-
-  - The controller the daemon runs (`controller: daemon`) is relaunched once, in its own session,
-    after the turn it is in, with the new profile's prompt, start message and inbound filter. A
-    restart that leaves the setting as it was relaunches nothing. Under Kubernetes the daemon
-    reads the profile the running controller was launched on from the Sandbox annotation
-    `legion.dev/addresses-controller`, whose `LEGION_ROLE_PROFILE` entry names it; under tmux,
-    from the controller's row in the store's `claim_launches` table. A controller started by a
-    release before the setting has no profile in either record, and counts as `legacy`. Once
-    the relaunched controller says it is ready, the record of that launch is confirmed: the
-    annotation gains `"confirmed": {"generation": <n>}`, and under tmux the row's
-    `confirmed_at` is set. A ready of an earlier launch never confirms the record of a later one.
-  - Phase workers keep the profile they were started on until their next launch, and no worker
-    is stopped for the change. At that launch a worker on Oh My Pi resumes its session with the
-    new profile's prompt, which Oh My Pi reads at every launch. A worker on Claude Code starts a
-    fresh session instead, since a resumed Claude Code session keeps the system prompt of its
-    earlier launch: the launch's line in the daemon's log names both profiles, the issue's
-    architect gets a `session-lost` notice, and the worker's first task names the session it left
-    behind. A launch recorded before the setting counts as `legacy` here too.
-  - A controller you start yourself (`legion controller start`) reads the setting from the daemon
-    when it starts, so start it again.
-
-  Every launch records the profile it ran: its `claim_launches` row, the `launchProfile` of its
-  claim in `legion state --json` and `legion claims list --json`, and, for a step's agent, the
-  `profile` of the step's record, which `dispatch steps` prints.
+  Every new launch records `rebuilt` in `claim_launches.role_profile`, `launchProfile` on the claim
+  and `profile` on its step record, which `dispatch steps` prints.
+  Existing legacy and unknown records keep their historical values.
 - **`projects.<KEY>.memory`** (optional) decides what each tree that project opens runs with.
   The block **is** the experiment named `memory` (`projects.<KEY>.experiments` below): the daemon
   reads it as an experiment of unit `tree` whose arms are `memory`, carrying the block's
@@ -829,10 +806,9 @@ What each part is for:
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
 - **`projects.<KEY>.watched_workflows`** (optional) names workflows to watch on their
-  repository's default branch. For a project under `role_profile: rebuilt`, and for a legacy
-  project with `LEGION_ALERT_TOPIC` set, the daemon sends failed runs to its
-  [alert route](#alerts), and the controller hears none. For a legacy project with the variable
-  unset, the controller watches the listed workflows.
+  repository's default branch.
+  The daemon sends failed runs to its [alert route](#alerts).
+  The controller watches none of these workflows.
 
   ```yaml
   projects:
@@ -2215,9 +2191,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
 ### Alerts
 
-For a project under `role_profile: rebuilt`, and for a legacy project with `LEGION_ALERT_TOPIC`
-set, the daemon sends alerts to the people who run the deployment, not to the project's
-controller. Each failed watched run has the key
+The daemon sends alerts to the people who run the deployment, not to the project's controller.
+Each failed watched run has the key
 `run/<owner>/<repo>/<run id>/<attempt>`. Each `claim-write-refused`, `session-store-fault`,
 `worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
 
@@ -2244,13 +2219,11 @@ that is not a topic's full name stops the daemon at boot, naming the variable;
 to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
 until the intake gives it up and tells the controller
 ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-With the variable unset, the daemon of a legacy project sends these notices to the controller,
-and that controller receives the watched workflow list and handles those runs as well.
-With the variable unset, a rebuilt project's alerts reach no one and never the controller: each
-alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
-naming the alert and the variable, and the notice's outbox row ends, or the watched run's message
-is acknowledged, rather than tried again. Set the variable before a project switches to
-`rebuilt`.
+With the variable unset, alerts reach no one and never the controller.
+Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
+naming the alert and the variable.
+The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.
+Set the variable before upgrading.
 
 ### Read a wait on a delivery issue
 

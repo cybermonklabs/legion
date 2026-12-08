@@ -82,8 +82,6 @@ PROGRAMS = [
      at("tooling-checks", "Typecheck the GitHub App registration script (bunx tsc --noEmit -p scripts/github-apps)", "test")),
     ("tooling_checks", "scripts/sessions",
      at("tooling-checks", "Typecheck the session message-wait script (bunx tsc --noEmit -p scripts/sessions)", "test")),
-    ("tooling_checks", "scripts/approval-eval",
-     at("tooling-checks", "Typecheck the approval-eval statistics (bunx tsc --noEmit -p scripts/approval-eval)", "test")),
     ("tooling_checks", "scripts/e2e/lib",
      at("tooling-checks", "Typecheck the e2e scripts and their tests (bunx tsc --noEmit -p scripts/e2e/lib)", "test")),
 ]

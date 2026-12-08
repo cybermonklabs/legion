@@ -703,7 +703,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   cap raised in `legion.yaml` tells again at its new number, a lowered one tells once on the next
   counted round, and a new generation tells again from its own first crossing. The architect's
   `pr-blocked` notice comes at that round and again at each counted round after it, never at a
-  conflict round; under `role_profile: rebuilt` it names the `legion-stalled-work` skill.
+  conflict round; it names the `legion-stalled-work` skill.
   At the round cap the architect decides, in the turn the notice wakes, whether to narrow the next
   rounds, split work
   off (into a sibling child, or, on a root, an ask whether the rest needs an issue of its own), or

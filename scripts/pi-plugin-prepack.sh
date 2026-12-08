@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The `prepack` of both Oh My Pi plugins (packages/pi-envoy, packages/pi-legion), which says which
 # of the repository's skills/ each ships: a pi-envoy skill joins the list in `plugin` below, and a
-# Legion skill joins a row of packages/pi-shared/src/role-skills.json or legacy-skills.json, which
-# `plugin` reads for pi-legion. npm and bun run `prepack` with the package
+# Legion skill joins a row of packages/pi-shared/src/role-skills.json, which `plugin` reads for
+# pi-legion. npm and bun run `prepack` with the package
 # root as the working directory, so the manifest is $PWD/package.json: the script reads the plugin's
 # name and its one extension entry from there, builds that entry into dist/, writes the notices of
 # every package the bundle inlines, stages its skills into dist/skills (pi-envoy's `omp.skills`,
@@ -41,14 +41,13 @@ plugin() {
   @sjawhar/pi-envoy)
     entry=envoy
     skills=(
-      agent-secrets approval-review asd-ste100 asking-well dispatch dispatch-first dispatch-writing-specs
-      envoy outside-message plain-words thermonuclear-code-quality thermonuclear-deep-review using-dispatch
+      agent-secrets asd-ste100 asking-well dispatch-first dispatch-writing-specs
+      envoy plain-words thermonuclear-code-quality thermonuclear-deep-review using-dispatch
     )
     ;;
   @sjawhar/pi-legion)
     entry=legion
-    # Ship both catalogs. The extension gives a session only its selected profile's skills.
-    mapfile -t skills < <(jq -r --slurpfile legacy "$root/packages/pi-shared/src/legacy-skills.json" '([.[] | objects | .legion] | add) + $legacy[0] | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
+    mapfile -t skills < <(jq -r '[.[] | objects | .legion] | add | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
     [ "${#skills[@]}" -gt 0 ] || refuse "no Legion skill is named in $root/packages/pi-shared/src/role-skills.json"
     ;;
   *)

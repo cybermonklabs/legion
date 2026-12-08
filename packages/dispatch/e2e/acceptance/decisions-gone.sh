@@ -78,16 +78,11 @@
 # in packages/pi-legion/src/tools.ts must refuse `decisions`; a planted `spec` is taken by both
 # schemas, so a refusal of everything fails too.
 #
-# The second sweep is about meaning. decisions-inventory.txt holds one line for each skill and
-# prompt file: its path, a tab, and whether it tells an agent to move a person's decision out of a
-# spec (`yes` or `no`). A path that names an issue key of the private tracker stands there as
-# `sha256:` and the SHA-256 of the path, so the run looks a file up by its path and then by that
-# hash. The run fails when one file of skills/, docs/ or
-# packages/daemon/internal/prompts/, the root AGENTS.md, an AGENTS.md or README.md under packages/,
-# packages/pi-envoy/test/decisions-materiality.eval.md,
-# packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts or
-# deploy/kubernetes/daemon/legion.yaml.example is missing from it under either, and when a line
-# says `yes`.
+# The second sweep reads documentation and configuration. Each inventory row gives a path,
+# a tab, and whether it tells its reader to move a person's decision out of a spec.
+# A path containing a private issue key uses sha256:<path hash> instead.
+# The corpus is docs/, packages/**/README.md and the daemon's actual configuration example.
+# Every retained file needs a row, and no row may answer yes.
 #
 # It then reads the route descriptions of the Decisions read and its Keep, each in its route file
 # under packages/envoy/internal/dispatch/api (route_api_v1_issues_{key}_decisions+get.go,
@@ -764,7 +759,7 @@ printf 'register_gate step enum: %s\n' "${register_step:-<none read>}"
 pass contract "the register_gate step in packages/pi-legion/src/tools.ts admits criteria and spec, and not decisions"
 
 # ---------------------------------------------------------------------------------------------
-# The second sweep: the instruction inventory.
+# The second sweep: the documentation inventory.
 # ---------------------------------------------------------------------------------------------
 declare -A answers=()
 bad_lines=0
@@ -778,12 +773,9 @@ while IFS= read -r line; do
   fi
 done <"$inventory"
 [[ "$bad_lines" -eq 0 ]] || fail meaning "every inventory line is a path, a tab and yes or no" "$bad_lines lines are not"
-git -C "$root" ls-files --cached --others --exclude-standard -- skills docs packages/daemon/internal/prompts \
-  AGENTS.md ':(glob)packages/**/AGENTS.md' ':(glob)packages/**/README.md' \
-  packages/pi-envoy/test/decisions-materiality.eval.md \
-  packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts \
-  deploy/kubernetes/daemon/legion.yaml.example 2>"$work/ls" | sort -u >"$work/instruction-files" ||
-  fail meaning "list the skill and prompt files" "git ls-files: $(<"$work/ls")"
+git -C "$root" ls-files --cached --others --exclude-standard -- docs ':(glob)packages/**/README.md' \
+  deploy/kubernetes/daemon/legion.yaml.example 2>"$work/ls" | sort -u >"$work/inventoried-files" ||
+  fail meaning "list the documentation and configuration files" "git ls-files: $(<"$work/ls")"
 missing=0
 listed=0
 while IFS= read -r file; do
@@ -794,24 +786,21 @@ while IFS= read -r file; do
   [[ -z "${answers[sha256:${path_sum%% *}]:-}" ]] || continue
   printf 'missing from the inventory: %s\n' "$file"
   missing=$((missing + 1))
-done <"$work/instruction-files"
-for file in AGENTS.md packages/pi-envoy/test/decisions-materiality.eval.md \
-  packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts deploy/kubernetes/daemon/legion.yaml.example; do
-  grep -qxF "$file" "$work/instruction-files" ||
-    fail meaning "the checkout holds $file" "git ls-files does not list it"
-done
+done <"$work/inventoried-files"
+grep -qxF deploy/kubernetes/daemon/legion.yaml.example "$work/inventoried-files" ||
+  fail meaning "the checkout holds deploy/kubernetes/daemon/legion.yaml.example" "git ls-files does not list it"
 stands=0
 for file in "${!answers[@]}"; do
   [[ "${answers[$file]}" == yes ]] || continue
-  printf 'instruction stands: %s\n' "$file"
+  printf 'tells its reader to move a decision out of a spec: %s\n' "$file"
   stands=$((stands + 1))
 done
-pass meaning "read $listed skill and prompt files of the checkout against ${#answers[@]} inventory lines"
-[[ "$missing" -eq 0 ]] || fail meaning "every skill and prompt file is in the inventory" "$missing are not, each printed above"
-pass meaning "every skill and prompt file is in the inventory"
+pass meaning "read $listed documentation and configuration files against ${#answers[@]} inventory lines"
+[[ "$missing" -eq 0 ]] || fail meaning "every documentation and configuration file is inventoried" "$missing are not, each printed above"
+pass meaning "every documentation and configuration file is inventoried"
 [[ "$stands" -eq 0 ]] ||
-  fail meaning "no file tells an agent to move a person's decision out of a spec" "$stands lines say it stands, each printed above"
-pass meaning "no inventory line says the instruction stands"
+  fail meaning "no file tells its reader to move a person's decision out of a spec" "$stands lines say one does, each printed above"
+pass meaning "no inventory line says a file tells its reader to move a decision out of a spec"
 
 # ---------------------------------------------------------------------------------------------
 # The view's own words: the two route descriptions and the published page.

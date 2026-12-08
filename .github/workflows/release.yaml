@@ -65,20 +65,20 @@ env:
   # why: .github/ci-notes/release.md#what-the-version-argument-lists-are-and-the-envoy-plugins-own
   PI_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/agent-secrets/ --patch-path skills/approval-review/
-    --patch-path skills/asd-ste100/ --patch-path skills/asking-well/ --patch-path skills/dispatch/
+    --patch-path skills/agent-secrets/
+    --patch-path skills/asd-ste100/ --patch-path skills/asking-well/
     --patch-path skills/dispatch-first/
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
-    --patch-path skills/outside-message/ --patch-path skills/plain-words/
+    --patch-path skills/plain-words/
     --patch-path skills/thermonuclear-code-quality/ --patch-path skills/thermonuclear-deep-review/
     --patch-path skills/using-dispatch/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/agent-secrets/ skills/approval-review/ skills/asd-ste100/ skills/asking-well/ skills/dispatch/
+    skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
-    skills/outside-message/ skills/plain-words/
+    skills/plain-words/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
     skills/using-dispatch/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
@@ -88,16 +88,14 @@ env:
     --first-npm @sjawhar/pi-legion-envoy
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
     --patch-path skills/legion-pr-state/ --patch-path skills/legion-stalled-work/
-    --patch-path skills/legion-architect/ --patch-path skills/legion-controller/ --patch-path skills/legion-oracle/
-    --patch-path skills/legion-retro/ --patch-path skills/legion-worker/ --patch-path skills/simplify-settled-diff/
+    --patch-path skills/legion-retro/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
     skills/legion-fast-feedback/ skills/legion-plan-review/ skills/legion-pr-state/
     skills/legion-stalled-work/
-    skills/legion-architect/ skills/legion-controller/ skills/legion-oracle/
-    skills/legion-retro/ skills/legion-worker/ skills/simplify-settled-diff/
+    skills/legion-retro/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
   # why: .github/ci-notes/release.md#the-claude-plugins-version-arguments-and-the-list-they-come-from
@@ -105,17 +103,17 @@ env:
     --first-npm @sjawhar/claude-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
     --patch-path packages/contracts/ --patch-path packages/cipher-client/
-    --patch-path packages/pi-legion/agents/ --patch-path packages/pi-legion/profiles/ --patch-path skills/
+    --patch-path packages/pi-legion/agents/ --patch-path skills/
     --patch-path scripts/third-party-notices.ts --patch-path patches/
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
-    packages/cipher-client/ packages/pi-legion/agents/ packages/pi-legion/profiles/ skills/
+    packages/cipher-client/ packages/pi-legion/agents/ skills/
     scripts/third-party-notices.ts patches/
   # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
   LEGION_VERSION_ARGS: >-
-    --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/legacy/
+    --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path .github/go-release-targets.json
-    -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/daemon/internal/prompts/legacy/
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/

@@ -590,7 +590,6 @@ CLAUDE_ENVOY_BUILD = reads(
                                       "`packages/claude-envoy/scripts/build.ts#@legion/pi-shared/role-skills` reads the role skill table each role's plugin is generated from"),
         ("scripts/third-party-notices.ts", "`packages/claude-envoy/scripts/build.ts#thirdPartyNotices` imports it"),
         ("packages/pi-legion/agents/**", "`packages/claude-envoy/scripts/build.ts#buildLegionPlugins` reads each agent of it"),
-        ("packages/pi-legion/profiles/**", "`packages/claude-envoy/scripts/build.ts#profileAgents` reads the rebuilt profile's agents beside packages/pi-legion/agents"),
         ("skills/**", "`packages/claude-envoy/scripts/build.ts#roleSkillDirectories` copies each role's Legion skills from it; packages/claude-envoy/skills/* symlinks into ../../../skills"),
         (".bun-version", "`packages/claude-envoy/scripts/build.ts#pinnedBunVersion` reads the Bun pin"),
         (f"{FIX}/daemon-api/**", "`packages/claude-envoy/scripts/build.ts#pluginManifest` writes this tree's contract into the "

@@ -1,22 +1,10 @@
 #!/usr/bin/env bash
-# The role-profile live proof on a throwaway kind cluster: every role the daemon starts on its
-# Sandbox runtime gets the prompt, the skill row, the task agents and the tools its project's
-# role_profile selects, read from each launch's first model request. The whole daemon, booted as
-# `legion start` boots it (its loader,
-# boot's own Sandbox runtime factory and image probe), runs a project with role_profile omitted,
-# then one with role_profile: rebuilt, then that project again with role_profile: legacy, then
-# four more projects with role_profile: rebuilt (c-repo-roles): one whose repository's role files
-# say `mode: replace` in their front matter, one whose files say `mode: overlay`, one whose
-# repository holds no role file, which reads the controller and the sub-architect its boot starts,
-# and one whose repository holds this checkout's own .legion/roles/*.md, which reads the
-# controller, both architects, the planner, the implementer and the reviewer.
-# Each launch is a pod Agent Sandbox v1.0.3's controller runs under gVisor on the worker image of
-# this checkout's commit, every role on Oh My Pi. Every model request reaches the driver's own
-# Anthropic stand-in, which records each request whole; the issues' repository is a public one
-# cloned by git, with GitHub's API stood in by the driver, which serves the leg's copy of a scratch
-# repository of git objects of its own: the repository's own .legion/roles/<role>.md for every role
-# but the merger, and a skill with a reference file under each of .omp/skills/ and
-# .claude/skills/, which the rebuilt controller is offered and reads. The driver is
+# The current role resources on Agent Sandbox and gVisor, read from first model requests.
+# Five repository cases cover plain files, overlay, replace, absent files and this repository's
+# own role files. Controller reads include its repository's skill references.
+# Every role runs Oh My Pi on the worker image of this checkout's commit.
+# The driver's stand-ins record model requests and serve the scratch repository's Git objects.
+# The driver is
 # packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e), run in a container on the
 # kind network beside the node; scripts/e2e/README.md lists its checks. Each check prints
 # `== <name>`, what it observed and `ok <name> (<s>s)`, or `FAIL <name>`; the run passes only when

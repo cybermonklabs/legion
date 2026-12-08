@@ -177,11 +177,8 @@
 #            link, nothing else); every name dist or legion, then path
 #            components of letters, digits, '.', '_' and '-' only, so no
 #            absolute path, no member outside the two directories, and no '..'
-#            component; every member under legion/ a part of one of the two
-#            layouts of the Legion plugins a build ships (built_roles below):
-#            the legacy plugin at legion/ itself, its
-#            .claude-plugin/plugin.json, skills/, agents/ and hooks/hooks.json,
-#            or a role's generated plugins, legion/roles/<role>/<plugin> for a
+#            component; every member under legion/ a part of a role's
+#            generated plugins, legion/roles/<role>/<plugin> for a
 #            row of the role skill table and a plugin of legion, superpowers
 #            and compound-engineering: its .claude-plugin/plugin.json and
 #            skills/, and also agents/ and hooks/hooks.json for legion and
@@ -191,9 +188,7 @@
 #            skill is, beside each sibling skill whose scripts it runs; and
 #            the files every build holds present: dist/envoy-channel.js,
 #            dist/session-hook.js, dist/session-title-hook.js,
-#            dist/dispatch.js, dist/THIRD_PARTY_NOTICES, the legacy plugin's
-#            legion/.claude-plugin/plugin.json and a file under each of
-#            legion/skills/ and legion/agents/, and, for each role, each
+#            dist/dispatch.js, dist/THIRD_PARTY_NOTICES, and, for each role, each
 #            plugin's manifest, a community plugin's LICENSE, and legion's
 #            hooks/hooks.json and a file under its agents/. Each refusal is an
 #            ::error:: naming the member, and exit 1.
@@ -611,12 +606,9 @@ pushed_tag() {
   done
 }
 
-# The two layouts of the Legion plugins a build of the plugin holds under legion/, one for each
-# role_profile a project selects (claudelaunch.RolePluginDirs): the legacy plugin at legion/
-# itself, with its manifest, skills, agents and hooks, which a legacy project's roles load; and the
-# generated plugins of each row of the role skill table (packages/pi-shared/src/role-skills.json),
-# built_roles, which a rebuilt project's roles load: Legion's own and one for each community
-# package Legion pins, each a directory legion/roles/<role>/<plugin>.
+# Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
+# one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json).
+# No legacy root plugin is generated or packed.
 built_roles=(architect planner implementer tester reviewer merger controller)
 built_plugins='legion|superpowers|compound-engineering'
 # skill_scripts: the scripts of a superpowers skill that a skill runs by their path, by skill; and
@@ -630,7 +622,7 @@ declare -A skill_scripts=(
 declare -A skill_siblings=([executing-plans]='subagent-driven-development')
 
 check_built() {
-  local tar_file=$1 shown_tar names listing i member mode shown need dir found role skill sibling script roles root
+  local tar_file=$1 shown_tar names listing i member mode shown need role skill sibling script roles root
   local -a members modes
   local -A regular=() executable=() role_agents=()
   roles=$(IFS='|' && printf '%s' "${built_roles[*]}")
@@ -666,12 +658,11 @@ check_built() {
     fi
     if [[ $member == legion/* ]] && ! {
       [[ $member =~ ^legion/(roles/(($roles)/)?)?$ ]] ||
-        [[ $member =~ ^legion/(\.claude-plugin/(plugin\.json)?|skills/.*|agents/.*|hooks/(hooks\.json)?)$ ]] ||
         [[ $member =~ ^$root/($built_plugins)/(\.claude-plugin/(plugin\.json)?|skills/.*)?$ ]] ||
         [[ $member =~ ^$root/legion/(agents/.*|hooks/(hooks\.json)?)$ ]] ||
         [[ $member =~ ^$root/(superpowers|compound-engineering)/LICENSE$ ]]
     }; then
-      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE; nor of the legacy plugin, legion/: its .claude-plugin/plugin.json, skills/, agents/ and hooks/hooks.json"
+      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE"
     fi
     if [[ $mode == -* ]]; then
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
@@ -687,19 +678,9 @@ check_built() {
     fi
   done
   for need in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
-    dist/THIRD_PARTY_NOTICES legion/.claude-plugin/plugin.json; do
+    dist/THIRD_PARTY_NOTICES; do
     if [ -z "${regular[$need]:-}" ]; then
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
-    fi
-  done
-  # The legacy plugin's skills and agents, which a legacy project's roles load.
-  for dir in legion/skills legion/agents; do
-    found=false
-    for member in "${!regular[@]}"; do
-      if [[ $member == "$dir"/* ]]; then found=true; break; fi
-    done
-    if ! "$found"; then
-      fail_error "$shown_tar holds no file under $dir/, which every build of the plugin fills"
     fi
   done
   # Each row's generated plugins, which a role's launch loads all of, and the agents and hooks of

@@ -485,9 +485,6 @@ jobs:
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
 
-      - name: Test the approval-eval statistics
-        run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
-
       # scripts/search-measure's helpers: the password a DSN carries reaches psql in PGPASSWORD
       # alone, in no argument (pg_test); the harvest and the load write and load, a row at a
       # time, what reading every answer and every file at once did (stream_test); and the
@@ -801,14 +798,6 @@ jobs:
       # session-store database of its own and refuses without one.
       - name: Typecheck the session message-wait script
         run: bunx tsc --noEmit -p scripts/sessions
-
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
-      - name: Lint the approval-eval statistics
-        run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/approval-eval
-
-      # scripts/approval-eval is no workspace either; the root package pins its TypeScript and Bun types.
-      - name: Typecheck the approval-eval statistics
-        run: bunx tsc --noEmit -p scripts/approval-eval
 
       # scripts/e2e/lib is no workspace either. Its tsconfig.json takes every TypeScript file under
       # the directory (`**/*.ts`): the read tools and the step models comparator, and every other

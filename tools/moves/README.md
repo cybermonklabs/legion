@@ -278,7 +278,7 @@ For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` 
 
 When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
 
-- If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
+- If neither tip adds a map, make a plain merge: one new commit of the issue bookmark and `"$target"` (`jj new "legion/<KEY>" "$target" -m "<message>"`), left as `@`.
 
 - If the branch adds one map the target lacks, run `"$bin" apply <id> "$target"` in jj.
   Use the map's directory name as `<id>`.

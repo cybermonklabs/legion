@@ -168,29 +168,21 @@ bun run dispatch:local                                       # Dispatch, seeded 
 ```
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
-every role. Under the default `legacy` profile, `skills/legion-worker/references/tools.md` keeps
-in the pod the tests and files a role added or changed, run by name, such as
+every role. The shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) has a role
+build and test only what its change touches, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
-`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
-also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
-vet the packages it touched, such as
-`go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
-vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
-`go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
-Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
-set, to CI. It names no other whole-package
-`(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
-place of those heavy runs to the project's deployment instructions. Under
-`role_profile: rebuilt`, the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`)
-gives a role the same limits. These whole runs leave the
+`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`.
+It also permits a compile or vet of the changed packages, such as one package's `bun run typecheck`
+or `go -C packages/daemon vet -tags e2e ./internal/<package>/`.
+A whole module's tests, vet and build, such as `go -C packages/daemon test ./...`,
+`go -C packages/envoy test ./...`, `go -C packages/daemon vet -tags e2e ./...` and
+`go -C packages/daemon build ./...`, and a whole Postgres-backed package leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
 back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
 jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
 touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
 in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
-name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
-and the vet out too, those instructions win.
+name another place for a heavy run, or send a compile out of the pod, those instructions win.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.

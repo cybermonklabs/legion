@@ -23,7 +23,7 @@ done
 members=$(tar -tzf packages/claude-envoy/*.tgz)
 # A here-string and no `printf … | grep -q`, for the reason check-packed-skills.sh gives: grep -q
 # exits at its first match, and under pipefail the printf it leaves writing fails the step.
-for member in package/dist/envoy-channel.js package/legion/.claude-plugin/plugin.json \
+for member in package/dist/envoy-channel.js \
   package/legion/roles/{architect,planner,implementer,tester,reviewer,merger,controller}/{legion,superpowers,compound-engineering}/.claude-plugin/plugin.json; do
   if ! grep -qxF "$member" <<<"$members"; then
     echo "::error::the packed tarball holds no $member, which the installed plugin runs from"
@@ -32,6 +32,6 @@ for member in package/dist/envoy-channel.js package/legion/.claude-plugin/plugin
 done
 # The skills, read back out of the same tarball: the rules are in
 # packages/claude-envoy/scripts/check-packed-skills.sh, which tests/packed-skills.test.ts
-# runs over tarballs of its own. Without them every install loses all its skills and
+# runs over tarballs of its own. Without them every install loses its skills and
 # the dispatch-first hook hooks/hooks.json runs on every session throws.
 packages/claude-envoy/scripts/check-packed-skills.sh packages/claude-envoy/*.tgz

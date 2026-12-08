@@ -16,21 +16,15 @@ control_mutation() {
       mutation_mark='// the negative control: install the scratch plugin with no community skill filter'
       mutation_count=1
       ;;
-    community-agent-package-omitted)
-      mutation_file=packages/daemon/internal/runtime/tmux/launcher.go
-      mutation_sed='s|^\tif host\.AgentCatalog != "" {$|\tif false \&\& host.AgentCatalog != "" { // the negative control: omit the rebuilt agent package from the launch|'
-      mutation_mark='// the negative control: omit the rebuilt agent package from the launch'
-      mutation_count=1
-      ;;
-    unread-setting)
-      mutation_file=packages/daemon/internal/config/stage3.go
-      mutation_sed='s|^\t\tproject\.RoleProfile = RoleProfile(word)$|\t\t_ = word // the negative control: the setting is read and dropped|'
-      mutation_mark='_ = word // the negative control'
+    wrong-composition)
+      mutation_file=packages/daemon/internal/daemon/specs.go
+      mutation_sed='s#^\(func (s specs) rolePromptPaths(.* {\)$#\1\n\tif c.Role == claim.RoleTester { parts, err := s.prompts.Compose(claim.RoleMerger, false); return parts.RolePromptPaths, err } // the negative control: the tester gets the merger composition#'
+      mutation_mark='// the negative control: the tester gets the merger composition'
       mutation_count=1
       ;;
     unread-role-file)
       mutation_file=packages/daemon/internal/daemon/specs.go
-      mutation_sed='s#^\tif s\.roleProfile != config\.RoleProfileRebuilt {$#\tif true || s.roleProfile != config.RoleProfileRebuilt { // the negative control: no launch reads its repository role file#'
+      mutation_sed='s#^\(func (s specs) repositoryRole(.* {\)$#\1\n\treturn prompts.RepositoryRole{}, nil // the negative control: no launch reads its repository role file#'
       mutation_mark='// the negative control: no launch reads its repository role file'
       mutation_count=1
       ;;
@@ -89,14 +83,10 @@ copy_control_tree() {
   ) || fail "could not copy the Go workspace of $1 into $2"
 }
 
-# copy_unfiltered_skill_tree ROOT TREE stages pi-legion's source as pack-plugin.sh stages a
-# package: its own files copied, node_modules and other packages linked. Scripts are copied so
-# pack-plugin.sh resolves ROOT to TREE, not through a symlink back to the unchanged checkout.
-# The only source change replaces rebuilt roles' community skill rows with both complete package
-# roots in resources_discover. Legion's own selected skills and the repository skills stay put.
-# The control driver installs this tree's plugins but reads every expectation from ROOT.
-copy_unfiltered_skill_tree() {
-  local root=$1 tree=$2 source=packages/pi-legion/extensions/legion.ts changed
+# copy_control_plugin_tree ROOT TREE CONTROL stages pi-legion as pack-plugin.sh does.
+# Only CONTROL's behavior changes. The driver reads expectations from ROOT.
+copy_control_plugin_tree() {
+  local root=$1 tree=$2 control=$3 source=packages/pi-legion/extensions/legion.ts changed
   (
     shopt -s nullglob dotglob
     mkdir -p "$tree/packages/pi-legion" || exit 1
@@ -119,11 +109,17 @@ copy_unfiltered_skill_tree() {
     cp -a "$root/scripts" "$tree/scripts"
   ) || fail "could not stage pi-legion's source from $root into $tree"
   changed=$tree/$source
-  sed -i 's|^      return { skillPaths: \[skillCollections\.collection(key, skills), \.\.\.repository\] };$|      const selected = rebuiltRoles() ? { ...skills, superpowers: [], "compound-engineering": [] } : skills; // the negative control: no community skill row filters the package roots\n      return { skillPaths: [skillCollections.collection(key, selected), ...(rebuiltRoles() ? [path.resolve(import.meta.dir, "..", "node_modules", "superpowers", "skills"), path.resolve(import.meta.dir, "..", "node_modules", "compound-engineering", "skills")] : []), ...repository] };|' "$changed" ||
-    fail "could not remove the scratch plugin's community skill filter"
-  [ "$(grep -cF -- '// the negative control: no community skill row filters the package roots' "$changed")" = 1 ] ||
-    fail "the scratch plugin's $source holds no unique community skill filter to remove"
-  note "the unfiltered-community-skills plugin's change: $(diff "$root/$source" "$changed" | tr '\n' ' ')"
+  case $control in
+    unfiltered-community-skills)
+      sed -i 's|^      return { skillPaths: \[skillCollections\.collection(key, skills), \.\.\.repository\] };$|      const selected = { ...skills, superpowers: [], "compound-engineering": [] }; // the negative control: no community skill row filters the package roots\n      return { skillPaths: [skillCollections.collection(key, selected), path.resolve(import.meta.dir, "..", "node_modules", "superpowers", "skills"), path.resolve(import.meta.dir, "..", "node_modules", "compound-engineering", "skills"), ...repository] };|' "$changed" ||
+        fail "could not remove the scratch plugin's community skill filter"
+      mutation_mark='// the negative control: no community skill row filters the package roots'
+      ;;
+    *) fail "no plugin mutation for $control" ;;
+  esac
+  [ "$(grep -cF -- "$mutation_mark" "$changed")" = 1 ] ||
+    fail "the scratch plugin's $source holds no unique behavior for $control to change"
+  note "the $control plugin's change: $(diff "$root/$source" "$changed" | tr '\n' ' ')"
 }
 
 # build_control_driver ROOT TREE CONTROL OUT builds CONTROL's driver, the daemon package's `-tags

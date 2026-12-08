@@ -516,7 +516,7 @@ makes one of those gates true. The engine adds each step gate's reads to its job
 The tooling-checks job: the Claude Code plugin build, check and pack, the plugin's build-input
 list check, the changelog fragments' render check, the guides' layout step, the typecheck of the
 guide checker and its tests (scripts/tsconfig.guide-layout.json), and the lints and typechecks of
-scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval and
+scripts/dispatch, scripts/github-apps and scripts/sessions, plus
 scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. This filter names what
 these steps read and none of the test job's harness groups, which stay on the `test` filter.
 
@@ -2651,7 +2651,7 @@ workflow's ci-ok, pending, under `pull_request_review`. Whether GitHub refuses
 workflow there. The first such approval answers it, and until it does, whoever enqueues a pull
 request labelled `large-pr` waits for its review-event ci-ok to conclude first, and enqueues
 only on success. Legion's merger enqueues with `enqueuePullRequest` and waits for a required
-check still running (packages/daemon/internal/prompts/legacy/roles/merger.md, steps 4 and 6), but
+check still running (packages/daemon/internal/prompts/roles/merger.md, steps 1 and 6), but
 Legion's own readers do not read checks as GitHub does: cistore keeps one check run per name and
 GitHubLink.tsx the newest per name, workflow and event, where GitHub's rollup reads every one of
 them, so either can show a head green that GitHub holds (dispatch://INFRA-5728). The seconds
@@ -3336,7 +3336,7 @@ check of every changelog fragment with the changie it installs, the guides' layo
 its own guide_layout filter, read out of the same list of matched filters
 (#one-list-for-the-test-jobs-step-gates), the typecheck of the guide checker and its tests
 (scripts/tsconfig.guide-layout.json), and the lints and typechecks of scripts/dispatch,
-scripts/github-apps, scripts/sessions and scripts/approval-eval, with the typecheck of
+scripts/github-apps and scripts/sessions, with the typecheck of
 scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in scripts/e2e
 beside it. They are builds, lints and typechecks, which a pull request runs
 whatever their time, and they come to 1.0 minutes at the 90th percentile

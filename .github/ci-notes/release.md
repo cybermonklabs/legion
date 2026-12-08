@@ -77,8 +77,7 @@ release.
 
 The Legion Oh My Pi plugin, seeded as the Envoy one is. scripts/pi-plugin-prepack.sh copies
 into dist/skills each Legion skill a row of the role skill table names
-(packages/pi-shared/src/role-skills.json) and each skill of the legacy catalog
-(packages/pi-shared/src/legacy-skills.json), which a Legion pane's prompts load, so a commit
+(packages/pi-shared/src/role-skills.json), which a Legion pane's prompts load, so a commit
 there releases whatever its type. The community skill packages the tarball
 bundles whole are pinned in packages/pi-legion/package.json. Its notices generator, the prepack
 itself with the module it runs to list those bundled packages (scripts/bundled-dependencies.ts),
@@ -90,10 +89,9 @@ shipped build inputs too, so they get the same patch release.
 The Claude Code plugin, @sjawhar/claude-envoy. Its build runs from
 packages/claude-envoy/scripts/build-inputs.txt, the one statement of what can change this
 plugin's bundles and its generated legion/ plugin, so the paths of `CLAUDE_ENVOY_VERSION_ARGS` are that list's, in this
-order: this package, the workspace packages its bundles inline, pi-legion's agents and profiles and all of
-skills/ (scripts/build.ts copies each role's Legion skills into legion/roles/<role>/legion/skills
-and the legacy catalog's into legion/skills, and
-this package's skills/ links into skills/), the notices generator and patches/ (the bundles
+order: this package, the workspace packages its bundles inline, pi-legion's agents and all of
+skills/ (scripts/build.ts copies each role's Legion skills into legion/roles/<role>/legion/skills,
+and this package's skills/ links into skills/), the notices generator and patches/ (the bundles
 inline nats.js with patches/nats@2.29.3.patch applied). The community
 skills each role's plugin copies come from the releases this package's manifest pins. Everything
 after packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:

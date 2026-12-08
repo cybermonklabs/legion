@@ -217,16 +217,13 @@ Each item below names a script, then what it proves.
 
 - `role-profile-tmux.sh`
 
-  every role the daemon starts under `runtime: tmux` gets the prompt, the skill row, the task agents and the tools its project's `role_profile` selects, read from each launch's first model request, over the whole daemon `legion start` boots, a PostgreSQL the caller names, a `nats-server` and the Envoy listener of the run's own, with the implementer on Claude Code through `worker_backends` and every other role on Oh My Pi, each answered by an Anthropic stand-in of the driver's own that records each request whole:
-  a project with `role_profile` omitted, one with `role_profile: rebuilt` and that project again with `role_profile: legacy` each launch the controller, the root architect, the planner, a child's architect, the implementer, the tester, the reviewer, the merger and a retro;
-  each launch of the project with no setting is held, line by line, to the same launch on main's plugins and role texts, and each line that differs is named;
-  each launch of the rebuilt project holds its repository's `.legion/roles/<role>.md` after Legion's role text and before its addressing, under the daemon's line that says the file applies except for the task, the handoff and the `legion` operations;
-  a project whose files say `mode: replace` holds each in place of all of Legion's role text but its Working with Legion section, one whose files say `mode: overlay` gets what the files with no front matter give, and one whose repository holds no role file gets Legion's role text alone;
-  a project whose repository holds this checkout's own `.legion/roles/*.md` holds each role's author-verification commands, CI-lane policy and architecture-record rule in its file's part of the request and nowhere in Legion's role text;
-  the rebuilt controller is offered its default repository's skills from `.omp/skills/` and `.claude/skills/` and reads each one's reference file;
-  no file or setting of the run's deployment names `.legion/roles`, and each of Legion's own `.legion/roles/*.md` maps kinds of issue to workflow skills with the repository's own rules.
-  Each of its twelve negative controls (`--control <control>`) must fail at its own check.
-  Legion issue pod or devbox
+  every role's first model request carries the current prompts, skill row, canonical task agents and tools.
+  Five projects cover plain repository role files, overlay, replace, absent files and this checkout's own `.legion/roles/*.md`.
+  The controller reads its default repository's `.omp/skills/` and `.claude/skills/`, including their reference files.
+  The implementer runs Claude Code and every other role runs Oh My Pi.
+  The driver boots the whole daemon beside its own NATS and Envoy listener, using a caller-supplied PostgreSQL.
+  Every model and GitHub API is a stand-in.
+  Each of its fourteen negative controls must fail at its own check.
 
 - `burstable-kind.sh`
 
@@ -478,7 +475,7 @@ Each item below names a script, then what it proves.
 
   every composition in `packages/daemon/internal/prompts/size_test.go` runs in a real Oh My Pi process.
   The driver reads each process's `/proc/<pid>/cmdline` and the prompt file it names, then measures its composed role text.
-  The daemon launches eight compositions under `role_profile: rebuilt`; `legion controller start` launches the operator's controller at a pseudo-terminal.
+  The daemon launches eight compositions with the current roles. `legion controller start` launches the operator's controller at a pseudo-terminal.
   The five sub-owner compositions have no production launch path, so the driver starts those processes directly and reports that limitation.
   Tasks sent through the daemon must reach each workflow role with its assigned address, and the child architect's address must name the root architect.
   The `over-ceiling` and `within-ceiling` controls add exactly 501 and 499 bytes to the merger's prompt part in a scratch copy.
@@ -1172,145 +1169,114 @@ The `EXIT` trap stops every process and container, `legion-testpg`'s cluster wit
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [LEGION_OMP_PATH=/opt/omp/bin/omp] bash scripts/e2e/role-profile-tmux.sh   # -> "role profile tmux e2e: PASS in <n>s", exit 0
-bash scripts/e2e/role-profile-tmux.sh --control hidden-skill                 # must fail omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool
-bash scripts/e2e/role-profile-tmux.sh --control unread-setting               # must fail rebuilt-each-prompt-is-the-selected-composition
-bash scripts/e2e/role-profile-tmux.sh --control unread-role-file             # must fail rebuilt-each-role-holds-its-repository-role-file-as-its-setting-says
-bash scripts/e2e/role-profile-tmux.sh --control role-file-first              # must fail rebuilt-each-role-holds-its-repository-role-file-as-its-setting-says
-bash scripts/e2e/role-profile-tmux.sh --control precedence-reversed          # must fail rebuilt-each-repository-role-file-follows-the-precedence-line
-bash scripts/e2e/role-profile-tmux.sh --control replace-keeps-role-text      # must fail rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text
-bash scripts/e2e/role-profile-tmux.sh --control replace-drops-working-with-legion  # must fail rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text
-bash scripts/e2e/role-profile-tmux.sh --control overlay-differs              # must fail rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter
-bash scripts/e2e/role-profile-tmux.sh --control unread-controller-skills     # must fail rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference
-bash scripts/e2e/role-profile-tmux.sh --control skill-without-reference      # must fail rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference
-bash scripts/e2e/role-profile-tmux.sh --control legion-role-file-omitted     # must fail rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file
-bash scripts/e2e/role-profile-tmux.sh --control guidance-in-generic-prompt   # must fail rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file
-bash scripts/e2e/role-profile-tmux.sh --control unfiltered-community-skills  # must fail rebuilt-each-role-lists-its-selected-skills
-bash scripts/e2e/role-profile-tmux.sh --control community-agent-package-omitted  # must fail rebuilt-each-role-offers-its-selected-task-agents
+  LEGION_OMP_PATH=/opt/omp/bin/omp bash scripts/e2e/role-profile-tmux.sh
+bash scripts/e2e/role-profile-tmux.sh --control <control>
 ```
 
-The proof reads, for every role the daemon starts, the first model request that role's agent sends, and holds its prompt, its skills, its task agents and its tools to what its project's `role_profile` selects.
-After each launch's first model request, the driver reads `launchProfile` through the operator's claim listing and compares it with that launch's immutable `claim_launches` row.
-The root architect's state-route answer must name the same profile; the controller's profile is read through the operator route.
-This applies to every leg, including the switch-back leg's resumed sessions.
+The proof reads each role's first model request, including its prompt, skills, canonical task agents and tools.
+Every project uses the same current catalog.
+No project file selects a role profile.
+Each new launch records `rebuilt` in its immutable `claim_launches` row.
+The operator's claim listing and the root architect's state answer must report that value too.
 
-Its driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` (`packages/daemon/internal/daemon/role_profile_live_test.go`, `-tags e2e`, with the reads of the repository's own role files and skills in `role_profile_repository_live_test.go`), and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) runs it, which starts the run's `nats-server` and requires the driver's own `--- PASS` line.
+The driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` in `packages/daemon/internal/daemon/role_profile_live_test.go`, built with `-tags e2e`.
+`role_profile_repository_live_test.go` holds its repository-file and skill reads.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) starts the run's NATS server and requires the driver's own `--- PASS` line.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
-It is the live proof of the check `c-repo-roles` of dispatch://INFRA-6331, whose launches in Legion's own repository it makes on this checkout's own `.legion/roles/*.md`, served as the issues' repository's files.
 
-The driver boots the whole daemon through the function `legion start` calls, from a `legion.yaml` its loader reads, eight times in turn, each a leg:
+The daemon boots five times through the function that `legion start` calls:
 
-- `omitted`: a project whose file leaves `role_profile` out.
+- `rebuilt`: role files with no front matter, and controller skills with reference files.
 
-- `main`: a second project whose file leaves `role_profile` out, its panes on main's `pi-envoy`, `pi-legion` and `claude-envoy`, built from the tree of this checkout's fork point from `main@origin`.
+- `rebuilt-replace`: role files with `mode: replace`.
 
-- `rebuilt`: a project with `role_profile: rebuilt`, whose repository's role files have no front matter.
+- `rebuilt-overlay`: role files with `mode: overlay`.
 
-- `legacy-after-rebuilt`: the rebuilt project's state and claims under `role_profile: legacy`, each launch relaunched by a task delivered to it, or, for the controller, by the operator's resume.
+- `rebuilt-no-role-files`: no repository role file or skill.
+  This leg reads the controller and child architect, holding every other start.
 
-- `rebuilt-replace`: a project with `role_profile: rebuilt`, whose repository's role files say `mode: replace` in their front matter.
+- `rebuilt-legion-role-files`: this checkout's own `.legion/roles/*.md`, with no repository skill.
+  This leg reads the controller, both architects, planner, implementer and reviewer.
 
-- `rebuilt-overlay`: the same, its files saying `mode: overlay`.
+Each leg seeds a root in planning, a child architect whose launch an earlier daemon left unfinished, and children for each phase worker.
+The full legs launch nine roles: controller, root and child architects, planner, implementer, tester, reviewer, merger and retro worker.
+The implementer runs Claude Code through `worker_backends`, and every other role runs Oh My Pi.
+The driver releases one held start at a time, reads its first request, then suspends it.
+Every model request reaches the driver's Anthropic stand-in and is saved whole.
+The GitHub stand-in serves real Git trees and blobs from each scratch repository copy.
+Plain, overlay and replace copies have one role file per role except merger, plus a skill under each repository skill directory.
+Each skill has its own marked reference file.
+The clone that each workspace runs contains none of these stand-in files.
 
-- `rebuilt-no-role-files`: a project with `role_profile: rebuilt`, whose repository holds no role file and no skill.
-  It reads the two launches its boot starts, the controller and the child's architect, and holds every other start.
-
-- `rebuilt-legion-role-files`: a project with `role_profile: rebuilt`, whose repository holds this checkout's own `.legion/roles/*.md` and no skill.
-  It reads the controller, both architects, the planner, the implementer and the reviewer, and holds the tester's, the merger's and the retro's starts.
-
-Each fresh leg seeds one tree through the workflow's own start path: a root in planning, a child in planning whose architect's launch an earlier daemon left unfinished, and a child for each phase worker on an open pull request.
-The daemon launches nine roles: the controller it runs itself (`controller: daemon`), the root architect, the planner, the child's architect, the implementer on Claude Code through `worker_backends`, the tester, the reviewer, the merger and the implementer of a retro, the rest on Oh My Pi with this checkout's two plugins.
-The driver holds each start until it releases it, and suspends each role once its first request is read, so one role runs at a time.
-Every pane's model is an Anthropic stand-in of the driver's own, which writes each request to `requests/` whole and attributes it to its launch by the role topic the daemon's addressing names.
-It refuses Oh My Pi's rewrite of each skill's description into a routing hint (an answer that stops at its length, which Oh My Pi never caches), so every request lists each skill by its own description rather than by a hint whose presence depends on timing.
-GitHub's API is a stand-in too, which serves the issues' public repository at its default branch's head as the leg's copy of a scratch repository: the driver's own store of git objects, whose trees and blobs it serves by their git ids, as `githubtest.GitRepo` serves a real repository's (`GET …/git/trees/<sha>[?recursive=1]`, `GET …/git/blobs/<sha>` raw), with each tree read at the head's commit answered from the copy's root tree.
-Each copy but the one with no files and the one of Legion's own files holds `.legion/roles/<role>.md` for every role but the merger, each with a marker of its own, and a skill under each of `.omp/skills/` and `.claude/skills/`, each with a marker in its description and a reference file with another; the copy of Legion's own files holds this checkout's `.legion/roles/*.md` and no skill; each copy's files are kept under `scratch-repository/<copy>/` of the evidence.
-`TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs` (`-tags e2e`, no live input) holds those trees and blobs to git's for the same files.
-Each workspace is git's own clone of the public repository, which holds none of them.
-
-| check | what it holds |
-| :--- | :--- |
-| `<leg>-boot` | the leg's file loads as the catalog its `role_profile` names, and the daemon serves |
-| `<leg>-…-sends-its-first-request` | each launch sends a first request that offers tools within its bound |
-| `<leg>-the-controller-hears-another-session-as-its-profile-says` | (`omitted`, `rebuilt`) a message another agent session sends the controller through the listener reaches the controller with no setting, and the rebuilt controller's filter drops it, a person's message on the same route reaching it after |
-| `<leg>-the-reviewer-loads-the-structure-audit-through-its-own-tool` | (`omitted`, `rebuilt`) the reviewer, whose list does not show `thermonuclear-code-quality`, reads it by name and gets every line of its `SKILL.md` |
-| `<leg>-each-prompt-is-the-selected-composition` | the daemon's text in each system prompt is `runtime.ComposePrompt` of the selected catalog's parts for the role, its backend's part, the repository's role file under `rebuilt`, its addressing and the deployment's instructions as the daemon copies them (`# Deployment instructions (<project>)` above the file), and no request holds the other catalog's composition; an Oh My Pi request holds that text as Oh My Pi's template renders it (trailing whitespace gone, table cells unpadded, a run of blank lines dropped), which the driver makes the same rewrite of |
-| `<leg>-each-role-holds-its-repository-role-file-as-its-setting-says` | with `role_profile: rebuilt`, each role's request holds, after Legion's role text and before its addressing, the daemon's preamble (`runtime.RepositoryRolePreamble`, which says what the file does not change) and its `.legion/roles/<role>.md` whole but its front matter, and the merger, whose file the repository lacks, and every role of `rebuilt-no-role-files` hold nothing there; with no setting or `legacy`, no request holds any part of any file |
-| `<leg>-each-repository-role-file-follows-the-precedence-line` | (`rebuilt`, `rebuilt-replace`, `rebuilt-overlay`, `rebuilt-legion-role-files`) what stands between Legion's role text and the addressing is a heading, one line that says the text below it applies over the text above it except for the role's task, its handoff and its `legion` operations, in the check's own words rather than the daemon's constant, and then the file |
-| `<leg>-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | (`rebuilt`) the controller of the project whose default repository the scratch repository is lists the skill of `.omp/skills/` and the skill of `.claude/skills/`, each by its name and its marked description, and its own `read` of each one's `references/marker.md`, which the stand-in answers its first turns with, gets that file's marker |
-| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | (`rebuilt-legion-role-files`) the implementer's and the planner's author-verification commands (`go -C packages/daemon test ./internal/<package>`), and the CI-lane policy (`lane:<output>`) and the architecture-record rule (`.dispatch/architecture/<id>.md`) of the implementer, the planner, both architects and the reviewer, each carried by this checkout's file for the role, stand in the request's repository-file part, and no request holds any of them in Legion's role text |
-| `<leg>-each-role-lists-its-selected-skills` | the Legion and community skills each request lists are the role's row of the selected catalog, less each skill whose `SKILL.md` hides it |
-| `<leg>-each-role-offers-its-selected-task-agents` | each task agent the catalog selects is offered by its definition's own description, and no agent the catalog leaves out is |
-| `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | no request offers `ask` or `AskUserQuestion` or holds superpowers' start text, and the dispatch-first text is in each request under each profile |
-| `omitted-launch-inputs-are-main-but-the-changed-part-lines` | each launch of `omitted` against the same launch of `main`, line by line: its system prompt, with the daemon's text composed again from main's role texts, its tools and its first message, once the run's own names (project, directories, ids, times) are made one; each run of differing lines is printed and written to `legs/main/<launch>.diff` with the part files it comes from, and it fails unless each of its lines is a line in which a legacy part file differs from main's, such as the routes `a-controller-route-texts` requires, or, in the tools, exactly one of the legion tool's `escalate` route lines the driver names (the op enum entry, its description, and "escalate's evidence" in the reason field); any other difference in the tools or the first message fails |
-| `legacy-and-rebuilt-offer-each-role-the-same-tools` | each role offers the same tool names under both catalogs |
-| `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` | each request of `rebuilt-replace` whose role has a file holds Legion's title and its Working with Legion section, which tell the role its task, its handoff and its `legion` operations, cut by the driver from the whole composition, and not Legion's whole role text; it holds the file's marker and a first message, and offers the tools of the same launch of `rebuilt`; the merger holds Legion's whole role text |
-| `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | each request of `rebuilt-overlay` holds the daemon's text of the same launch of `rebuilt`, its project spelled as its own, and offers the same tools and lists the same skills |
-| `every-other-source-gives-each-launch-the-same-skills` | the skills of every other source (pi-envoy's, a workspace's, a harness's own; the controller's skills of its default repository are kept apart) are one list for every launch of one harness |
-| `no-deployment-file-or-setting-names-the-repository-role-files` | no leg's `legion.yaml`, no copy of the deployment's instructions, no environment of the daemon or the driver, and under tmux no Oh My Pi profile file or Claude Code settings file (under kubernetes, the pods' model route and providers' Secret) names `.legion/roles`, and a planted copy of the instructions that names it is reported |
-| `legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file` | each role file maps issue kinds to shipped skills in a Markdown table, states repository rules and has no file pointers |
-| `the-start-text-and-ask-reads-see-what-a-control-holds` | an ordinary Oh My Pi session loading superpowers' own extension holds its start text, and one with Oh My Pi's default tools in a terminal offers `ask`, so both absences above are reads that can see |
-
-`TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` (`-tags e2e`, after `bun install`) runs that role-file check without launching roles.
-The check accepts any table heading words.
-The pointer read checks imports, local file links and concrete Markdown or text paths, not instruction verbs.
-Missing tables and file pointers fail on planted copies.
-
-`--control hidden-skill` removes `thermonuclear-code-quality` from the catalog the reviewer reads, so its load fails;
-`--control skill-without-reference` serves each repository skill's `SKILL.md` with no `references/marker.md`, so the controller's read of it fails;
-`--control legion-role-file-omitted` serves the `rebuilt-legion-role-files` leg none of Legion's own role files, so its repository guidance is missing.
-Every other control builds the driver from a scratch copy of the checkout with one change (`control_mutation` in [`lib/role-profile-controls.sh`](#librole-profile-controlssh)):
-
-- `unread-setting`: the loader (`internal/config/stage3.go`) reads `role_profile` and drops it, so the rebuilt project gets today's roles.
-
-- `unread-role-file`: `specs.repositoryRole` (`internal/daemon/specs.go`) reads no repository role file, so each marker is missing.
-
-- `role-file-first`: `runtime.ComposePrompt` (`internal/runtime/systemprompt.go`) puts the repository's text before Legion's role text.
-
-- `precedence-reversed`: `runtime.RepositoryRolePreamble` says the text above applies over the file.
-
-- `replace-keeps-role-text`: `specs.rolePromptPaths` and `ControllerPromptPaths` (`internal/daemon/specs.go`) keep Legion's whole role text under `mode: replace`.
-
-- `replace-drops-working-with-legion`: the composer (`internal/prompts/sections.go`) writes the text a `mode: replace` launch keeps with no section, so its Working with Legion section is gone.
-
-- `overlay-differs`: `prompts.ParseRepositoryRole` (`internal/prompts/repository_role.go`) reads `mode: overlay` as `replace`.
-
-- `unread-controller-skills`: `repositoryRoles.fetch` (`internal/daemon/repository_role.go`) reads none of the controller's repository skills.
-
-- `guidance-in-generic-prompt`: the shipped implementer role text (`internal/prompts/roles/implementer.md`) ends with the CI-lane rule of Legion's own files, so the layer check finds it in Legion's role text.
-
-- `unfiltered-community-skills`: the driver's `prepareTmux` installs the plugins from a scratch source tree instead of the checkout.
-  In that tree alone, pi-legion's `resources_discover` hook returns the complete `skills/` directories of the pinned `superpowers` and `compound-engineering` packages for rebuilt launches, without their role-specific rows.
-  Legion's own selected skills, the controller's repository skills, legacy launches and main's plugins stay unchanged; neither community extension is loaded.
-  `checkSkills` still reads its expected rows from the unchanged checkout and must print `FAIL rebuilt-each-role-lists-its-selected-skills: ` when the real first requests expose the extra community skills.
-
-- `community-agent-package-omitted`: Oh My Pi's launcher (`internal/runtime/tmux/launcher.go`) omits the `--extension` that loads pi-legion's `profiles/rebuilt` package.
-  This is the existing `@legion/rebuilt-agents` package, named by `packages/pi-legion/profiles/rebuilt/package.json`, whose `agents/` supplies `spec-reviewer` and the rebuilt `plan-reviewer`.
-  The ordinary pi-legion plugin still loads, but the real rebuilt launch no longer discovers that package's agents.
-  `checkAgents` still reads the unchanged checkout's definitions and must print `FAIL rebuilt-each-role-offers-its-selected-task-agents: ` for the missing `spec-reviewer` and rebuilt `plan-reviewer`.
-
-Each must end the driver's run with that check's `FAIL` line, or the script fails.
-The two controls above run the same full driver, including its comparison with main.
-They require an immutable comparison commit whose tree this checkout's git store can archive; set `LEGION_E2E_MAIN_COMMIT` to its full 40-character hash where the default fork point is not the intended comparison.
-They do not replace that fixture, the offered-skill rows or the task-agent definitions to make a run pass.
-
-To compile the Go binaries in an off-pod build Job, set `LIVE_RIG_PREBUILT` to a bundle directory built from the same checkout, including any working-copy edits, for Linux amd64.
-The bundle uses the names of `lib/live-rig.sh` where they serve the same purpose, but this proof needs the checkout's listener, not the production-pinned listener, and no `grants.json`.
-
-| File | Used by |
+| Check | What it reads |
 | --- | --- |
-| `envoy-listener` | Every run: this checkout's `packages/envoy/cmd/listener` |
-| `legion` | Every run: this checkout's `packages/daemon/cmd/legion`, passed to runtime launches through `LEGION_E2E_LEGION_BINARY` |
-| `driver` | The proof, `--control hidden-skill` and `--control skill-without-reference`: the normal daemon `-tags e2e` test binary |
-| `driver-<control>` | `--control <control>` only, for each control that builds its own driver: the daemon `-tags e2e` test binary with that control's change below |
+| `<leg>-boot` | The configuration loads and the daemon serves. |
+| `<leg>-…-sends-its-first-request` | Each released launch sends a request with tools. |
+| `<leg>-the-controller-hears-another-session-as-its-profile-says` | The controller drops a peer's message and receives a person's message. |
+| `rebuilt-the-architect-dispatches-the-package-simplification-persona` | The normal architect reads `ce-simplify-code`, its dispatch instructions and its complete package-owned Code Reuse Reviewer persona, then dispatches that actual read result to the offered generic `task` agent. The subagent's own model request must contain the complete brief. |
+| `<leg>-the-reviewer-loads-the-structure-audit-through-its-own-tool` | The reviewer's own read returns the hidden structure-audit skill. |
+| `<leg>-each-prompt-is-the-selected-composition` | The actual request contains the role, backend, repository file, addressing and deployment instructions. |
+| `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer, without its front matter. An absent file adds nothing. |
+| `<leg>-each-repository-role-file-follows-the-precedence-line` | The repository guidance has its heading and precedence rule before the file. |
+| `<leg>-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
+| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI-lane policy and architecture rules appear in the repository layer, not the generic role text. |
+| `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
+| `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog. Generated omissions cannot reduce the required Claude set. |
+| `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion`, or holds community start text. Each has dispatch-first text. |
+| `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` | Replace retains Working with Legion, not the whole role text, while keeping its first message and tools. |
+| `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | Explicit overlay and plain files produce the same prompt, skills and tools. |
+| `every-other-source-gives-each-launch-the-same-skills` | Other plugins, repository discovery and harness skills stay visible. |
+| `no-deployment-file-or-setting-names-the-repository-role-files` | Repository files load without a deployment pointer. A planted pointer is detected. |
+| `legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file` | Repository role tables select shipped skills without importing another guide. |
+| `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
+| `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target. A fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
 
-Only the selected driver is required.
-A missing or empty required file refuses the run; there is no local-build fallback, and a control that builds its own driver never falls back to `driver`.
-The script copies the selected binaries into its own work directory, makes them executable and sets `LEGION_E2E_CHECKOUT_ROOT` to the local checkout for the remote-built driver.
-It still builds and installs the plugins, installs the pinned Claude Code and runs every launch, assertion and control as before.
-With `LIVE_RIG_PREBUILT` unset, the original local builds are unchanged.
+`TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` runs the repository-table check without launching roles.
+It accepts any table heading words and detects missing tables or file pointers on planted copies.
+`TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs` compares the stand-in's objects with Git's objects for the same files.
 
-Run these commands from the repository root in the build Job, with an absolute `TMPDIR` on its scratch volume, then copy the bundle directory to the proof host:
+Each `--control` removes a behavior that the normal proof requires:
+
+| Control | Change | Required failure |
+| --- | --- | --- |
+| `hidden-skill` | Removes the structure audit from the reviewer's catalog. | `rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool` |
+| `skill-without-reference` | Serves repository skills without their reference files. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
+| `legion-role-file-omitted` | Omits Legion's repository role files from that leg's GitHub answers. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
+| `wrong-composition` | Gives the tester the merger's composition in the launch path, not the expectation composer. | `rebuilt-each-prompt-is-the-selected-composition` |
+| `unread-role-file` | Stops `specs.repositoryRole` from reading a repository role file. | `rebuilt-each-role-holds-its-repository-role-file` |
+| `role-file-first` | Places the repository file before Legion's role text. | `rebuilt-each-role-holds-its-repository-role-file` |
+| `precedence-reversed` | Reverses the repository precedence rule. | `rebuilt-each-repository-role-file-follows-the-precedence-line` |
+| `replace-keeps-role-text` | Keeps the whole role text under replace. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
+| `replace-drops-working-with-legion` | Removes Working with Legion from replace composition. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
+| `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
+| `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
+| `guidance-in-generic-prompt` | Puts the repository CI-lane rule into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
+| `unfiltered-community-skills` | Exposes both complete community skill roots instead of the role's row. | `rebuilt-each-role-lists-its-selected-skills` |
+
+The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.
+No community extension runs.
+The script requires a nonzero driver result and the named `FAIL` line for each control.
+No comparison with an old prompt system runs.
+
+The package-removal observation runs in the normal tmux proof, not as a daemon role or a separately mutated driver.
+It records the native plugin listings before and after removal, native uninstall output, installed-link and unpacked-target absence, the retained pi-envoy path and the actual fresh request in `package-removal.json`.
+No disabled-agent setting, alternate catalog, agent filter or `--no-extensions` causes the absence.
+Startup failure, no model request, or a request without `task` fails the observation; none counts as agent absence.
+The normal daemon-role launches remain the canonical positives on both harnesses.
+
+The simplification observation checks the pinned skill's actual persona interface, not a nonexistent simplification task-agent ID.
+It uses the existing stand-in and the normal architect's own read and task tools, with one unconditional package persona as the interface witness.
+`report.json` records `simplificationPersona.reads` (source paths and digests, actual read-result requests and complete-content flags), the captured generic dispatch and result, and `subagentRequest` with `subagentReceivedCompleteBrief`.
+The dispatched brief comes from the launched process's successful complete persona read, not a prompt fabricated from an expected fixture.
+The read of the package source alone, a successful dispatch response alone, or a parent echo cannot pass: the generic subagent must send its own actual request containing that complete brief.
+This is deterministic interface evidence, not a review judgment, pressure test or full simplification run.
+
+For off-pod compilation, set `LIVE_RIG_PREBUILT` to binaries built from the same checkout, including its working-copy edits.
+The bundle contains `envoy-listener`, `legion`, `driver` and `driver-<control>` for each mutating control.
+Missing selected binaries refuse the run, with no local-build fallback.
+The script still installs the plugins and pinned Claude Code, then runs the native launches.
+
+Build the bundle from the repository root in a build Job:
 
 ```sh
 root=$PWD
@@ -1318,46 +1284,33 @@ bundle=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-bundle.XXXXXXXX")
 go -C "$root/packages/envoy" build -o "$bundle/envoy-listener" ./cmd/listener || exit 1
 go -C "$root/packages/daemon" build -o "$bundle/legion" ./cmd/legion || exit 1
 go -C "$root/packages/daemon" test -c -tags e2e -o "$bundle/driver" ./internal/daemon || exit 1
-
-# Each control that builds its own driver builds it from one scratch copy of the checkout's Go
-# workspace, changing one file of it and putting that file back after, so each build after the
-# first takes Go's build cache of every package its change does not reach
-# (lib/role-profile-controls.sh).
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
 note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
 copy_control_tree "$root" "$tree"
-for control in unread-setting unread-role-file role-file-first precedence-reversed replace-keeps-role-text \
+for control in wrong-composition unread-role-file role-file-first precedence-reversed replace-keeps-role-text \
   replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt \
-  unfiltered-community-skills community-agent-package-omitted; do
+  unfiltered-community-skills; do
   build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
 done
 rm -rf "$tree"
 printf 'Bundle: %s\n' "$bundle"
 ```
 
-On the proof host, use that bundle with the same prerequisites and environment as the local-build run:
+Run the proof and every control on the proof host with that `LIVE_RIG_PREBUILT` bundle.
+The host needs amd64 Linux, Go, Git, jj 0.38 or later, Bun, npm, jq, awk, tar, Python 3 and tmux.
+`lib/build-tmux.sh` builds tmux under `TMPDIR` when it is absent.
+`LEGION_TEST_PG_DSN` names loopback PostgreSQL.
+`LEGION_OMP_PATH` defaults to `/opt/omp/bin/omp`.
+`LEGION_E2E_CLAUDE_CODE_PIN` defaults to `/opt/legion/claude-code`, whose pinned release installs under `TMPDIR`.
+`LEGION_E2E_REPOSITORY` defaults to `octocat/Hello-World`.
+No model route or secret is required.
 
-```sh
-export LIVE_RIG_PREBUILT=/absolute/path/to/role-profile-tmux-bundle
-bash scripts/e2e/role-profile-tmux.sh
-bash scripts/e2e/role-profile-tmux.sh --control hidden-skill
-bash scripts/e2e/role-profile-tmux.sh --control <control>   # each control above, with its driver-<control> where it builds one
-bash scripts/e2e/role-profile-tmux.sh --control unfiltered-community-skills
-bash scripts/e2e/role-profile-tmux.sh --control community-agent-package-omitted
-```
-
-It runs on an amd64 (x86_64) Linux host with `go`, `git`, `jj` 0.38 or later, `bun`, `npm`, `jq`, `awk`, `tar`, `python3` and `tmux`, which `lib/build-tmux.sh` builds under `TMPDIR` where none is on `PATH`, and a loopback PostgreSQL (`LEGION_TEST_PG_DSN`).
-`LEGION_OMP_PATH` (default `/opt/omp/bin/omp`) is the Oh My Pi every pane runs, and Claude Code is the pin `LEGION_E2E_CLAUDE_CODE_PIN` (default `/opt/legion/claude-code`) holds, installed under `TMPDIR` with `npm ci`.
-No model route and no secret: every model is the stand-in.
-`LEGION_E2E_REPOSITORY` (default `octocat/Hello-World`) is the issues' repository, and `LEGION_E2E_MAIN_COMMIT` (default the fork point of the working copy and `main@origin`, or `git merge-base HEAD origin/main` in a git checkout) is main's commit, whose tree `git archive` takes from the checkout's own store.
-A hosted runner's checkout holds no commit but its own, which is why the proof runs in a Legion issue pod or on a devbox.
-The run makes every directory under `TMPDIR`, main's tree and both `node_modules` among them, and removes them on any exit, after it kills every process carrying its mark (`LEGION_E2E_RUN`), a tmux server a driver ended by its deadline left behind among them.
-One role runs at a time, so the pod holds one agent process of the run at a time beside the daemon, the listener and `nats-server`, all in the driver's process tree.
-`ROLE_PROFILE_TMUX_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `run.log` and `transcript.log`, every build's log under `logs/`, the driver's `proof.log`, every request under `requests/`, each leg's `legion.yaml`, deployment instructions, daemon log and diffs under `legs/`, each copy of the scratch repository under `scratch-repository/`, each pane's output under `panes/` (tmux's `pipe-pane`, which the tmux server runs beside the pane, so no pane's processes change), the directory of each Claude Code launch that sent no first request under `claims/`, and `report.json`, each launch's result.
-main's Claude Code plugins are main's `claude-envoy` build with this checkout's `legion/roles/` copied beside it, since this checkout's daemon refuses a plugin directory without the per-role plugins while a project with no setting loads `legion/` alone.
-main's tree takes this checkout's contract fixtures (`packages/contracts/fixtures/daemon-api/`) before its plugins are packed, so they carry this checkout's daemon contract number, which the daemon holds every process to (it relaunches one that speaks another), while what they send a model stays main's.
+`ROLE_PROFILE_TMUX_EVIDENCE_DIR` keeps transcripts, build logs, `proof.log`, captured requests, per-leg configuration and daemon logs, scratch repository copies and `report.json`.
+It also keeps pane output and the directory of any Claude Code launch that sent no first request.
+The normal tmux run also keeps `package-removal.json` and `control-pi-legion-package-removed.log`; the normal architect's `simplificationPersona` fields refer to its read, dispatch and generic-subagent request captures.
+The run removes its scratch directories and kills processes carrying `LEGION_E2E_RUN` on exit.
 
 ## dispatch-live-stop.sh
 
@@ -2467,8 +2420,9 @@ gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=role-p
 ```
 
 It runs [`role-profile-tmux.sh`](#role-profile-tmuxsh)'s driver on the Sandbox runtime, on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](#libkind-sandboxsh), `legion-role-profile-<pid>`.
-The legs are `omitted`, `rebuilt`, `legacy-after-rebuilt`, `rebuilt-replace`, `rebuilt-overlay`, `rebuilt-no-role-files` and `rebuilt-legion-role-files`, with every check of theirs and of the run that `role-profile-tmux.sh`'s driver makes, and every role is on Oh My Pi, so the `main` leg, the comparison with main, the start-text and `ask` controls and the negative controls are `role-profile-tmux.sh`'s alone.
-The driver's bound is 300 minutes (`-test.timeout`), for the 53 pods its legs launch one at a time.
+The five legs are `rebuilt`, `rebuilt-replace`, `rebuilt-overlay`, `rebuilt-no-role-files` and `rebuilt-legion-role-files`.
+Every role runs Oh My Pi, so ordinary-session controls and negative-control mutations are `role-profile-tmux.sh`'s.
+The driver's bound is 300 minutes (`-test.timeout`).
 The whole daemon boots its own Sandbox runtime factory, image probe included, and each launch is a pod of the worker image `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), read anonymously by digest; `LEGION_E2E_IMAGE` names another.
 The image is published for a branch's head alone, so the hosted row is `dispatch_only`: run `worker-image.yaml` on the branch first.
 The driver runs as a static binary in a container on the kind network, every service of its own bound on that container's address, which the pods reach, beside a Postgres container that holds the daemon's store and the pods' session database.
@@ -4057,7 +4011,7 @@ MODE_SWITCH_EVIDENCE_DIR="$evidence/no-owning-mode" bash scripts/e2e/mode-switch
 Each run ends with `CAPTURED (<arm>)` and exits 0 when it captured its texts, not when the text check passed.
 The person or agent who runs `c-mode-switch` inspects the three directories beside each other; no model reader judges text, and every architect's acts run on the driver's stand-in.
 The driver is `TestTheArchitectIsToldWhenItOwnsTheWorkLive` (`internal/daemon/mode_switch_live_test.go`).
-It runs the daemon (`role_profile: rebuilt`) on the rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md), [`lib/live-rig.sh`](#liblive-rigsh)) in the world `internal/daemon/architect_world_live_test.go` makes.
+It runs the daemon on the rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md), [`lib/live-rig.sh`](#liblive-rigsh)) in the world `internal/daemon/architect_world_live_test.go` makes.
 That world is scratch repositories behind a GitHub stand-in, which also serves a file at a commit, the read of `.legion/roles/<role>.md`.
 Each root issue's working directory is a clone of its repository.
 Its scratch Dispatch is the daemon's and every pane's, and delivers through the rig's listener.
@@ -4089,7 +4043,7 @@ ONE_PROVIDER_EVIDENCE_DIR="$evidence/code-family-refusal" bash scripts/e2e/one-p
 
 The search and default-model-role part of `c-one-provider`.
 The driver is `TestOneProviderSearchAndDefaultRolesLive` (`internal/daemon/one_provider_live_test.go`), whose header says what each step reads.
-The skills and agent definitions it searches are the packed pi-legion's that the rig installs, the packages it bundles included: its `dist/skills`, its `agents/` and `profiles/*/agents/`, and the `skills/` and any `agents/` of each package its manifest's `bundledDependencies` names (`superpowers` and `compound-engineering`).
+The search reads the packed pi-legion's `dist/skills` and canonical `agents/`, plus the skills and agents of each bundled community package.
 A regex names each line that speaks of a family, a provider or a cross-check, kept in `audit-text-lines.json`.
 The daemon's Go source is searched too, with each flagged line and its context kept in `audit-code-lines.json`.
 The driver also reads the shipped default model roles and holds each cross-check role to another vendor family (Claude's anthropic, GPT's openai, Gemini's google, whatever the version) than each role that writes; a model of no family it knows fails the step; `report.json` keeps the roles, their families and the search counts.

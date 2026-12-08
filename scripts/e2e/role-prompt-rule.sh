@@ -2,8 +2,8 @@
 # The live proof that every role whose composition packages/daemon/internal/prompts/size_test.go's
 # ceilings names runs a process launched with the prompt composed for it, and that each composed
 # size, read from that process, is within its ceiling. The whole daemon is booted by the function
-# `legion start` calls, over a real PostgreSQL and a real nats-server, under `role_profile:
-# rebuilt`, and real `omp --mode rpc` panes run under it — the real `legion worker-shim`, this
+# `legion start` calls, over a real PostgreSQL and a real nats-server, with the current roles.
+# Real `omp --mode rpc` panes run under it — the real `legion worker-shim`, this
 # checkout's `legion`, and this checkout's @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi
 # profile of the run's own — each answered by an HTTP model stand-in of the driver's own. The daemon
 # launches seven roles of one tree (its root architect and planner, a child's architect, and the

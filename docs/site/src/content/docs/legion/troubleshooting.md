@@ -777,18 +777,15 @@ again from the store after a refused write`, in [A pod does not come up](#a-pod-
 A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
 of a child's own architect's claim to the architect above that child. Each refusal of an issue's
 claim, including the tree root architect's claim, also produces an alert keyed by its outbox row.
-The daemon [sends it to the alert topic, or to a legacy project's controller while the topic is
-unset](/legion/legion/running-legion/#alerts); a rebuilt project's controller never hears it.
+The daemon [sends it to the alert topic](/legion/legion/running-legion/#alerts).
+The controller never hears it.
 A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
-than one probe interval (`probe_interval_seconds`). Under the default `legacy` profile, it then
-sends the claim and the notice to the controller in a comment that mentions the controller's
-role, and the controller files the defect of the daemon as it files a clear defect. Under
-`role_profile: rebuilt`, the architect sends the claim and the notice to the controller with the
-`legion` tool's `escalate`, as the notice says, and the operator files the defect of the daemon:
-the notice tells the operator to find the claim's two log lines in the daemon's log. Either way
-the defect names the claim, its two log lines, the SQLSTATE and the constraint.
+than one probe interval (`probe_interval_seconds`).
+The architect sends the claim and notice to the controller with the `legion` tool's `escalate`, as the notice says.
+The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
+The notice tells the operator where to find those lines.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
@@ -921,11 +918,9 @@ rest on its approval or its open Dispatch children, and the refusal names which)
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
-controller under the default `legacy` profile restarts the tree when it finds no cause or the
-cause is gone, and asks a person whether to park it when the cause stays. Under
-`role_profile: rebuilt`, it relaunches the architect with `retry`, which keeps its session, and
-when the failure's cause stays it moves the tree to the backlog itself and names it in the daily
-view, asking no person. A child's own architect
+controller relaunches the architect with `retry`, which keeps its session.
+When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
 What brings a root's architect back depends on where its tree stands:
@@ -936,8 +931,7 @@ What brings a root's architect back depends on where its tree stands:
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  once the root's claims have stopped, in that turn or at a later walk of the parked roots, as
-  `skills/legion-controller/references/session.md`, "Restarting a root", says under `legacy`):
+  once the root's claims have stopped, in that turn or at a later walk of the parked roots):
   leave the claim as it is. The tree's re-admission retries
   it at a new generation; a retry by hand would run it outside the admission cap, and it would be
   sent no catch-up. To restart the tree by hand, write

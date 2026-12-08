@@ -19,7 +19,6 @@ GATE = gate("pi_shared", "pi-shared", reads=reads(
                                         "`packages/pi-shared/test/community-packages.test.ts#every skill a row names is in the package each plugin installs` reads"),
     ("packages/claude-envoy/package.json", "`packages/pi-shared/test/community-packages.test.ts#manifest` reads claude-envoy's devDependencies pins, and its install puts the packages that row reads"),
     ("packages/*/agents/**", "`packages/pi-shared/test/community-packages.test.ts#PACKAGED_TEXT` lists the packaged trees and holds each to no copy of a community package's text"),
-    ("packages/*/profiles/*/agents/**", "`packages/pi-shared/test/community-packages.test.ts#PACKAGED_TEXT` lists the packaged trees, a profile's agents among them, and holds each to no copy of a community package's text"),
     (f"{DAEMON}/internal/workspace/stale-git-lock-note.txt",
      "`packages/pi-shared/src/git-lock.test.ts#daemonNote` reads it and holds git-lock.ts's copy to it"),
 ) + envoy_client_dep("packages/pi-shared/tsconfig.json paths @legion/envoy-client/errors; src imports "

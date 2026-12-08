@@ -248,7 +248,7 @@ jobs:
       # The release's pack (release.yaml's pi_legion_build job), which is also this job's build: the
       # manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh, which bundles
       # legion.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package whose
-      # license cannot be determined) and stages both catalogs' skills. The listing shows the
+      # license cannot be determined) and stages the role catalog's five Legion skills. The listing shows the
       # tarball ships those, its agents/, and nothing of the Envoy plugin's: no envoy.js, none of
       # its skills. The manifest declares this tree's daemon API contract as
       # `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every pack writes it: the
@@ -264,10 +264,10 @@ jobs:
             || { echo "::error::the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract"; exit 1; }
           listing=$RUNNER_TEMP/pi-legion-listing
           tar tzf ../../out/pr-artifacts/*.tgz > "$listing"
-          for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-pr-state/SKILL.md package/dist/skills/legion-stalled-work/SKILL.md package/dist/skills/legion-worker/SKILL.md package/agents/deep-worker.md; do
+          for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-pr-state/SKILL.md package/dist/skills/legion-stalled-work/SKILL.md package/dist/skills/legion-retro/SKILL.md package/agents/deep-worker.md; do
             grep -qxF "$shipped" "$listing" || { echo "::error::the pi-legion tarball does not ship $shipped"; exit 1; }
           done
-          for envoy in package/dist/envoy.js package/dist/skills/dispatch/ package/dist/skills/using-dispatch/ package/dist/skills/asking-well/; do
+          for envoy in package/dist/envoy.js package/dist/skills/dispatch-first/ package/dist/skills/using-dispatch/ package/dist/skills/asking-well/; do
             if grep -qF "$envoy" "$listing"; then
               echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's"
               exit 1

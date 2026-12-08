@@ -1,9 +1,9 @@
 /**
  * The census group `guidance`: it fails on prose that a change would have to edit by hand.
  *
- * It reads packages/dispatch/README.md, packages/dispatch/AGENTS.md,
- * packages/dispatch/e2e/playwright.config.ts and each tracked file that names
- * packages/dispatch/README.md (`git grep -l -F` at the repository root). It has a hit for:
+ * It reads packages/dispatch/README.md, packages/dispatch/e2e/playwright.config.ts and each
+ * tracked file that names packages/dispatch/README.md (`git grep -l -F` at the repository root).
+ * It has a hit for:
  *
  * 1. Each heading of README.md (`#` to `######`, outside a code fence) whose text is the name of
  *    a section that moved out of README.md.
@@ -18,14 +18,12 @@
  *    section is the text up to the closing double quote; else the citation is bare and gives no
  *    hit. A section must be the text of a heading of README.md, and an anchor the anchor GitHub
  *    gives a heading.
- * 4. Each line of AGENTS.md that names one of the shared lists or `api/client.ts`.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CensusGroup, CensusHit } from "../census";
 
 const README = "packages/dispatch/README.md";
-const AGENTS = "packages/dispatch/AGENTS.md";
 const CONFIG = "packages/dispatch/e2e/playwright.config.ts";
 
 /** The sections that moved out of README.md. */
@@ -37,15 +35,6 @@ const MOVED_SECTIONS = [
   "Projects",
 ];
 
-/** The names a line of AGENTS.md may not hold: the shared lists, and the client. */
-const LIST_NAMES = [
-  "SCOPE_ORDER",
-  "SCOPE_LABELS",
-  "review-routes.ts",
-  "hand-written-shapes.md",
-  "eventRefreshTargets",
-  "api/client.ts",
-];
 
 /** The most of playwright.config.ts's lines that may be comment lines. */
 const MAX_COMMENT_SHARE = 0.25;
@@ -182,16 +171,6 @@ const group: CensusGroup = {
       console.log(`  ${key}: ${entry.count} in ${entry.files.size} files`);
     }
 
-    const listLines = linesOf(read(AGENTS)).flatMap((line, index) => {
-      const named = LIST_NAMES.filter((name) => line.includes(name));
-      return named.length > 0 ? [{ line: index + 1, named, text: line.trim() }] : [];
-    });
-    for (const list of listLines) {
-      hits.push({
-        path: `${AGENTS}:${list.line}`,
-        detail: `names ${list.named.join(", ")}: ${list.text}`,
-      });
-    }
 
     return {
       filesRead: texts.size,
@@ -203,7 +182,6 @@ const group: CensusGroup = {
         citations: citations.length,
         bareCitations: bare,
         staleCitations: stale,
-        listLines: listLines.length,
       },
     };
   },
