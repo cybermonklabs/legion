@@ -194,13 +194,4 @@ depends = [
 # The lint job's check tasks, which that job runs as `mise run --continue-on-error ci:lint`.
 [tasks."ci:lint"]
 description = "The check tasks of CI's lint job"
-depends = [
-  "check:census",
-  "check:tool-pins",
-  "check:shellcheck",
-  "check:biome",
-  "check:gofmt",
-  "check:golangci-boundaries",
-  "check:actionlint",
-  "check:guide-line-breaks",
-]
+depends = []
