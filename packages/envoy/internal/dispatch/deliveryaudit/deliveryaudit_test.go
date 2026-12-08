@@ -38,7 +38,12 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+// TestMain has a past-time answer that names what it may not leave out fail its test
+// (api.PanicOnMisnamedAbsentForTest), as in every test binary that links internal/dispatch/api.
+func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
+	os.Exit(storetest.MainEager(m))
+}
 
 // commentColumns is comments.sql's output contract, in order.
 var commentColumns = []string{

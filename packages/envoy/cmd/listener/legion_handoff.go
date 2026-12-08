@@ -89,10 +89,11 @@ func (h *legionHandoff) clk() clock.Clock {
 
 // legionHandedOff is a hand-off handOffToLegion published: the body, the subject it was published
 // on, and the stream's verdict on it (bus.Client.PublishRetained): whether the stream already held
-// a copy under its MsgId, so it stored nothing new, the sequence of the copy it holds, and whether
-// that verdict answers a resend, which may name this very hand-off's own copy
-// (bus.StoredAck.Resent). A send repeated under one idempotency key, a role publish repeated under
-// one key, and every listener's copy of one bus message after the first all find one. A request
+// a copy under its MsgId, so it stored nothing new, and the sequence of the copy it holds.
+// PublishRetained sends once. Only publishPastInProcess repeats it after an in-process refusal,
+// marking the verdict Resent when an unanswered send may have stored this hand-off's own copy.
+// A send repeated under one idempotency key, a role publish repeated under one key, and every
+// listener's copy of one bus message after the first all find one. A request
 // a hand-off answers is answered the copy the stream holds (answerHandedOff), and the route that
 // made it marks its sender's charge by the verdict, as a publish's own verdict marks it
 // (senderCharge.published).
@@ -285,15 +286,16 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 // the envelope that hand-off carries, read back (storedCopy through handoffCopies), as sender may
 // read it (requestRecord.answerStored): whole for its own sender, and for anyone else the
 // key-taken answer or the envelope handed off for this request. duplicate is whether that copy is
-// another request's, which is when its event_id is not this request's, so a verdict that answers
-// a resend with this request's own hand-off answers no duplicate. The copy is read on the
-// hand-off's own subject, notifications.legion.<project>.agents.<session>, where the hand-off's
+// another request's, which is when its event_id is not this request's. A publishPastInProcess
+// repeat whose verdict names this request's own hand-off answers no duplicate. The copy is read
+// on the hand-off's own subject, notifications.legion.<project>.agents.<session>, where the hand-off's
 // MsgId stored it, never on the agent subject a send's own copy is read on: a message handed off
 // is stored nowhere else.
 //
 // A copy that cannot be read is an error wrapping errStoredCopyUnread, with *item untouched, which
 // each route answers as it answers a hand-off whose publish failed, here the 503 with Retry-After:
-// 1 under storedCopyUnreadablePrefix. After a resend (bus.StoredAck.Resent) the copy may be this
+// 1 under storedCopyUnreadablePrefix. After publishPastInProcess repeats a publish whose
+// unanswered send was refused as still in process (bus.StoredAck.Resent), the copy may be this
 // request's own, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and the 503 says
 // maybe_stored. Each route marks the sender's charge for the hand-off by the stream's verdict on
 // its publish, as publishHeld marks a send's own (senderCharge.published).

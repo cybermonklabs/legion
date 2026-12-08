@@ -33,7 +33,7 @@ func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *
 // is out: the order of a request whose bytes reached the socket and died with it. It requires conn
 // to reconnect within a quarter of the bound from call's start, and call to answer
 // bus.ErrRequestLostWithConnection before half of it: a call that fails that soon failed at the
-// reconnect, and one that waited for its bound fails the row.
+// drop, or at the latest at the reconnect, and one that waited for its bound fails the row.
 func requireLostBeforeHalfTheBound(t *testing.T, relay *testnats.UnansweredRelay, conn *natsgo.Conn, what string, call func(context.Context) error) {
 	t.Helper()
 	relay.Arm(1)
@@ -72,7 +72,7 @@ func requireLostBeforeHalfTheBound(t *testing.T, relay *testnats.UnansweredRelay
 
 // A deregistration's delete of a session's interest record (Registry.Remove with no topics, whose
 // delete is deleteInterest) whose leader read reached the socket and died with it fails with
-// bus.ErrRequestLostWithConnection at the reconnect, rather than waiting out its bound for an
+// bus.ErrRequestLostWithConnection at the drop, rather than waiting out its bound for an
 // answer nothing will send: nats.go fails no request its connection drops. The read is
 // bus.KeyValue.DeleteAtRead's, a stream message get, `$JS.API.STREAM.MSG.GET.KV_<interest
 // bucket>`, on the registry's handle, which is opened on the connection of the client that
@@ -83,7 +83,7 @@ func requireLostBeforeHalfTheBound(t *testing.T, relay *testnats.UnansweredRelay
 // a quarter of the bound, and the deregistration fails before half of it; the deregistration made
 // again on the connection that came back reads the record and deletes it. Control: with
 // deleteInterest's read made without bus.BoundedOn, it waits out its bound and the row fails.
-func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const (
 		holder = "ses_interest_delete_leader_lost"
 		role   = "reviewer"
@@ -115,13 +115,13 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 // A read of the holders of the controller notice lanes a session's topics name
 // (Registry.ReadLaneHolders, which decides that session's consumer filter) whose read of the
 // controller role's claim from the role bucket stream's leader (roleClaimFromLeader) reached the
-// socket and died with it fails with bus.ErrRequestLostWithConnection at the reconnect, rather
+// socket and died with it fails with bus.ErrRequestLostWithConnection at the drop, rather
 // than waiting out its bound. The topic is a controller notice lane, so the claim is read: a
 // stream message get, `$JS.API.STREAM.MSG.GET.KV_<role bucket>`, which the relay drops before the
 // cut. The reconnect takes at most a quarter of the bound, and the read fails before half of it;
 // the read made again on the connection that came back names the claim's holder. Control: with
 // roleClaimFromLeader's read made without bus.BoundedOn, it waits out its bound and the row fails.
-func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestALaneHoldersReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const holder = "ses_lane_holders_leader_lost"
 	role := contracts.ControllerRoleToken("lost")
 	lane, ok := bus.ControllerNoticeLane(role)
@@ -147,14 +147,14 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 
 // A plan made again after a refused registration write (Registry.PlanInterestAfterConflict) whose
 // read of the session's interest record from the bucket stream's leader (readInterest, readLeader)
-// reached the socket and died with it fails with bus.ErrRequestLostWithConnection at the
-// reconnect, rather than waiting out its bound. The read is bus.KeyValue.ReadFromLeader's, a
+// reached the socket and died with it fails with bus.ErrRequestLostWithConnection at the drop,
+// rather than waiting out its bound. The read is bus.KeyValue.ReadFromLeader's, a
 // stream message get, `$JS.API.STREAM.MSG.GET.KV_<interest bucket>`, which the relay drops before
 // the cut. The reconnect takes at most a quarter of the bound, and the plan fails before half of
 // it; the plan made again on the connection that came back is made over the stored record, at its
 // revision. Control: with readInterest's leader read made without bus.BoundedOn, it waits out its
 // bound and the row fails.
-func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const (
 		sessionID = "ses_plan_leader_read_lost"
 		stored    = "notifications.team.stored"
@@ -183,14 +183,14 @@ func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBoun
 
 // A read of a session's interest record from the bucket rather than the cache (Registry.RefreshAt,
 // the read a relay restart makes of the session's row) whose request reached the socket and died
-// with it fails with bus.ErrRequestLostWithConnection at the reconnect, rather than waiting out its
+// with it fails with bus.ErrRequestLostWithConnection at the drop, rather than waiting out its
 // bound. It is readInterest's other read, bus.KeyValue.ReadStored (latestStored for a caller that
 // plans a write), and the record is the session's own row, so it is the direct get alone,
 // `$JS.API.DIRECT.GET.KV_<interest bucket>.$KV.<interest bucket>.<session id>`, which the relay
 // drops before the cut. The reconnect takes at most a quarter of the bound, and the read fails
 // before half of it; the read made again on the connection that came back answers the record.
 // Control: with that read made without bus.BoundedOn, it waits out its bound and the row fails.
-func TestAnInterestRefreshLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+func TestAnInterestRefreshLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	const (
 		sessionID = "ses_interest_refresh_lost"
 		topic     = "notifications.team.stored"

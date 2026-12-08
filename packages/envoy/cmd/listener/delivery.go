@@ -94,9 +94,12 @@ type listenerDeliveryHandlerConfig struct {
 	// ended, or a later send failed, before an answer named that forward's copy: a forward under
 	// msgID reached the stream and may yet be stored, whether or not the error also wraps
 	// bus.ErrForwardNotStored. Otherwise the wait's bus.ErrForwardNotStored means the stream did
-	// not acknowledge storing it inside timeout, and any other error, returned by the publish (a
-	// raw nats.ErrTimeout from its flush included) or by the wait, means the forward is not known
-	// to have left this process.
+	// not acknowledge storing it inside timeout, and bus.ErrRequestLostWithConnection, from the
+	// publish or from the wait (bus.Client.StartRequestStoredTo, bus.PendingForward.Wait), means
+	// the connection was lost before the publish's flush or the stream's acknowledgement came back:
+	// a forward whose publish had gone out may have been stored, and its reply was lost with the
+	// connection. Any other error, returned by the publish (a raw nats.ErrTimeout from its flush
+	// included) or by the wait, means the forward is not known to have left this process.
 	forwardRole func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (wait func() (bus.StoredAck, error), err error)
 	// roleForwards runs the role lane's forwards off its handler (roleForwarder); every delivery
 	// path hands its forwards to it, so it is always set: wireRoleForwarder builds it from the

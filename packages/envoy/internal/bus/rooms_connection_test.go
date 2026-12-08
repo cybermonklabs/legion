@@ -413,9 +413,17 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			flushRoomConnection(t, rig.admin)
 			var got result
 			if row.replace {
-				got = testwait.Receive(t, "the request deadline after replacement", end)
-				require.ErrorIs(t, got.err, context.DeadlineExceeded)
-				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+				// R11: the replacement does not carry the request's reply subscription, so the
+				// named reply sent on it cannot reach the request. The request goes through the
+				// client's confirmed publish and ends with ErrRequestLostWithConnection at the close
+				// of the connection it went out on, the client still running (INFRA-8447, Decision
+				// 7), where it used to wait out its 10 s deadline; the loss does not match
+				// nats.ErrConnectionClosed.
+				got = testwait.Receive(t, "the request's loss at the replacement", end)
+				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection)
+				require.NotErrorIs(t, got.err, nats.ErrConnectionClosed)
+				require.NotErrorIs(t, got.err, context.DeadlineExceeded)
+				require.NoError(t, ctx.Err(), "the request ended only at its deadline")
 				require.Zero(t, got.replies.Read)
 				require.Empty(t, answers)
 			} else {

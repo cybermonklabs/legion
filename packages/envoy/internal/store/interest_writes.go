@@ -313,6 +313,11 @@ func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan Intere
 		read = readLeader
 	}
 	cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
+	if getErr != nil && !errors.Is(getErr, nats.ErrKeyNotFound) && !errors.Is(getErr, ErrMalformedInterest) {
+		// An unread row has no revision to compare. Preserve the request's failure, especially
+		// its connection loss, so the registration retries it without spending a CAS attempt.
+		return Interest{}, getErr
+	}
 	if revision != plan.Revision {
 		return Interest{}, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}
@@ -561,7 +566,7 @@ func (r *Registry) ReadLaneHolders(ctx context.Context, topics ...[]string) (Lan
 // (bus.KeyValue.GetFromLeader) instead of whichever copy of the bucket a direct get reaches, so it
 // answers the newest claim the bucket took, also one written a moment ago. ctx bounds the whole
 // read, and so does its connection (bus.BoundedOn): a read whose connection is lost before the
-// leader answers fails at the reconnect rather than waiting out ctx, since nats.go fails no
+// leader answers fails at the drop rather than waiting out ctx, since nats.go fails no
 // request its connection drops. It answers as RoleClaim answers: a zero claim for a role no record
 // claims (a marker included), the record's revision on the claim, ErrMalformedRoleClaim for a
 // record that is not a claim, and the refusal of a key NATS refuses (bus.ErrRefused). A role

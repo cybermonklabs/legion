@@ -98,9 +98,9 @@ envelope still goes out.
 The listener logs one `github published` line for each topic of each delivery it publishes, with
 the delivery's GUID, its event and action, the topic, the key, the hook target's id
 (`X-GitHub-Hook-Installation-Target-ID`, an App's id for an App's webhook), `result=stored` or
-`result=duplicate`, the stream's answer, and `resent=true` where that answer came to the bus's
-resend after the connection closed under its first send, which counts as `stored` since the first
-send may have stored that copy. A comment or a review also logs a `github sender` line, which
+`result=duplicate`, the stream's answer, and `resent=false`: each publish is sent once.
+If the connection closes under the publish, the webhook fails rather than resending it inside
+that call. A comment or a review also logs a `github sender` line, which
 names the sender and the hook target's type and id. The body's signature covers neither
 `X-GitHub-Delivery` nor the two hook-target headers, so the lines write what they hold of them
 quoted: the `github sender` line `target_type`, `target_id` and `delivery`
@@ -978,18 +978,25 @@ A counted message costs one when the listener stores it, may have stored it or r
 it, whatever the answer is, except where this section says it costs nothing. A role send answered
 `504` costs one whether or not a forward went out, also when the window ended before the first
 forward. The listener does not tell a `504` that forwarded nothing from one whose forward the
-stream may hold. A `503` after the listener sent the
-message to the stream, such as a write whose acknowledgement did not arrive in time, costs one
-too, since the stream may hold it. A message the listener refuses before any store or wake report
-costs nothing, such as a `400`, a `403`, a `413` or a `503` before the listener sent anything,
+stream may hold. A `503` after the listener sent the message to the stream costs one too, since
+the stream may hold it. This includes an acknowledgement that did not arrive in time or was lost
+with the connection. `/v1/messages/send` and `/v1/messages/publish` send ordinary inbox and topic
+publishes once, excluding role-keep retries, and answer such a loss `503` with
+`code: "maybe_stored"` and `Retry-After: 1`.
+A retry under the same event-naming key is answered from the stored copy if the first send landed,
+with `duplicate: true`, and costs nothing. If the first send stored nothing, the retry stores the
+first copy and costs one. A message the listener refuses before any store or wake report costs
+nothing, such as a `400`, a `403`, a `413` or a `503` before the listener sent anything,
 one while it waits for NATS to reconnect among them. A repeat that the listener recognises costs
 nothing too: one the stream answers as a `duplicate`, a repeat of a role message kept for the
 role's next holder, and a repeat of a role forward the route made in the last 10 minutes. So does
 an echo, a role message from the session that holds the role. So does a role message whose keep
 for the role's next holder stored nothing because the stream does not capture the role's kept lane,
-answered with a `503` as above, though its wake report went out. A `duplicate` that answers the
-listener's own second send, made after its connection to NATS closed under the first, costs one,
-since the first may have stored the message. A role send's echo, repeat, `403` or keep that stored
+answered with a `503` as above, though its wake report went out. The bus sends each ordinary inbox
+or topic publish once, excluding role-keep retries, so its duplicate verdict cannot name a copy an
+earlier send of that call stored. The listener can publish again after an in-process refusal of an
+unanswered send. A duplicate on that retry costs
+one because the unanswered send may have stored it. A role send's echo, repeat, `403` or keep that stored
 nothing costs nothing only while the send has made no forward. After an earlier forward of the same
 send it costs one, as any answer then does, since that forward may have stored the message. A
 repeat that finds the count at 0 is refused as a new message is, because the listener reads the

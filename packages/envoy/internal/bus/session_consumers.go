@@ -158,11 +158,13 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // requests, so starting one costs no API call.
 //
 // Every request it sends goes through requestConfirmed: a consumer's info, create, update and
-// delete, the consumer list, the stream read and each stored-message read. So a call made while
-// nats.go reconnects the connection waits for the connection within its ctx, and fails as
-// ErrReconnecting, `bus: NATS is reconnecting`, when ctx ends first or when a request fails while
-// the connection is still not connected. The listener answers that error as a bus that did not
-// answer (cmd/listener sessionDelivery.refused), not as a consumer it could not make.
+// delete, the consumer list, the stream read and each stored-message read. A request made while the
+// connection is down, nats.go reconnecting it or having closed it, answers
+// ErrRequestLostWithConnection at once, unsent, and so does a pull started then: the wait for the
+// connection is the caller's (ConnectSessionConsumers says why). A request that fails while the
+// connection is still not connected fails as ErrReconnecting, `bus: NATS is reconnecting`. The
+// listener answers that error as a bus that did not answer (cmd/listener sessionDelivery.refused),
+// not as a consumer it could not make.
 type SessionConsumers struct {
 	client *Client
 	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,
@@ -191,7 +193,7 @@ type SessionConsumers struct {
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
 	// their lines.
 	logger *slog.Logger
-	// pendingMu guards pending, createFault, deleteAnswerFault and infoFault.
+	// pendingMu guards pending, createFault, deleteAnswerFault, infoFault and recordFault.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -210,6 +212,11 @@ type SessionConsumers struct {
 	deleteAnswerFault func(consumer string) error
 	deleteSendFault   func(consumer string) error
 	infoFault         func(consumer string) error
+	// recordFault, when not nil, runs before each resume record of a session is published
+	// (recordResumeFloorAt), and an error it returns fails that write unsent. It is nil outside
+	// tests (session_resume_closed_test.go), which fail a delete's record while the consumer API
+	// still answers.
+	recordFault func(sessionID string) error
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -230,12 +237,12 @@ type SessionConsumers struct {
 // ConnectSessionConsumers opens SessionConsumers on a Client of its own, named
 // "envoy-session-consumers" unless options name it: it connects as Connect does, as the NATS user,
 // through the proxy and under the remote-NATS rule the environment names, reconnects forever, and
-// dials a replacement for a connection nats.go gave up on. A pull (Pull) in progress at a
-// connection event of that client that loses its request -- a reconnect in place, a close, or a
-// connection dialled to replace a closed one -- ends with ErrSessionPullReconnected, and its
-// caller pulls again (SessionPull.take). A disconnect alone ends no pull (connWatch.lostRequest):
-// the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has heard
-// nothing for twice sessionPullHeartbeat.
+// dials a replacement for a connection nats.go gave up on. A pull (Pull) in progress when that
+// client's connection is lost -- nats.go reporting it dropped, a reconnect in place, a close, or
+// a connection dialled to replace a closed one -- ends with ErrSessionPullReconnected, and its
+// caller pulls again (SessionPull.take). A disconnect alone ends the pull, at nats.go's report of
+// it (connWatch.lostRequest), rather than at the reconnect that follows or with
+// ErrSessionPullStalled once it has heard nothing for twice sessionPullHeartbeat.
 //
 // Every consumer this handle creates or updates carries inactiveThreshold, and
 // SessionConsumerInactiveThreshold when that is zero or negative: the listener passes the
@@ -258,6 +265,14 @@ type SessionConsumers struct {
 // create or record runs before the logger is set, and nothing writes the field while either reads
 // it.
 //
+// Its client answers a request made while its connection is down, nats.go reconnecting it or having
+// closed it, with ErrRequestLostWithConnection at once, unsent, rather than waiting for the
+// reconnect or dialling a replacement first (withLossAtOnce, connForRequest): every caller of a
+// SessionConsumers call holds something - a session's lock, the shared stream read, a relay's
+// restart turn - that a wait for the connection made inside the call would hold for the whole
+// outage. The wait is the caller's, made once it has let go of what it holds (Reconnected, which
+// dials a closed connection's replacement).
+//
 // A server that can skip a message on a consumer filtering on a wildcard and a literal at the same
 // token is refused, naming its version and the fixed releases (natsversion.ConnectedRefusal, which
 // decides on a version the connection reports and waits out one that reports none): every session
@@ -266,7 +281,7 @@ type SessionConsumers struct {
 // messages behind other sessions' traffic with no error. The listener calls this at its start and
 // ends the process on the error, so it refuses to start against such a server.
 func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, logger *slog.Logger, options ...ConnectOption) (*SessionConsumers, error) {
-	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-session-consumers")}, options...)...)
+	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-session-consumers"), withLossAtOnce()}, options...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +329,12 @@ func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 // pulls again. It is a seam for tests, which measure what a relay does with a lost pull; nothing
 // else calls it.
 func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
+
+// CloseConnection closes the client's connection as nats.go closes one it gives up on, with the
+// client still running, so the client's recovery and its callers' waits (Reconnected) dial its
+// replacement. It is a seam for tests, which put a session consumer call under or in front of a
+// closed connection; nothing else calls it.
+func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
 
 // SetDeleteAnswerFault makes every consumer delete the server answered call fault(consumer name)
 // and, when it returns an error, return that error in place of the answer, as a delete whose

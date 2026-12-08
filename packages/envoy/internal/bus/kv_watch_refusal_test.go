@@ -26,9 +26,16 @@ func watchRefusalCreate(name string, filter ...string) string {
 	return jsAPI("CONSUMER.CREATE", append([]string{"KV_" + watchRefusalBucket, name}, filter...)...)
 }
 
-// watchBuilt is what a watch answered: its watcher, or its error.
+// watchBuilt is what a watch's held construction answered: its watcher, or its error.
 type watchBuilt struct {
 	watcher jetstream.KeyWatcher
+	err     error
+}
+
+// watchAnswer is what the watch under test answered: the bus's watcher over the one its
+// construction built, or its error.
+type watchAnswer struct {
+	watcher *KeyWatcher
 	err     error
 }
 
@@ -66,7 +73,7 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 // refusal's signal woke found (WithSignalledRecordRead) to the channel it returns after the
 // client, the held handle and the channel the watch answers on. The watch is the one send that
 // waits on the record while a row runs, so each read handed over is the watch's.
-func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error)) (*Client, *heldWatch, <-chan watchBuilt, <-chan error) {
+func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error)) (*Client, *heldWatch, <-chan watchAnswer, <-chan error) {
 	t.Helper()
 	// Room for more reads than a row can see, one per refusal the connection earns while the
 	// watch waits on the record, where a row earns at most one: the hook never holds the watch.
@@ -93,7 +100,7 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 // wait for the hold reads the answer channel too: a watch that answered never reaches the hold, and
 // the wait fails at once with its answer, where a wait for the hold alone would run on to the test
 // binary's deadline.
-func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error), options ...ConnectOption) (*Client, *heldWatch, <-chan watchBuilt) {
+func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error), options ...ConnectOption) (*Client, *heldWatch, <-chan watchAnswer) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
@@ -111,10 +118,10 @@ func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, K
 	held := &heldWatch{KeyValue: kv.WatchHandle(), started: make(chan struct{}), released: released, release: sync.OnceFunc(func() { close(released) }), built: make(chan watchBuilt, 1)}
 	t.Cleanup(held.release)
 	handle := NewKeyValue(kv.Legacy(), held, kv.Streams())
-	watched := make(chan watchBuilt, 1)
+	watched := make(chan watchAnswer, 1)
 	go func() {
 		watcher, err := watch(ctx, handle)
-		watched <- watchBuilt{watcher: watcher, err: err}
+		watched <- watchAnswer{watcher: watcher, err: err}
 	}()
 	select {
 	case <-held.started:
@@ -184,7 +191,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 	other := watchRefusalCreate("unrelated", bucketKeys+"denied")
 	for _, watch := range []struct {
 		name string
-		call func(context.Context, KeyValue) (jetstream.KeyWatcher, error)
+		call func(context.Context, KeyValue) (*KeyWatcher, error)
 		// own is a grant pattern that refuses every create of this watch's shape, and named is one
 		// create of that shape, of a consumer named "named".
 		own, named string
@@ -193,7 +200,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 	}{
 		{
 			name: "WatchKeys",
-			call: func(ctx context.Context, kv KeyValue) (jetstream.KeyWatcher, error) {
+			call: func(ctx context.Context, kv KeyValue) (*KeyWatcher, error) {
 				return kv.WatchKeys(ctx, "allowed")
 			},
 			own:     watchRefusalCreate("*", bucketKeys+"allowed"),
@@ -202,7 +209,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 		},
 		{
 			name: "WatchFilteredKeys",
-			call: func(ctx context.Context, kv KeyValue) (jetstream.KeyWatcher, error) {
+			call: func(ctx context.Context, kv KeyValue) (*KeyWatcher, error) {
 				return kv.WatchFilteredKeys(ctx, []string{"allowed.a", "allowed.b"})
 			},
 			own:     watchRefusalCreate("*"),
@@ -227,7 +234,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				t.Parallel()
 				client, held, answered, reads := startHeldWatch(t, other, watch.call)
 				refuse(t, client, other)
-				early := func(got watchBuilt) {
+				early := func(got watchAnswer) {
 					held.release()
 					if built := testwait.Receive(t, "what the watch's own create built", held.built); built.err == nil {
 						stopWatch(built.watcher)
@@ -264,7 +271,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				if got.err != nil {
 					t.Fatalf("a watch the grant allows = %v, want its watcher", got.err)
 				}
-				if built := testwait.Receive(t, "what the watch's own create built", held.built); built.watcher != got.watcher {
+				if built := testwait.Receive(t, "what the watch's own create built", held.built); built.watcher != got.watcher.KeyWatcher {
 					t.Fatalf("the watch answered a watcher its own construction did not build")
 				}
 				stopWatch(got.watcher)
@@ -302,7 +309,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				t.Parallel()
 				client, held, answered, reads := startHeldWatch(t, watch.named, watch.call)
 				refuse(t, client, watch.named)
-				var got watchBuilt
+				var got watchAnswer
 				// Either answer passes. The refusal is the one the connection earns while the watch
 				// is held, so the first read the client reports is the watch's read of the record
 				// once the refusal was recorded: one that took it answers the watch from it, before
@@ -321,7 +328,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					t.Fatalf("the watch's own create = %v, want it allowed: the grant refuses only the consumer named %q", built.err, "named")
 				}
 				if got.err == nil {
-					if got.watcher != built.watcher {
+					if got.watcher.KeyWatcher != built.watcher {
 						t.Fatalf("the watch answered a watcher its own construction did not build")
 					}
 					stopWatch(got.watcher)
@@ -353,7 +360,7 @@ func TestTheSignalledRecordReadHookChangesNoAnswer(t *testing.T) {
 	own := watchRefusalCreate("*", bucketKeys+"allowed")
 	named := watchRefusalCreate("named", bucketKeys+"allowed")
 	refusal := `Permissions Violation for Publish to "` + named + `"`
-	watch := func(ctx context.Context, kv KeyValue) (jetstream.KeyWatcher, error) {
+	watch := func(ctx context.Context, kv KeyValue) (*KeyWatcher, error) {
 		return kv.WatchKeys(ctx, "allowed")
 	}
 	for _, row := range []struct {
@@ -361,25 +368,25 @@ func TestTheSignalledRecordReadHookChangesNoAnswer(t *testing.T) {
 		// start starts the held watch on a client of the row's own and returns the client, the
 		// channel the watch answers on, and the channel the client's hook hands its reports to,
 		// nil when the client has no hook.
-		start func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error)
+		start func(t *testing.T) (*Client, <-chan watchAnswer, <-chan error)
 	}{
 		{
 			name: "without the option",
-			start: func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error) {
+			start: func(t *testing.T) (*Client, <-chan watchAnswer, <-chan error) {
 				client, _, answered := startHeldWatchWith(t, own, watch)
 				return client, answered, nil
 			},
 		},
 		{
 			name: "with the option's zero value",
-			start: func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error) {
+			start: func(t *testing.T) (*Client, <-chan watchAnswer, <-chan error) {
 				client, _, answered := startHeldWatchWith(t, own, watch, WithSignalledRecordRead(nil))
 				return client, answered, nil
 			},
 		},
 		{
 			name: "with a hook",
-			start: func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error) {
+			start: func(t *testing.T) (*Client, <-chan watchAnswer, <-chan error) {
 				client, _, answered, reads := startHeldWatch(t, own, watch)
 				return client, answered, reads
 			},

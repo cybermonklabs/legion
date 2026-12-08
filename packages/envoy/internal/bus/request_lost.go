@@ -5,45 +5,75 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
 
 // ErrRequestLostWithConnection ends a request whose connection was lost before its answer came:
-// the connection the request went out on was replaced by another the client dialled, was closed,
-// or reconnected in place (connWatch.lostRequest). The server drops a request with the
-// connection it came on, and nats.go fails none that is waiting for its answer when its
-// connection drops: it fails the pending flushes (processOpErr) but leaves its request map and
-// every sync subscription waiting, so such a request would otherwise wait out its whole deadline
-// for an answer nothing will send.
+// nats.go reported the connection the request went out on dropped - reconnecting, disconnected or
+// closed - or the client found it replaced by another it dialled, closed, or reconnected in place
+// (connWatch). The server drops a request with the connection it came on, and nats.go fails none
+// that is waiting for its answer when its connection drops: it fails the pending flushes
+// (processOpErr) but leaves its request map and every sync subscription waiting, so such a request
+// would otherwise wait out its whole deadline for an answer nothing will send.
 //
 // It is no answer of the server's. The request may have reached the server and been acted on
 // before its answer was lost, so a caller that judges whether a call changed anything counts it
-// as unanswered, and a caller that retries sends it again on the connection that came back, at
-// once rather than after a backoff: the failure says nothing about the request itself.
+// as unanswered, and a caller that retries sends it again on the connection once that connection
+// is back, rather than after a backoff: the failure says nothing about the request itself.
 // Client.requestConfirmed returns it (every session consumer call, the stream read behind them
-// and the stored-message reads), and so do Client.RequestCore (the send route's connection probe),
-// a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads) and a
+// and the stored-message reads), and so do its form for a connection no bus client owns
+// (RequestConfirmedOnConn: the operator's records copy, internal/bus/kvrecords, and the key list
+// of a KeyValue no client owns), Client.RequestCore (the send route's connection probe),
+// a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads), a
 // JetStream request RequestOnConnection makes (the STREAM.INFO of Client.TakeoverRecords and
-// Client.HandoverSuccessors).
+// Client.HandoverSuccessors), and every request the bus's own places wait for beside the watch of
+// a client's connection: each method of a legacy JetStream context the bus builds (namedRequests,
+// refusalReads) but the durable bind's Subscribe, on every context but the stream ensure's, whose
+// requests keep their own bounds (unwatchedJetStream), the role lane's forward
+// (Client.StartRequestStoredTo, PendingForward.Wait), each KeyValue call that waits on the server
+// (Get, GetRevision, Put, PutString, Create, Update, Delete, Purge, Status, ReadStreamState,
+// StoredKeys' pages and tooLarge's read of the stream), the open of a KeyValue's jetstream handle
+// (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop). Rooms.Request returns it too, at a
+// replacement or a close of its running client's connection alone: a drop and a reconnect in place
+// keep its wait.
 //
-// A close, and so the replacement that follows one, is the exception. nats.go then fails each
-// request in its request map and wakes each sync subscription itself, with
-// nats.ErrConnectionClosed, before it runs the close callback the watch hears. A ForceReconnect
-// fails each request in the request map too, with nats.ErrDisconnected, since it leaves the
-// connection open (nats.go@v1.55.0 nats.go:4962-4966, context.go:69-73). So each of those callers
-// but RequestCore, whose channel subscription a close leaves open, can return
-// nats.ErrConnectionClosed for a close and a request in the request map nats.ErrDisconnected for a
-// ForceReconnect, in place of this error.
+// Each of them answers it as a connectionLost, which names the client whose reconnect a retry
+// waits for (Reconnected), none for the form no client owns, whether the request was sent
+// (requestUnsent), and nats.go's own answer where it gave one. On the session consumers' client a
+// request made while its connection is down answers it too, at once and unsent (withLossAtOnce,
+// connForRequest). A close of a running client's connection is such a loss, and so is a
+// ForceReconnect: nats.go fails each request in its request map, and wakes each sync
+// subscription, with nats.ErrConnectionClosed after a close and nats.ErrDisconnected after a
+// ForceReconnect, before it reports the event (nats.go@v1.55.0 nats.go:2664-2678, :4962-4966,
+// :6265, context.go:69-73),
+// and a helper waiting for the request's answer reads that answer as the loss once the connection
+// was lost (closedUnder, lossOf), so such a wait never ends with nats.ErrConnectionClosed on a
+// running client; nor does the flush of a request's confirmed publish, which nats.go fails with
+// that error at a drop or a close (publishConfirmedOn). Two closes are not losses and stay
+// nats.go's nats.ErrConnectionClosed, which callers read as lasting: a client's own stop (Close,
+// Drain), which recovers nothing (lostOrClosed), and a close answer for a handle on a connection
+// the client has replaced, read while the client's connection is connected and has not
+// reconnected since the request began, which no retry on the client's connection answers.
 var ErrRequestLostWithConnection = errors.New("bus: the request was lost with its NATS connection")
 
 // connWatch follows the connection one request, or one pull's requests (SessionPull), went out on,
-// to tell a request the server may still answer from one a connection event dropped.
+// to tell a request the server may still answer from one the connection's loss dropped. It reads
+// two things beside each other: nats.go's own report of the connection dropped, to a status
+// listener of the connection's (life), and the client's connection events (changed).
 type connWatch struct {
 	client *Client
 	// conn is the connection the request goes out on, the client's connection when the watch
 	// began (watchConnection).
 	conn *nats.Conn
+	// life is conn's life when the watch began (connLife): closed at nats.go's first report since
+	// then of conn reconnecting, disconnected or closed, which nats.go sends a status listener from
+	// inside its own status change, before it runs any callback of that change. So the life ends at
+	// a drop while every callback of the connection's is still held behind an earlier one, and its
+	// end takes no lock nats.go holds. nil for a watch that follows no connection, and never closed.
+	life <-chan struct{}
 	// reconnects is conn's reconnect count when the watch began (nats.Conn.Stats): the count
 	// moves on a reconnect in place, which drops the request while the connection stays the same
 	// one.
@@ -55,15 +85,17 @@ type connWatch struct {
 	changed <-chan struct{}
 }
 
-// watchConnection reads the client's connection for a request about to go out on it. The event
-// channel is taken before the connection and its reconnect count are read, so an event between
-// the two is seen rather than leaving the request waiting on an answer the server dropped. An
-// event before the request is sent, which nats.go then sends on the connection that came back,
-// ends it too: the cost is one request sent again, where the cost of missing the event is a wait
-// to the request's deadline. A client with no connection answers a watch whose conn is nil.
+// watchConnection reads the client's connection for a request about to go out on it, and that
+// connection's life (lifeOf). The event channel and the life are taken before the reconnect count
+// is read, so an event or a drop between them is seen rather than leaving the request waiting on
+// an answer the server dropped. An event or a drop before the request is sent, which nats.go then
+// refuses or sends on the connection that came back, ends it too: the cost is one request sent
+// again, where the cost of missing the event is a wait to the request's deadline. A client with no
+// connection answers a watch whose conn is nil, which follows nothing.
 func (c *Client) watchConnection() connWatch {
 	watch := connWatch{client: c, changed: c.ConnectionChanged()}
 	if watch.conn = c.Connection(); watch.conn != nil {
+		watch.life = lifeOf(watch.conn).current()
 		watch.reconnects = watch.conn.Stats().Reconnects
 	}
 	return watch
@@ -71,58 +103,90 @@ func (c *Client) watchConnection() connWatch {
 
 // watchConnectionWithin is watchConnection for a request its caller bounds by ctx. The reconnect
 // count's read waits for nats.go's connection lock (nats.Conn.Stats), which nats.go holds through
-// a reconnect's dial and handshake, so it is made within ctx (readWithin): a read that has not
-// answered when ctx ends reports false, and the request sends nothing and answers as a wait for a
-// reconnecting connection that ctx ended (reconnectWaitEnded), rather than holding its caller
-// until the attempt ends. A ctx that can never end reads it at once on the caller's goroutine.
+// a reconnect's dial and handshake, and so does the registration of the life's status listener
+// on a connection nothing follows yet (lifeOf), so both are made within ctx (readWithin): a read
+// that has not answered when ctx ends reports false, and the request sends nothing and answers as
+// a wait for a reconnecting connection that ctx ended (reconnectWaitEnded), rather than holding
+// its caller until the attempt ends. A ctx that can never end reads it at once on the caller's
+// goroutine.
 func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, bool) {
 	return readWithin(ctx, c.watchConnection)
 }
 
-// lost reports whether a connection event of the client (ConnectionChanged) has dropped the
-// watched request. An event that left the request's connection the client's current one, open,
-// and with its reconnect count unmoved is none of the request's (lostRequest): it is a disconnect
-// the reconnect has not followed yet, or the moment between a reconnect nats.go has installed,
-// which the watch read, and the callback that reports it. The watch goes on past such an event,
-// on the next channel, which it takes before it reads the connection: the reconnect that follows
-// a disconnect closes no channel when none is taken (Client.connectionChangedLocked), so a channel
-// taken after a read that found the connection still unchanged could miss it and wait on for an
-// event that has already come.
+// lost reports whether the watched request is lost: nats.go has reported its connection dropped
+// since the watch began (life), or a connection event of the client (ConnectionChanged) found it
+// lost (lostAtEvent). The life is read first, so a drop ends the request at nats.go's report of
+// it, whether or not the client's disconnect callback has run. An event that left the request
+// unlost is none of its connection's losses: a late callback of a drop and reconnect nats.go had
+// finished before the watch began, or an event of a connection the client dialled beside it. The
+// watch goes on past such an event, on the next channel, which it takes before it reads the
+// connection: the event after it closes no channel when none is taken
+// (Client.connectionChangedLocked), so a channel taken after a read that found the connection
+// unchanged could miss it and wait on for an event that has already come.
 func (w *connWatch) lost() bool {
 	for {
+		if !lifeCurrent(w.life) {
+			return true
+		}
 		select {
 		case <-w.changed:
 		default:
 			return false
 		}
 		w.changed = w.client.ConnectionChanged()
-		if w.lostRequest() {
+		if w.lostAtEvent(nil) {
 			return true
 		}
-		w.client.watchWentOnForTest()
 	}
 }
 
 // lostRequest reports whether the watched request is lost: the connection it went out on can no
-// longer answer it, because the server drops the request when that connection is replaced by
-// another the client dialled, when it is closed, and when it reconnects in place, which leaves
-// the connection the same one and moves its reconnect count. A disconnect alone ends no request:
-// it ends at the reconnect that follows, which is the first moment the caller can send it again,
-// and by then the server has dropped the old connection's request. A pull ended at the disconnect
-// could have its caller publish or pull while the server still held that request, and a message
-// the server delivered to it would wait out the consumer's ack wait.
+// longer answer it, because the server drops the request when that connection drops, which ends
+// its life and leaves it not connected, when it is replaced by another the client dialled, when it
+// is closed, and when it reconnects in place, which leaves the connection the same one and moves
+// its reconnect count. A disconnect alone ends the request: nats.go's report of the drop ends it,
+// not the reconnect that follows. A pull or a request sent again while the server still held the
+// one the drop cut off would draw the server's answer to both, a message it delivered to the
+// lost pull waiting out the consumer's ack wait; so a caller that answers the loss by sending
+// again sends nothing before the reconnect, by when the server has dropped the old
+// connection's requests with it. Its reads of the connection's state wait for nats.go's connection
+// lock, which nats.go holds through a reconnect's dial and handshake, so a watch makes them beside
+// the life (lostAtEvent).
 func (w *connWatch) lostRequest() bool {
-	return w.client.Connection() != w.conn || w.conn.IsClosed() || w.conn.Stats().Reconnects != w.reconnects
+	return !lifeCurrent(w.life) || w.client.Connection() != w.conn || !w.conn.IsConnected() ||
+		w.conn.Stats().Reconnects != w.reconnects
+}
+
+// lostAtEvent is lostRequest read at a connection event, on a goroutine of its own, beside the
+// life: it reports the first of the read's answer and the life's end, which is the loss, and false
+// when done closes first. A drop's event comes after nats.go's report of it, and nats.go may hold
+// its connection lock for the reconnect's handshake by the time the read takes that lock, so a
+// read made on the watch's own goroutine would keep a request the drop ended waiting for the
+// handshake's end. A read left waiting goes on until nats.go lets the lock go; it reads a copy of
+// the watch, so nothing it reads changes under it.
+func (w *connWatch) lostAtEvent(done <-chan struct{}) bool {
+	watch := *w
+	read := make(chan bool, 1)
+	go func() { read <- watch.lostRequest() }()
+	select {
+	case lost := <-read:
+		return lost
+	case <-w.life:
+		return true
+	case <-done:
+		return false
+	}
 }
 
 // bound returns ctx ended, with ErrRequestLostWithConnection as its cause (lostWithConnection),
 // as soon as the watched request is lost, and the func that releases the goroutine watching for
 // that, which the caller defers. A wait that takes no channel but a context - a sync
 // subscription's NextMsgWithContext, a JetStream request handed a context (RequestOnConnection) -
-// waits on it to end at the connection event rather than at ctx's deadline, and so does a wait that
-// must read no state of nats.go's itself (boundedBeside, the wait of BoundedOn and
-// BoundedOnConnection), since the loss is read here. After each event it wakes on it takes the next
-// channel before it reads the connection, as lost does, so a reconnect between the two is seen.
+// waits on it to end at the loss rather than at ctx's deadline, and so does a wait that must read
+// no state of nats.go's itself (boundedBeside, the wait of BoundedOn and BoundedOnConnection),
+// since the loss is read here: at the end of the life, or at a connection event that found the
+// request lost (lostAtEvent). After each event it wakes on it takes the next channel before it
+// reads the connection, as lost does, so an event between the two is seen.
 func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithCancelCause(ctx)
 	go func() {
@@ -130,25 +194,29 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 			select {
 			case <-bounded.Done():
 				return
+			case <-w.life:
+				w.client.lifeEndGateForTest()
+				cancel(ErrRequestLostWithConnection)
+				return
 			case <-w.changed:
 			}
 			w.changed = w.client.ConnectionChanged()
-			if w.lostRequest() {
+			if w.lostAtEvent(bounded.Done()) {
+				w.client.lifeEndGateForTest()
 				cancel(ErrRequestLostWithConnection)
 				return
 			}
-			w.client.watchWentOnForTest()
 		}
 	}()
 	return bounded, func() { cancel(nil) }
 }
 
-// watchWentOnForTest runs the client's watchWentOn test hook, when one is set, on a watch that
-// has taken its next channel after an event that left its request unlost (lost, bound). Nothing
-// outside a test sets it.
-func (c *Client) watchWentOnForTest() {
-	if c.watchWentOn != nil {
-		c.watchWentOn()
+// lifeEndGateForTest runs the client's lifeEndGate test hook, when one is set, right before a
+// watch ends its request at the loss of its connection (bound). Nothing outside a test sets it. A
+// watch of a connection no client owns (RequestConfirmedOnConn) has a nil client, and runs none.
+func (c *Client) lifeEndGateForTest() {
+	if c != nil && c.lifeEndGate != nil {
+		c.lifeEndGate()
 	}
 }
 
@@ -156,4 +224,277 @@ func (c *Client) watchWentOnForTest() {
 // watched was lost with its connection.
 func lostWithConnection(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), ErrRequestLostWithConnection)
+}
+
+// connectionLost is the error a request the loss of client's connection cut off answers. It is
+// ErrRequestLostWithConnection (errors.Is) and nothing else, and names the client whose reconnect
+// the retry waits for (Reconnected). unsent says the request sent nothing: the connection's life
+// had ended before its send (requestUnsent). cause is nats.go's own answer for the request, where
+// it gave one (a close's nats.ErrConnectionClosed, a ForceReconnect's nats.ErrDisconnected), kept
+// for the error's text alone, so a log line still says what nats.go answered while no comparison
+// matches it: a running client's close is a loss, which a caller retries, and not the lasting
+// nats.ErrConnectionClosed of a stopped client (lostOrClosed).
+type connectionLost struct {
+	client *Client
+	unsent bool
+	cause  error
+}
+
+func (e *connectionLost) Error() string {
+	if e.cause != nil {
+		return ErrRequestLostWithConnection.Error() + ": " + e.cause.Error()
+	}
+	return ErrRequestLostWithConnection.Error()
+}
+
+func (e *connectionLost) Is(target error) bool { return target == ErrRequestLostWithConnection }
+
+// Reconnected reports whether err is a request the loss of its client's connection cut off
+// (connectionLost) and that client is connected again within ctx, so the caller sends the request
+// again: it waits for the connection as a publish does (ensureConnWithContext), and dials a
+// replacement for a connection nats.go has closed, until one is connected, ctx ends or the client
+// stops. It reports true only once the client's connection is connected, so a caller that retries
+// on it sends nothing before the reconnect, and false for each other end of that wait. Any other
+// err, and a ctx that has ended, report false at once: the caller answers err as it always did.
+// The caller releases what it holds before it calls this, since the wait lasts as long as the
+// outage.
+func Reconnected(ctx context.Context, err error) bool {
+	var lost *connectionLost
+	if !errors.As(err, &lost) || lost.client == nil || ctx.Err() != nil {
+		return false
+	}
+	return lost.client.ensureConnWithContext(ctx) == nil
+}
+
+// requestUnsent reports whether err is a request that sent nothing, the life of its connection
+// having ended before the send (connectionLost.unsent): the server cannot hold what it asked. A
+// request whose send began is never one, though the loss may have come before its bytes left.
+func requestUnsent(err error) bool {
+	var lost *connectionLost
+	return errors.As(err, &lost) && lost.unsent
+}
+
+// connForRequest is the wait a request on c makes for its connection before it is sent:
+// ensureConnWithContext's, which waits within ctx for a connection nats.go is reconnecting
+// and dials a replacement for one nats.go has closed, except for a request
+// whose caller holds something across it: every request on a client every
+// caller of which holds something across its requests
+// (withLossAtOnce), the session consumers' client, whose callers hold a session's lock, the shared
+// stream read or a relay's restart turn; and a request made under a context its caller marks
+// as made under a lock of its own (WithLockHeld), a session's lock or a role's keep guard,
+// on any client.
+// There a request made while the connection is down, nats.go reconnecting it or having closed it,
+// answers the loss at once, unsent and with no answer of nats.go's as its cause (connectionLost): a
+// wait made here would be made with all of that held, for as long as the outage lasts, and the dial
+// of a closed connection's replacement lasts until a server answers, up to ten attempts a second
+// apart (connectWithContext). The wait is its caller's to make once it has let go of what it holds
+// (Reconnected, which dials that replacement). Whether the connection is up is read within
+// ConnLockWait (upWithinLockWait), with no lock of the client's held: nats.go holds its connection
+// lock through a reconnect's dial and handshake, and a read that lock keeps waiting longer is a
+// reconnect's, so the connection is down. A false "down" on a loaded box costs the caller one
+// loss it need not have had, and holds it no longer. The send that follows an "up" answer takes
+// nats.go's lock as every send does. A client still awaiting its first connection
+// (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
+func (c *Client) connForRequest(ctx context.Context) error {
+	if (c.lossAtOnce || lockHeld(ctx)) && !c.stopped() {
+		c.mu.Lock()
+		conn, awaiting := c.Conn, c.awaitingConnection
+		c.mu.Unlock()
+		if conn != nil && !awaiting {
+			if !upWithinLockWait(conn) {
+				return &connectionLost{client: c, unsent: true}
+			}
+			return nil
+		}
+	}
+	return c.ensureConnWithContext(ctx)
+}
+
+// lockHeldKey is the key WithLockHeld marks a context with.
+type lockHeldKey struct{}
+
+// WithLockHeld returns ctx marked as the context of calls its caller makes while it holds a lock of
+// its own across them: a session's lock (cmd/listener's sessionLocks), a role's keep guard
+// (roleKeepGuards). A call made under it while its connection is down sends nothing and answers the
+// loss at once, unsent, rather than wait for the connection with that lock held: a request's wait
+// for its connection (connForRequest), BoundedOn's and BoundedOnConnection's, and the resend a
+// stored publish makes once its connection is back (sendStored), which it leaves to its caller. The
+// caller lets its lock go, waits for the connection (Reconnected)
+// and takes the lock again before it makes the call again.
+// Every request on the session consumers' client answers so, marked or not,
+// since every caller of that client holds such a lock (withLossAtOnce). The mark is a value of ctx,
+// so a context made from ctx carries it, context.WithoutCancel's among them.
+func WithLockHeld(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lockHeldKey{}, true)
+}
+
+// lockHeld reports whether ctx is marked by WithLockHeld.
+func lockHeld(ctx context.Context) bool {
+	held, _ := ctx.Value(lockHeldKey{}).(bool)
+	return held
+}
+
+// lostIfClosed is err, nats.go's answer for a call the bus made directly on conn, the client's
+// connection as the call began, rather than through a request that watches it: the loss of that
+// connection (connectionLost, unsent when nats.go refused the call before writing anything, and
+// with err as its cause) when err is nats.go's answer for a close (closeAnswer)
+// on a running client, and err as it is otherwise. Two such calls read it:
+// the dial of a closed connection's replacement that found no server
+// (ensureConnWithContext), and a core publish whose publish or flush nats.go
+// answered for a close (PublishCoreContext). A running client's close is a loss its caller retries
+// once the connection is back (Reconnected), as a request answers it (lostOrClosed). A stopped
+// client's close stays nats.go's error, which its caller reads as lasting, and so does a call made
+// with no connection to lose (a nil conn), and any call on a nil c, a connection no client owns.
+func (c *Client) lostIfClosed(err error, conn *nats.Conn, unsent bool) error {
+	if c == nil || conn == nil || !closeAnswer(err) || c.stopped() {
+		return err
+	}
+	return &connectionLost{client: c, unsent: unsent, cause: err}
+}
+
+// upWithinLockWait reports whether conn can take a send now, connected or draining, as
+// ensureConnWithContext reads it, from a read of its status made within ConnLockWait (readWithin):
+// a read that has not answered by then waits for the connection lock nats.go holds through a
+// reconnect's dial and handshake, and reads down.
+func upWithinLockWait(conn *nats.Conn) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+	defer cancel()
+	status, answered := readWithin(ctx, conn.Status)
+	return answered && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS)
+}
+
+// closeAnswer reports whether err is nats.go's answer for a close of its connection: the
+// connection closed, draining, its drain timed out, no server left to reconnect to, or a forced
+// reconnect that cut the request off, which nats.go v1.55.0 answers nats.ErrDisconnected
+// (newRequest, nats.go:4962-4966).
+func closeAnswer(err error) bool {
+	return errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) ||
+		errors.Is(err, nats.ErrDrainTimeout) || errors.Is(err, nats.ErrNoServers) ||
+		errors.Is(err, nats.ErrDisconnected)
+}
+
+// closedUnder reports whether err, a request's answer, is nats.go's answer for a close of the
+// watched connection (closeAnswer) given once that connection was lost: its life has ended, or it
+// is not connected, or it has reconnected since the watch began. nats.go answers a request a close
+// cut off before it reports the close (close clears the pending requests and wakes each sync
+// subscription, nats.go v1.55.0 :6265, before changeConnStatus, :6321), and a ForceReconnect
+// answers each pending request nats.ErrDisconnected before it reports the connection reconnecting
+// (:2664-2678), so the answer can come before the life's end. The same answer while the connection
+// is still connected and has not reconnected since the watch began is a handle's of an earlier
+// connection the client has since replaced, which no retry on the client's connection answers, so
+// it stays nats.go's: its caller reads it as lasting. A watch that follows no connection names
+// nothing.
+//
+// The read of the connection's state waits for nats.go's connection lock, which nats.go holds
+// through a reconnect's dial and handshake, so it runs on a goroutine of its own beside the life
+// and is waited for at most ConnLockWait: a lock held longer is a reconnect's, and the answer is
+// lost.
+func (w connWatch) closedUnder(err error) bool {
+	if w.conn == nil || !closeAnswer(err) {
+		return false
+	}
+	if !lifeCurrent(w.life) {
+		return true
+	}
+	conn, reconnects := w.conn, w.reconnects
+	up := make(chan bool, 1)
+	go func() { up <- conn.IsConnected() && conn.Stats().Reconnects == reconnects }()
+	budget := time.NewTimer(ConnLockWait)
+	defer budget.Stop()
+	select {
+	case connected := <-up:
+		return !connected
+	case <-w.life:
+		return true
+	case <-budget.C:
+		return true
+	}
+}
+
+// lossOf is err, the answer of a request made under ctx and waited for under bounded (bound's
+// context), named, and whether it named it: the loss when the watch ended the request
+// (lostWithConnection) or when err is nats.go's answer for the watched connection's close
+// (closedUnder), on a running client the connectionLost of the request, sent, with nats.go's
+// answer as its cause (lostOrClosed). An err that is a loss already, an inner call's, is returned
+// as it is, so its fields are the call's that went out; so is any other err, and every answer once
+// ctx has ended.
+func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool) {
+	var lost *connectionLost
+	if err == nil || ctx.Err() != nil || errors.As(err, &lost) {
+		return err, false
+	}
+	if lostWithConnection(bounded) {
+		return w.client.lostOrClosed(nil, false), true
+	}
+	if w.closedUnder(err) {
+		return w.client.lostOrClosed(err, false), true
+	}
+	return err, false
+}
+
+// lostOrClosed is the error of a request the loss of c's connection cut off, cause being nats.go's
+// own answer for it, if any: the connectionLost a running client's caller retries (Reconnected),
+// and on a client that was stopped (Close, Drain) nats.ErrConnectionClosed, cause itself when it is
+// that error, since such a client's connection is gone for good and every caller reads that error
+// as lasting. A nil c is a connection no client owns (RequestConfirmedOnConn): nothing stops it
+// but its own close, which is a loss as a drop is, and its connectionLost names no client, so
+// Reconnected reports false for it and its caller answers the loss as it is.
+func (c *Client) lostOrClosed(cause error, unsent bool) error {
+	if c == nil || !c.stopped() {
+		return &connectionLost{client: c, unsent: unsent, cause: cause}
+	}
+	if errors.Is(cause, nats.ErrConnectionClosed) {
+		return cause
+	}
+	return fmt.Errorf("%w: %w", errStopped, nats.ErrConnectionClosed)
+}
+
+// closedIfStopped is err, the answer of a wait for a connection, as nats.ErrConnectionClosed too
+// when the client was stopped (errStopped): a request made on a stopped client answers nats.go's
+// close error, which its caller reads as lasting.
+func closedIfStopped(err error) error {
+	if errors.Is(err, errStopped) && !errors.Is(err, nats.ErrConnectionClosed) {
+		return fmt.Errorf("%w: %w", err, nats.ErrConnectionClosed)
+	}
+	return err
+}
+
+// sentNothingWhileDown reports whether err, a request's answer while ctx runs, is a send nats.go
+// refused because the request's connection was down as the request was about to go out: nats.go
+// refuses every send while it reconnects a connection (nats.ErrReconnectBufExceeded, the client
+// keeping no reconnect buffer, and nats.ErrConnectionReconnecting), and a request whose
+// connection's life ended before its send, on a connection nats.go has not closed, answers the same
+// (unsentAtLoss). The server holds nothing of such a request, so requestConfirmed, RequestCore and
+// RequestOnConnection answer it as a request made while the connection is down: they wait for the
+// connection within ctx and send it once it is back.
+func sentNothingWhileDown(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting))
+}
+
+// unsentAtLoss is the answer of a request to subject whose connection's life ended after the
+// request's wait for the connection and before its send, so the request sends nothing: on a
+// connection nats.go has closed, the loss, unsent, on a running client,
+// and nats.ErrConnectionClosed on a stopped one (lostOrClosed), as a close
+// of a running client's connection and the client's own stop answer a request;
+// on a connection that is down, nats.go's refusal of a send while it
+// reconnects (sentNothingWhileDown), which its caller answers by waiting for the connection. The
+// read of whether conn is closed waits for nats.go's connection lock, so it is made within ctx
+// (readWithin), and a read that has not answered is one made during a reconnect's handshake: the
+// connection is down.
+func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
+	if closed, read := readWithin(ctx, conn.IsClosed); read && closed {
+		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
+	}
+	return Reconnecting(nats.ErrConnectionReconnecting)
+}
+
+// refusedAtSend is err, the error of a request's subscribe of its reply inbox, which nats.go gave
+// before anything of the request was sent, as unsentAtLoss names it: a refusal for the close of the
+// connection (closeAnswer) is the loss, unsent, on a running client and nats.ErrConnectionClosed on
+// a stopped one. Any other err is returned as it is.
+func (c *Client) refusedAtSend(subject string, err error) error {
+	if closeAnswer(err) {
+		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(err, true))
+	}
+	return err
 }

@@ -208,11 +208,13 @@ func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStre
 // member that has not yet applied a create, which answers "stream not found" for it
 // (bucketAppliedInterval): after a create (streamStep.awaitsApply) that answer is read again. A
 // read the server leaves unanswered (unanswered) says nothing of the stream, so it is read again,
-// as sentAgain sends a request again. Each read is waited for up to the read limit of ctx's run of
-// reads (limitedRead), so one lost read costs the start a fraction of a second rather than the
-// caller's whole ten second wait after the fact it waits for is true; a read in flight when ctx
-// ends is abandoned too. A read nats.go refuses while the bus reconnects is returned at once too,
-// named ErrReconnecting, as every request through js is (namedRequests).
+// as sentAgain sends a request again. A read the connection's loss cut off
+// (ErrRequestLostWithConnection), or one refused while it reconnects (ErrReconnecting), waits for
+// the connection before it reads again (awaitStreamReconnect). That wait's RequestTimeout cap ends
+// only that wait, not the start: the next read can wait again until ctx ends or the stream is
+// ready. Each read is waited for up to the read limit of ctx's run of reads (limitedRead), so one
+// lost read costs the start a fraction of a second rather than the caller's whole ten second wait
+// after the fact it waits for is true; a read in flight when ctx ends is abandoned too.
 func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, step streamStep, stream, want, waiting string, short func(*nats.StreamInfo) string) error {
 	behind := "no read of the stream answered yet"
 	limits := readLimitOf(ctx)
@@ -223,7 +225,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 			return fmt.Errorf("%s %s: %s when the wait ended, a read in flight: %s: %w", step, stream, want, behind, context.Cause(ctx))
 		case !answered:
 			behind = fmt.Sprintf("the stream's read drew no answer within %s", wait)
-		case unanswered(err):
+		case unanswered(err) || errors.Is(err, ErrReconnecting):
 			behind = "the stream's read drew no answer: " + err.Error()
 		case step.awaitsApply() && BucketMissing(err):
 			behind = "the member has not applied the create yet: " + err.Error()
@@ -241,9 +243,52 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 				slog.String("behind", behind),
 				slog.String("retry_in", bucketAppliedInterval.String()))
 		}
+		awaitStreamReconnect(ctx, limits.clock, js, err)
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
 			return fmt.Errorf("%s %s: %s when the wait ended: %s: %w", step, stream, want, behind, ended)
 		}
+	}
+}
+
+// jetStreamConn exposes the connection a legacy JetStream context sends on, through the wrappers
+// that name its requests, read refusals and give requests their context.
+type jetStreamConn interface {
+	connection() *nats.Conn
+}
+
+// streamConn finds the connection beneath the wrappers a start's context can carry. Embedding
+// nats.JetStreamContext does not promote a wrapped value's connection method, so the refusal and
+// context wrappers are unwrapped explicitly.
+func streamConn(js nats.JetStreamContext) *nats.Conn {
+	for {
+		switch wrapped := js.(type) {
+		case refusalReads:
+			js = wrapped.JetStreamContext
+		case contextRequests:
+			js = wrapped.JetStreamContext
+		case jetStreamConn:
+			return wrapped.connection()
+		default:
+			return nil
+		}
+	}
+}
+
+// awaitStreamReconnect waits for the connection after a read lost with it, or refused while it
+// reconnects. The cap runs on the read limit's clock and ends this wait alone: awaitStream reads
+// again even when the reconnect takes longer.
+func awaitStreamReconnect(ctx context.Context, clk clock.Clock, js nats.JetStreamContext, err error) {
+	if errors.Is(err, ErrRequestLostWithConnection) {
+		awaitReconnect(ctx, clk, err)
+		return
+	}
+	if !errors.Is(err, ErrReconnecting) {
+		return
+	}
+	if conn := streamConn(js); conn != nil {
+		waitCtx, cancel := clk.WithTimeout(ctx, RequestTimeout)
+		defer cancel()
+		_ = awaitConnected(waitCtx, conn)
 	}
 }
 
@@ -308,6 +353,10 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 //
 // So a start that sent a request once through a member in one of those states waited that send's
 // bound out, and ended the program over a send that was never going to be answered.
+//
+// A send the connection's loss cut off is sent again once the client is connected again, waiting
+// at most RequestTimeout on the run's clock each time (awaitReconnect). A send refused while the
+// connection is already reconnecting still answers ErrReconnecting at once.
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
 	var lastErr error
@@ -324,16 +373,28 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		last, lastErr = answer, err
 		logger.Warn("envoy nats stream request unanswered; sending it again",
 			slog.String("request", request), slog.Int("sent", sends), slog.String("error", err.Error()))
+		awaitReconnect(ctx, readLimitOf(ctx).clock, err)
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
 			return last, unansweredUntil(sends, lastErr, ended)
 		}
 	}
 }
 
+// awaitReconnect waits at most RequestTimeout, and no longer than ctx, for the client a lost
+// request was sent through to be connected again. Any other error returns at once.
+func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		return
+	}
+	waitCtx, cancel := clk.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+	Reconnected(waitCtx, err)
+}
+
 // unansweredUntil is sentAgain's error once ended, its context's cause, stopped it: the sends it
-// made with no answer and the last of those sends' errors, nats.ErrTimeout or
-// context.DeadlineExceeded, which unanswered() still reads through it, beside ended. The caller
-// names the request (namedRequest), as it names the server's answers to it.
+// made with no answer and the last of those sends' errors, nats.ErrTimeout,
+// context.DeadlineExceeded or ErrRequestLostWithConnection, which unanswered() still reads through
+// it, beside ended. The caller names the request (namedRequest), as it names the server's answers.
 func unansweredUntil(sends int, last, ended error) error {
 	if last == nil {
 		return fmt.Errorf("no send answered when the wait ended: %w", ended)
@@ -427,19 +488,23 @@ func (r *readLimit) answered(took time.Duration) {
 // limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
 // limit's clock and then abandoned, its answer dropped (Bounded), and it sets limit for the next
 // read of the run from what this one came to: a read the server left unanswered (lost) or one it
-// answered (answered), an error of the server's included, its time read on the same clock. answered
-// is false when the limit or ctx passed first, and wait is the limit the read had, so a caller's
-// error names it. Its callers are the reads a start makes of one request, sent again while
-// unanswered (readAgain), and the reads of a wait on a stream (awaitStream).
+// answered (answered), an error of the server's included, its time read on the same clock. A read
+// lost with its connection or refused while it reconnects leaves the limit as it was: neither
+// says how long the server takes to answer. answered is false when the limit or ctx passed first,
+// and wait is the limit the read had, so a caller's error names it. Its callers are the reads a
+// start makes of one request, sent again while unanswered (readAgain), and of a stream wait
+// (awaitStream).
 func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, error)) (value T, wait time.Duration, answered bool, err error) {
 	wait = limit.limit
 	readCtx, cancel := limit.clock.WithTimeout(ctx, wait)
 	defer cancel()
 	sent := limit.clock.Now()
 	value, answered, err = Bounded(readCtx, nil, read)
-	if !answered || unanswered(err) {
+	switch {
+	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
+	case !answered || unanswered(err):
 		limit.lost()
-	} else {
+	default:
 		limit.answered(limit.clock.Now().Sub(sent))
 	}
 	return value, wait, answered, err

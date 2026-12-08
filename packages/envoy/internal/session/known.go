@@ -147,6 +147,11 @@ type knownSessionsOpts struct {
 	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
 	// scan idle timeout. No deployment sets it.
 	watch []kvwatch.Option
+	// attemptBound is a test's bound on one attempt of the background repair in place of
+	// repairAttemptTimeout (KnownSessions.attemptContext): a context the test ends itself, so a row
+	// reads the attempt let its lock go at its bound without waiting the bound out. No deployment
+	// sets it.
+	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -241,6 +246,9 @@ type KnownSessions struct {
 	retryMax         time.Duration
 	watchOptions     []kvwatch.Option
 	chunkBarrierWait time.Duration
+	// attemptBound is a test's bound on one attempt of the background repair in place of
+	// repairAttemptTimeout (attemptContext), nil outside tests.
+	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -333,6 +341,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
 		conn:         conn,
+		attemptBound: opts.attemptBound,
 		wake:         make(chan struct{}, 1),
 		stopped:      make(chan struct{}),
 	}
@@ -439,7 +448,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 	} else if err != nil {
 		return bus.KeyValue{}, err
 	}
-	serving, err := conn.JetStream(nats.MaxWait(serveWait))
+	serving, err := bus.JetStreamOn(conn, nats.MaxWait(serveWait))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
@@ -559,17 +568,38 @@ func (s *KnownSessions) repairUntilStopped() {
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
 // another caller's lands between them either. The attempt runs until the store stops
-// (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue).
+// (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue), and no
+// longer than repairAttemptTimeout (attemptContext): it holds repairMu throughout, which a
+// reconnect hook's move waits for (repairOnce), and a request of it whose answer the drop of its
+// connection lost would otherwise hold that lock to the request's own bound, which for the open
+// of a bucket the attempt creates is the open's hang guard (bus.EnsureKeyValue), 36 s.
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
+	ctx, cancelAttempt := s.attemptContext(ctx)
+	defer cancelAttempt()
 	result, err := s.attemptRepair(ctx)
 	if err == nil && result == repairNothing {
 		s.repairing = false
 	}
 	return result, err
+}
+
+// repairAttemptTimeout bounds one attempt of the background retry (retryRepair): the attempt
+// holds repairMu, and its requests end with its ctx, so a request the attempt cannot get answered
+// keeps the lock from the reconnect hook's move and from the arms for at most this long. An
+// attempt that runs out is an attempt that failed, and the retry waits and tries again.
+const repairAttemptTimeout = 30 * time.Second
+
+// attemptContext bounds one attempt of the retry at repairAttemptTimeout, or as a test's own bound
+// does (attemptBound).
+func (s *KnownSessions) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.attemptBound != nil {
+		return s.attemptBound(ctx)
+	}
+	return context.WithTimeout(ctx, repairAttemptTimeout)
 }
 
 // repairOnce is one attempt a caller of its own makes, the reconnect hook's move (Rewatch), which

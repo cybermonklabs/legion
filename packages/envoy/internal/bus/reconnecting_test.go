@@ -231,6 +231,11 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the JetStream context: %v", err)
 	}
+	// The client owns conn, so a context JetStreamOn builds ends a read at the drop the hold makes
+	// (TestALegacyJetStreamWrapperRequestEndsAtTheDrop), before cancel. The unwatched context, the
+	// stream ensure's (unwatchedJetStream), keeps the path this row is for: namedRequests' naming of
+	// a read its context ended while nats.go holds the reconnect's handshake.
+	js = unwatchedJetStream(js)
 
 	guard, release := clock.WithShownDeadline(testwait.Context(t))
 	t.Cleanup(release)

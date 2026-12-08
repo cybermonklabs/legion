@@ -146,7 +146,8 @@ func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 
 // RequireLostWithTheConnection is requireLostWithTheConnection (request_lost_test.go) for a test
 // outside the package: call's request on conn is dropped by relay, the link is then cut, and call
-// must answer ErrRequestLostWithConnection at the reconnect.
+// must answer ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the
+// reconnect: at the drop.
 func RequireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, call func(context.Context) error) {
 	t.Helper()
 	requireLostWithTheConnection(t, relay, conn, what, call)
@@ -210,15 +211,6 @@ func WithClosedHook(hook func()) ConnectOption {
 // package's tests only; no production connect can set it.
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
-}
-
-// WithWatchWentOn runs went on the goroutine of each connection watch of the client
-// (connWatch.lost, connWatch.bound) each time a connection event it woke on left its request
-// unlost, once it has taken the channel it waits on next and before it waits there, so a test can
-// land the reconnect that follows a disconnect in that moment. It is compiled into the package's
-// tests only; no production connect can set it.
-func WithWatchWentOn(went func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.watchWentOn = went })
 }
 
 // HookCoverage reads the connection events and how many the successful hook runs covered.

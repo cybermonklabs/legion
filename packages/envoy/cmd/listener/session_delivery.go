@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -117,12 +118,13 @@ type deliveryRefusal struct {
 	// anything is sent.
 	filtered bool
 	// unanswered is set on the refusal of a registration whose consumer call failed because NATS
-	// is reconnecting (bus.ErrReconnecting), and holds that call's error; status, Error and Reason
-	// are then unset. Such a registration is not refused by name, since the bus did not answer it.
-	// The route answers the error as it answers store work the bus did not answer
-	// (registerSession, writeStoreError): 503 with Retry-After: 1 under busUnansweredPrefix, its
-	// reason `bus: NATS is reconnecting`, which is what a new session's registration is answered
-	// when its first bucket read meets the same reconnect.
+	// is reconnecting (bus.ErrReconnecting), or lost its connection and the connection was not
+	// back within the registration's budget (bus.ErrRequestLostWithConnection, unanswered), and
+	// holds that call's error; status, Error and Reason are then unset. Such a registration is not
+	// refused by name, since the bus did not answer it. The route answers the error as it answers
+	// store work the bus did not answer (registerSession, writeStoreError): 503 with Retry-After: 1
+	// under busUnansweredPrefix, its reason the call's error, which is what a new session's
+	// registration is answered when its first bucket read meets the same reconnect.
 	unanswered error
 }
 
@@ -468,11 +470,47 @@ func (m *sessionDelivery) clk() clock.Clock {
 // for that budget's two gaps (subscribeHandler): each read of the connection's state made once ctx
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
-func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) {
+//
+// unlock is the release of the session's lock the registration holds. A repair whose read or call
+// lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
+// back, inside ctx, with that lock released while it waits and taken again after it
+// (relockAfterReconnect); unlock is left holding whatever release the caller makes on its way out.
+func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, unlock *func()) {
 	if m == nil || m.consumers == nil {
 		return
 	}
-	m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+	for {
+		lost := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+		if !m.relockAfterReconnect(ctx, sessionID, unlock, lost) {
+			return
+		}
+	}
+}
+
+// relockAfterReconnect is the one retry of a call this listener makes under a session's lock whose
+// connection was lost (bus.ErrRequestLostWithConnection): it releases the lock *unlock holds, waits
+// for that connection within ctx (bus.Reconnected), takes the lock again into *unlock within ctx
+// once it is back (sessionLocks.lockWithin), and reports whether the caller makes its call again.
+// For any other err, or nil, it does nothing and reports false. The whole of it stays inside ctx: a
+// registration, a relay restart or a repair of the session can take the lock while this waits for
+// the connection, and one that holds it past ctx's end leaves this reporting false at that end
+// rather than waiting for it. A lock it released and did not take again leaves noUnlock in
+// *unlock, so the caller's own release on its way out releases nothing twice.
+func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID string, unlock *func(), err error) bool {
+	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		return false
+	}
+	(*unlock)()
+	*unlock = noUnlock
+	if !bus.Reconnected(ctx, err) {
+		return false
+	}
+	relocked, lockErr := m.locks.lockWithin(ctx, sessionID)
+	if lockErr != nil {
+		return false
+	}
+	*unlock = relocked
+	return true
 }
 
 // registrationCallBudgetOr is the bound on a registration's own consumer call
@@ -512,16 +550,21 @@ const (
 // answers filterWriteSessionGone and the fence reports the one case that leaves something
 // behind - a pass of this repair that wrote a filter before that delete - in a line of its own.
 //
-// A failure is logged, not returned: the caller's answer does not change, the record is deleted
-// or not whatever this call did, and the session's next registration repairs the consumer again.
-// The line names the session, which is what an operator reading a pause in its delivery has to go
-// on.
-func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) {
-	fenceFilterWrite(ctx, m.logger, d.registry, sessionID, after, func() (uint64, filterWriteOutcome) {
+// A failure is logged, and the caller's answer does not change: the record is deleted or not
+// whatever this call did, and the session's next registration repairs the consumer again. A read
+// or a call whose connection was lost (bus.ErrRequestLostWithConnection) comes back, the first of
+// them, nil for every other end, so the caller makes the repair again on the new connection with
+// the session's lock released while it waits (relockAfterReconnect): each pass reads the bucket's
+// newest record and row, so the repair made again is the one the lost pass was. The line names
+// the session, which is what an operator reading a pause in its delivery has to go on.
+func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) error {
+	var lost error
+	end := fenceFilterWrite(ctx, m.logger, d.registry, sessionID, after, func() (uint64, filterWriteOutcome) {
 		if m.beforeRepairPlan != nil {
 			m.beforeRepairPlan()
 		}
-		want, found := m.registeredTarget(ctx, d, sessionID, ackFloor)
+		want, found, err := m.registeredTarget(ctx, d, sessionID, ackFloor)
+		lost = cmp.Or(lost, err)
 		// Only registeredTargetBuilt goes on to the write below; each of the three findings
 		// that build no target leaves the fence something different (registeredFinding).
 		switch found {
@@ -556,6 +599,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			if consumerCallAnswered(err) {
 				return 0, filterWriteNotMade
 			}
+			lost = cmp.Or(lost, lostConnection(err))
 		case start.Created:
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
@@ -572,6 +616,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		}
 		return want.revision, filterWriteLanded
 	})
+	return cmp.Or(lost, lostConnection(end))
 }
 
 // registeredConsumer is what the bucket's newest record and interest row of a session ask of its
@@ -662,28 +707,30 @@ const (
 // sequence, so a start an earlier build or a restored stream left on the session's entry past
 // the stream's end creates no consumer past it.
 //
-// A read that failed is logged rather than returned: the caller's answer does not change, and
-// the session's next registration confirms the consumer again. The line names the session, which
-// is what an operator reading a pause in its delivery has to go on. A record the bucket does not
-// hold and one that records no consumer delivery are the bucket's answers and no failure, so
-// neither is logged here.
-func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) (registeredConsumer, registeredFinding) {
+// A read that failed is logged rather than returned as a finding: the caller's answer does not
+// change, and the session's next registration confirms the consumer again. Its error comes back
+// beside the finding when its connection was lost (bus.ErrRequestLostWithConnection), for the
+// caller that makes the repair again on the new connection (repairRegistered), and nil otherwise.
+// The line names the session, which is what an operator reading a pause in its delivery has to go
+// on. A record the bucket does not hold and one that records no consumer delivery are the bucket's
+// answers and no failure, so neither is logged here.
+func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) (registeredConsumer, registeredFinding, error) {
 	entry, err := d.sessions.Refresh(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
-		return registeredConsumer{}, registeredRecordGone
+		return registeredConsumer{}, registeredRecordGone, nil
 	case err != nil:
 		m.logger.Warn("listener could not read the record of a session whose consumer it is repairing",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return registeredConsumer{}, registeredReadFailed
+		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	case entry.Delivery != session.DeliveryConsumer:
-		return registeredConsumer{}, registeredNoConsumerDelivery
+		return registeredConsumer{}, registeredNoConsumerDelivery, nil
 	}
 	topics, revision, err := storedTopics(ctx, d.registry, sessionID)
 	if err != nil {
 		m.logger.Warn("listener could not read the topics of a session whose consumer it is repairing",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return registeredConsumer{}, registeredReadFailed
+		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	}
 	start := entry.ConsumerStart
 	if ackFloor > 0 {
@@ -693,9 +740,9 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 	if err != nil {
 		m.logger.Warn("listener could not judge the topics of a session whose consumer it is repairing",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return registeredConsumer{}, registeredReadFailed
+		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	}
-	return registeredConsumer{filter: filter, start: start, revision: revision}, registeredTargetBuilt
+	return registeredConsumer{filter: filter, start: start, revision: revision}, registeredTargetBuilt, nil
 }
 
 // mark returns the next of the marks that order registrations against the relay's restarts and
@@ -885,6 +932,14 @@ func versionPart(version string, i int) (int, bool) {
 //
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
+//
+// A read of the stream or a consumer call whose connection was lost
+// (bus.ErrRequestLostWithConnection) is made again once the connection is back, inside the calls'
+// own budget, and the session's lock is released while it waits (bus.Reconnected,
+// relockAfterReconnect): a relay restart or a registration of the session waiting for that lock
+// would otherwise wait the outage out behind this one. The consumer call is a create or an update
+// to this registration's filter, so making it again after one whose answer the loss took is the
+// call the registration would make anyway.
 func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	var delivery listenerwire.SubscribeDelivery
 	if body.Delivery != nil {
@@ -924,8 +979,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
 	streamID, err := m.consumers.StreamID(ctx)
+	for bus.Reconnected(ctx, err) {
+		streamID, err = m.consumers.StreamID(ctx)
+	}
 	if err != nil {
-		return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), noUnlock
+		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
 	var startSeq uint64
 	epoch := delivery.Epoch
@@ -937,7 +995,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if wasStopped {
 		ensure = m.consumers.EnsureAfterStop
 	}
-	start, err := ensure(ctx, body.SessionID, sessionConsumerFilter(body.SessionID, topics), startSeq)
+	filter := sessionConsumerFilter(body.SessionID, topics)
+	start, err := ensure(ctx, body.SessionID, filter, startSeq)
+	for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
+		start, err = ensure(ctx, body.SessionID, filter, startSeq)
+	}
 	if err != nil {
 		// A call the server answered - the grant it may not make, the stream's consumer cap, a
 		// consumer it refused - set no filter, and the registration settles nothing for it: a
@@ -945,7 +1007,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		// which the no-grant backoff exists to stop. A call whose answer did not come back may
 		// have set the plan's filter, and that one is settled against the bucket's newest row
 		// before the registration answers (registerSession, consumerCallAnswered).
-		refusal := m.refused(body.SessionID, err)
+		refusal := m.refused(body.SessionID, lostWaitEnded(ctx, err))
 		refusal.filtered = !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
@@ -1026,7 +1088,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			slog.String("session_id", sessionID), slog.String("stream", bus.Stream), slog.String("error", err.Error()))
 		return consumerLimitRefusal(sessionID)
 	}
-	if errors.Is(err, bus.ErrReconnecting) {
+	if unanswered(err) {
 		// The bus did not answer, so the route answers and logs the error as it does for store
 		// work the bus did not answer (registerSession), and the client reads the reconnect.
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
@@ -1187,8 +1249,9 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 // below is logged, not returned: the consumer then still delivers a topic the session no longer
 // follows, and the plugin drops a frame no followed topic matches.
 //
-// The one failure it returns is a write whose last pass failed because NATS is reconnecting
-// (bus.ErrReconnecting, storedFilterWrite), with the fence's end after it where storedFilterWrite
+// The one failure it returns is a write whose last pass failed because NATS is reconnecting, or
+// whose connection was lost and not back within its budget (unanswered, storedFilterWrite), with
+// the fence's end after it where storedFilterWrite
 // names one. Every other end storedFilterWrite answers - the session's lock not free within the
 // budget, the fence's own ends - is logged there and not returned here. The route answers the
 // reconnect as store work the bus did not answer (writeStoreError), as a registration's consumer
@@ -1217,7 +1280,7 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 	if err != nil || entry.Delivery != session.DeliveryConsumer {
 		return nil
 	}
-	if err := m.storedFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); errors.Is(err, bus.ErrReconnecting) {
+	if err := m.storedFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); unanswered(err) {
 		return fmt.Errorf("set the filter of %s's session consumer: %w", sessionID, err)
 	}
 	return nil
@@ -1266,37 +1329,40 @@ type sessionLocks struct {
 }
 
 type sessionLock struct {
-	sync.Mutex
+	// token holds one value while somebody holds the lock: taking it is a send and releasing it a
+	// receive, so a wait for it can end with a context as well (lockWithin), which a sync.Mutex
+	// cannot.
+	token chan struct{}
 	// users counts the callers holding or waiting for the lock, under sessionLocks.mu.
 	users int
 }
 
-// lock takes sessionID's lock and returns the func that releases it.
+// lock takes sessionID's lock, waiting as long as it takes, and returns the func that releases it.
 func (l *sessionLocks) lock(sessionID string) (unlock func()) {
 	held := l.join(sessionID)
-	held.Lock()
+	held.token <- struct{}{}
 	return l.releaser(sessionID, held)
 }
 
-// lockWithin is lock waiting no longer than ctx: it answers ctx's error, holding nothing, when
-// the lock is not free before ctx ends. A wait it gave up on takes the lock once it is free and
-// lets it go at once, so the lock passes on as it would have.
+// lockWithin is lock waiting no longer than ctx: it answers ctx's error, holding nothing and no
+// longer counted among the lock's callers, when the lock is not free before ctx ends, so a caller
+// that gave up waits on nobody and nobody waits on it. A ctx that has ended takes no lock, a free
+// one included, so a caller told nil holds the lock with ctx still running.
 func (l *sessionLocks) lockWithin(ctx context.Context, sessionID string) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	held := l.join(sessionID)
-	release := l.releaser(sessionID, held)
-	taken := make(chan struct{})
-	go func() {
-		held.Lock()
-		close(taken)
-	}()
 	select {
-	case <-taken:
-		return release, nil
+	case held.token <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-held.token
+			l.leave(sessionID, held)
+			return nil, err
+		}
+		return l.releaser(sessionID, held), nil
 	case <-ctx.Done():
-		go func() {
-			<-taken
-			release()
-		}()
+		l.leave(sessionID, held)
 		return nil, ctx.Err()
 	}
 }
@@ -1310,7 +1376,7 @@ func (l *sessionLocks) join(sessionID string) *sessionLock {
 	}
 	held := l.locks[sessionID]
 	if held == nil {
-		held = &sessionLock{}
+		held = &sessionLock{token: make(chan struct{}, 1)}
 		l.locks[sessionID] = held
 	}
 	held.users++
@@ -1320,13 +1386,19 @@ func (l *sessionLocks) join(sessionID string) *sessionLock {
 // releaser is the func that releases held, sessionID's lock, and counts its caller out.
 func (l *sessionLocks) releaser(sessionID string, held *sessionLock) func() {
 	return func() {
-		held.Unlock()
-		l.mu.Lock()
-		held.users--
-		if held.users == 0 {
-			delete(l.locks, sessionID)
-		}
-		l.mu.Unlock()
+		<-held.token
+		l.leave(sessionID, held)
+	}
+}
+
+// leave counts a caller of held, sessionID's lock, out, and forgets the lock once nobody holds or
+// waits for it.
+func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	held.users--
+	if held.users == 0 {
+		delete(l.locks, sessionID)
 	}
 }
 

@@ -110,8 +110,8 @@ func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope
 }
 
 // mayRead is whether the sender may read held whole: held is the request's own copy (its own
-// event_id, which the bus's resend or a role send's own earlier forward or keep stored), or held
-// names a session and its source and source_session are the request's, where, when the request
+// event_id, stored by publishPastInProcess's repeat or a role send's earlier forward or keep), or
+// held names a session and its source and source_session are the request's, where, when the request
 // proved a session with a broker token, that is held's. A copy that names no session has no owner
 // a caller can prove, so it is whole only for its own request: a caller that names no session,
 // with or without a token, may be anyone that names none, the Legion daemon's role messages
@@ -140,17 +140,18 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // own sender, and for anyone else the key-taken answer or the envelope the route built
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
-// with a new event_id, that no stored message carries. A verdict that answers the bus's own resend
-// after a closed connection (bus.StoredAck.Resent) can name the copy this request's first send
+// with a new event_id, that no stored message carries. The bus sends each publish once.
+// publishPastInProcess can repeat it after an unanswered send was refused as still in process
+// (bus.StoredAck.Resent). A verdict on that repeat can name the copy this request's first send
 // stored, which carries its own event_id: that copy is this request's, answered with no duplicate
 // as any new copy is.
 //
 // A copy that cannot be read is an error wrapping errStoredCopyUnread, with *item untouched, and
 // the charge stays marked by the publish's own answer. A copy that cannot be read after the
-// publish was sent again (bus.StoredAck.Resent: the bus's resend, or publishPastInProcess's after
-// an in-process refusal of a send nothing answered) may be the one this request's first send
-// stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
-// maybe_stored as every answer that may have stored the message does (mayHaveStored).
+// publish was sent again by publishPastInProcess after an in-process refusal of an unanswered send
+// (bus.StoredAck.Resent) may be the one this request's first send stored. That error is
+// bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says maybe_stored as every answer that
+// may have stored the message does (mayHaveStored).
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)

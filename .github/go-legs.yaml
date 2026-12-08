@@ -390,6 +390,7 @@ packages/envoy:
       - internal/pgmigrate                      # 84 s
       - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - loadtest                                # 41 s
+      - internal/measurebounds                  # 28 s (its withheld rows' own bounds, in the pod)
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)
@@ -515,6 +516,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
+      - internal/measurebounds/census           # its tests skip without ENVOY_CENSUS_ROOT (a build Job's run)
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:

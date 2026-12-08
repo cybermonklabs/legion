@@ -125,7 +125,9 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 // ReadRequests lists every read request the bucket holds, each with the revision it holds it at,
 // which DoneReading deletes it at. It reads them in one watch, within ctx and RecordWait, and a
 // watch that ends before it has delivered every request is an error. A value that does not name
-// the head of its own key asks for no read.
+// the head of its own key asks for no read. The watch's stop, once it has delivered every request,
+// ends at the loss of its connection (bus.KeyWatcher.Stop), so a listing whose consumer delete the
+// loss cut off answers at the loss and not at that delete's 5 s.
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, RecordWait)
 	defer cancel()

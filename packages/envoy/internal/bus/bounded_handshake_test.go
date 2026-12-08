@@ -396,30 +396,19 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	bare(t, "once the hold was released")
 }
 
-// A request already waiting for its reply when nats.go begins a reconnect's handshake answers at
-// its own bound. Its reply inbox ends with the wait, and an unsubscribe waits for nats.go's
-// connection lock, which nats.go holds through the handshake. A wait that ends without a reply
-// unsubscribes on a goroutine of its own (endReplies). An unsubscribe on the caller's goroutine
-// would answer the request only when the handshake attempt ends, at the client's connect timeout
-// (connectTimeout, 5 s): the listener's connection probe (RequestCore), a session consumer's
-// request (requestConfirmed) and a role forward's wait for the stream (PendingForward.Wait) would
-// each answer past its bound.
+// Three requests already waiting for their replies answer the loss while nats.go holds the
+// reconnect's handshake: RequestCore, requestConfirmed and PendingForward.Wait. Each answers
+// ErrRequestLostWithConnection within 1 s of nats.go's report of the drop, not at its own bound.
+// In particular, the forward must not wait out its 4 s window. An unsubscribe waits for nats.go's
+// connection lock, so each wait that ends without a reply ends its inbox on another goroutine.
 //
-// The row sends the three requests to a subject a silent subscriber takes and never answers, so no
-// reply and no no-responders answer comes. Once each has reached the subscriber, and the probe and
-// the consumer request have each begun their wait for the reply (the client's replyWaitBegins seam:
-// their publish and flush are confirmed then), it holds the reconnect's handshake. Then the
-// probe's and the consumer request's ctx is cancelled, and the forward's window, 4 s from its send,
-// runs out during the hold. Each answers within 1 s of its own end, within the attempt held when
-// they ended (no later attempt has reached the hold, and nats.go's lock is still held): the probe
-// with ctx's error, the consumer request with `bus: NATS is reconnecting`, which carries ctx's
-// error, and the forward with ErrForwardNotStored.
-//
-// The controls: no request answers before its end, so each was waiting for its reply when the hold
-// began; and once the hold is released, the connection holds as many subscriptions as before the
-// requests, so every unsubscribe left running has landed. The negative control unsubscribes on the
-// caller's goroutine: then no request answers within 1 s of its end.
-func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(t *testing.T) {
+// A silent subscriber takes all three requests without answering them. Before the hold, all
+// three have reached it, the forward's send has confirmed its flush, and both other requests
+// have begun their reply waits (replyWaitBegins). None has answered. After all three answer,
+// no later handshake attempt has reached the hold and RequireLockHeld still finds the lock held.
+// Once released, the connection has its original subscription count: all inboxes were removed.
+// The negative control unsubscribes on the caller's goroutine and misses the 1 s bound.
+func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	const forwardWindow = 4 * time.Second
 	client, hold := heldHandshakeClient(t)
@@ -463,7 +452,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 		_, err := forward.Wait()
 		answers <- answer{what: "PendingForward.Wait", err: err, at: time.Now()}
 	}()
-	// No request answers before its end, so each control wait below reads answers beside its own
+	// No request answers before the hold, so each control wait below reads answers beside its own
 	// channel: a request that answered makes neither fact, and a wait on its channel alone would run
 	// on until testwait gives up near the test binary's deadline, naming the fact and not the answer.
 	beforeAnAnswer := func(what string, fact <-chan struct{}) {
@@ -484,27 +473,20 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	for range 2 {
 		beforeAnAnswer("a request to begin its wait for the reply", waiting)
 	}
-	notYet := func(when string) {
-		t.Helper()
-		select {
-		case got := <-answers:
-			t.Fatalf("control: %s answered %v %s, so it was not waiting for its reply when the hold began", got.what, got.err, when)
-		default:
-		}
+	select {
+	case got := <-answers:
+		t.Fatalf("control: %s answered %v before the hold, so it was not waiting for its reply when the connection dropped", got.what, got.err)
+	default:
 	}
-	notYet("before the hold")
 
+	reports := watchStatus(t, conn)
 	hold.HoldReconnect(t, conn)
-	notYet("before its end, during the hold")
 	attempt := hold.Attempts()
-	// The end's time is read before the cancel: a request woken by it records its answer's time at
-	// once, which can come before a time read after cancel returns (CI's -race run, 792 ns).
-	cancelled := time.Now()
-	cancel()
-	// The forward's end is the deadline StartRequestStoredTo set its window to and Wait reads, not
-	// a clock read of the row's own beside the call.
-	ends := map[string]time.Time{"RequestCore": cancelled, "requestConfirmed": cancelled, "PendingForward.Wait": forward.deadline}
-	guard := time.NewTimer(time.Until(forward.deadline) + heldBound + heldMargin)
+	// The drop's end is nats.go's report of it, read by a listener of the row's own; the requests'
+	// watches read the same report, so an answer can come a moment before the row's reading of it.
+	dropped := testwait.Receive(t, "nats.go's report of the drop", reports.lost).at
+	ends := map[string]time.Time{"RequestCore": dropped, "requestConfirmed": dropped, "PendingForward.Wait": dropped}
+	guard := time.NewTimer(heldBound + heldMargin)
 	defer guard.Stop()
 	got := map[string]answer{}
 	for range 3 {
@@ -520,22 +502,14 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	}
 	testnats.RequireLockHeld(t, conn)
 	for what, end := range ends {
-		a := got[what]
-		if late := a.at.Sub(end); late > heldBound+heldMargin {
+		if late := got[what].at.Sub(end); late > heldBound+heldMargin {
 			t.Errorf("%s answered %s after its end, want within %s", what, late, heldBound+heldMargin)
 		}
-		if a.at.Before(end) {
-			t.Errorf("%s answered %v %s before its end", what, a.err, end.Sub(a.at))
+	}
+	for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
+		if err := got[what].err; !errors.Is(err, ErrRequestLostWithConnection) {
+			t.Errorf("%s answered %v at the drop, want ErrRequestLostWithConnection", what, err)
 		}
-	}
-	if err := got["RequestCore"].err; !errors.Is(err, context.Canceled) {
-		t.Errorf("RequestCore answered %v, want ctx's error", err)
-	}
-	if err := got["requestConfirmed"].err; !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.Canceled) {
-		t.Errorf("requestConfirmed answered %v, want ErrReconnecting with ctx's error", err)
-	}
-	if err := got["PendingForward.Wait"].err; !errors.Is(err, ErrForwardNotStored) {
-		t.Errorf("PendingForward.Wait answered %v, want ErrForwardNotStored", err)
 	}
 
 	releaseUntilConnected(t, hold, conn)
@@ -851,7 +825,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 	case <-time.After(300 * time.Millisecond):
 	}
 	testnats.RequireLockHeld(t, conn)
-	if !lifeCurrent(forward.life) {
+	if !lifeCurrent(forward.watch.life) {
 		t.Fatal("control: the connection left the life the forward's inbox was subscribed in while the write held the lock")
 	}
 	thaw()

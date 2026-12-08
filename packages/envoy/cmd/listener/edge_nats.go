@@ -78,13 +78,16 @@ const edgeStreamRead = 10 * time.Second
 // (bus.WithStartCheck) finds a refusal of the credential in either: the read's own refusal
 // (bus.ErrPublishDenied), or an authorization violation the connection met while the read waited,
 // as when the server took the edge's user away, which reaches the read only as the connection's
-// last error beside a closed connection or a timeout. The read's deadline is armed on c, the
-// start's clock, and shown to nats.go as one it can read (clock.WithShownTimeout): on the
-// process's clock it is the deadline itself, and on a test's fake, which keeps its own to itself,
-// one that bounds nothing, so the read ends where the test moves the fake.
+// last error beside a closed connection or a timeout. A read lost at the drop waits for that
+// connection's reconnect or close before reading its last error: an authorization refusal can
+// arrive only at the reconnect handshake. This caller's wait holds nothing and stays within the
+// read's existing deadline on c (clock.WithShownTimeout), including on a test's fake clock.
 func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Duration) error {
 	ctx, cancel := clock.WithShownTimeout(c, context.Background(), timeout)
 	defer cancel()
+	conn := client.Connection()
+	reconnected := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(reconnected)
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
 	switch {
 	case err == nil:
@@ -92,7 +95,13 @@ func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Durati
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener or Dispatch creates it", bus.Stream)
 	}
-	if last := client.Connection().LastError(); last != nil {
+	if errors.Is(err, bus.ErrRequestLostWithConnection) {
+		select {
+		case <-reconnected:
+		case <-ctx.Done():
+		}
+	}
+	if last := conn.LastError(); last != nil {
 		return fmt.Errorf("edge mode: read the %s stream: %w (the connection's last error: %w)", bus.Stream, err, last)
 	}
 	return fmt.Errorf("edge mode: read the %s stream: %w", bus.Stream, err)

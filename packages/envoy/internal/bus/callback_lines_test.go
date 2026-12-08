@@ -66,13 +66,13 @@ func (h *heldConnectionLines) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *heldConnectionLines) WithGroup(string) slog.Handler { return h }
 
 // A KV read waited for through BoundedOn, lost with its connection, fails with
-// ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while every line
-// the client writes is held in its logger's handler (heldConnectionLines): the disconnect's, the
-// reconnect's and any other. nats.go runs every callback of a connection on one goroutine, one
-// after another, so a line any callback wrote there would hold the reconnect's report, and the
-// connection watch the read waits under, for as long as the write waited on its sink, and the read
-// would fail only at its deadline.
-func TestALostRequestFailsAtTheReconnectWhileEveryConnectionLineIsHeld(t *testing.T) {
+// ErrRequestLostWithConnection at the drop, and so no later than lostRequestAfterReconnect after
+// the reconnect, while every line the client writes is held in its logger's handler
+// (heldConnectionLines): the disconnect's, the reconnect's and any other. nats.go runs every
+// callback of a connection on one goroutine, one after another, so a line any callback wrote
+// there would hold every callback behind it, the reconnect's among them, for as long as the write
+// waited on its sink.
+func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
 		bucket = "envoy_read_lost_under_every_held_line"

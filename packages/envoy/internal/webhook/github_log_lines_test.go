@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,12 +30,10 @@ func publishedLine(topic, targetID, result string) string {
 		sharedDelivery, topic, "github."+sharedDelivery, targetID, result)
 }
 
-// A publish whose connection closes under it after its first send reached the stream is sent
-// again on the connection the bus dials in its place, and the stream answers the resend as a
-// duplicate of the copy that first send stored (bus.StoredAck.Resent). The github published line
-// reads the stored acknowledgement, so it logs that copy as this delivery's own: result=stored,
-// with resent=true beside it (a real NATS server, its replies held by a proxy).
-func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
+// A webhook publish whose connection drops after its send reached the stream is sent once.
+// Losing its acknowledgement answers 503 and logs no github published line, even though the
+// stream holds the copy (a real NATS server, its replies held by a proxy).
+func TestAWebhookWhoseStoredPublishLosesItsReplyAnswersUnavailableWithoutLoggingPublished(t *testing.T) {
 	logged := captureLog(t)
 	_, uri := testnats.Start(t)
 	direct, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -82,19 +81,17 @@ func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	proxy.Restore()
 	select {
 	case code := <-answered:
-		if code != http.StatusOK {
-			t.Fatalf("the delivery answered %d, want 200", code)
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("the delivery answered %d, want 503", code)
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatal("the delivery whose publish was sent again did not answer")
+		t.Fatal("the delivery whose publish lost its reply did not answer")
 	}
-	want := []string{fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=stored resent=true",
-		sharedDelivery, topic, "github."+sharedDelivery, "5341240")}
-	if got := linesStarting(logged.String(), "github published "); !slices.Equal(got, want) {
-		t.Fatalf("the resent publish logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got := linesStarting(logged.String(), "github published "); len(got) != 0 {
+		t.Fatalf("the unacknowledged publish logged a github published line:\n%s", strings.Join(got, "\n"))
 	}
 	if n := stored(); n != 1 {
-		t.Fatalf("the stream holds %d messages on %s, want the one copy of the publish sent twice", n, topic)
+		t.Fatalf("the stream holds %d messages on %s, want the one copy of the publish sent once", n, topic)
 	}
 }
 
@@ -151,11 +148,36 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	}
 }
 
-// captureLog sends the standard logger to a buffer with no date or time until the test ends, and
-// answers the buffer.
-func captureLog(t *testing.T) *bytes.Buffer {
+// lockedLogBuffer synchronises concurrent standard-logger writes (such as NATS reconnect callbacks)
+// with test reads and resets.
+type lockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedLogBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+// captureLog sends the standard logger to a thread-safe buffer with no date or time until the test
+// ends, and answers the buffer.
+func captureLog(t *testing.T) *lockedLogBuffer {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged lockedLogBuffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)

@@ -102,7 +102,7 @@ func handoverOf(subject string) (role, previous, successor string, ok bool) {
 // and answers none, as does a previous that no record names. Its errors are the stream's own,
 // named with the lane and previous. Each STREAM.INFO waits under a watch of the connection it went
 // out on (RequestOnConnection), as TakeoverRecords' does, so a read whose answer was lost with its
-// connection fails at the reconnect with ErrRequestLostWithConnection rather than at ctx's end.
+// connection fails at the drop with ErrRequestLostWithConnection rather than at ctx's end.
 func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]string, error) {
 	if _, ok := SessionConsumerName(previous); !ok {
 		return nil, nil
@@ -197,26 +197,23 @@ func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 // over a record the subject holds, a finish a pass wrote there (WriteTakeoverRecordAt) among them,
 // and the finish stays terminal, as TakeoverRecords' rule of finishedTakeovers needs.
 //
-// Every failure is the write's error, wrapping the publish's own, with one exception: a refusal of
-// that precondition that wraps ErrUnacknowledged. Such a refusal answered a resend after a send
-// nothing answered (sendStored), and the copy the resend met may be that first send's own, stored
-// with its answer lost and perhaps since moved on by a pass. For it alone the subject's newest
-// message is read once (heldTakeoverClaim), and the write returns nil when that message is a
-// record of this same claim: the Role, Previous and ClaimedAt of record, which a pass writes back
-// as it read them while it changes Next, FloorMissed, Finished and HolderSeenAt. A read that
-// fails, a body that does not decode, or a record of another claim leaves the refusal as the
-// error. A refusal that wraps no ErrUnacknowledged (preconditionLost) is another writer's record on
-// the subject, and is the error too.
+// Every failure is the write's error, wrapping the publish's own, with one exception: an
+// unanswered write (ErrUnacknowledged) may have stored its record. It is sent once, so the subject's
+// newest message is read back (heldTakeoverClaim), and the write returns nil when that message
+// names this same claim: the Role, Previous and ClaimedAt of record, which a pass writes back as
+// it read them while changing Next, FloorMissed, Finished and HolderSeenAt. A failed read, an
+// invalid body or another claim leaves the write's error unchanged. A refusal of the
+// precondition with no ErrUnacknowledged is another writer's record and is the error too.
 func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
 	data, err := takeoverBody(subject, record)
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(0))
+	_, err = c.publishStoredRaw(ctx, subject, data, "", nats.ExpectLastSequencePerSubject(0))
 	if err == nil {
 		return nil
 	}
-	if IsCASConflict(err) && errors.Is(err, ErrUnacknowledged) && c.heldTakeoverClaim(ctx, subject, record) {
+	if errors.Is(err, ErrUnacknowledged) && c.heldTakeoverClaim(ctx, subject, record) {
 		return nil
 	}
 	return fmt.Errorf("bus: write the takeover record %s: %w", subject, err)
@@ -240,9 +237,9 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 
 // WriteHandoverRecord publishes record on subject, a handover record's subject (HandoverSubject),
 // while the subject holds nothing, and answers nil when it holds a record already: an earlier
-// claim's, whose passes go on from where they stopped, or this write's own first send, which a
-// resend after a send nothing answered (ErrUnacknowledged) meets. Either way the subject holds the
-// handover record, which is all its writer asks, and no write lands over a record, a finished one
+// claim's, whose passes go on from where they stopped. An unanswered write is read back once:
+// it is sent once, and a message on the subject proves the record is there, which is all its
+// writer asks. No write lands over a record, a finished one
 // included (TakeoverRecords' rule of finishedTakeovers). Its stored body names no role and no
 // previous session (takeoverBody).
 func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
@@ -250,13 +247,16 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	if _, err := c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(0)); err != nil {
-		if IsCASConflict(err) {
+	_, err = c.publishStoredRaw(ctx, subject, data, "", nats.ExpectLastSequencePerSubject(0))
+	if err == nil || IsCASConflict(err) {
+		return nil
+	}
+	if errors.Is(err, ErrUnacknowledged) {
+		if _, readErr := c.LastStoredMessage(ctx, subject); readErr == nil {
 			return nil
 		}
-		return fmt.Errorf("bus: write the handover record %s: %w", subject, err)
 	}
-	return nil
+	return fmt.Errorf("bus: write the handover record %s: %w", subject, err)
 }
 
 // WriteTakeoverRecordAt publishes record on stored's subject while that subject's newest message
@@ -270,8 +270,8 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 // ErrTakeoverRecordMoved, and nothing is written: either code JetStream answers a lost conditional
 // write with (preconditionLost), so a write that meets another write of the record still being
 // replicated, which a stream of more than one copy answers 10164 and not 10071, has lost all the
-// same. A refusal that is no proof of that, a resend's after a send nothing answered, is returned
-// as it is, not as moved: that first send may have stored this write.
+// same. An unanswered write is sent once and returns its error, not ErrTakeoverRecordMoved:
+// it may have stored this write, and a later pass reads the record again before writing.
 //
 // The two make a record's finish terminal: a pass that read the record unfinished and was then
 // held - a stall, a slow read - cannot write that older state over the finish a later pass wrote,
@@ -285,7 +285,7 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 	if err != nil {
 		return 0, err
 	}
-	ack, err := c.publishStoredRaw(ctx, stored.Subject, data, nats.ExpectLastSequencePerSubject(stored.Sequence))
+	ack, err := c.publishStoredRaw(ctx, stored.Subject, data, "", nats.ExpectLastSequencePerSubject(stored.Sequence))
 	if err != nil {
 		if preconditionLost(err) {
 			return 0, fmt.Errorf("%w: %s after %d: %w", ErrTakeoverRecordMoved, stored.Subject, stored.Sequence, err)
@@ -302,10 +302,12 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // Its errors are the stream's own, named with the lane.
 // The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
 // each stored-message read waits under its own (requestConfirmed): nats.go fails no request whose
-// connection drops, so a read whose answer was lost with its connection fails at the reconnect
+// connection drops, so a read whose answer was lost with its connection fails at the drop
 // with ErrRequestLostWithConnection rather than holding its caller to ctx's end, which for the
 // claim route's handover (cmd/listener's runTakenRoleDrain) is a window of 10 minutes under the
-// role's guard.
+// role's guard. It waits for its connection before it sends as a request does (connForRequest), so
+// a caller holding that guard, which marks ctx so (WithLockHeld), hears the loss at once, unsent,
+// while the connection is down, and waits for it with the guard let go (Reconnected).
 //
 // The rule of finishedTakeovers, which ErrTakeoverRecordFinished and WriteTakeoverRecordAt point
 // to: this client reads a finished record's subject again only when the STREAM.INFO count of its
@@ -316,7 +318,7 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // a per-subject limit (MaxMsgsPerSubject) drops a message at each write past it and leaves the
 // count where it stood, so on such a stream every subject is read each time.
 func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, error) {
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	filter := TakeoverSubjectPrefix + ">"

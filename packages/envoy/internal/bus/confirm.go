@@ -52,16 +52,20 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // error means the server accepted the publish; otherwise the error is a window already spent
 // (errWindowElapsed, and before the publish ErrWindowEndedBeforePublish as well), a read of conn's
 // state before the publish that ctx ended (reconnectWaitEnded, with ErrWindowEndedBeforePublish
-// too, since nothing was sent), nats.go's refusal before sending (refused), a flush that failed or
-// ran out of the window, ErrPublishDenied, or one wrapping ErrPublishUnconfirmed. publish is
-// conn.PublishMsg, bound to the same conn: every caller reads its connection once and passes it and
-// its PublishMsg, so publish publishes on the connection observe and confirmPublished judge. It is
-// a parameter so a test can make the server's answer arrive before publish returns, which is the
-// case the state read before it exists for.
+// too, since nothing was sent), nats.go's refusal before sending (refused), a flush that failed
+// (flushFailed) or ran out of the window, ErrPublishDenied, or one wrapping ErrPublishUnconfirmed.
+// publish is conn.PublishMsg, bound to the same conn: every caller reads its connection once and
+// passes it and its PublishMsg, so publish publishes on the connection observe and
+// confirmPublished judge. It is a parameter so a test can make the server's answer arrive before
+// publish returns, which is the case the state read before it exists for.
 //
-// The publish and the flush each take nats.go's connection lock first, and the flush starts its
-// timer only once it holds the lock when no window clock is set. A window clock starts the flush
-// timeout before the lock. The calls themselves can still wait for the attempt (readWithin).
+// The publish and the flush each take nats.go's connection lock first. The flush's timeout runs on
+// the client's window clock (WithWindowClock) where one is set, and on the clock of the client's own
+// timers (WithClock) otherwise, and the flush also ends where ctx ends (flushWithin), so a request
+// whose ctx runs on a client's fake clock ends where the fake reaches its bound. The calls
+// themselves can still wait for the attempt (readWithin). A nil c is a connection no client owns
+// (RequestConfirmedOnConn): its flush runs on the wall clock, and a refusal of its publish is named
+// as a zero-value client names it.
 //
 // Both reads of conn's state wait for nats.go's connection lock, which nats.go holds through a
 // reconnect's dial and handshake, so each is made within ctx (observeWithin). A read before the
@@ -94,9 +98,40 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	if err := publish(msg); err != nil {
+		if c == nil {
+			return (&Client{}).refused(err, len(msg.Data))
+		}
 		return c.refused(err, len(msg.Data))
 	}
 	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+}
+
+// publishConfirmedOn is publishConfirmed for a request's publish on the connection watch follows,
+// the send of requestConfirmedOn and RequestCore, with a flush that the loss of that connection
+// failed answered as that loss. nats.go fails every pending flush with nats.ErrConnectionClosed
+// when it reports the connection reconnecting (processOpErr clears the pending flushes) and when it
+// closes it, so a request whose flush's PONG was due at the drop would otherwise answer that error,
+// which its caller reads as lasting. The flush followed a publish nats.go wrote, so the server may
+// hold the request, and the loss is sent (connectionLost.unsent false). On a running client the
+// answer is the request's connectionLost, with publishConfirmed's error as its cause, under the
+// request's name: `bus: request to "<subject>": bus: the request was lost with its NATS
+// connection: bus: flush publish to "<subject>": nats: connection closed`. On a stopped client it
+// is nats.ErrConnectionClosed, under the same name and without the loss's words (lostOrClosed).
+// The flush's error is read as the watch reads a waiting request's (closedUnder), so a flush that
+// failed while the connection was still connected and had not reconnected stays
+// publishConfirmed's. A publish nats.go refused for the close of the connection, which it refuses
+// before writing anything, is the same loss, unsent (refused): the connection closed between the
+// request's wait for it and its publish. A publish nats.go refused while it reconnects the
+// connection stays publishConfirmed's, `bus: NATS is reconnecting`, which its caller answers by
+// waiting for the connection and sending again (sentNothingWhileDown). Every other answer is
+// publishConfirmed's, and so is every answer once ctx has ended.
+func (c *Client) publishConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg) error {
+	err := c.publishConfirmed(ctx, watch.conn, msg, watch.conn.PublishMsg)
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrPublishUnconfirmed) || !watch.closedUnder(err) {
+		return err
+	}
+	var flush flushFailed
+	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !errors.As(err, &flush)))
 }
 
 // windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock
@@ -120,7 +155,7 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 		return errWindowElapsed(subject)
 	}
 	if err := c.flushWithin(ctx, conn, remaining); err != nil {
-		return fmt.Errorf("bus: flush publish to %q: %w", subject, err)
+		return flushFailed{subject: subject, err: err}
 	}
 	return confirmPublished(ctx, conn, subject, before)
 }
@@ -130,16 +165,48 @@ func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before
 	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
 }
 
-// flushWithin uses FlushTimeout in production. Its timeout starts once the flush
-// holds nats.go's connection lock. With a window clock, the timeout starts before
-// waiting for the lock and ends when that clock's timer fires or ctx ends.
+// flushFailed is confirmFlushed's error for a flush nats.go failed: the publish before it was
+// written to the connection, so the server may hold it (publishConfirmedOn). It unwraps to
+// nats.go's error.
+type flushFailed struct {
+	subject string
+	err     error
+}
+
+func (e flushFailed) Error() string {
+	return fmt.Sprintf("bus: flush publish to %q: %v", e.subject, e.err)
+}
+
+func (e flushFailed) Unwrap() error { return e.err }
+
+// flushWithin flushes conn and waits for the server's answer to its PING at most timeout, on the
+// client's window clock (WithWindowClock) where one is set and on the clock of its own timers
+// (WithClock) otherwise, and no later than ctx's end: a confirmed publish follows its caller's
+// context and its owner's clock, so a request bounded on a client's fake clock ends where the
+// fake reaches that bound, and not at a wall-clock timeout the fake does not move. A flush whose
+// ctx can never end and whose client sets no window clock - a window's probe and its request's
+// flush (window.Probe, window.request) - waits with nats.go's FlushTimeout, whose timeout starts
+// once the flush holds nats.go's connection lock. A nil c is a connection no client owns
+// (RequestConfirmedOnConn), whose flush runs on the wall clock. The flush's own timeout and a
+// duration-based forward's window answer nats.ErrTimeout; a caller's context keeps its own error.
 func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
-	if c.windowClock == nil {
-		return conn.FlushTimeout(timeout)
+	var flushClock clock.Clock
+	if c != nil {
+		flushClock = c.windowClock
 	}
-	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
+	if flushClock == nil {
+		if ctx.Done() == nil {
+			return conn.FlushTimeout(timeout)
+		}
+		flushClock = c.ownClock()
+	}
+	flushing, cancel := clock.WithShownTimeout(flushClock, ctx, timeout)
 	defer cancel()
-	return conn.FlushWithContext(flushing)
+	err := conn.FlushWithContext(flushing)
+	if errors.Is(err, context.DeadlineExceeded) && (ctx.Err() == nil || errors.Is(context.Cause(ctx), nats.ErrTimeout)) {
+		return nats.ErrTimeout
+	}
+	return err
 }
 
 // errWindowElapsed is the error of a core publish to subject whose window ran out before it could

@@ -1,0 +1,292 @@
+package cistore
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// ciLossRig is the CI bucket of a row of TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss,
+// created by a store on a connection of the row's own, and a client that connects through a hold
+// (testnats.ReplyHold), so the row can lose the reply of one call with its connection.
+type ciLossRig struct {
+	hold *testnats.ReplyHold
+	conn *natsgo.Conn
+	ctx  context.Context
+	// store is the store that created the bucket, past the hold, which records the row's head.
+	store *Store
+}
+
+func newCILossRig(t *testing.T) *ciLossRig {
+	t.Helper()
+	direct, closeDirect := connectNATS(t)
+	t.Cleanup(closeDirect)
+	store := openStore(t, direct)
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	t.Cleanup(hold.Restore)
+	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect through the hold: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return &ciLossRig{hold: hold, conn: client.Connection(), ctx: testwait.Context(t), store: store}
+}
+
+// lose holds the replies to the requests whose subject starts with prefix, runs call, waits until
+// the hold has withheld its reply, cuts the connection, and returns call's answer, which must come
+// while the hold still refuses every reconnect: a call that answered only once its connection was
+// back never answers, and the row gives up. It then restores the hold and waits for the client to
+// reconnect, for the call the row makes again.
+func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
+	t.Helper()
+	held := r.hold.Hold(prefix)
+	answered := make(chan error, 1)
+	go func() { answered <- call() }()
+	testwait.Until(t, "the hold to withhold the reply of a request on "+prefix, func() (struct{}, bool) {
+		select {
+		case <-held.Withheld():
+			return struct{}{}, true
+		case err := <-answered:
+			t.Fatalf("the call answered %v before the hold withheld a reply on %s", err, prefix)
+		default:
+		}
+		return struct{}{}, false
+	})
+	r.hold.Cut()
+	err := testwait.Receive(t, "the answer of the call whose reply on "+prefix+" the drop lost", answered)
+	r.hold.Restore()
+	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
+		return r.conn.Status().String(), r.conn.IsConnected()
+	})
+	return err
+}
+
+// requireLost requires the call what names to have answered err, the loss of its request with its
+// connection.
+func requireLost(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("%s answered %v, want bus.ErrRequestLostWithConnection", what, err)
+	}
+}
+
+const (
+	// ciWrites is the subject prefix of a write of a key of the CI bucket.
+	ciWrites = "$KV." + bus.CIStateBucket + "."
+	// ciStreamRead is the subject of a read of the CI bucket's stream (STREAM.INFO).
+	ciStreamRead = "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
+)
+
+// ciGet is the subject of a direct get of key of the CI bucket.
+func ciGet(key string) string {
+	return "$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket + "." + ciWrites + key
+}
+
+// Every bucket call of the CI store and of Dispatch's writer whose reply the drop of its
+// connection lost answers its caller while the connection is still down, and the call made again
+// once the connection is back carries on from what the lost one left: a record's read and its
+// compare-and-swap (Store.casState) answer the loss, and the next one reads the update the lost
+// one landed; the read of the bucket's age (Store.learnMaxAge) answers it and keeps no age; a read
+// request's create (Store.requestRead) answers it, and the create made again is the conflict of
+// the one that landed; a verify request's put (Store.requestVerify) answers it; a verify request's
+// delete (Store.dropRequest) is logged at WARN, naming the loss; a record's read for Dispatch
+// (Writer.CarriesHead), a read request's and a verify request's delete (Writer.DoneReading,
+// Writer.DoneVerifying), the stream read of a marks read (Writer.ReadMarks) and of a verify
+// answer's stream check (streamIdentity, under Writer.MarkVerified) answer it; and a listing of the
+// read requests whose watch's stop the loss cut off (Writer.ReadRequests) answers its listing.
+// Each row's hold withholds one reply, then cuts the connection and refuses every reconnect until
+// the call has answered, so a call that waited for the reconnect never answers and the row gives
+// up.
+func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "44", "9999999999999999999999999999999999999999"}
+	recorded := func(t *testing.T, s *Store) {
+		t.Helper()
+		if err := s.Record(context.Background(), h.check("check-0", 901, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatalf("record the head: %v", err)
+		}
+	}
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T, r *ciLossRig)
+	}{
+		{"Store.casState's read and update", func(t *testing.T, r *ciLossRig) {
+			s := openStore(t, r.conn)
+			recorded(t, s)
+			stop := func() error {
+				_, _, err := s.casState(h.key(), func(st *State) (bool, error) {
+					st.VerifyStops++
+					return true, nil
+				})
+				return err
+			}
+			requireLost(t, "a compare-and-swap whose read the drop lost", r.lose(t, ciGet(h.key()), stop))
+			requireLost(t, "a compare-and-swap whose update the drop lost", r.lose(t, ciWrites+h.key(), stop))
+			if err := stop(); err != nil {
+				t.Fatalf("the compare-and-swap made again once the connection was back: %v", err)
+			}
+			if stops := getState(t, s, h.owner, h.repo, h.number, h.sha).VerifyStops; stops != 2 {
+				t.Fatalf("the record holds %d stops, want 2: the lost update's, which landed, and the one made again over it", stops)
+			}
+		}},
+		{"Store.learnMaxAge", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			requireLost(t, "a read of the bucket's age whose reply the drop lost", r.lose(t, ciStreamRead, w.store.learnMaxAge))
+			if age := w.store.maxAge.Load(); age != 0 {
+				t.Fatalf("after the lost read the store keeps the age %d ms, want none", age)
+			}
+			if err := w.store.learnMaxAge(); err != nil || w.store.maxAge.Load() != time.Hour.Milliseconds() {
+				t.Fatalf("the read made again once the connection was back kept %d ms (%v), want the bucket's hour", w.store.maxAge.Load(), err)
+			}
+		}},
+		{"Store.requestRead", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			requireLost(t, "a read request whose create the drop lost", r.lose(t, ciWrites+readKeyPrefix+".", func() error {
+				_, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head())
+				return err
+			}))
+			if wrote, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); wrote || err != nil {
+				t.Fatalf("the read request made again once the connection was back wrote %v (%v), want the conflict of the create that landed", wrote, err)
+			}
+			if requests, err := w.ReadRequests(r.ctx); err != nil || len(requests) != 1 {
+				t.Fatalf("the bucket lists the read requests %+v (%v), want the one that landed", requests, err)
+			}
+		}},
+		{"Store.requestVerify", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			ask := func() error {
+				_, err := w.store.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1)
+				return err
+			}
+			requireLost(t, "a verify request whose put the drop lost", r.lose(t, ciWrites+verifyKeyPrefix+".", ask))
+			if err := ask(); err != nil {
+				t.Fatalf("the verify request written again once the connection was back: %v", err)
+			}
+		}},
+		{"Store.dropRequest", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			revision, err := w.store.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1)
+			if err != nil {
+				t.Fatalf("write the verify request: %v", err)
+			}
+			logs := &logtest.Buffer{}
+			w.store.logger = logging.NewWithWriter("test", logs)
+			if err := r.lose(t, ciWrites+verifyKeyPrefix+".", func() error {
+				w.store.dropRequest(h.key(), revision)
+				return nil
+			}); err != nil {
+				t.Fatalf("dropRequest answered %v", err)
+			}
+			if lines := logs.Lines("checks verify request not deleted"); !strings.Contains(lines, `"level":"WARN"`) || !strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
+				t.Fatalf("a verify request delete the drop lost logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
+			}
+			w.store.dropRequest(h.key(), revision)
+			if n := strings.Count(logs.String(), "checks verify request not deleted"); n != 1 {
+				t.Fatalf("the delete made again once the connection was back logged %d WARNs in all, want only the lost one's:\n%s", n, logs)
+			}
+			if _, err := w.store.kv().Get(verifyKey(h.owner, h.repo, h.number, h.sha)); !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("a read of the verify request after its deletes answered %v, want nats.ErrKeyNotFound", err)
+			}
+		}},
+		{"Writer.CarriesHead", func(t *testing.T, r *ciLossRig) {
+			recorded(t, r.store)
+			w := dispatchWriter(t, r.conn)
+			requireLost(t, "a record read whose reply the drop lost", r.lose(t, ciGet(h.key()), func() error {
+				_, err := w.CarriesHead(h.owner, h.repo, h.number, h.sha)
+				return err
+			}))
+			if carriage, err := w.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carriage.Carried {
+				t.Fatalf("the record read made again once the connection was back answered %+v (%v), want the head carried", carriage, err)
+			}
+		}},
+		{"Writer.DoneReading", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
+			if _, err := w.store.requestRead(r.ctx, head); err != nil {
+				t.Fatalf("write the read request: %v", err)
+			}
+			requests, err := w.ReadRequests(r.ctx)
+			if err != nil || len(requests) != 1 {
+				t.Fatalf("list the read requests: %+v (%v)", requests, err)
+			}
+			done := func() error { return w.DoneReading(r.ctx, head, requests[0].Revision) }
+			requireLost(t, "a read request delete whose reply the drop lost", r.lose(t, ciWrites+readKeyPrefix+".", done))
+			if err := done(); err != nil {
+				t.Fatalf("the delete made again once the connection was back: %v", err)
+			}
+			if left, err := w.ReadRequests(r.ctx); err != nil || len(left) != 0 {
+				t.Fatalf("after the deletes the bucket lists the read requests %+v (%v), want none", left, err)
+			}
+		}},
+		{"Writer.DoneVerifying", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
+			revision, err := w.store.requestVerify(r.ctx, head, 1)
+			if err != nil {
+				t.Fatalf("write the verify request: %v", err)
+			}
+			done := func() error { return w.DoneVerifying(r.ctx, head, revision) }
+			requireLost(t, "a verify request delete whose reply the drop lost", r.lose(t, ciWrites+verifyKeyPrefix+".", done))
+			if err := done(); err != nil {
+				t.Fatalf("the delete made again once the connection was back: %v", err)
+			}
+		}},
+		{"Writer.ReadMarks", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			now := time.Now()
+			read := func() error {
+				_, err := w.ReadMarks(r.ctx, now, now.Add(-time.Hour), MarksCursor{})
+				return err
+			}
+			requireLost(t, "a marks read whose stream read the drop lost", r.lose(t, ciStreamRead, read))
+			if err := read(); err != nil {
+				t.Fatalf("the marks read made again once the connection was back: %v", err)
+			}
+		}},
+		{"streamIdentity under Writer.MarkVerified", func(t *testing.T, r *ciLossRig) {
+			recorded(t, r.store)
+			w := dispatchWriter(t, r.conn)
+			stream, err := streamIdentity(r.ctx, w.store.kv())
+			if err != nil {
+				t.Fatalf("read the bucket's stream: %v", err)
+			}
+			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
+			requireLost(t, "a verify answer whose stream check the drop lost", r.lose(t, ciStreamRead, func() error {
+				_, err := w.MarkVerified(r.ctx, head, 1, stream)
+				return err
+			}))
+			if marked, err := w.MarkVerified(r.ctx, head, 1, stream); err != nil || !marked {
+				t.Fatalf("the verify answer made again once the connection was back marked %v (%v), want the record marked", marked, err)
+			}
+		}},
+		{"Writer.ReadRequests' watch stop", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			if _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); err != nil {
+				t.Fatalf("write the read request: %v", err)
+			}
+			var listed int
+			if err := r.lose(t, "$JS.API.CONSUMER.DELETE.KV_"+bus.CIStateBucket+".", func() error {
+				requests, err := w.ReadRequests(r.ctx)
+				listed = len(requests)
+				return err
+			}); err != nil || listed != 1 {
+				t.Fatalf("a listing whose watch's stop the drop lost answered %d requests (%v), want the one the bucket holds", listed, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t, newCILossRig(t))
+		})
+	}
+}

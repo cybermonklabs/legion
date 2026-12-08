@@ -2,9 +2,12 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,5 +47,65 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	}
 	if got, want := spent.Error(), errWindowElapsed(subject).Error(); got != want {
 		t.Errorf("a spent flush window reads %q, want %q", got, want)
+	}
+}
+
+// A flush's own bound is a NATS timeout. A caller's cancellation or deadline stays the caller's
+// error. Each bound runs on the client's fake clock while a reply hold keeps the real PONG.
+func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
+	t.Parallel()
+	for _, ending := range []string{"client timeout", "window timeout", "caller cancel", "caller deadline"} {
+		t.Run(ending, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			options := []ConnectOption{WithClock(fake)}
+			if ending == "window timeout" {
+				options = append(options, WithWindowClock(fake))
+			}
+			client, err := ConnectOwningStream([]string{hold.URL()}, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			const subject = "notifications.team.flush-end"
+			held := hold.HoldFlush(subject)
+			if err := client.Connection().Publish(subject, nil); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wait, want := time.Second, nats.ErrTimeout
+			at := fake.Now().Add(wait)
+			switch ending {
+			case "caller cancel":
+				want = context.Canceled
+			case "caller deadline":
+				ctx, cancel = fake.WithTimeout(ctx, wait)
+				defer cancel()
+				wait, want = time.Hour, context.DeadlineExceeded
+			}
+			answered := make(chan error, 1)
+			go func() { answered <- client.flushWithin(ctx, client.Connection(), wait) }()
+			testwait.Receive(t, "the flush's PONG to be withheld", held.Withheld())
+			fake.AwaitArmedAt(t, "the flush's or caller's deadline", at)
+			select {
+			case err := <-answered:
+				t.Fatalf("the flush ended before its clock or caller: %v", err)
+			default:
+			}
+			if ending == "caller cancel" {
+				cancel()
+			} else {
+				fake.Set(at)
+			}
+			err = testwait.Receive(t, "the flush to end at its own or its caller's bound", answered)
+			if !errors.Is(err, want) {
+				t.Fatalf("the flush answered %v, want %v", err, want)
+			}
+			if want != nats.ErrTimeout && errors.Is(err, nats.ErrTimeout) {
+				t.Fatalf("the caller's end %v also matches nats.ErrTimeout", err)
+			}
+		})
 	}
 }

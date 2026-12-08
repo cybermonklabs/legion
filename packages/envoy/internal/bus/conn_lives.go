@@ -44,7 +44,7 @@ type connLife struct {
 	conn *nats.Conn
 	// reports is the listener the drain takes nats.go's reports from, and checks carries the
 	// watch's reads of the reconnect count to the drain. quit closes when the connection closes, and
-	// ends the drain.
+	// ends the drain; a room request's wait for its replies ends at it too (Rooms.Request).
 	reports chan nats.Status
 	checks  chan reconnectRead
 	quit    chan struct{}
@@ -84,10 +84,10 @@ var connLives struct {
 
 // lifeOf returns conn's life, following it from now on when nothing follows it yet. Registering the
 // status listener can wait for nats.go's connection lock, so a caller that must not wait for that
-// lock makes it inside a bound (Bounded), as window.pinFirst does. A request the client builds
-// itself registers it on its caller's goroutine, right before its inbox's subscribe, which waits
-// for that lock too (requestConfirmedOn, RequestCore, StartRequestStoredTo). connLives' lock is not
-// held across that registration.
+// lock makes it inside a bound (Bounded), as window.pinFirst does. A request's watch registers it
+// as it reads the connection (watchConnection), within the bound its caller gives the request
+// (watchConnectionWithin); a forward does the same before subscribing to its reply inbox
+// (startStoredForward). connLives' lock is not held across that registration.
 func lifeOf(conn *nats.Conn) *connLife {
 	connLives.mu.Lock()
 	life := connLives.of[conn]

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -331,13 +332,18 @@ const (
 // It answers nil when the consumer filters on what the bucket's newest row asks, or there is no
 // consumer to filter, and otherwise why it may not: a listener with no session-consumer
 // connection, a lock that was not free within the budget, or the end the fence answered
-// (fenceFilterWrite). When its last pass could not write the filter because NATS is reconnecting
-// (bus.ErrReconnecting), the answer is that pass's failure, followed by the fence's end where the
-// fence answered one: the fence judges the revision a pass was built from, not whether the
-// pass's call reached the server, so it can answer nil for a write nats.go refused. The pass or
-// the fence has logged what it met (storedFilterStep, fenceFilterWrite). A caller whose client
-// waits answers the reconnect alone (refollow), and a caller that must say what the filter left
-// standing costs it logs that itself (narrowFormerHolder).
+// (fenceFilterWrite). A fence a read or a consumer call of which lost its connection
+// (bus.ErrRequestLostWithConnection) is made again once the connection is back, inside the
+// budget, with the session's lock released while it waits (relockAfterReconnect): every pass plans
+// from the bucket's newest row, so the fence made again writes what the lost one would have. When
+// its last pass could not write the filter because NATS is reconnecting (bus.ErrReconnecting), or
+// lost its connection and the connection was not back within the budget, the answer is that
+// pass's failure, followed by the fence's end where the fence answered one: the fence judges the
+// revision a pass was built from, not whether the pass's call reached the server, so it can answer
+// nil for a write nats.go refused. The pass or the fence has logged what it met (storedFilterStep,
+// fenceFilterWrite). A caller whose client waits answers the reconnect alone (refollow), and a
+// caller that must say what the filter left standing costs it logs that itself
+// (narrowFormerHolder).
 // Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
 	if m == nil || m.consumers == nil {
@@ -351,21 +357,34 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return fmt.Errorf("the session's lock was not free within the filter write's budget: %w", err)
 	}
-	defer unlock()
-	var last error
-	end := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
-		var revision uint64
-		var outcome filterWriteOutcome
-		revision, outcome, last = m.storedFilterStep(ctx, registry, sessionID, after)
-		return revision, outcome
-	})
-	switch {
-	case !errors.Is(last, bus.ErrReconnecting):
-		return end
-	case end == nil:
-		return last
-	default:
-		return fmt.Errorf("%w: %w", last, end)
+	defer func() { unlock() }()
+	// Every call made under the lock is made under a context marked so (bus.WithLockHeld): a read
+	// made while the main connection is down answers the loss at once, unsent, rather than waiting
+	// for the connection with the lock held, and the wait for it is made with the lock released
+	// (relockAfterReconnect), under the unmarked ctx.
+	locked := bus.WithLockHeld(ctx)
+	for {
+		var last, lost error
+		end := fenceFilterWrite(locked, m.logger, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
+			var revision uint64
+			var outcome filterWriteOutcome
+			revision, outcome, last = m.storedFilterStep(locked, registry, sessionID, after)
+			lost = cmp.Or(lost, lostConnection(last))
+			return revision, outcome
+		})
+		if lost := cmp.Or(lost, lostConnection(end)); m.relockAfterReconnect(ctx, sessionID, &unlock, lost) {
+			continue
+		} else if lost != nil {
+			last = lostWaitEnded(ctx, lost)
+		}
+		switch {
+		case !unanswered(last):
+			return end
+		case end == nil:
+			return last
+		default:
+			return fmt.Errorf("%w: %w", last, end)
+		}
 	}
 }
 
@@ -419,6 +438,36 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		return revision, filterWriteLanded, err
 	}
 	return revision, filterWriteLanded, nil
+}
+
+// lostConnection is err when it is a request whose connection was lost
+// (bus.ErrRequestLostWithConnection), and nil for any other.
+func lostConnection(err error) error {
+	if errors.Is(err, bus.ErrRequestLostWithConnection) {
+		return err
+	}
+	return nil
+}
+
+// unanswered reports whether err is a call the bus did not answer because its connection was not
+// there: one made while NATS was reconnecting (bus.ErrReconnecting), or one whose connection was
+// lost and not back within the caller's budget (bus.ErrRequestLostWithConnection, which a caller
+// that waits for the connection makes again once it is back, relockAfterReconnect). A route
+// answers it as store work the bus did not answer (writeStoreError, deliveryRefusal.unanswered).
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
+}
+
+// lostWaitEnded names err, a request whose connection was lost (bus.ErrRequestLostWithConnection)
+// and whose wait for that connection ended with ctx (bus.Reconnected, relockAfterReconnect), with
+// bus.ErrReconnecting and ctx's error too, as a wait inside the bus's ensureConnWithContext answers
+// it (`bus: NATS is reconnecting: context deadline exceeded`). Every other err is returned as it
+// is.
+func lostWaitEnded(ctx context.Context, err error) error {
+	if errors.Is(err, bus.ErrRequestLostWithConnection) && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w: %w", err, bus.ErrReconnecting, ctx.Err())
+	}
+	return err
 }
 
 // consumerCallAnswered reports whether err is the server's own answer to a consumer call, which

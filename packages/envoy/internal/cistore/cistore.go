@@ -556,7 +556,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	for _, f := range opts {
 		f(&o)
 	}
-	js, err := nc.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := bus.JetStreamOn(nc, nats.MaxWait(10*time.Second))
 	if err != nil {
 		return nil, err
 	}

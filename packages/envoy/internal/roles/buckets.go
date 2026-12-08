@@ -109,22 +109,38 @@ func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error)
 // within runs read, waiting for it no longer than ctx and at most readTimeout on b's clock
 // (timeouts), and no longer than the client's connection it reads through stays the one it was
 // (bus.BoundedOnConnection: read opens its bucket's handle on that connection itself, bucket). A
-// read that did not answer in time, or was lost with its connection, is named by what. It is a
-// function and not a method only because a method cannot take a type parameter.
+// read that did not answer in time is named by what. It is a function and not a method only because
+// a method cannot take a type parameter.
 //
-// read starts at once: bus.BoundedOnConnection waits for no connection. A read made while nats.go
-// reconnects that waited for the connection first, during a handshake too, would never begin its
-// bucket's open when its bound ends in that wait. Started at once, a read while nats.go reconnects
-// begins its bucket's open with b.mu released (bucket) and answers at its bound, and a request
-// nats.go refuses meanwhile fails as bus.ErrReconnecting.
+// read starts only once the client's connection can take it: bus.BoundedOnConnection waits for that
+// connection within ctx first, as every request made while the connection is down waits, so a read
+// made while nats.go reconnects sends nothing and begins no bucket's open, and answers at its bound
+// as ErrReconnecting with ctx's error when the connection is not back by then. Its wait reads the
+// connection's state within ctx and holds no lock of Buckets. A read that has started begins its
+// bucket's open with b.mu released (bucket), so an open whose request waits for nats.go's
+// connection lock keeps no other read of Buckets waiting, and the read answers at its bound.
+//
+// A read whose connection was lost while it was in flight (bus.ErrRequestLostWithConnection) - the
+// bucket's open or the key's read - is read again once the client is connected again, inside the
+// same bound (bus.Reconnected): the loss says nothing of the record, so answering it would cost
+// the caller a read the outbox holds as unresolved until its next batch (roles.ResolveHolder). No
+// read holds b.mu across a request, so none waits for the reconnect with it held; the read made
+// again opens its bucket's handle on the new connection where the client dialled a replacement
+// (bucket). A read the bound ends first, in flight or in that wait, is named by what as one that
+// did not answer, the loss among its causes.
 func within[T any](ctx context.Context, b *Buckets, what string, read func() (T, error)) (T, error) {
 	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()
-	value, answered, err := bus.BoundedOnConnection(ctx, b.client, read)
-	if !answered {
+	for {
+		value, answered, err := bus.BoundedOnConnection(ctx, b.client, read)
+		if answered {
+			return value, err
+		}
+		if bus.Reconnected(ctx, err) {
+			continue
+		}
 		return value, fmt.Errorf("%s: %w", what, err)
 	}
-	return value, err
 }
 
 // timeouts is the clock each read's bound runs on: clock, or clock.Real() where that is nil.

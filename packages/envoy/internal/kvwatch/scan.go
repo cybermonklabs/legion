@@ -106,7 +106,9 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 // above, ctx's end and this scan's own idle bound are told apart, and is what both scans are. ctx
 // is the watch's own, so a scan it ends has its subscription ending with it. The idle bound's
 // timer runs on idleClock, the caller's (ScanExistingKeysOn). A nil idleClock is the real clock.
-func drainScan(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
+// The watcher's stop ends at its connection's loss (bus.KeyWatcher.Stop), so a scan whose stop
+// the loss cut off returns at the loss, with its WARN naming it, rather than at the stop's 5 s.
+func drainScan(ctx context.Context, watcher *bus.KeyWatcher, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
 	done := func() {
 		// nats.go unsubscribes a watch when its context ends, the context the subscription carries,
 		// so a stop that ran after that one is no fault of the scan's and says nothing worth a line.

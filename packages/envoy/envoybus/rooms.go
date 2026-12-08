@@ -15,6 +15,10 @@ var (
 	// ErrClosed is returned by Publish, Request, Subscribe and Reply once Close
 	// begins. It also ends an in-flight Request.
 	ErrClosed error = bus.ErrRoomsClosed
+	// ErrLostWithConnection ends a Request whose connection was replaced, or closed while
+	// Rooms ran, before a reply ended it: the replacement does not carry the reply
+	// subscription, so no reply can reach the request.
+	ErrLostWithConnection error = bus.ErrRequestLostWithConnection
 	// ErrNoResponders means no subscription matched a room request.
 	ErrNoResponders error = bus.ErrNoResponders
 	// ErrNoDeadline means the request's context did not have a deadline.
@@ -138,6 +142,8 @@ func wrapHandler(handler func(RoomMessage)) func(bus.RoomMessage) {
 // reports ErrNoResponders when no subscription matched. If the context ends
 // after the receive channel or queue dropped a reply, the error also matches
 // ErrRepliesDropped. Unverified deliveries do not cause ErrRepliesDropped.
+// A reconnect in place keeps the request waiting for its replies; a replacement of the
+// connection, or its close while Rooms runs, ends it with ErrLostWithConnection.
 // Close ends an in-flight request with ErrClosed and refuses new requests
 // with the same error.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound QueueBound, each func(RoomMessage) (done bool)) (Replies, error) {

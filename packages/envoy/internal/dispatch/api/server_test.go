@@ -77,8 +77,10 @@ const apiTestParallelism = 8
 // binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
 // databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
 // broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// walks of the list of terms share (removeCountedWalkBuild). A past-time answer that names what it
+// may not leave out fails its test (PanicOnMisnamedAbsentForTest).
 func TestMain(m *testing.M) {
+	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

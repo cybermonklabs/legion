@@ -1,5 +1,5 @@
 // Two answers of a publish whose stream verdict names no other request's copy: a verdict on the
-// request's own first send, which the bus's resend after a closed connection can get, answers as
+// request's own first send, which a publish made again can get (bus.StoredAck.Resent), answers as
 // a first send does, and a verdict that names no copy at all answers the stored-copy 503 at once.
 
 package main
@@ -26,14 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// resendUnderClose serves one request through serve while the server behind closing stops
-// answering: the request's publish goes out on the frozen connection, the connection is closed
-// under it, and the server answers again, so the bus sends the publish again on the connection it
-// dials in its place (bus.StoredAck.Resent). It answers what the route answered.
-func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Conn, serve func(*httptest.ResponseRecorder)) *httptest.ResponseRecorder {
+// closeUnder serves one request while the server behind closing stops answering. Once the
+// publish is sent, it closes that connection and lets the server answer again. A publish whose
+// caller reads the duplicate verdict is sent once, so the route answers 503 maybe_stored.
+func closeUnder(t *testing.T, server *testnats.Server, closing *natsgo.Conn, serve func(*httptest.ResponseRecorder)) *httptest.ResponseRecorder {
 	t.Helper()
 	thaw := server.Freeze(t)
 	t.Cleanup(thaw)
@@ -44,18 +44,13 @@ func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Con
 		serve(recorder)
 		answered <- recorder
 	}()
-	waitFor(t, "the publish to go out on the frozen connection", func() bool {
-		return closing.Stats().OutMsgs > before
+	testwait.Until(t, "the publish to go out on the frozen connection", func() (uint64, bool) {
+		sent := closing.Stats().OutMsgs
+		return sent, sent > before
 	})
 	closing.Close()
 	thaw()
-	select {
-	case recorder := <-answered:
-		return recorder
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the publish whose connection closed under it did not answer")
-		return nil
-	}
+	return testwait.Receive(t, "the publish whose connection closed under it to answer", answered)
 }
 
 // ownCopyAnswer is what a resent request answered, as these rows read it.
@@ -71,16 +66,12 @@ type ownCopyAnswer struct {
 // another request's, so each reaches the rule whichever order the server would have taken. The
 // resend's own copy costs its sender one, as any copy the request stored does (senderCharge).
 //
-// The last two rows are the real resend, on the topic publish and on a send to an unresponsive
-// session: the listener's own server stops answering, the publish goes out on the frozen
-// connection, the connection is closed under it, and the bus sends it again on the connection it
-// dials in its place. The stream holds one copy, which carries this request's own event_id, and
-// the 200 names it with no duplicate; the publish costs one and the send is counted as stored for
-// an unresponsive session. Whether the first send or the resend stored that copy is the server's
-// order, so these rows show the routes end to end, and the first row is the one that fails, every
-// run, for a rule that marks every duplicate verdict or forgives a resend's. Each row compares the
-// whole answered envelope with the copy the stream holds, so an answer that names the copy's
-// event_id over another body fails too.
+// The last two rows close the connection under a topic publish and a send to an unresponsive
+// session. Each first call answers 503 maybe_stored; the client's retry under the same key
+// answers 200 and leaves exactly one stored copy. The first send may or may not have landed:
+// the retry's duplicate verdict distinguishes those orders. The unanswered publish costs one,
+// and its retry costs nothing if duplicate, one otherwise. Only a successful nonduplicate send
+// increments sends-to-unresponsive. Every successful whole-copy answer matches the stored body.
 func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -129,33 +120,47 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		}
 	})
 
-	t.Run("case: a publish sent again after its connection closed under it answers its own copy with no duplicate, and costs one", func(t *testing.T) {
+	t.Run("case: a counted publish whose connection closed answers maybe_stored and its retry answers the one stored copy", func(t *testing.T) {
 		rig, server := newSenderLimitRigOnServer(t)
 		rig.limit(60, 5)
 		const sender = "ses_resent_publish_sender"
+		// Keep the sender stamp in memory, so the close cuts off the message's publish, not
+		// a read the route makes before it (senderStamp).
+		rig.knownSender(t, sender)
 		subject := "notifications.team.resent-" + id.New()
 		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"sent once, maybe twice","idempotency_key":%q}`, subject, sender, uuid.NewString())
 		logged := len(rig.harness.logs.String())
-		recorder := resendUnderClose(t, server, rig.harness.client.Connection(), func(recorder *httptest.ResponseRecorder) {
+		recorder := closeUnder(t, server, rig.harness.client.Connection(), func(recorder *httptest.ResponseRecorder) {
 			rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", body))
 		})
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), `"code":"maybe_stored"`) {
+			t.Fatalf("the publish whose connection closed answered %d %s, want 503 maybe_stored", recorder.Code, recorder.Body.String())
+		}
+		retry := httptest.NewRecorder()
+		rig.mux.ServeHTTP(retry, postJSON("/v1/messages/publish", body))
 		var answer ownCopyAnswer
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {
-			t.Fatalf("the resent publish answered %d %s (%v), want 200", recorder.Code, recorder.Body.String(), err)
+		if err := json.Unmarshal(retry.Body.Bytes(), &answer); err != nil || retry.Code != http.StatusOK {
+			t.Fatalf("the publish's retry answered %d %s (%v), want 200", retry.Code, retry.Body.String(), err)
 		}
 		stored := heldCopy(t, rig.harness.client, subject)
-		if answer.Duplicate || !reflect.DeepEqual(answer.Envelope, stored) {
-			t.Fatalf("the resent publish answered duplicate %t and %+v; want no duplicate and the one stored copy whole, %+v",
-				answer.Duplicate, answer.Envelope, stored)
+		if !reflect.DeepEqual(answer.Envelope, stored) {
+			t.Fatalf("the publish's retry answered %+v, want the one stored copy whole, %+v", answer.Envelope, stored)
 		}
-		// The copy is this request's own, which the stream stored for it: it costs one.
+		info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil || info.State.Subjects[subject] != 1 {
+			t.Fatalf("the stream's copies after the publish's retry = %+v, %v; want exactly one", info, err)
+		}
 		lines := linesIn(rig.harness.logs.String()[logged:], "listener publish", nil)
-		if len(lines) != 1 || lines[0]["sender"] != sender {
-			t.Fatalf("the resent publish wrote record lines %v, want one naming the sender %s it cost one", lines, sender)
+		if len(lines) != 2 || lines[0]["sender"] != sender {
+			t.Fatalf("the unanswered publish and its retry wrote %v, want two lines with the first charged to %s", lines, sender)
+		}
+		_, charged := lines[1]["sender"]
+		if charged == answer.Duplicate || charged && lines[1]["sender"] != sender {
+			t.Fatalf("the publish's retry answered duplicate %t and sender charge %v, want a charge exactly when not duplicate", answer.Duplicate, lines[1])
 		}
 	})
 
-	t.Run("case: a send to an unresponsive session sent again after its connection closed under it is counted as stored", func(t *testing.T) {
+	t.Run("case: an unresponsive session's send whose connection closed answers maybe_stored and its retry answers the one stored copy", func(t *testing.T) {
 		server, uri := testnats.Start(t)
 		// The row freezes the server and closes the connection under the send, so the client's own
 		// bounds, its start's hang guard at the bus's 36 s among them (bus.WithStartHangGuard(0)), its
@@ -168,22 +173,37 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		met := metrics.New()
 		d.sendsToUnresponsive = met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"sent once, maybe twice","idempotency_key":%q}`, target, uuid.NewString())
-		recorder := resendUnderClose(t, server, d.client.Connection(), func(recorder *httptest.ResponseRecorder) {
+		recorder := closeUnder(t, server, d.client.Connection(), func(recorder *httptest.ResponseRecorder) {
 			sendHandler(d, logging.New("test")).ServeHTTP(recorder, postJSON("/v1/messages/send", body))
 		})
-		var answer ownCopyAnswer
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {
-			t.Fatalf("the resent send answered %d %s (%v), want 200", recorder.Code, recorder.Body.String(), err)
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), `"code":"maybe_stored"`) {
+			t.Fatalf("the send whose connection closed answered %d %s, want 503 maybe_stored", recorder.Code, recorder.Body.String())
 		}
-		stored := heldCopy(t, d.client, contracts.LegacyAgentSubject(target))
-		if answer.Duplicate || !reflect.DeepEqual(answer.Envelope, stored) {
-			t.Fatalf("the resent send answered duplicate %t and %+v; want no duplicate and the one stored copy whole, %+v",
-				answer.Duplicate, answer.Envelope, stored)
+		retry := httptest.NewRecorder()
+		sendHandler(d, logging.New("test")).ServeHTTP(retry, postJSON("/v1/messages/send", body))
+		var answer ownCopyAnswer
+		if err := json.Unmarshal(retry.Body.Bytes(), &answer); err != nil || retry.Code != http.StatusOK {
+			t.Fatalf("the send's retry answered %d %s (%v), want 200", retry.Code, retry.Body.String(), err)
+		}
+		subject := contracts.LegacyAgentSubject(target)
+		stored := heldCopy(t, d.client, subject)
+		switch {
+		case answer.Duplicate && (stored.DedupeKey != answer.DedupeKey || stored.EventID == answer.EventID):
+			t.Fatalf("the retry answered duplicate with %+v, want the earlier copy's key and this request's event id, stored %+v", answer.Envelope, stored)
+		case !answer.Duplicate && !reflect.DeepEqual(answer.Envelope, stored):
+			t.Fatalf("the retry answered no duplicate with %+v, want the stored copy whole, %+v", answer.Envelope, stored)
+		}
+		info, err := d.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil || info.State.Subjects[subject] != 1 {
+			t.Fatalf("the stream's copies after the send's retry = %+v, %v; want exactly one", info, err)
 		}
 		scrape := httptest.NewRecorder()
 		met.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		if !strings.Contains(scrape.Body.String(), "\nenvoy_sends_unresponsive_total 1\n") {
-			t.Fatalf("envoy_sends_unresponsive_total after the resent send stored for an unresponsive session is not 1:\n%s", scrape.Body.String())
+		// Counters expose no series before their first increment. The lost send answers no
+		// success; only a retry that stores the first copy increments this counter.
+		counted := strings.Contains(scrape.Body.String(), "\nenvoy_sends_unresponsive_total ")
+		if answer.Duplicate && counted || !answer.Duplicate && !strings.Contains(scrape.Body.String(), "\nenvoy_sends_unresponsive_total 1\n") {
+			t.Fatalf("the send's retry answered duplicate %t, want exactly one increment only when not duplicate:\n%s", answer.Duplicate, scrape.Body.String())
 		}
 	})
 }
