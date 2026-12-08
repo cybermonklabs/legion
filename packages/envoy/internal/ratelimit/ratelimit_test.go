@@ -346,7 +346,7 @@ func TestPerSecondKeepsAnExactRate(t *testing.T) {
 // broker's refuseAccountAddress passes time.Now() to AllowAt), so a take can carry a stamp before
 // the bucket's last update. Such a take spends one request and leaves that update where it is:
 // moving it back to the take's stamp refills the time between the two stamps again at the next
-// take. Under R2 of INFRA-7125 the introspection bucket is 2,800 a second for each process, and a
+// take. The introspection bucket is 2,800 a second for each process, and a
 // drain by 64 concurrent senders from one address was admitted at 3,400 to 4,600 a second.
 func TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice(t *testing.T) {
 	t.Run("one take stamped before the last", func(t *testing.T) {
