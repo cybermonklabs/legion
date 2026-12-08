@@ -61,6 +61,26 @@ func removedAtSQL(artifact, block string) string {
 		where removal.artifact_id = ` + artifact + ` and removal.block_id = ` + block + ` and removal.text is null)`
 }
 
+// BlockIndexAtTheCutStatement reads what the block index recorded of the blocks of document $1's
+// newest version at the cut its context carries (asof.WithCut), N, which the artifact_versions
+// shadow gives: each block id with the text of the latest row of document_block_texts at or before
+// N, the text recorded at the version in which the text of the block last changed at N. A version
+// writes a row where it changes the text of a block, and a row with no text where it deletes the
+// block (PlanBlocks): such a block is not read. The statement reads the rows only where
+// document_indexed_versions holds N: no record holds the blocks of a version that no block-aware
+// build indexed (migration 0121).
+const BlockIndexAtTheCutStatement = `
+		select t.block_id, t.text
+		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n
+		cross join lateral (
+			select distinct on (b.block_id) b.block_id, b.text
+			from document_block_texts b
+			where b.artifact_id = $1 and b.version <= n.number
+			order by b.block_id, b.version desc
+		) t
+		where t.text is not null
+		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
+
 // CurrentBlockText is the whole text of block blockID of document artifactID as its latest
 // recorded version holds it, or "" when that version deleted it or none recorded it.
 func CurrentBlockText(ctx context.Context, q Queryer, artifactID, blockID string) (string, error) {

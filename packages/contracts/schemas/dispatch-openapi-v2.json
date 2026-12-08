@@ -658,6 +658,56 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/_test/artifacts/{id}/owed-version-faults/{fault}": {
+      "put": {
+        "description": "Test hook: arm a fault on this process's writes of the document's next version and their payments of the block index its latest version owes: failed-payment (each pass that pays fails before its commit), paid-inside (the write pays inside its own transaction instead of before it) or gone-on (the write goes on over a pass that failed to pay). Faults armed for one document add up and stay armed until the process ends.",
+        "operationId": "putApiV2TestArtifactsByIdOwedVersionFaultsByFault",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fault",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/_test/artifacts/{id}/room-counters": {
       "get": {
         "description": "Test hook: count this process's room failures, lock-waiting compactions and room closes of a document, the heads its notified and swept catch-ups left, its LISTENs, the issue closes its notifications and its rechecks applied, and the awareness it took from other processes, time its settlement resumptions of it, and read the awareness client entries its room holds now. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -3271,7 +3321,7 @@
     },
     "/api/v2/artifacts/{id}/edits": {
       "post": {
-        "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT. A write of a document's next version first pays the block index the document's latest version still owes in its own committed transaction; where that payment fails, or another write leaves an owed version at each of three tries, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: send the same write again.",
         "operationId": "postApiV2ArtifactsByIdEdits",
         "parameters": [
           {
@@ -3381,6 +3431,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EARLIER_VERSION_INDEX_OWED": 409,
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
           "EDIT_QUEUE_FULL": 429,
           "FIND_CROSSES_SPAN": 400,
@@ -10604,7 +10655,7 @@
         }
       },
       "post": {
-        "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A new artifact whose name gives the slug of the issue's decisions document is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A new artifact whose name gives the slug of the issue's decisions document is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT. A write of a document's next version first pays the block index the document's latest version still owes in its own committed transaction; where that payment fails, or another write leaves an owed version at each of three tries, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: send the same write again.",
         "operationId": "postApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -10745,6 +10796,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EARLIER_VERSION_INDEX_OWED": 409,
           "FILE_STORE_UNAVAILABLE": 502,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -20552,7 +20604,7 @@
         }
       },
       "post": {
-        "description": "Upload a project document or file, which no issue holds; its events are its own. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "Upload a project document or file, which no issue holds; its events are its own. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. 404 PROJECT_NOT_FOUND for a project that does not exist. A write of a document's next version first pays the block index the document's latest version still owes in its own committed transaction; where that payment fails, or another write leaves an owed version at each of three tries, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: send the same write again.",
         "operationId": "postApiV2ProjectsByKeyArtifacts",
         "parameters": [
           {
@@ -20691,6 +20743,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EARLIER_VERSION_INDEX_OWED": 409,
           "FILE_STORE_UNAVAILABLE": 502,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -46869,6 +46922,7 @@
       "DOC_SERVICE_UNAVAILABLE": 503,
       "DUE_DATE_INPUT": 400,
       "DURATION_INPUT": 400,
+      "EARLIER_VERSION_INDEX_OWED": 409,
       "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
       "EDIT_QUEUE_FULL": 429,
       "ENVOY_REFILLING": 503,
@@ -46877,6 +46931,7 @@
       "EXCLUDE_ISSUE_INPUT": 400,
       "EXTERNAL_LINK_TAKEN": 409,
       "EXTERNAL_PROJECT_MISMATCH": 400,
+      "FAULT_INPUT": 400,
       "FEATURE_OFF": 404,
       "FILE_MISSING": 500,
       "FILE_STORE_UNAVAILABLE": 502,
