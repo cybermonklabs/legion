@@ -181,16 +181,17 @@ func TestEveryVersionWriterStoresItsLiveRecord(t *testing.T) {
 			settledSourceWork(t, f.documents)
 			ids := sourceLiveIDs(t, p)
 			markdown, token := requireStoredSourceRows(t, f.database, f.id, row.wantVersion, !row.unstamped)
-			var renders int
 			if row.unstamped {
+				// An unstamped version has no live record, so its read takes the live document's
+				// rendering. The resident room keeps the rendering its load or its upload made
+				// (docs/resident_read.go), so neither read renders the document again.
 				before := len(watch.rendered())
 				readSourceText(t, f.handler, f.id, false, false)
-				renders = len(watch.rendered()) - before
-				if renders != 1 {
-					t.Errorf("unstamped version read without trees renders %d times, want one live render", renders)
+				if renders := len(watch.rendered()) - before; renders != 0 {
+					t.Errorf("unstamped version read without trees renders %d times, want 0: the room keeps its rendering", renders)
 				}
 			}
-			read := watch.read(t, "first text read with trees", f.handler, f.id, renders, 0)
+			read := watch.read(t, "first text read with trees", f.handler, f.id, 0, 0)
 			if read.Markdown != markdown {
 				t.Errorf("read answered %q, want stored markdown %q", read.Markdown, markdown)
 			}
