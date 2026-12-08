@@ -502,7 +502,6 @@ harness_test(
     data = [
         "check-biome-tree.sh",
         "test-lib.sh",
-        "//:bun_frozen_install_inputs",
     ],
     tags = ["no-sandbox"],
     tools = [
@@ -528,6 +527,8 @@ harness_test(
         "testdata/browser-report/report_test.go",
         ":browser_report_go_srcs",
         "//:go_work",
+        "//packages/dispatch:package_fields",
+        "//packages/dispatch:e2e/package_fields",
         "//tools/bazelci:browser_report_fixtures",
     ],
     tags = ["no-sandbox"],

@@ -46,24 +46,16 @@
 #                              bazel/tree_aggregates.py, which says whether a package is in a
 #                              Go module of its own below a directory, gives each of the ROWS of
 #                              the NESTED program below its answer over a scratch tree.
-#   lock-inputs                bun.lock, .bun-version, each file: tarball a manifest installs, each
-#                              patch under patches/ and the root manifest's package_fields (its
-#                              read fields, bun_manifest_fields of bazel/bun/defs.bzl) are inputs
-#                              of every Bun
-#                              test target that installs (rdeps), and so is the package_fields of
-#                              each workspace it installs from (the one its package is in, and
-#                              each whose manifest its package's BUILD file owns); no such
-#                              target's runfiles hold a workspace manifest whole but those
-#                              workspaces', beyond the rows of WHOLE_MANIFEST_READS, so a change
-#                              to a field no Bun target reads of another workspace leaves the
-#                              action key of each Bun target of another workspace the same, and a
-#                              run that reads the cache serves it. One tagged bun-no-install
-#                              (install = False in bazel/bun/defs.bzl) runs with no node_modules
-#                              and reads none of them.
-#                              //:bun_frozen_install_inputs holds the lock and every manifest
-#                              whole, for the targets of a frozen install outside Bazel, and
-#                              //:bun_workspace_fields the package_fields of every workspace, for
-#                              a pack's.
+#   lock-inputs                every consumer of the existing Bun installation holds its lock,
+#                              version, patches, SDK tarballs and root/workspace fields. Consumers
+#                              come from the Bun runner and bun_checkout's tool environment,
+#                              including checkout shell targets, Go tests and binaries. Check
+#                              actual runfiles, not a producer's source closure. Whole manifests
+#                              are limited to their own workspaces, whole-source censuses and
+#                              WHOLE_MANIFEST_READS. bun-no-install only disables the runner's
+#                              placement; a separate bun_checkout can still supply an install.
+#                              Real installers retain whole manifests, and the shared frozen and
+#                              projected-workspace aggregates remain complete.
 #   pin-inputs                 .bazelversion and .bazelrc are inputs of every test target, and
 #                              .bun-version of every Bun test target.
 #   go-name-lists              the Go test name lists of the targets are current
@@ -75,7 +67,7 @@
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
 #                              package a race configuration runs is run by a plain one.
 #
-# A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl.
+# A Bun runner target is a test whose srcs is the runner of bazel/bun/defs.bzl.
 #
 # The cases read the tree they run in and ask Bazel about it, so they need a Bazel server and the
 # graph's external repositories. //.github/scripts:ci_bazel_jobs_test, a target of the lint
@@ -113,6 +105,11 @@ modes = sys.argv[2:]
 problems: list[str] = []
 BUN_RUNNER = "//bazel/bun:runner.sh"
 BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
+# bun_checkout's canonical tool environment survives Go-part inheritance and applies to binaries
+# too. It identifies consumers even when a required data edge is missing.
+BUN_CHECKOUT_TARGETS = 'attr(env, "LEGION_BUN_CHECKOUT_INSTALL", //...)'
+BUN_INSTALL_TARGETS = (f'(({BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...)))'
+                       f' + {BUN_CHECKOUT_TARGETS})')
 
 
 @cache
@@ -165,9 +162,9 @@ def runfiles(targets):
             [BAZEL, "cquery", f"set({' '.join(wanted)})", "--output=starlark", f"--starlark:expr={RUNFILES_EXPR}"],
             capture_output=True, text=True,
         )
-        if done.returncode != 0:
+        errors = [line for line in done.stderr.splitlines() if line.startswith("ERROR:")]
+        if done.returncode != 0 or errors:
             lines = [line for line in done.stderr.splitlines() if line.strip()]
-            errors = [line for line in lines if line.startswith("ERROR:")]
             return None, (errors or lines or [f"exit {done.returncode}"])[-1]
         found = {target: set() for target in wanted}
         for line in done.stdout.splitlines():
@@ -179,6 +176,9 @@ def runfiles(targets):
             if label not in found:
                 return None, f"bazel cquery printed the runfiles of {label}, which it was not asked of"
             found[label].add(path)
+        missing = [target for target, paths in found.items() if not paths]
+        if missing:
+            return None, f"bazel cquery printed no runfiles for {', '.join(missing)}"
         _runfiles.update(found)
     return {target: _runfiles[target] for target in targets}, None
 
@@ -349,9 +349,8 @@ def workspace_of(package):
 
 
 def installed_by(package):
-    """The workspaces a Bun target of a package installs from (BUN_WORKSPACES of
-    bazel/bun/defs.bzl): the one whose directory holds the package, and each whose manifest the
-    package's BUILD file owns (a directory of the package that is a workspace of its own)."""
+    """The workspaces a consumer resolves from (BUN_WORKSPACES of bazel/bun/inputs.bzl): the
+    deepest containing workspace, and each whose manifest the package's BUILD file owns."""
     found = workspace_of(package)
     owned = [workspace for workspace in workspaces()
              if workspace != found and package_of(label_of(f"{workspace}/package.json")) == package]
@@ -384,8 +383,8 @@ def lock_sources():
     return tuple(inputs)
 
 
-# The Bun targets that hold a manifest whole beside their own workspace's: (target, manifest, what
-# the target reads of it that its package_fields.json does not hold).
+# Consumers that read a foreign manifest beyond its projection: (target or canonical consumer
+# query, manifest, real read). Whole-source censuses are derived separately from their tree edge.
 WHOLE_MANIFEST_READS = [
     (
         "//packages/dispatch:check_programs",
@@ -414,23 +413,70 @@ WHOLE_MANIFEST_READS = [
         "package.json",
         "it runs the root manifest's test:e2e-lib script, which bun run reads from its scripts",
     ),
+    (
+        "//docs/site:build",
+        "package.json",
+        "the build runs the root docs:media and docs:build scripts",
+    ),
+    (
+        "//docs/site:build",
+        "packages/dispatch/package.json",
+        "the build runs Dispatch's build:web script before taking screenshots",
+    ),
+    (
+        f'({BUN_CHECKOUT_TARGETS}) intersect rdeps(//..., "//.github/scripts:dispatch-browser-target.sh")',
+        "packages/contracts/package.json",
+        "browser setup hashes the whole contracts manifest and runs its build:dispatch script",
+    ),
+    *[
+        (
+            target,
+            f"packages/{plugin}/package.json",
+            "the Go tests pack this plugin, reading its scripts, files and omp metadata",
+        )
+        for target in (
+            "//packages/daemon/internal/daemon:daemon_plugin_pack_test",
+            "//packages/daemon/internal/daemon:daemon_step_models_chain_test",
+        )
+        for plugin in ("pi-envoy", "pi-legion")
+    ],
+    (
+        "//packages/daemon/internal/daemon:daemon_step_models_chain_test",
+        "packages/claude-envoy/package.json",
+        "build.ts --out writes and bundles the plugin's whole manifest",
+    ),
 ]
 
 
+@cache
+def whole_manifest_reads():
+    rows = []
+    for selector, manifest, why in WHOLE_MANIFEST_READS:
+        targets, error = ([selector], None) if selector.startswith("//") else query(selector)
+        if targets is None or not targets:
+            problems.append(f"{selector}: whole-manifest readers cannot be listed: {error or 'no targets'}")
+        rows.extend((target, manifest, why) for target in targets or [])
+    return rows
+
+
 def bun_fields(universe):
-    """The Bun targets of universe hold the package_fields of the root and of each workspace they
-    install from, and no workspace manifest whole but those workspaces' and the rows of
-    WHOLE_MANIFEST_READS: so a change to a field that no Bun target reads of another workspace, in
-    one workspace's manifest, leaves the action key of each Bun target of another the same."""
+    """Check consumers' workspace fields and their classified whole-manifest runfiles."""
     found, error = query(universe)
     if found is None:
-        problems.append(f"the Bun test targets that install cannot be listed: {error}")
+        problems.append(f"the Bun installation consumers cannot be listed: {error}")
         return
-    held_labels(["//:package_fields"], universe, "every Bun test target that installs")
+    held_labels(["//:package_fields"], universe, "every Bun installation consumer")
+    files, error = runfiles(found)
+    if files is None:
+        problems.append(f"the Bun installation consumers' runfiles cannot be read: {error}")
+        return
 
     by_workspace = {}
     for target in found:
         for workspace in installed_by(package_of(target)):
+            path = f"{workspace}/package_fields.json"
+            if path not in files[target]:
+                problems.append(f"{target}: {path} is no runfile of this installation consumer")
             by_workspace.setdefault(workspace, []).append(target)
     terms = {}
     for workspace, members in sorted(by_workspace.items()):
@@ -449,7 +495,7 @@ def bun_fields(universe):
                 for target in lacking or []:
                     problems.append(f"{target}: {fields_of(workspace)} is no input of it, and a Bun target "
                                     f"that installs from the workspace {workspace} must hold it "
-                                    f"(bazel/bun/defs.bzl adds it)")
+                                    f"(bazel/bun/inputs.bzl adds it)")
 
     # A target's graph holds a manifest whole when a node of its closure other than a
     # bun_manifest_fields rule names the manifest directly (its own data, a filegroup's srcs): the
@@ -463,15 +509,21 @@ def bun_fields(universe):
                 f'kind("^_bun_manifest_fields rule$", $d)))')
 
     rows = {}
-    for target, manifest, _ in WHOLE_MANIFEST_READS:
+    classified = whole_manifest_reads()
+    for target, manifest, _ in classified:
         rows.setdefault(manifest, set()).add(target)
+    censuses, error = query(f"({universe}) intersect rdeps(//..., //:tree, 1)")
+    if censuses is None:
+        problems.append(f"the whole-source census declarations cannot be listed: {error}")
+        return
+    censuses = set(censuses)
     allowed = {}
     for manifest in manifests():
         if manifest not in tracked():
             problems.append(f"{manifest}: git tracks no such file, and the root manifest lists its workspace")
             continue
         owner = None if manifest == "package.json" else manifest.rpartition("/")[0]
-        allowed[manifest] = set(by_workspace.get(owner, ())) | rows.get(manifest, set())
+        allowed[manifest] = set(by_workspace.get(owner, ())) | rows.get(manifest, set()) | censuses
 
     def beyond(manifest):
         kept = allowed[manifest]
@@ -505,11 +557,10 @@ def bun_fields(universe):
                                             f"(bazel/bun/defs.bzl), or add a row to WHOLE_MANIFEST_READS naming "
                                             f"what it reads beyond those fields")
 
-    if WHOLE_MANIFEST_READS:
-        # A row's target holds its manifest whole where its runfiles hold it, and the row is stale
-        # where they do not, whatever the graph reaches.
-        files, error = runfiles(sorted({target for target, _, _ in WHOLE_MANIFEST_READS}))
-        for target, manifest, _ in WHOLE_MANIFEST_READS:
+    if classified:
+        # A row is stale if the actual runfiles do not hold its manifest whole.
+        files, error = runfiles(sorted({target for target, _, _ in classified}))
+        for target, manifest, _ in classified:
             if files is None:
                 problems.append(f"{target}: the query of whether it holds {manifest} whole fails: {error}")
             elif manifest not in files[target]:
@@ -518,12 +569,33 @@ def bun_fields(universe):
 
 
 def lock_inputs():
-    targets = bun_targets()
-    if targets is not None:
-        # A target that runs with no install (bun-no-install) reads no manifest or lock file.
-        installing = f'{BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...))'
-        held_by(lock_sources(), installing, "every Bun test target that installs")
-        bun_fields(installing)
+    targets, error = query(BUN_INSTALL_TARGETS)
+    if targets is None or not targets:
+        problems.append(f"the Bun installation consumers cannot be listed: {error or 'no targets'}")
+    else:
+        held_labels(["@bun_deps//:install_fields.json", "@bun//:bun"], BUN_INSTALL_TARGETS,
+                    "every Bun installation consumer")
+        files, error = runfiles(targets)
+        if files is None:
+            problems.append(f"the Bun installation consumers' runfiles cannot be read: {error}")
+        else:
+            for target in targets:
+                for path in (*lock_sources(), "package_fields.json"):
+                    if path not in files[target]:
+                        problems.append(f"{target}: {path} is no runfile of this installation consumer")
+                if not any(path.endswith("/install_fields.json") and path.startswith("../")
+                           for path in files[target]):
+                    problems.append(f"{target}: the existing installation's install_fields.json is no runfile")
+        bun_fields(BUN_INSTALL_TARGETS)
+    # A source build is a real installer, unlike a consumer of its output directory. The rule
+    # requires its 40-hex stamp only with srcs; archive+pin builds forbid it. Match that positive
+    # input contract: query need not expose an unset srcs attribute as an empty list.
+    source_builds = 'attr(stamp, "^[0-9a-f]{40}$", kind("^_dispatch_build rule$", //...))'
+    installers, error = query(source_builds)
+    if installers is None or not installers:
+        problems.append(f"the this-tree Dispatch installers cannot be listed: {error or 'no targets'}")
+    else:
+        held_by([*manifests(), *lock_sources()], source_builds, "every this-tree Dispatch installer")
     held_by([*manifests(), *lock_sources()], "//:bun_frozen_install_inputs", "//:bun_frozen_install_inputs")
     held_labels(
         ["//:package_fields"] + [fields_of(workspace) for workspace in workspaces()],
@@ -542,6 +614,7 @@ def pin_inputs():
     held_by([".bazelversion", ".bazelrc"], RUN_TESTS, "every test target but an analysis test")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
+    held_by([".bun-version"], BUN_CHECKOUT_TARGETS, "every Bun checkout installation consumer")
 
 
 def every_test_target_in_a_configuration():

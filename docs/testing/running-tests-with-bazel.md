@@ -40,16 +40,24 @@ Where none exists, `with-tools.sh` stages the root install beside the checkout, 
 The checkout's parent must be writable and share its filesystem; a mount boundary is refused rather than copied across.
 Workspace installs are placed under the same lock, without replacing an existing workspace `node_modules`.
 Staging stays outside the checkout so a concurrent version check cannot traverse a directory that the install renames.
-A Bun target holds its own workspace's `package.json` whole, and of each other manifest it installs from only its read fields, what `bun install`, Bun's module resolution and its bundler read and what the dashboard's build writes its notices from:
-that workspace's `package_fields` target (`bun_manifest_fields` in `bazel/bun/defs.bzl`, written by `tools/bazelci/cmd/bun-manifest-fields`), whose files are those of every workspace it links too.
-The macros add the `package_fields` of the root and of each workspace the target installs from (`BUN_WORKSPACES`:
-the target's own, and each workspace whose directory is a directory of the target's package, as `packages/dispatch/e2e` is of `packages/dispatch`, whose fields target is `//packages/dispatch:e2e/package_fields`), and a filegroup that another workspace's targets hold (a package's `:srcs`) names `:package_fields`, never `package.json`;
-the runner puts each `package_fields.json` in place of the `package.json` it was written from.
+A Bun runner target holds its own workspace's `package.json` whole when it reads that manifest's scripts.
+Other manifest reads use that workspace's `package_fields` target (`bun_manifest_fields` in `bazel/bun/defs.bzl`, written by `tools/bazelci/cmd/bun-manifest-fields`).
+Its files include the fields of every workspace it links, transitively.
+The Bun runner and `bun_checkout` share `bazel/bun/inputs.bzl`: both add the installation's `install_fields.json`, lock, Bun version, patches, SDK tarballs, root fields and the fields of each workspace their package resolves from.
+These are the deepest containing workspace and any nested workspaces owned by that Bazel package (`BUN_WORKSPACES`), including `//packages/dispatch:e2e/package_fields` for targets in `packages/dispatch`.
+A filegroup for foreign importers (a package's `:srcs`) names `:package_fields`, never a whole packaging manifest.
+The runner puts each `package_fields.json` in place of the `package.json` it was written from.
 So a `scripts` change in one workspace's manifest leaves the action key of each Bun target of another workspace the same, and a run that reads the cache serves that target from it;
 a change to a read field runs each target that installs from it.
-A target that reads more of another manifest holds it whole and says why in `WHOLE_MANIFEST_READS` of `.github/scripts/ci-bazel-jobs.test.sh`, whose `lock-inputs` case holds these rules;
-a target whose command runs `bun pm pack` holds `//:bun_workspace_fields`, since the pack loads every workspace the root manifest lists and refuses a missing one, and so does a target that reads the install fields of every manifest (the root's `catalog` among them);
-and a target that stands for an install outside Bazel (a CI job's step, an image build) holds `//:bun_frozen_install_inputs`, every manifest whole.
+A target that reads scripts, packaging metadata or other fields outside the projection holds that manifest whole and says why in `WHOLE_MANIFEST_READS` of `.github/scripts/ci-bazel-jobs.test.sh`.
+Whole-source censuses keep their whole-tree declarations.
+The guard's `lock-inputs` case checks actual installation consumers, including checkout shell targets, Go tests and report binaries, rather than only the Bun runner.
+The runner's `bun-no-install` tag means that runner places no installation; a separate `bun_checkout` tool can still supply one.
+A command that runs `bun pm pack` also holds `//:bun_workspace_fields`, since the pack loads every workspace the root manifest lists and refuses a missing one.
+A target that reads all manifests' resolution fields holds the same group.
+Only a real workspace installation or lock resolution (a frozen-install probe, an image install stage or a release build) holds `//:bun_frozen_install_inputs`, every manifest whole.
+The guard identifies this tree's Dispatch installer by the source rule's required 40-hex stamp; an archive producer instead takes its archived source and pin, with no stamp or current-tree manifest requirement.
+Docs and browser targets reuse the installation and retain only the particular whole manifests whose scripts they run.
 Each Go file of the modules the root `go.work` uses must compile in a required CI target, including tagged and other-platform files.
 From the root, `go run ./tools/bazelci/cmd/bazel-tags` prints each file that no required target compiles.
 It reads `.github/ci/configurations.json`, or the file given by `-configurations`, and inventories every full merge-group configuration.

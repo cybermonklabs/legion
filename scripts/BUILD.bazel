@@ -17,7 +17,9 @@ harness_test(
     data = [
         "daemon-contract.sh",
         ":stage1_go_srcs",
-        "//:bun_frozen_install_inputs",
+        # The skeleton reads only these plugins' identity before writing synthetic manifests.
+        "//packages/pi-envoy:package_fields",
+        "//packages/pi-legion:package_fields",
         "//:go_work",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/daemon/internal/api:all_files",
@@ -190,6 +192,7 @@ filegroup(
     ],
     visibility = [
         "//packages/claude-envoy:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",

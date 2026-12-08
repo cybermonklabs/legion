@@ -72,7 +72,9 @@ step_test(
         ],
     ) + [
         ":commands_go_srcs",
-        "//:bun_frozen_install_inputs",
+        # docs:media and docs:build are root scripts; the site and Dispatch scripts are in the
+        # local glob and :build_inputs respectively.
+        "//:package.json",
         "//:deploy_kubernetes",
         "//.github/scripts:check-private-names.sh",
         "//.github/scripts:repo-paths.sh",

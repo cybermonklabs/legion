@@ -77,7 +77,6 @@ step_test(
         "--out \"$$TEST_UNDECLARED_OUTPUTS_DIR/pmdoc-differential\" --rendering-reported",
     ],
     data = glob(["**"]) + [
-        "//:bun_frozen_install_inputs",
         "//:go_work",
         "//packages/envoy:tree",
         "//packages/proof-editor:srcs",

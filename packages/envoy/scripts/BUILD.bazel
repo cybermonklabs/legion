@@ -327,7 +327,7 @@ harness_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//:bun_frozen_install_inputs",
+        "//scripts:package_fields",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
@@ -361,7 +361,7 @@ step_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//:bun_frozen_install_inputs",
+        "//scripts:package_fields",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",

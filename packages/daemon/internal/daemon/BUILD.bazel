@@ -1008,17 +1008,18 @@ go_test_part(
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
-    "//packages/envoy-client:tree",
+    # Pack loads every workspace; only the plugins being packed need packaging fields whole.
+    "//:bun_workspace_fields",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",
-    "//packages/pi-shared:tree",
-    "//patches:tree",
+    "//packages/pi-shared:srcs",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 

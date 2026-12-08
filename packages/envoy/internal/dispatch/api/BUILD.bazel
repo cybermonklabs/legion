@@ -1707,7 +1707,6 @@ go_test(
     # What this target's own tests read beside the package's files. Each part below names the data
     # of its own tests, so none of these reaches a part.
     data = glob(["testdata/**"]) + [
-        "//:bun_install_inputs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep

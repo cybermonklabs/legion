@@ -1,5 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle")
-load("//bazel/bun:defs.bzl", "BUN_WORKSPACES", "bun_manifest_fields", "bun_workspace_file")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields")
+load("//bazel/bun:inputs.bzl", "BUN_WORKSPACES", "bun_workspace_file")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and the lint configuration's
@@ -119,14 +120,10 @@ filegroup(
     ],
 )
 
-# What a `bun install --frozen-lockfile` of the whole workspace reads where it runs outside Bazel:
-# the lock, the root manifest and each workspace manifest it lists, whole, since such an install
-# reads their other fields too (the root's postinstall among them), each file: tarball a manifest
-# installs, the patches, and the Bun version. A CI job's install step, an image build's install
-# stage, the browser legs and the docs site's build on the job's install, and the two-build
-# script's install of a commit's tree read them: the targets that stand for those hold this, so a
-# change to any of them reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's lock-inputs
-# case holds this list to the root manifest.
+# What a whole-workspace install or lock resolution reads: the lock, every manifest whole, each
+# file: tarball, the patches and the Bun version. Real CI probes, image install stages and this
+# tree's Dispatch release build hold this group. Commands that reuse @bun_deps instead hold
+# bun_install_inputs and their workspace fields through their runner or bun_checkout tool.
 filegroup(
     name = "bun_frozen_install_inputs",
     srcs = [
@@ -373,6 +370,7 @@ exports_files(
         "package.json",
     ],
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//scripts/e2e/lib:__pkg__",

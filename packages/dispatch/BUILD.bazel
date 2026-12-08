@@ -25,6 +25,7 @@ _LANE_DATA = glob(
         ".tsbuild/**",
         "blob-report/**",
         "e2e/playwright-report/**",
+        "e2e/package.json",
         "e2e/test-results/**",
         "web/dist/**",
     ],
@@ -318,11 +319,9 @@ bun_script_test(
     data = _BUILD_DATA,
 )
 
-# What the web app's build (:build) reads from the sources, without the Bun toolchain and the
-# install repository the runner adds: the docs site's build runs the build in the checkout with
-# the job's own bun and node_modules, and //packages/envoy/scripts:dispatch_head_build runs it in
-# its copy of this tree, so they name these files (and //:bun_frozen_install_inputs) and not the
-# target, whose data would fetch @bun and install @bun_deps.
+# The web app's source inputs, without the runner's toolchain or installation. Docs reuses
+# @bun_deps through bun_checkout and reads this package's build:web script whole. The Dispatch
+# release producer instead supplies bun_frozen_install_inputs for its real installation.
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
@@ -397,12 +396,11 @@ filegroup(
 filegroup(
     name = "e2e_data",
     testonly = True,
-    srcs = [
-        ":all_files",
+    # Keep the suite's sources, but resolve its nested workspace through projected fields.
+    srcs = glob(["**"], exclude = ["e2e/package.json"]) + [
         ":build_inputs",
         ":e2e_binaries",
         ":e2e_dashboard",
-        "//:bun_frozen_install_inputs",
         "//.github/scripts:dispatch-browser-target.sh",
         "//:go_work",
         "//packages/contracts:api_documents",

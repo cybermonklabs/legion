@@ -21,10 +21,14 @@ before the test starts:
   on its node_modules (a step_test, a harness_test or a bun_test with checkout): with_tools places
   the install of @bun_deps (bazel/bun/repositories.bzl) in the checkout where the checkout has
   none, as bazel/bun/runner.sh places it in its copy, so no job installs the workspace's packages.
+  The tool also holds the lock, Bun version, patches, SDK tarballs and projected root/workspace
+  fields through bazel/bun/inputs.bzl, just as the Bun runner does.
 A target's env wins over a --test_env of the same name, so .bazelrc passes none of these.
 
 go_tools gives a go_test that names no `tools` the tools of its module's tests.
 """
+
+load("//bazel/bun:inputs.bzl", "bun_install_inputs")
 
 # Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above.
 TOOLS = {
@@ -95,6 +99,8 @@ def tool_attributes(tools):
         path.extend(getattr(tool, "path", []))
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))
+        if name == "bun_checkout":
+            data.extend(bun_install_inputs(native.package_name()))
     env = {}
     if path:
         env["LEGION_TOOL_PATH"] = " ".join(["$(rlocationpaths %s)" % label for label in path])
@@ -106,10 +112,8 @@ def tool_attributes(tools):
         env[variable] = "$(rlocationpath %s)" % label
     if dirs:
         env["LEGION_TOOL_DIRS"] = " ".join(sorted(dirs.keys()))
-    for label in path + files.values() + dirs.values():
-        if label not in data:
-            data.append(label)
-    return struct(data = data, env = env)
+    data.extend(path + files.values() + dirs.values())
+    return struct(data = {native.package_relative_label(label): label for label in data}.values(), env = env)
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
