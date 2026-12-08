@@ -4701,13 +4701,30 @@ Its census answers `0`.
 
 Migration `20261207204505_pull_request_window_facts_mergeable_head` adds the nullable `mergeable_head` and `mergeable_base_ref` columns.
 The window records the head and base branch of a `MERGEABLE` answer under the same event fence as its other facts, as it records those of a `CONFLICTING` one.
-A `CONFLICTING` answer clears both columns.
-An `UNKNOWN`, null or absent answer leaves them unchanged.
-The recorded answer applies only while both match the head row's current head and base, so the window answers one of `MergeableConflicting`, `MergeableYes` and `MergeableUnknown` for that pair.
+A `CONFLICTING`, `UNKNOWN`, null or absent answer clears both affirmative columns.
+An `UNKNOWN`, null or absent answer still preserves the separate conflicting pair.
+The recorded answer applies only while both match the head row's current head and base branch, so the window answers one of `MergeableConflicting`, `MergeableYes` and `MergeableUnknown` for that pair.
 The migration adds no default or check and rewrites no rows.
 The runner bounds acquisition of the table lock.
 The migration holds it through commit.
 Older builds ignore the columns, so a head only an older build read has no mergeable answer and the merge bot leaves its pull request out of the group it prints until a read of this release answers.
+Its census answers `0`.
+
+Migration `20261208014858_merge_bot_run_causes` creates `merge_bot_run_causes`, one cause record per `(repo, run, attempt)`, independently of pull-request head outcomes.
+It stores the merge-group commit, completion time, verdict, named pull requests, failed test targets and whether required work was cancelled.
+Only `leaves` and `splits` verdicts may name pull requests; other verdicts require an empty `named` array.
+The `(repo, at)` index serves the shadow report's time-range reads.
+A new table and index: no existing rows are read, locked or rewritten, and older builds neither read nor write them, so both builds can serve together.
+Its census answers `0`.
+An image rollback leaves the table intact.
+
+Migration `20261208015133_pull_request_window_facts_mergeable_base_sha` adds nullable `mergeable_base_sha`, GitHub's `baseRefOid` recorded with an affirmative answer under the same event fence.
+That commit is the base at the pull request's last push, not the live base branch's head, and is diagnostic rather than a readiness condition.
+The affirmative answer applies by head and base branch; the window's conflict worker checks compatibility with the current base.
+A `CONFLICTING`, `UNKNOWN`, null or absent answer clears the recorded commit with the affirmative pair.
+The column has no default or check; the migration adds no backfill and rewrites no rows.
+The runner bounds acquisition of the table lock, which lasts through commit.
+Older builds ignore the column, so both builds can serve together and an image rollback leaves it intact.
 Its census answers `0`.
 
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
