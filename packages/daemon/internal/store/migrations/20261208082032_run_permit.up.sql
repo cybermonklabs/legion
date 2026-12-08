@@ -28,8 +28,7 @@ alter table issues
       run_permit_owner, run_permit_session) = 0
     or (num_nonnulls(run_permit_generation, run_permit_granted_at, run_permit_source) = 3
       and ((run_permit_source = 'admission' and run_permit_owner is null and run_permit_session is null)
-        or (run_permit_source = 'force' and nullif(run_permit_owner, '') is not null
-          and nullif(run_permit_session, '') is not null))));
+        or (run_permit_source = 'force' and nullif(run_permit_owner, '') is not null))));
 
 update issues i set run_permit_generation = i.generation,
   run_permit_granted_at = coalesce((select admitted_at from slots where issue = i.key), i.released_for_wait_at, now()),

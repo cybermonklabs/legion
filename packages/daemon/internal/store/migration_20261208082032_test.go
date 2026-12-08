@@ -101,8 +101,10 @@ func TestRunPermitMigrationAndWayBack(t *testing.T) {
 		`run_permit_generation = 3`,
 		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'unknown'`,
 		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'force'`,
-		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'force', run_permit_owner = 'owner', run_permit_session = ''`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'force', run_permit_session = 'session'`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'force', run_permit_owner = '', run_permit_session = 'session'`,
 		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'admission', run_permit_owner = 'owner'`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'admission', run_permit_session = 'session'`,
 	} {
 		_, err := st.Pool().Exec(ctx, `update issues set `+assignment+` where key = 'LEGION-7'`)
 		var pgErr *pgconn.PgError
@@ -112,8 +114,18 @@ func TestRunPermitMigrationAndWayBack(t *testing.T) {
 	}
 	// Both projects now have attributed force permission, so clearing one proves
 	// that the way back removes attribution too without changing the other's grant.
-	exec(`update issues set run_permit_source = 'force', run_permit_owner = 'credential-owner',
-		run_permit_session = 'request-session' where key in ('LEGION-1', 'OTHER-1')`)
+	exec(`update issues set run_permit_source = 'force', run_permit_owner = 'credential-owner'
+		where key in ('LEGION-1', 'OTHER-1')`)
+	if !truth(`select bool_and(run_permit_owner = 'credential-owner' and run_permit_session is null)
+		from issues where key in ('LEGION-1', 'OTHER-1')`) {
+		t.Fatal("owner-only force permission did not preserve the absent session")
+	}
+	exec(`update issues set run_permit_session = '' where key = 'LEGION-1'`)
+	if !truth(`select run_permit_owner = 'credential-owner' and run_permit_session = ''
+		from issues where key = 'LEGION-1'`) {
+		t.Fatal("owner-only force permission did not preserve the empty session")
+	}
+	exec(`update issues set run_permit_session = 'request-session' where key = 'OTHER-1'`)
 	before = legacyRows()
 	exec(strings.ReplaceAll(wayBackOf(t, runPermitVersion, "the run permit migration"), "<PROJECT>", "LEGION"))
 	if got := legacyRows(); got != before {

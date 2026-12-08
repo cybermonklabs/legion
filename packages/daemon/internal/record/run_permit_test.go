@@ -128,66 +128,81 @@ func TestRunPermitForceAttributionAndGenerationFencedWriters(t *testing.T) {
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()
-	issue := issueFixture("LEGION-1")
 	at := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
-	force := RunPermit{Generation: issue.Generation, GrantedAt: at, Source: RunPermitForce, Owner: "credential-owner", Session: "request-session"}
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		written, err := records.GrantRunPermit(ctx, tx, issue.Key, force)
-		must(t, err)
-		if !written {
-			t.Fatal("the force permission was not granted")
-		}
-	})
-	stale := *readIssue(t, st, records, issue.Key)
-	admission := RunPermit{Generation: issue.Generation, GrantedAt: at.Add(time.Hour), Source: RunPermitAdmission}
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, permit := range []RunPermit{admission, force} {
-			written, err := records.GrantRunPermit(ctx, tx, issue.Key, permit)
-			must(t, err)
-			if written {
-				t.Fatalf("duplicate grant %+v replaced a live force permission", permit)
+	for n, grant := range []struct {
+		name    string
+		session string
+	}{
+		{"owner only", ""},
+		{"proved session", "request-session"},
+	} {
+		t.Run(grant.name, func(t *testing.T) {
+			issue := issueFixture(fmt.Sprintf("LEGION-%d", n+1))
+			force := RunPermit{Generation: issue.Generation, GrantedAt: at, Source: RunPermitForce, Owner: "credential-owner", Session: grant.session}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				written, err := records.GrantRunPermit(ctx, tx, issue.Key, force)
+				must(t, err)
+				if !written {
+					t.Fatal("the force permission was not granted")
+				}
+			})
+			stale := *readIssue(t, st, NewStore(), issue.Key)
+			if got := stale.RunPermit; got == nil || *got != force || !Continues(stale) {
+				t.Fatalf("the persisted force permission = %+v, want %+v and continuation", got, force)
 			}
-		}
-		must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, Index: 0, AdmittedAt: at.Add(2 * time.Hour)}))
-		must(t, records.ClearRunPermit(ctx, tx, issue.Key, issue.Generation-1))
-		wrongRun := force
-		wrongRun.Generation++
-		written, err := records.GrantRunPermit(ctx, tx, issue.Key, wrongRun)
-		must(t, err)
-		if written {
-			t.Fatal("a future generation received permission")
-		}
-		written, err = records.GrantRunPermit(ctx, tx, "LEGION-999", force)
-		must(t, err)
-		if written {
-			t.Fatal("an absent issue received permission")
-		}
-	})
-	if got := readIssue(t, st, NewStore(), issue.Key).RunPermit; got == nil || *got != force {
-		t.Fatalf("the force permission after admission and a stale clear = %+v, want %+v", got, force)
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.ClearRunPermit(ctx, tx, issue.Key, issue.Generation))
-		must(t, records.PutIssue(ctx, tx, stale))
-	})
-	if got := readIssue(t, st, records, issue.Key); got.RunPermit != nil || Continues(*got) {
-		t.Fatalf("a stale whole issue write restored a cleared permission: %+v", got.RunPermit)
-	}
-	issue.Generation++
-	force.Generation = issue.Generation
-	force.Session = "next-session"
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		written, err := records.GrantRunPermit(ctx, tx, issue.Key, force)
-		must(t, err)
-		if !written {
-			t.Fatal("the next run received no permission")
-		}
-		must(t, records.ClearRunPermit(ctx, tx, issue.Key, issue.Generation-1))
-	})
-	if got := readIssue(t, st, records, issue.Key).RunPermit; got == nil || *got != force {
-		t.Fatalf("a late clear changed the next run's permission: %+v", got)
+			admission := RunPermit{Generation: issue.Generation, GrantedAt: at.Add(time.Hour), Source: RunPermitAdmission}
+			inTx(t, st, func(tx pgx.Tx) {
+				for _, permit := range []RunPermit{admission, force} {
+					written, err := records.GrantRunPermit(ctx, tx, issue.Key, permit)
+					must(t, err)
+					if written {
+						t.Fatalf("duplicate grant %+v replaced a live force permission", permit)
+					}
+				}
+				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, Index: n, AdmittedAt: at.Add(2 * time.Hour)}))
+				must(t, records.ClearRunPermit(ctx, tx, issue.Key, issue.Generation-1))
+				wrongRun := force
+				wrongRun.Generation++
+				written, err := records.GrantRunPermit(ctx, tx, issue.Key, wrongRun)
+				must(t, err)
+				if written {
+					t.Fatal("a future generation received permission")
+				}
+				written, err = records.GrantRunPermit(ctx, tx, "LEGION-999", force)
+				must(t, err)
+				if written {
+					t.Fatal("an absent issue received permission")
+				}
+			})
+			if got := readIssue(t, st, NewStore(), issue.Key).RunPermit; got == nil || *got != force {
+				t.Fatalf("the force permission after admission and a stale clear = %+v, want %+v", got, force)
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.ClearRunPermit(ctx, tx, issue.Key, issue.Generation))
+				must(t, records.PutIssue(ctx, tx, stale))
+			})
+			if got := readIssue(t, st, records, issue.Key); got.RunPermit != nil || Continues(*got) {
+				t.Fatalf("a stale whole issue write restored a cleared permission: %+v", got.RunPermit)
+			}
+			issue.Generation++
+			force.Generation = issue.Generation
+			if force.Session != "" {
+				force.Session = "next-session"
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				written, err := records.GrantRunPermit(ctx, tx, issue.Key, force)
+				must(t, err)
+				if !written {
+					t.Fatal("the next run received no permission")
+				}
+				must(t, records.ClearRunPermit(ctx, tx, issue.Key, issue.Generation-1))
+			})
+			if got := readIssue(t, st, records, issue.Key).RunPermit; got == nil || *got != force {
+				t.Fatalf("a late clear changed the next run's permission: %+v", got)
+			}
+		})
 	}
 }
 
@@ -205,7 +220,7 @@ func TestRunPermitGrantRequiresCompleteAttribution(t *testing.T) {
 			{Generation: issue.Generation, GrantedAt: at, Source: "other"},
 			{Generation: issue.Generation, GrantedAt: at, Source: RunPermitAdmission, Owner: "owner"},
 			{Generation: issue.Generation, GrantedAt: at, Source: RunPermitAdmission, Session: "session"},
-			{Generation: issue.Generation, GrantedAt: at, Source: RunPermitForce, Owner: "owner"},
+			{Generation: issue.Generation, GrantedAt: at, Source: RunPermitForce},
 			{Generation: issue.Generation, GrantedAt: at, Source: RunPermitForce, Session: "session"},
 			{Generation: ^uint64(0), GrantedAt: at, Source: RunPermitAdmission},
 		} {

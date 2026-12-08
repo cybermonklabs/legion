@@ -11,8 +11,9 @@ import (
 )
 
 // RunPermit is the permission for one generation of an issue to continue its work.
-// A force grant names the credential's owner and the session that requested it;
-// an admission grant names neither. Slot releases do not change this permission.
+// A force grant always names the credential's owner and names a session only when
+// the credential proved one. An admission grant names neither. Slot releases do
+// not change this permission.
 type RunPermit struct {
 	Generation uint64
 	GrantedAt  time.Time
@@ -51,8 +52,8 @@ func (s *Postgres) GrantRunPermit(ctx context.Context, tx pgx.Tx, issue string, 
 			return false, fmt.Errorf("grant run permission for %s: admission names no credential owner or session", issue)
 		}
 	case RunPermitForce:
-		if permit.Owner == "" || permit.Session == "" {
-			return false, fmt.Errorf("grant run permission for %s: force requires the credential owner and session", issue)
+		if permit.Owner == "" {
+			return false, fmt.Errorf("grant run permission for %s: force requires the credential owner", issue)
 		}
 	default:
 		return false, fmt.Errorf("grant run permission for %s: unknown source %q", issue, permit.Source)
