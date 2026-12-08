@@ -1,3 +1,5 @@
+//go:build linux && !android
+
 package testport
 
 import (
@@ -15,15 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordState is what the file at a claimed address is before a row's call: nothing (absent), a
-// directory, which no read of a record can read, or a file that holds record byte for byte. The
-// zero value is an empty file.
+// The zero value represents an empty record.
 type recordState struct {
 	absent, directory bool
 	record            string
 }
 
-// seed makes the file at path what s says.
 func (s recordState) seed(t *testing.T, path string) {
 	t.Helper()
 	var err error
@@ -40,7 +39,6 @@ func (s recordState) seed(t *testing.T, path string) {
 	}
 }
 
-// String is what s says the file is, as claimFileAt names it.
 func (s recordState) String() string {
 	switch {
 	case s.absent:
@@ -52,8 +50,6 @@ func (s recordState) String() string {
 	}
 }
 
-// claimFileAt is what the file at path is, as a failure names it: nothing, a directory, or the
-// quoted bytes of a file.
 func claimFileAt(path string) string {
 	info, err := os.Lstat(path)
 	switch {
@@ -95,21 +91,16 @@ func TestClaimRecoversAbandonedRecords(t *testing.T) {
 
 	type outcome int
 	const (
-		// A claim takes the address and writes its own record in place of the file.
 		taken outcome = iota
-		// A claim leaves the file as it was and takes the next address drawn.
 		held
-		// A release removes the record.
 		released
-		// A release leaves the file as it was and returns nil.
 		kept
-		// A release leaves the file as it was and returns the read's own error, EISDIR.
 		readFails
 	)
 	rows := []struct {
 		state    string
 		file     recordState
-		releaser int // the owner a release row releases for
+		releaser int
 		want     outcome
 	}{
 		{state: "absent", file: recordState{absent: true}, want: taken},
@@ -223,16 +214,10 @@ func TestClaimRecoversAbandonedRecords(t *testing.T) {
 	}
 }
 
-// claimWriteFailsDirEnv, set in the copy of this test binary that
-// TestClaimRemovesItsRecordWhenWritingFails starts, names the claims directory the copy claims
-// in with no file size left to write.
 const claimWriteFailsDirEnv = "TESTPORT_CLAIM_WRITE_FAILS_DIR"
 
-// writeFailsHost is the address that copy claims.
 const writeFailsHost = "127.61.62.63"
 
-// claimWriteFailedLine is what the copy prints once its claim failed at the write of its record
-// with EFBIG, which a write past RLIMIT_FSIZE gets where SIGXFSZ is ignored.
 const claimWriteFailedLine = "the write of the claim's record failed with EFBIG"
 
 // A claim whose write of its record fails removes the record it created before it returns the
@@ -261,11 +246,8 @@ func TestClaimRemovesItsRecordWhenWritingFails(t *testing.T) {
 	}
 }
 
-// claimWithNoFileSize is the copy's body: with SIGXFSZ ignored and RLIMIT_FSIZE at 0, so that a
-// write to a file fails with EFBIG rather than ending the process, it claims writeFailsHost in
-// dir, requires the claim to fail at the write of that address's record, and prints
-// claimWriteFailedLine. It puts the limit back as it returns, so nothing the copy writes after
-// the claim meets it.
+// Ignoring SIGXFSZ makes the limited write return EFBIG instead of ending the copy.
+// Restore the limit before the copy writes any later output.
 func claimWithNoFileSize(t *testing.T, dir string) {
 	t.Helper()
 	signal.Ignore(syscall.SIGXFSZ)

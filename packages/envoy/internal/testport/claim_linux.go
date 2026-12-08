@@ -1,4 +1,4 @@
-//go:build unix
+//go:build linux && !android
 
 package testport
 
@@ -9,9 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -23,9 +21,6 @@ const claimDraws = 64
 // ClaimFrom is Claim with each address drawn from draw rather than LoopbackIP, so a test can
 // choose the address a claim meets: one a live process holds, or one that is not up.
 func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {
-	if runtime.GOOS != "linux" {
-		return "127.0.0.1", nil
-	}
 	if err := ownClaimDir(dir); err != nil {
 		return "", err
 	}
@@ -74,7 +69,6 @@ func ownClaimDir(dir string) error {
 	return nil
 }
 
-// kindOf names what a file is, for ownClaimDir's refusal.
 func kindOf(info fs.FileInfo) string {
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
@@ -110,8 +104,9 @@ func lockClaimDir(dir string) (*os.File, error) {
 	}
 }
 
-// sweep removes every claim in dir whose process no longer runs. It is housekeeping: an entry it
-// cannot read or remove is left for a later sweep, and claim takes a stale claim it meets anyway.
+// sweep removes claims whose records are abandoned or whose processes no longer run. It is
+// housekeeping: an entry it cannot read or remove is left for a later sweep, and claim takes a
+// stale claim it meets anyway.
 func sweep(dir string) {
 	directory, err := lockClaimDir(dir)
 	if err != nil {
@@ -132,7 +127,7 @@ func sweep(dir string) {
 }
 
 // claim creates path holding owner's id, and reports whether it now holds it: false when a live
-// process holds the claim. A claim naming a process that no longer runs is removed and taken.
+// process holds the claim. An abandoned record or a claim naming an exited process is replaced.
 func claim(path string, owner int) (bool, error) {
 	directory, err := lockClaimDir(filepath.Dir(path))
 	if err != nil {
@@ -148,7 +143,12 @@ func claim(path string, owner int) (bool, error) {
 				err = closeErr
 			}
 			if err != nil {
-				return false, fmt.Errorf("write the claim %s: %w", path, err)
+				// The directory lock keeps another owner from replacing our new record before rollback.
+				writeErr := fmt.Errorf("write the claim %s: %w", path, err)
+				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+					return false, errors.Join(writeErr, fmt.Errorf("remove the incomplete claim %s: %w", path, removeErr))
+				}
+				return false, writeErr
 			}
 			return true, nil
 		}
@@ -164,16 +164,38 @@ func claim(path string, owner int) (bool, error) {
 	}
 }
 
-// holderRuns reports whether the process a claim names still runs. A claim that names no process
-// (an empty or partly written file) is read as held, since its writer may still be writing it.
-func holderRuns(path string) bool {
+// readClaimPID accepts only a positive canonical decimal PID followed by one newline. Zero means
+// an abandoned record; read errors remain errors. Callers hold the writer's directory lock, so a
+// partial record cannot belong to a cooperating writer that is still writing.
+func readClaimPID(path string) (int, error) {
 	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) < 2 || raw[len(raw)-1] != '\n' || raw[0] < '1' || raw[0] > '9' {
+		return 0, nil
+	}
+	var pid int64
+	for _, digit := range raw[:len(raw)-1] {
+		if digit < '0' || digit > '9' {
+			return 0, nil
+		}
+		pid = pid*10 + int64(digit-'0')
+		// Linux's pid_t is signed 32-bit even where Go's int is wider.
+		if pid > 1<<31-1 {
+			return 0, nil
+		}
+	}
+	return int(pid), nil
+}
+
+func holderRuns(path string) bool {
+	pid, err := readClaimPID(path)
 	if err != nil {
 		return !errors.Is(err, fs.ErrNotExist)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 {
-		return true
+	if pid == 0 {
+		return false
 	}
 	// Signal 0 checks the process without signalling it: no error, or EPERM for another user's
 	// process, means it runs.
@@ -193,14 +215,14 @@ func Release(dir, host string, owner int) error {
 	defer directory.Close()
 
 	path := filepath.Join(dir, host)
-	raw, err := os.ReadFile(path)
+	pid, err := readClaimPID(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(raw)) != strconv.Itoa(owner) {
+	if pid == 0 || pid != owner {
 		return nil
 	}
 	return os.Remove(path)

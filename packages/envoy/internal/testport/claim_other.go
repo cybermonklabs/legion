@@ -1,11 +1,11 @@
-//go:build !unix
+//go:build !linux || android
 
 package testport
 
 import "net"
 
-// ClaimFrom is 127.0.0.1 on a platform that is not Unix, as Claim is: it draws no address, so
-// draw is never called, and it claims nothing in dir.
+// ClaimFrom is 127.0.0.1 off Linux, including on Android, as Claim is: it draws no address, so draw
+// is never called, and it claims nothing in dir.
 func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {
 	return "127.0.0.1", nil
 }

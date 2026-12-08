@@ -1,3 +1,5 @@
+//go:build linux && !android
+
 package testport
 
 //ci:builds packages/envoy ./internal/testport/ ./internal/testnats/cmd/loopbackhost/ CGO_ENABLED=0 GOOS=solaris GOARCH=amd64 TestLoopbackCommandsBuildAcrossPlatforms compiles both for this target with go build in packages/envoy
@@ -19,14 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// loopbackhost, which a script builds on the machine it runs on, and testport, the one package of
-// this module it imports, compile for each target in the table, none of them Linux, with
-// CGO_ENABLED=0 and the target's GOOS and GOARCH, as go build makes them there. A file that calls
-// what a target's syscall package lacks (syscall.Flock, which Solaris and AIX lack) fails this
-// test, naming the target and both packages, rather than the script on that machine. No binary
-// built here runs. Each target is first held to go tool dist list, so a row that names no target
-// fails as that, not as a refusal of the compiler. The builds run one after another: each compiles
-// the standard library for its target, beside the package's other tests.
+// The claim API and the script's loopbackhost consumer must compile off Linux. Build each package
+// for every listed target without running foreign code. Keep the builds serial so cold target
+// caches do not start several standard-library builds at once.
 func TestLoopbackCommandsBuildAcrossPlatforms(t *testing.T) {
 	t.Parallel()
 	const testportPackage, loopbackhostPackage = "./internal/testport/", "./internal/testnats/cmd/loopbackhost/"
@@ -59,24 +56,27 @@ func TestLoopbackCommandsBuildAcrossPlatforms(t *testing.T) {
 	for _, target := range targets {
 		name := target.goos + "/" + target.goarch
 		t.Run(name, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			args := []string{"build", "-buildvcs=false", "-o", t.TempDir() + string(filepath.Separator)}
-			// cmdtest passes ENVOY_TEST_GO_OVERLAY to its builds, and so does this build, so a
-			// control's overlay reaches the compile it controls. go runs in envoyModule, so the
-			// overlay's path must be absolute.
-			if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
-				args = append(args, "-overlay", overlay)
-			}
-			build := exec.CommandContext(ctx, "go", append(args, testportPackage, loopbackhostPackage)...)
-			build.Dir = envoyModule
-			build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.goos, "GOARCH="+target.goarch)
-			out, err := build.CombinedOutput()
-			if ctx.Err() != nil {
-				t.Fatalf("go build for %s of %s and %s was still running where this test's waits give up, so it was killed (%v):\n%s",
-					name, testportPackage, loopbackhostPackage, err, out)
-			}
-			if err != nil {
-				t.Fatalf("go build for %s refused %s and %s (%v):\n%s", name, testportPackage, loopbackhostPackage, err, out)
+			for _, pkg := range []string{testportPackage, loopbackhostPackage} {
+				t.Run(filepath.Base(pkg), func(t *testing.T) {
+					ctx := testwait.Context(t)
+					args := []string{"build", "-buildvcs=false", "-o", os.DevNull}
+					// Controls use the same overlay as cmdtest. Its path must be absolute
+					// because the build runs in envoyModule.
+					if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
+						args = append(args, "-overlay", overlay)
+					}
+					build := exec.CommandContext(ctx, "go", append(args, pkg)...)
+					build.Dir = envoyModule
+					build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.goos, "GOARCH="+target.goarch)
+					out, err := build.CombinedOutput()
+					if ctx.Err() != nil {
+						t.Fatalf("go build for %s of %s and %s was still running where this test's waits give up, so it was killed (%v):\n%s",
+							name, testportPackage, loopbackhostPackage, err, out)
+					}
+					if err != nil {
+						t.Fatalf("go build for %s refused %s and %s (%v):\n%s", name, testportPackage, loopbackhostPackage, err, out)
+					}
+				})
 			}
 		})
 	}

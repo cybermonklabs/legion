@@ -1,4 +1,4 @@
-//go:build unix
+//go:build linux && !android
 
 package testport
 
@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -68,9 +67,6 @@ func draws(t *testing.T, hosts ...string) func() net.IP {
 // claims of this process are two addresses.
 func TestAClaimIsAnAddressThatIsUpAndNamesItsOwner(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("off Linux Claim gives 127.0.0.1 and claims nothing")
-	}
 	dir := claimsDir(t)
 	first, err := Claim(dir, os.Getpid())
 	if err != nil {
@@ -132,9 +128,6 @@ func TestAClaimSkipsALiveOwnerAndTakesADeadOnes(t *testing.T) {
 // Claim removes every claim whose owner has exited, and leaves a live owner's.
 func TestClaimSweepsTheClaimsOfExitedOwners(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("off Linux Claim claims nothing")
-	}
 	dir := claimsDir(t)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -181,9 +174,6 @@ func TestReleaseRemovesOnlyItsOwnersClaim(t *testing.T) {
 // fails at once, naming itself, with nothing claimed.
 func TestClaimDrawsPastALiveOwnersAddressAndRefusesOneThatIsNotUp(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("off Linux Claim gives 127.0.0.1 and claims nothing")
-	}
 	dir := claimsDir(t)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -224,9 +214,6 @@ func TestClaimDrawsPastALiveOwnersAddressAndRefusesOneThatIsNotUp(t *testing.T) 
 // mode 0700: the shared /tmp lets another user make it first.
 func TestClaimRefusesADirectoryAnotherUserCouldEnter(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("off Linux Claim claims nothing")
-	}
 	open := claimsDir(t)
 	if err := os.Mkdir(open, 0o700); err != nil {
 		t.Fatal(err)
@@ -332,9 +319,6 @@ func TestClaimProcess(t *testing.T) {
 // removal in sweep and in claim in many orders.
 func TestConcurrentProcessesKeepOneOwnerPerAddress(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("off Linux Claim claims nothing")
-	}
 	staleOwner := deadPid(t)
 	for trial := range 64 {
 		t.Run(strconv.Itoa(trial), func(t *testing.T) {

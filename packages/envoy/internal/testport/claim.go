@@ -15,19 +15,19 @@ func ClaimDir() string {
 }
 
 // Claim is a loopback address LoopbackIP draws that no live process of this user has claimed, now
-// claimed for owner, a process id: the file dir/<address> holds owner's id. A claim keeps two
-// processes, two script stacks that each start a server, from both taking one address. An address
-// whose claim names a process that no longer runs is free again, so a claim a killed script never
-// released costs nothing, and each Claim first removes every such claim in dir (sweep), so the
-// directory holds the live claims alone. Before it claims an address, Claim binds port 0 on it, so
-// an address that is not up fails here and names itself rather than at the server's start.
+// claimed for owner, a process id: the file dir/<address> holds its positive canonical decimal PID
+// followed by one newline. A claim keeps two processes, two script stacks that each start a
+// server, from both taking one address. An address whose record is abandoned or whose owner no
+// longer runs is free again, so a stopped or failed script costs nothing, and each Claim first
+// removes every such claim in dir (sweep). Before it claims an address, Claim binds port 0 on it,
+// so an address that is not up fails here and names itself rather than at the server's start.
 //
-// On every platform but Linux it is 127.0.0.1, the address LoopbackIP gives there, and nothing is
-// claimed: every server there shares it.
+// Off Linux, including on Android, it is 127.0.0.1, the address LoopbackIP gives there, and nothing
+// is claimed: every server there shares it.
 //
-// Each read, write and removal of a claim in dir holds an exclusive flock(2) on dir, which every
-// claim, sweep and release of this package takes: two processes that meet one stale claim at once
-// cannot both take its address.
+// On Linux, each read, write and removal of a claim in dir holds an exclusive flock(2) on dir,
+// which every claim, sweep and release of this package takes: two processes that meet one stale
+// claim at once cannot both take its address.
 func Claim(dir string, owner int) (string, error) {
 	return ClaimFrom(dir, owner, LoopbackIP)
 }
