@@ -140,9 +140,9 @@ filegroup(
 filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
-        # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go every Markdown file of docs/rollbacks, from the directory as it
-        # stands.
+        # guide_and_skill_texts_test.go and waiting_line_texts_test.go read legion.yaml.example.
+        # role_model_doc_test.go reads operator-route/README.md. way_back_doc_test.go reads every
+        # Markdown file of docs/rollbacks, from the directory as it stands.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
     ] + glob(["docs/rollbacks/*.md"]),

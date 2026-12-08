@@ -39,7 +39,6 @@ go_test(
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
         "news_ledger_test.go",
-        "operator_guides_code_test.go",
         "outbox_kinds_way_back_doc_test.go",
         "owner_steps_way_back_doc_test.go",
         "owner_told_way_back_doc_test.go",
@@ -86,7 +85,6 @@ go_test(
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep
         "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
-        "//docs/site:src/content/docs/legion/using-legion.md",  # keep
         "//docs/site:src/content/docs/legion/walkthrough.md",  # keep
         "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
         "//packages/contracts:.changes/unreleased/pr2989-Added-20261108-074056.yaml",  # keep
