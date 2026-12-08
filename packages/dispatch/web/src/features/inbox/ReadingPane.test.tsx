@@ -62,6 +62,7 @@ installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
+let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
@@ -75,6 +76,11 @@ beforeEach(() => {
     version: null,
     unsettled: true,
   });
+  // A decision block's card drawn in the column's place reads the block's own question from its
+  // document (`block-question.ts`); with no document seeded it draws the ask's question.
+  getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("no document seeded")
+  );
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
@@ -85,6 +91,7 @@ afterEach(() => {
   getArtifact.mockRestore();
   defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
+  getArtifactTextWithBlocks.mockRestore();
   getIssue.mockRestore();
 });
 
@@ -2171,7 +2178,7 @@ test("the column's card hands on through the list's hand-on writes, so the list 
   });
   const held = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => held.promise);
-  // The control reads the people as the reader reaches for it, bob among them.
+  // The picker reads the people as it opens, bob among them.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -2179,9 +2186,11 @@ test("the column's card hands on through the list's hand-on writes, so the list 
   const { handOnsOut, view } = renderPane({ ask: row });
 
   try {
-    // The list of people is portalled onto the body, so its option is reached from the screen.
-    await user.click(await screen.findByLabelText("Hand this question to"));
-    await user.click(await screen.findByRole("option", { name: /^bob\b/ }));
+    // The card's menu holds Hand this question to…, which opens the people picker.
+    await user.click(await screen.findByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
+    const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+    await user.click(await within(picker).findByRole("button", { name: /^bob/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     // The control sits in the card, not in the head, so the write reaches the list through the
     // context the Inbox provides rather than through a prop of this column's: the optimistic

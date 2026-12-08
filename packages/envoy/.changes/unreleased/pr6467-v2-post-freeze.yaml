@@ -29,10 +29,13 @@ body: |-
   `exclude_types` on the two event logs, `pull_request` on `GET /api/v2/issues/{key}`, `run_reads`
   on `GET /api/v1/projects/{key}/results`, `envoy_stored_at` and `plugin_receipt_to_accept_ms` on
   `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, `approval_gate` on `GET
-  /api/v1/issues/{key}` and on each row of `GET /api/v1/inbox` (#6927), and, from #4193, `state`
-  on a decision item, which INFRA-4771 carries, and `store_types` and `lens_kinds` on `GET
-  /api/v1/schema/blocks` and `kind` and `address` on an issue-reference member, which INFRA-8433
-  carries with the eleven routes of #4193 that the awaiting list keeps.
+  /api/v1/issues/{key}` and on each row of `GET /api/v1/inbox` (#6927), a reply to a definition's
+  side question on `POST /api/v2/messages/{id}/replies`, which `/api/v2` answers `404
+  MESSAGE_NOT_FOUND` while every client replies on `/api/v1` (#6542) and which INFRA-4073
+  carries, and, from #4193, `state` on a decision item, which INFRA-4771 carries, and
+  `store_types` and `lens_kinds` on `GET /api/v1/schema/blocks` and `kind` and `address` on an
+  issue-reference member, which INFRA-8433 carries with the eleven routes of #4193 that the
+  awaiting list keeps.
 time: 2026-11-30T20:25:20Z
 custom:
     Issue: pr6467
