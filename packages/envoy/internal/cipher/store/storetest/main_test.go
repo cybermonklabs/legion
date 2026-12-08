@@ -8,8 +8,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// The marked child runs only the held-template-lock role, never a server.
-	if os.Getenv(lockWaitChildURL) != "" {
+	// Named child tests need no cluster of their own. Their exact -test.run
+	// selector also prevents recursive spawning if TestMain is absent.
+	if os.Getenv(lockWaitChildURL) != "" || os.Getenv(fixedRolesChildURL) != "" {
 		os.Exit(m.Run())
 	}
 	os.Exit(pgcluster.Main(m))

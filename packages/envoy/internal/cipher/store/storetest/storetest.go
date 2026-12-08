@@ -22,15 +22,15 @@
 //     never a broker_template_ one: every broker test binary of a run, and of every later run of
 //     the same migration set on that server, that connects as one login copies that login's one
 //     template, so no binary owns it, and none could drop it while another copies it. There is one
-//     template per login and migration set, owned by that login, because Postgres copies a
-//     database only for its owner, for a superuser, or where the database is marked a template,
-//     and a copy keeps its template's owner of schema and tables: another login's template refuses
-//     the copy, and even marked a template it hands the copy a schema and tables that login owns.
+//     template per administrator login and authority contract, owned by that login, because
+//     Postgres copies a database only for its owner or a superuser unless it is marked as a
+//     template. Each clone keeps administrator ownership of the database and schema, fixed
+//     cipher_migrate ownership of application objects, and a separate serving LOGIN.
 //     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
 //     template per login and migration set, which drop database reclaims when no run is using it.
-//     The name comes from the embedded migration files (store.MigrationsDigest) and the login
-//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
-//     template the earlier code built; drop it there to build it again.
+//     The name includes the embedded migration set, rights registry and fixture bootstrap
+//     contract. A change to migration-runner behavior alone still requires removing an old
+//     template when a test must exercise that runner again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.
@@ -51,6 +51,7 @@ package storetest
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -72,16 +73,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 // DatabaseURLEnv names the Postgres server the broker's tests run against.
 const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
-// serverURL is the DatabaseURLEnv server every database here is made on, skipping t when the
-// variable is unset: a run with no server is skipped rather than failed, which is the contract
-// URL, Open and DatabaseURL all state. Every connect to it, and to each URL made from it, waits
-// until the test binary's deadline (testdb.WithConnectDeadline), not pgx's default, which is two
-// minutes in a pool and no bound through pgx.Connect.
+// serverURL gives each connection the test binary's deadline rather than pgx's
+// default connect bound. PostgreSQL is required for database-backed broker tests.
 func serverURL(t testing.TB) string {
 	t.Helper()
 	return testdb.WithConnectDeadline(t, rawServerURL(t))
@@ -91,7 +90,7 @@ func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
+		t.Fatal(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
 	}
 	return raw
 }
@@ -120,22 +119,8 @@ const testSchema = "broker_test"
 // URL of another login is another key, so each login's call finds that login's own template.
 var templates sync.Map
 
-// templateLockKey is the session advisory lock a process takes when it finds no valid template
-// for its login (template). It looks again under the lock because another process may have
-// finished the template in the meantime. If it is still missing or invalid, the process drops
-// any invalid template, sweeps its login's unfinished builds, and builds the template. A database
-// of the template's name appears only through the rename that ends a build, so a valid one is
-// complete and is used without the lock.
-// Every broker test binary of a run, and of every other run on the server, whatever its login,
-// may ask at once.
-// Postgres keeps an advisory lock per database, so the lock is taken on a connection to the
-// server's postgres database (lockDatabase), whatever database the server's URL names, and under
-// the same key for every login: two binaries that name the same server through different
-// databases, or as different logins, take the one lock. Builds are swept per login: the sweep of
-// unfinished builds below drops only builds of its own login. The sweep runs under the server's
-// one template lock, which every build takes, so no other process starts a build while it runs.
-// If a holder never releases the lock, the shared wait (takeTemplateLock) fails naming the lock
-// 30 s before the test binary's deadline, not at go test's alarm.
+// templateLockKey serializes fixed-role validation and template creation across
+// every broker test binary, login and source database on the server.
 const templateLockKey = "envoy broker storetest template"
 
 // lockDatabase is the database of the server templateLockKey is taken in: one every Postgres
@@ -143,17 +128,9 @@ const templateLockKey = "envoy broker storetest template"
 // cannot be a template's source, so template1 would be the wrong one).
 const lockDatabase = "postgres"
 
-// template is the name of the database every test's own database is copied from: the template of
-// the server URL's login and migration set, broker_template_<16 hex digits of
-// store.MigrationsDigest>_<loginKey of the login>, owned by that login (a copy of a database
-// another login owns is refused, the package comment says why), migrated once by the first
-// process of that login to ask and left on the server for the next run of the same migration set.
-// It uses that database without the lock when it exists and is valid (datconnlimit <> -2).
-// Otherwise it takes templateLockKey through the shared wait (takeTemplateLock), whose give-up
-// fails t naming the lock, and looks again. If there is still no valid template, it drops any
-// invalid template and sweeps the login's unfinished builds. It builds under a separate name,
-// migrates it and closes it to connections (a database anyone is connected to cannot be copied).
-// Only then does it rename the build to the template's name.
+// template finds or builds the administrator login's template. Every process
+// validates the shared fixed roles under the server-wide lock before using an
+// existing template. The cache key includes migrations, rights and fixture setup.
 func template(t testing.TB, raw string) string {
 	t.Helper()
 	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) { return makeTemplate(raw) }))
@@ -174,12 +151,25 @@ func loginKey(login string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
+// templateDigest includes administrator bootstrap changes which are not embedded
+// migrations. A template made with a different authority contract is never reused.
+func templateDigest() (string, error) {
+	policy, err := store.DatabaseRightsJSON()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	sum.Write([]byte("restricted-logins-v1\n"))
+	sum.Write(policy)
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
 // makeTemplate finds or makes the template of raw's login and migration set, as template says, and
 // answers its name. It has no t: template calls it once per server URL (templates) for every test
 // that asks, so it answers what failed as an error, which template fails its test with, the
 // give-up of its wait for templateLockKey (takeTemplateLock) among them.
 func makeTemplate(raw string) (_ string, resultErr error) {
-	digest, err := store.MigrationsDigest()
+	digest, err := templateDigest()
 	if err != nil {
 		return "", err
 	}
@@ -189,7 +179,7 @@ func makeTemplate(raw string) (_ string, resultErr error) {
 		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, lockDatabase))
+	conn, err := connectFixtureAdmin(ctx, testdb.DatabaseURL(*server, lockDatabase))
 	if err != nil {
 		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
 	}
@@ -214,12 +204,6 @@ func makeTemplate(raw string) (_ string, resultErr error) {
 		}
 		return name, nil
 	}
-	// A database of the template's name appears only through the rename that ends a build, so a
-	// valid one is complete and is used without the lock. An interrupted drop leaves an invalid
-	// one, which find skips and the build under the lock replaces.
-	if found, err := find(); err != nil || found != "" {
-		return found, err
-	}
 	release, err := takeTemplateLock(conn)
 	if err != nil {
 		return "", err
@@ -231,8 +215,11 @@ func makeTemplate(raw string) (_ string, resultErr error) {
 			resultErr = errors.Join(resultErr, fmt.Errorf("release the template lock: %w", err))
 		}
 	}()
-	// Another process of the login may have finished the template between the
-	// look above and the lock. The deferred unlock runs before conn closes.
+	if err := prepareFixedRoles(ctx, conn); err != nil {
+		return "", err
+	}
+	// The deferred unlock runs before conn closes. Even an existing template
+	// cannot skip the fixed-role validation above.
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
@@ -376,21 +363,28 @@ func takeTemplateLock(conn *pgx.Conn) (func(context.Context) error, error) {
 	return got.release, nil
 }
 
-// migrateTemplate makes testSchema in the database build and migrates it there, closing every
-// connection it opened before it returns.
-func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
-	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, build))
+// migrateTemplate prepares the administrator boundary, then uses the production
+// prepared opener and its one migration runner. Only cipher_migrate owns objects.
+func migrateTemplate(ctx context.Context, server *url.URL, build string) (resultErr error) {
+	adminURL := testdb.DatabaseURL(*server, build, "search_path="+testSchema)
+	conn, err := connectFixtureAdmin(ctx, adminURL)
 	if err != nil {
 		return fmt.Errorf("connect to the template build: %w", err)
 	}
-	_, err = conn.Exec(ctx, "create schema "+testSchema)
-	conn.Close(ctx)
+	defer conn.Close(ctx)
+	login, password, err := createFixtureLogin(ctx, conn, "broker_template_migrate", true)
 	if err != nil {
-		return fmt.Errorf("create the template's schema: %w", err)
+		return err
 	}
-	st, err := store.Open(ctx, testdb.DatabaseURL(*server, build, "search_path="+testSchema))
+	defer func() {
+		resultErr = errors.Join(resultErr, dropFixtureLogin(ctx, conn, build, login))
+	}()
+	if err := prepareDatabase(ctx, conn, build, login, true); err != nil {
+		return err
+	}
+	st, err := store.OpenPreparedMigrations(ctx, loginURL(adminURL, login, password))
 	if err != nil {
-		return fmt.Errorf("open the template build: %w", err)
+		return fmt.Errorf("open the prepared template migration: %w", err)
 	}
 	defer st.Close()
 	if err := st.MigrateAll(ctx); err != nil {
@@ -399,23 +393,14 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 	return nil
 }
 
-// URL creates a database of the test's own on the DatabaseURLEnv server, a file copy of the
-// migrated template (template), drops it when t ends, and returns a connection string whose
-// connections use its migrated schema (testdb.AdminPool.DatabaseOn). params are extra connection
-// parameters as raw query pairs, key=value (e.g. "pool_max_conns=2"), replacing pairs of that key
-// server's URL holds. It skips t when DatabaseURLEnv is unset. The server's login needs CREATEDB.
+// URL returns a restricted serving LOGIN on a migrated clone of its own. Params
+// retain raw query pairs, including the broker_test search_path and pool settings.
+// AdminURL, AdminPool and MigrationURL request another capability on that clone.
 func URL(t testing.TB, params ...string) string {
 	t.Helper()
 	raw := serverURL(t)
-	set := []string{"search_path=" + testSchema}
-	for _, param := range params {
-		if _, err := url.ParseQuery(param); err != nil {
-			t.Fatalf("connection parameter %q: %v", param, err)
-		}
-		set = append(set, param)
-	}
 	name := template(t, raw)
-	return adminPool(t).DatabaseOn(t, name, "broker_test", set...)
+	return newFixture(t, name, params...).ServingURL
 }
 
 // Open is store.Open on a fresh URL(t, params...), closed when t ends.
@@ -464,6 +449,37 @@ func PerPodLoginSchema(t testing.TB, st *store.Store) {
 	}
 }
 
+// Fixture names three authenticated capabilities on one administrator-owned
+// database. Empty returns this form for migration and missing-schema tests.
+type Fixture struct {
+	AdminURL     string
+	MigrationURL string
+	ServingURL   string
+}
+
+// Empty prepares fixed roles and the database/schema ACL boundary but applies no
+// migration. A caller migrates MigrationURL explicitly, never ServingURL.
+func Empty(t testing.TB, params ...string) Fixture {
+	t.Helper()
+	raw := serverURL(t)
+	conn, err := connectFixtureAdmin(context.Background(), controlURL(t, raw))
+	if err != nil {
+		t.Fatalf("connect to prepare empty fixture roles: %v", err)
+	}
+	release, err := takeTemplateLock(conn)
+	if err == nil {
+		err = prepareFixedRoles(context.Background(), conn)
+		if releaseErr := release(context.Background()); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}
+	conn.Close(context.Background())
+	if err != nil {
+		t.Fatalf("prepare empty fixture roles: %v", err)
+	}
+	return newFixture(t, "", params...)
+}
+
 // DatabaseURL creates a fresh, UNMIGRATED database on the DatabaseURLEnv server, drops it when t
 // ends, and returns its DSN. URL gives each test a database of its own too, already migrated;
 // DatabaseURL is for a test that needs one nothing has migrated: a LISTEN/NOTIFY test, which reads
@@ -473,6 +489,226 @@ func PerPodLoginSchema(t testing.TB, st *store.Store) {
 func DatabaseURL(t testing.TB) string {
 	t.Helper()
 	return adminPool(t).DatabaseOn(t, "", "broker_test")
+}
+
+// AdminURL returns explicit administrator capability on an existing fixture.
+func AdminURL(t testing.TB, servingURL string) string {
+	t.Helper()
+	return fixtureFor(t, servingURL).AdminURL
+}
+
+// MigrationURL returns the dedicated migration LOGIN for an existing fixture.
+// Open it with store.OpenPreparedMigrations before calling MigrateAll.
+func MigrationURL(t testing.TB, servingURL string) string {
+	t.Helper()
+	return fixtureFor(t, servingURL).MigrationURL
+}
+
+// AdminPool opens an administrator pool on servingPool's own fixture database.
+// The production Store and its serving pool remain unchanged.
+func AdminPool(t testing.TB, servingPool *pgxpool.Pool) *pgxpool.Pool {
+	t.Helper()
+	pool, err := testpool.NewPool(context.Background(), AdminURL(t, servingPool.Config().ConnString()))
+	if err != nil {
+		t.Fatalf("open the fixture administrator pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+var fixtures sync.Map
+
+func fixtureKey(t testing.TB, raw string) string {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(raw)
+	if err != nil {
+		t.Fatal("the fixture connection string does not parse")
+	}
+	return fmt.Sprintf("%s:%d/%s", cfg.ConnConfig.Host, cfg.ConnConfig.Port, cfg.ConnConfig.Database)
+}
+
+func fixtureFor(t testing.TB, raw string) Fixture {
+	t.Helper()
+	f, ok := fixtures.Load(fixtureKey(t, raw))
+	if !ok {
+		t.Fatal("the database was not created by storetest.URL, Open or Empty")
+	}
+	return f.(Fixture)
+}
+
+func controlURL(t testing.TB, raw string) string {
+	t.Helper()
+	server, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(DatabaseURLEnv + " does not parse")
+	}
+	return testdb.DatabaseURL(*server, lockDatabase)
+}
+
+func newFixture(t testing.TB, from string, params ...string) Fixture {
+	t.Helper()
+	set := []string{"search_path=" + testSchema}
+	for _, param := range params {
+		if _, err := url.ParseQuery(param); err != nil {
+			t.Fatalf("connection parameter %q: %v", param, err)
+		}
+		set = append(set, param)
+	}
+	return prepareFixture(t, adminPool(t).DatabaseOn(t, from, "broker_test", set...), from == "")
+}
+
+func prepareFixture(t testing.TB, adminURL string, empty bool) Fixture {
+	t.Helper()
+	f := Fixture{AdminURL: adminURL}
+	admin, err := connectFixtureAdmin(context.Background(), f.AdminURL)
+	if err != nil {
+		t.Fatalf("connect to prepare the fixture: %v", err)
+	}
+	defer admin.Close(context.Background())
+	database := admin.Config().Database
+	for _, migration := range []bool{true, false} {
+		prefix := "broker_serving"
+		if migration {
+			prefix = "broker_migrate"
+		}
+		login, password, err := createFixtureLogin(context.Background(), admin, prefix, migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Pools registered by callers close first. Remove only this LOGIN's ACLs
+		// before dropping it; shared fixed roles are never dropped or altered.
+		t.Cleanup(func() {
+			conn, err := connectFixtureAdmin(context.Background(), f.AdminURL)
+			if err != nil {
+				t.Errorf("connect to remove fixture LOGIN %s: %v", login, err)
+				return
+			}
+			defer conn.Close(context.Background())
+			if err := dropFixtureLogin(context.Background(), conn, database, login); err != nil {
+				t.Error(err)
+			}
+		})
+		raw := loginURL(f.AdminURL, login, password)
+		if migration {
+			f.MigrationURL = raw
+			if err := prepareDatabase(context.Background(), admin, database, login, empty); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f.ServingURL = raw
+		}
+	}
+	key := fixtureKey(t, f.ServingURL)
+	fixtures.Store(key, f)
+	t.Cleanup(func() { fixtures.Delete(key) })
+	return f
+}
+
+func connectFixtureAdmin(ctx context.Context, raw string) (*pgx.Conn, error) {
+	config, err := pgxpool.ParseConfig(raw)
+	if err != nil {
+		return nil, fmt.Errorf("the fixture administrator connection string does not parse")
+	}
+	return pgx.ConnectConfig(ctx, config.ConnConfig)
+}
+
+func loginURL(raw, login, password string) string {
+	parsed, _ := url.Parse(raw)
+	parsed.User = url.UserPassword(login, password)
+	// Query credentials override userinfo in pgx. Replace both forms, without
+	// re-encoding unrelated pairs (notably options containing escaped spaces).
+	return testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"),
+		"user="+url.QueryEscape(login), "password="+url.QueryEscape(password))
+}
+
+func createFixtureLogin(ctx context.Context, conn *pgx.Conn, prefix string, migration bool) (string, string, error) {
+	name, err := testdb.NewDatabaseName(prefix)
+	if err != nil {
+		return "", "", err
+	}
+	password := rand.Text()
+	role, inherit := "cipher_serving", "true"
+	if migration {
+		role, inherit = "cipher_migrate", "false"
+	}
+	if _, err := conn.Exec(ctx, "create role "+pgx.Identifier{name}.Sanitize()+" login password '"+password+"'"); err != nil {
+		return "", "", fmt.Errorf("create fixture LOGIN %s: %w", name, err)
+	}
+	if _, err := conn.Exec(ctx, "grant "+pgx.Identifier{role}.Sanitize()+" to "+pgx.Identifier{name}.Sanitize()+
+		" with inherit "+inherit+", set true, admin false"); err != nil {
+		_, cleanupErr := conn.Exec(ctx, "drop role "+pgx.Identifier{name}.Sanitize())
+		return "", "", errors.Join(fmt.Errorf("grant fixture LOGIN %s its role: %w", name, err), cleanupErr)
+	}
+	return name, password, nil
+}
+
+func dropFixtureLogin(ctx context.Context, conn *pgx.Conn, database, login string) error {
+	if _, err := conn.Exec(ctx, "revoke all on database "+pgx.Identifier{database}.Sanitize()+" from "+pgx.Identifier{login}.Sanitize()); err != nil {
+		return fmt.Errorf("remove fixture LOGIN %s database ACL: %w", login, err)
+	}
+	if _, err := conn.Exec(ctx, "drop role "+pgx.Identifier{login}.Sanitize()); err != nil {
+		return fmt.Errorf("drop fixture LOGIN %s: %w", login, err)
+	}
+	return nil
+}
+
+func prepareDatabase(ctx context.Context, conn *pgx.Conn, database, login string, empty bool) error {
+	policy, err := store.DatabaseRightsPolicy()
+	if err != nil {
+		return err
+	}
+	schema := pgx.Identifier{testSchema}.Sanitize()
+	db := pgx.Identifier{database}.Sanitize()
+	statements := []string{}
+	if empty {
+		statements = append(statements, "create schema "+schema)
+	}
+	statements = append(statements,
+		"revoke all on schema public from public",
+		"revoke all on schema "+schema+" from public",
+		"revoke all on database "+db+" from public",
+		"grant "+strings.Join(policy.Schema.Migration, ",")+" on schema "+schema+" to "+pgx.Identifier{policy.MigrationRole}.Sanitize(),
+		"grant "+strings.Join(policy.Schema.Serving, ",")+" on schema "+schema+" to "+pgx.Identifier{policy.ServingRole}.Sanitize(),
+		"grant "+strings.Join(policy.Database.Migration, ",")+" on database "+db+" to "+pgx.Identifier{policy.MigrationRole}.Sanitize()+","+pgx.Identifier{login}.Sanitize(),
+		"grant "+strings.Join(policy.Database.Serving, ",")+" on database "+db+" to "+pgx.Identifier{policy.ServingRole}.Sanitize())
+	for _, statement := range statements {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("prepare fixture database boundary: %w", err)
+		}
+	}
+	return nil
+}
+
+// prepareFixedRoles runs only while the caller holds the server's template lock.
+// Existing unsafe roles are defects, never repaired as a side effect of a test.
+func prepareFixedRoles(ctx context.Context, conn *pgx.Conn) error {
+	policy, err := store.DatabaseRightsPolicy()
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{policy.MigrationRole, policy.ServingRole} {
+		var defect string
+		err := conn.QueryRow(ctx, `select concat_ws(', ',
+			case when rolcanlogin then 'LOGIN' end,
+			case when rolsuper then 'SUPERUSER' end,
+			case when rolcreatedb then 'CREATEDB' end,
+			case when rolcreaterole then 'CREATEROLE' end,
+			case when rolreplication then 'REPLICATION' end,
+			case when rolbypassrls then 'BYPASSRLS' end,
+			(select 'membership in '||string_agg(pg_get_userbyid(roleid), ', ' order by roleid)
+			 from pg_catalog.pg_auth_members where member=r.oid))
+			from pg_catalog.pg_roles r where rolname=$1`, name).Scan(&defect)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, err := conn.Exec(ctx, "create role "+pgx.Identifier{name}.Sanitize()+" nologin"); err != nil {
+				return fmt.Errorf("create fixed role %s: %w", name, err)
+			}
+		} else if err != nil {
+			return fmt.Errorf("inspect fixed role %s: %w", name, err)
+		} else if defect != "" {
+			return fmt.Errorf("fixed role %s is unsafe: %s", name, defect)
+		}
+	}
+	return nil
 }
 
 // Querier is what AwaitLockWaiters and LockWaitersBehind read through: a pool, or a connection of

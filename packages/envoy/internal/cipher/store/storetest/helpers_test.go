@@ -127,6 +127,36 @@ func newLogin(t *testing.T, server url.URL, prefix string) testLogin {
 	return testLogin{url: login, adminURL: adminURL}
 }
 
+// newBootstrapLogin can create databases and prepare the two fixed application
+// roles, but is not a superuser. Its template still cannot be copied by an
+// unrelated ordinary login.
+func newBootstrapLogin(t *testing.T, server url.URL, prefix string) testLogin {
+	t.Helper()
+	login := newLogin(t, server, prefix)
+	admin, err := pgx.Connect(context.Background(), testdb.DatabaseURL(server, lockDatabase))
+	if err != nil {
+		t.Fatalf("connect to prepare the bootstrap administrator: %v", err)
+	}
+	defer admin.Close(context.Background())
+	release, err := takeTemplateLock(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(context.Background())
+	if err := prepareFixedRoles(context.Background(), admin); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"alter role " + pgx.Identifier{login.role()}.Sanitize() + " createrole",
+		"grant cipher_migrate,cipher_serving to " + pgx.Identifier{login.role()}.Sanitize() + " with inherit false,set true,admin true",
+	} {
+		if _, err := admin.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("prepare the bootstrap administrator: %v", err)
+		}
+	}
+	return login
+}
+
 // databaseOn is testdb.DatabaseOn as the login: it makes a database of t's own as the login, which
 // owns it, empty or a copy of template, and returns its URL as the login with each of set added.
 // Its cleanup, registered after testdb.DatabaseOn's, runs before it, as cleanups run last in, first
