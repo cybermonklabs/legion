@@ -30,6 +30,14 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
+      two-builds-supersede-history:
+        description: Fixture history.
+        type: choice
+        options: [ordinary, before-l, from-empty]
+        default: ordinary
+      two-builds-supersedes-version:
+        description: Real N; unset selects synthetic.
+        type: string
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       formal-models-deep:
         description: Run formal-models at deep depth on the selected branch.
@@ -57,7 +65,7 @@ on:
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}${{ github.event_name == 'workflow_dispatch' && inputs.two-builds-supersede-history != 'ordinary' && format('-supersede-{0}-{1}-{2}-{3}', github.sha, inputs.migration-base, inputs.two-builds-supersedes-version, inputs.two-builds-supersede-history) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
@@ -185,7 +193,6 @@ jobs:
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Read whether this run selects every job
@@ -195,9 +202,10 @@ jobs:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+          DISPATCH_SUPERSEDE_HISTORY: ${{ inputs.two-builds-supersede-history }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
         run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ -n "$TWO_BUILDS_PREVIOUS" ] || [ "${DISPATCH_SUPERSEDE_HISTORY:-ordinary}" != ordinary ]; } && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
             echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
             exit 1
@@ -852,6 +860,8 @@ jobs:
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
       migration-base: ${{ inputs.migration-base }}
+      supersede-history: ${{ inputs.two-builds-supersede-history || 'ordinary' }}
+      supersedes-version: ${{ inputs.two-builds-supersedes-version }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:

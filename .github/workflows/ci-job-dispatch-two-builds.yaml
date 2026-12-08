@@ -12,8 +12,8 @@ name: CI job dispatch-two-builds
 # The step runs only the tests the twobuild tag adds, since envoy-go runs ./cmd/dispatch's
 # untagged ones, and its gate of its own holds envoy-go's filter to what this step reads rather
 # than to what the browser half reads. A step of a called workflow cannot read
-# `needs.changes.outputs.<name>`, so it is an input here. The job runs only when `changes`
-# succeeded, so the step needs no `changes-result` term.
+# `needs.changes.outputs.<name>`, so it is an input here. Explicit supersede fixture dispatches
+# force that complete step too. The job runs only when `changes` succeeded.
 #
 # `previous` is ci.yaml's workflow_dispatch input two-builds-previous, empty on every other run:
 # a commit or tag the dispatch names as the previous build, which the job then builds and runs
@@ -21,6 +21,12 @@ name: CI job dispatch-two-builds
 # since that release is then the newest in its history: release-envoy-listener.yaml's
 # release_publish dispatches ci.yaml at each tag it pushes with the release before it
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+#
+# Explicit dispatches select `supersede-history` before-l or from-empty. An unset
+# `supersedes-version` selects the synthetic pair; any supplied value selects a real pair alone.
+# The fixture wrapper selects before building the old bundles, and stages the head's files before
+# either test binary compiles. Only the ordinary browser pair reads its fixture; the independently
+# pinned first-rollout pair keeps its own bundle and normal preparation.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -55,6 +61,16 @@ on:
         type: string
         required: false
         default: ''
+      supersede-history:
+        description: The explicit dispatch's skipped history, or ordinary for every other run.
+        type: string
+        required: false
+        default: ordinary
+      supersedes-version:
+        description: A real superseding migration's version, unset for the synthetic pair.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -67,6 +83,7 @@ env:
 
 jobs:
   dispatch-two-builds:
+    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.supersede-history == 'before-l' || inputs.supersede-history == 'from-empty') && (inputs.supersedes-version != '' && format('dispatch-two-builds-supersede-real-{0}-{1}', inputs.supersedes-version, inputs.supersede-history) || format('dispatch-two-builds-supersede-{0}', inputs.supersede-history)) || 'dispatch-two-builds' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -178,39 +195,6 @@ jobs:
           done
           echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
           exit 1
-      # Use the same selector and step-output flow as envoy-go-race's apply-order test.
-      # Browser-only runs need no migration base; keep this behind the Go step's gate.
-      - name: Fetch the migration base for the two-build tests
-        id: migration-base
-        if: inputs.dispatch_two_builds_go == 'true'
-        timeout-minutes: 3
-        env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
-        run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - name: Install gotestsum
-        if: inputs.dispatch_two_builds_go == 'true'
-        uses: ./.github/actions/install-gotestsum
-      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      - uses: ./.github/actions/setup-bun
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
       # carries, for the reader of this log.
@@ -226,6 +210,46 @@ jobs:
             commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # Use the same selector and step-output flow as envoy-go-race's apply-order test.
+      # An explicitly named previous build also wins at release tags, where the selector would
+      # otherwise answer the tag itself. Browser-only fixture runs need this base too.
+      - name: Fetch the migration base for the two-build tests
+        id: migration-base
+        if: inputs.dispatch_two_builds_go == 'true' || github.event_name == 'workflow_dispatch' && (inputs.supersede-history == 'before-l' || inputs.supersede-history == 'from-empty')
+        timeout-minutes: 3
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+          PREVIOUS_COMMIT: ${{ inputs.previous != '' && steps.previous.outputs.commit || '' }}
+        run: |
+          if [[ -n "$PREVIOUS_COMMIT" ]]; then
+            base=$PREVIOUS_COMMIT
+          else
+            base=$(.github/scripts/edited-migrations-base.sh)
+          fi
+          base=$(git rev-parse --verify "$base^{commit}")
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install gotestsum
+        if: inputs.dispatch_two_builds_go == 'true' || github.event_name == 'workflow_dispatch' && (inputs.supersede-history == 'before-l' || inputs.supersede-history == 'from-empty')
+        uses: ./.github/actions/install-gotestsum
+      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - uses: ./.github/actions/setup-bun
+      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      - run: bun install --frozen-lockfile
       # Restored only: .github/workflows/ci-caches.yaml's dispatch-builds job builds this release on
       # a push to main and saves it in main's scope, which every pull request and merge group reads.
       # A save here would land in the run's own ref: a merge group's ref is read by no later run,
@@ -242,7 +266,32 @@ jobs:
       # A restored directory holds the complete build of that commit, which the script leaves as it
       # is. The runner context is not available in a job's env, so each step that reads the build's
       # directory names it in its own.
+      - name: Select, build and stage the supersede fixture
+        id: supersede-fixture
+        if: github.event_name == 'workflow_dispatch' && (inputs.supersede-history == 'before-l' || inputs.supersede-history == 'from-empty')
+        env:
+          DISPATCH_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          DISPATCH_SUPERSEDE_HISTORY: ${{ inputs.supersede-history }}
+          SUPERSEDES_VERSION: ${{ inputs.supersedes-version }}
+        run: |
+          out="$RUNNER_TEMP/dispatch-supersede"
+          assets="$RUNNER_TEMP/dispatch-previous"
+          if [[ "$DISPATCH_MIGRATION_BASE" != "$PREVIOUS_COMMIT" ]]; then
+            assets="$RUNNER_TEMP/dispatch-supersede-base"
+          fi
+          args=(--base "$DISPATCH_MIGRATION_BASE" --assets "$assets" --out "$out")
+          if [[ -n "$SUPERSEDES_VERSION" ]]; then
+            args+=(--supersedes-version "$SUPERSEDES_VERSION")
+          fi
+          packages/envoy/scripts/build-dispatch-supersede-fixture.sh "${args[@]}"
+          "$out/supersede-fixture" stage --manifest "$out/manifest.json" --variant head --into packages/envoy/internal/dispatch/store/migrations
+          echo "manifest=$out/manifest.json" >> "$GITHUB_OUTPUT"
+          echo "builds=$out" >> "$GITHUB_OUTPUT"
+          echo "history=$DISPATCH_SUPERSEDE_HISTORY" >> "$GITHUB_OUTPUT"
+          echo "command=$out/supersede-fixture" >> "$GITHUB_OUTPUT"
       - name: Build the previous build
+        if: steps.supersede-fixture.outputs.manifest == ''
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -291,12 +340,18 @@ jobs:
       # script's exit status, so an empty or refused list fails the step instead of running
       # -run "", which matches every test.
       - name: Two-build tests of the Dispatch server
-        if: inputs.dispatch_two_builds_go == 'true'
+        if: inputs.dispatch_two_builds_go == 'true' || github.event_name == 'workflow_dispatch' && (inputs.supersede-history == 'before-l' || inputs.supersede-history == 'from-empty')
         env:
           DISPATCH_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: |
+          if [[ -n "${{ steps.supersede-fixture.outputs.manifest }}" ]]; then
+            export DISPATCH_SUPERSEDE_MANIFEST="${{ steps.supersede-fixture.outputs.manifest }}"
+            export DISPATCH_SUPERSEDE_BUILDS="${{ steps.supersede-fixture.outputs.builds }}"
+            export DISPATCH_SUPERSEDE_HISTORY="${{ steps.supersede-fixture.outputs.history }}"
+            export DISPATCH_PREVIOUS_BUILD="$DISPATCH_SUPERSEDE_BUILDS/landed"
+          fi
           pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
@@ -353,11 +408,19 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Browser-test each build's page against the other build's server
-        # B is the previous build, which serves on the socket the harness holds for it, as A does,
-        # so this step names no port for it.
+        # B is the previous build, or the selected fixture's source-bound landed bundle. It serves
+        # on the socket the harness holds for it, as A does, so this step names no port for it.
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         run: |
+          if [[ -n "${{ steps.supersede-fixture.outputs.manifest }}" ]]; then
+            export DISPATCH_SUPERSEDE_MANIFEST="${{ steps.supersede-fixture.outputs.manifest }}"
+            export DISPATCH_SUPERSEDE_BUILDS="${{ steps.supersede-fixture.outputs.builds }}"
+            export DISPATCH_SUPERSEDE_HISTORY="${{ steps.supersede-fixture.outputs.history }}"
+            export DISPATCH_PREVIOUS_BUILD="$DISPATCH_SUPERSEDE_BUILDS/landed"
+            export DISPATCH_SUPERSEDE_COMMAND="${{ steps.supersede-fixture.outputs.command }}"
+            export DISPATCH_MIGRATION_BASE="${{ steps.migration-base.outputs.sha }}"
+          fi
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_BINARY_B="$DISPATCH_PREVIOUS_BUILD/envoy-dispatch" \
@@ -393,7 +456,7 @@ jobs:
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
-        if: always() && (inputs.dispatch_two_builds_go == 'true')
+        if: always() && (inputs.dispatch_two_builds_go == 'true' || github.event_name == 'workflow_dispatch' && (inputs.supersede-history == 'before-l' || inputs.supersede-history == 'from-empty'))
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
@@ -508,8 +571,14 @@ jobs:
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          PREVIOUS_COMMIT: ${{ inputs.previous }}
         run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
+          if [[ -n "$PREVIOUS_COMMIT" ]]; then
+            base=$(packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --resolve)
+          else
+            base=$(.github/scripts/edited-migrations-base.sh)
+          fi
+          base=$(git rev-parse --verify "$base^{commit}")
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

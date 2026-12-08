@@ -11,6 +11,7 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
                ENVOY, ["./cmd/dispatch"], mode="build"),
     ceiling_run(TWO_BUILDS_JOB),
     ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB)),
+    two_builds_fixture_run(),
 ], exact=[
     two_builds_go_step(),
     two_builds_same_step(),

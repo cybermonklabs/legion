@@ -1746,6 +1746,49 @@ legion-envoy-v30.11.0, and prints the release tags at it. The previous build's c
 one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
 dispatch-two-builds-same admits no dispatch, so the run skips it.
 
+Both jobs that run the complete tagged Go step receive `DISPATCH_MIGRATION_BASE`.
+When `two-builds-previous` names a revision, its resolved commit wins, also at a release tag.
+Otherwise .github/scripts/edited-migrations-base.sh selects the base.
+The same-build job still pairs its suite with this tree's own build; its migration-base input
+does not replace that pairing.
+
+An explicit fixture dispatch adds `-f two-builds-supersede-history=before-l` or `from-empty`
+on the candidate's branch or tag, with `two-builds-previous` naming the base where needed.
+The default history, `ordinary`, preserves the real-release pairing.
+Only an explicit dispatch selects a fixture, and it selects the existing two-build caller alone.
+The caller stays named `dispatch-two-builds`; its running primary job becomes
+`dispatch-two-builds-supersede-before-l` or `dispatch-two-builds-supersede-from-empty`.
+These produce the distinct check contexts
+`dispatch-two-builds / dispatch-two-builds-supersede-before-l` and
+`dispatch-two-builds / dispatch-two-builds-supersede-from-empty`.
+An optional `-f two-builds-supersedes-version=<N>` selects a real superseding migration,
+and names that job `dispatch-two-builds-supersede-real-<N>-<history>`.
+Omitting the version selects the synthetic pair; a supplied `0` or invalid text is refused by
+the real selector, never treated as omission. The version selects a pair only with a fixture history.
+The concurrency key includes the base selection, pair, history, candidate ref and head,
+keeping fixture modes separate from one another and from ordinary runs without changing ordinary cancellation.
+
+The fixture wrapper, packages/envoy/scripts/build-dispatch-supersede-fixture.sh, compiles the
+head-owned selector and refuses invalid selections before building the old bundles.
+It reuses the restored ordinary previous bundle only when its commit is the selected base;
+otherwise it builds an ordinary base bundle in a separate temporary directory.
+Its source-bound fixture variants and manifest stay outside the ordinary release cache.
+The command stages the synthetic head migrations before the tagged Go binary and browser
+server compile; a real selection stages none.
+The complete tagged step retains its source-derived test pattern and runs on every explicit
+fixture dispatch, even when its ordinary Go filter is false.
+Both existing full `cross-build.multiprocess` invocations remain.
+The Go step and ordinary browser pair share the absolute `DISPATCH_SUPERSEDE_MANIFEST`,
+`DISPATCH_SUPERSEDE_BUILDS` and selected `DISPATCH_SUPERSEDE_HISTORY`.
+Their `DISPATCH_PREVIOUS_BUILD` names the fixture's `landed` bundle, and
+`DISPATCH_MIGRATION_BASE` agrees with the manifest.
+The browser additionally receives `DISPATCH_SUPERSEDE_COMMAND` and uses that landed bundle's
+server and dashboard, alongside its matching CLI and schema corpus.
+The independently pinned first-rollout browser pairing receives no fixture variables and
+keeps its normal preparation and build. Existing protocol-dependent skips remain native.
+Local workflow and model validation proves none of these complete-suite passes:
+the actual dispatch route, exact GitHub contexts, suites and negative controls require CI runs.
+
 ## A dispatch can run the formal models at deep depth
 
 Dispatch `ci.yaml` with `formal-models-deep=true` on a branch. Set `formal-models-models`
