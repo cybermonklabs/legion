@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel). Each
-// test opens a database of its own (storetest.Open, or openBeforeProjectAccess's storetest.OpenFrom).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
@@ -58,8 +56,6 @@ func openBeforeProjectAccess(t *testing.T) *store.Store {
 	})
 }
 
-// isSQLState is the store package's test helper of the same name: whether err is a Postgres error
-// of code.
 func isSQLState(err error, code string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == code

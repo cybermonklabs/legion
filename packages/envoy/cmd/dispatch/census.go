@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/migrationcensus"
 )
 
-// storeSchema is the store's migrations and connection, as migrationcensus reads them.
 func storeSchema() migrationcensus.Schema {
 	return migrationcensus.Schema{Migrations: store.Migrations(), VersionTable: store.VersionTable, DSNSetting: store.DSNSetting, ConnConfig: store.ConnConfig}
 }

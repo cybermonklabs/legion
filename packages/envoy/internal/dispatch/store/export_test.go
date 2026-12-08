@@ -14,15 +14,12 @@ var (
 	MigrateThrough     = migrateThrough
 )
 
-// OpenMigratedTestStore is openMigratedTestStore, for the external tests.
 func OpenMigratedTestStore(t *testing.T, version int) *Store {
 	return openMigratedTestStore(t, version)
 }
 
-// MigrationsThrough is migrationsThrough, for the external tests.
 func MigrationsThrough(t *testing.T, version int) fstest.MapFS { return migrationsThrough(t, version) }
 
-// CensusCount is censusCount, for the external tests.
 func CensusCount(t *testing.T, store *Store, version int) int64 {
 	return censusCount(t, store, version)
 }

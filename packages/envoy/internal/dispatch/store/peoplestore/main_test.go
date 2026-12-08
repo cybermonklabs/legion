@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel). Each
-// test that needs a database opens one of its own (storetest.Open).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))

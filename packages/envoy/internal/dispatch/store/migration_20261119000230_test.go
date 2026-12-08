@@ -161,7 +161,6 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 	}
 }
 
-// readText answers query's one text value.
 func readText(t *testing.T, database *store.Store, query string) string {
 	t.Helper()
 	var value *string

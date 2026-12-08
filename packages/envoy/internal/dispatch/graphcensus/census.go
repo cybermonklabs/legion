@@ -21,7 +21,6 @@ import (
 // prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
 
-// storeSchema is the store's migrations and connection, as migrationcensus reads them.
 func storeSchema() migrationcensus.Schema {
 	return migrationcensus.Schema{Migrations: store.Migrations(), VersionTable: store.VersionTable, DSNSetting: store.DSNSetting, ConnConfig: store.ConnConfig}
 }

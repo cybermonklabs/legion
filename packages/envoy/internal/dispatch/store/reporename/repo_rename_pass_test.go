@@ -815,8 +815,8 @@ func TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-4411 drops repo_projects. The boot then reads no pairs, and the pass reads and
-// writes nothing: every field keeps the name it holds.
+// Once repo_projects is dropped, the boot reads no pairs, and the pass reads and writes nothing:
+// every field keeps the name it holds.
 func TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

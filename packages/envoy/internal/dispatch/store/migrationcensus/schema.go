@@ -7,9 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Schema is the Dispatch database's migration set and connection, as a census reads them: the
-// store's Migrations, VersionTable, DSNSetting and ConnConfig. This package cannot import the
-// store, whose own tests take a census.
+// This package cannot import the store, whose own tests take a census.
 type Schema struct {
 	Migrations   fs.FS // the set, its files under migrations/
 	VersionTable string
