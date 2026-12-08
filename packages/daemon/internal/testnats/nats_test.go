@@ -39,7 +39,7 @@ func TestAFailedStartLeavesNoContainer(t *testing.T) {
 		t.Skipf("%s names a running NATS server, so the package starts no container", externalURLEnv)
 	}
 	label := "legion-testnats-" + rand.Text()
-	created, err := start(Image, startOptions{
+	created, err := start(testwait.Context(t), Image, startOptions{
 		labels: map[string]string{"legion.test": label},
 		ready:  "a line NATS never prints",
 		within: 3 * time.Second,
@@ -72,7 +72,7 @@ const reaperChildEnv = "LEGION_TESTNATS_REAPER_CHILD"
 // skips this row.
 func TestAKilledTestBinaryLeavesNoContainer(t *testing.T) {
 	if os.Getenv(reaperChildEnv) != "" {
-		started, err := start(Image, startOptions{})
+		started, err := start(testwait.Context(t), Image, startOptions{})
 		if err != nil {
 			fmt.Printf("start: %v\n", err)
 			os.Exit(1)
