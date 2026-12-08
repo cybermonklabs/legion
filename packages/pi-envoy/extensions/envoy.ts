@@ -2851,9 +2851,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const recoverInterruptedCommands = (): void => {
+    const candidates = new Map<string, CommandReceipt>();
     for (const recorded of dispatchCommands.values()) {
       const command = commandOutcomes.get(recorded) ?? recorded;
-      const key = commandAddressKey(command);
+      candidates.set(commandAddressKey(command), command);
+    }
+    // A live command may finish after its original transcript closes. Its saved result still
+    // needs a reply on that session's attempt when the first post failed.
+    for (const command of commandOutcomes.unfinished())
+      candidates.set(commandAddressKey(command), command);
+    for (const [key, command] of candidates) {
       // Only its returned frame answers a shell command's receipt.
       if (ownedCommands.has(key) || commandFinished(command) || isShellReceipt(command)) continue;
       void recoverCommandReply(command).catch((error: unknown) =>
@@ -3613,17 +3620,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         offWorker(() =>
           actOnAttempt(handledAttemptKey(rejected.id, rejected.attempt), async () => {
             const address = { session_id: session, message_id: rejected.id, attempt: rejected.attempt };
-            const key = handledAttemptKey(rejected.id, rejected.attempt);
-            if (
-              nativeWrites.withdrawn(address) ||
-              nativeWrites.written(address) ||
-              nativeWrites.confirmed(address) ||
-              nativeWrites.recoverable(address) ||
-              commandOutcomes.get(address) !== undefined ||
-              dispatchCommands.has(key) ||
-              handledDispatchAttempts.has(key) ||
-              unwritten.holdsTurn(rejected.id, rejected.attempt)
-            ) {
+            if (nativeWrites.recoverable(address) || !canWithdrawSend(address)) {
               owner.waitingHandoffs.delete(held);
               await taken();
               return;

@@ -30,6 +30,10 @@ body: |-
   Every recovery caller supplies a running-command predicate, read only after its step acquires the owner.
   Stop removes a command's queued prompt without marking its Send Not run once the command has a result or saved start evidence. A held or failed result keeps its reply recovery; an unstarted queued input is still withdrawn.
   A restored tagged native user row is already-written evidence even while recovery authorizes its legacy receipt. Stop cannot withdraw it, and recovery confirms it without writing another user turn.
+  Resuming a session in the same process makes its accepted or reserved Sends eligible for Stop again after the host drops their old holds; repeated restoration of the live session keeps its handoff behavior.
+  A completed private withdrawal stays complete over an older transcript withdrawal, including when its completion could not be appended. Recovery clears its owed-answer marker and asks Dispatch nothing more.
+  Heartbeats retry failed command replies after the original transcript closes, using the original session and the saved result body and outcome.
+  Native observations use the accepted session/message index, reject ambiguous attempts, and keep completed receipt evidence for late frames. Receipt flushes and command-save retries visit unfinished work instead of successful history, with no eviction bound.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

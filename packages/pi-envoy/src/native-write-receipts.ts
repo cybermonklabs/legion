@@ -74,13 +74,18 @@ interface Receipt {
 /** What a Stop's withdrawal of a Send from Oh My Pi's queue came to (`withdrawHanded`): the
  *  attempt it withdrew, and whether its record is written, or the failure that kept it from
  *  disk. */
-export type HandedWithdrawal =
+type HandedWithdrawal =
   | { readonly address: CommandAddress; readonly recorded: true }
   | { readonly address: CommandAddress; readonly recorded: false; readonly error: unknown };
 
 /** Owns receipt persistence, exact attempt bindings and the bounded confirmation queue. */
 export class NativeWriteReceipts {
   private readonly receipts = new Map<string, Receipt>();
+  // Native tags identify a message, not an attempt. Keep all its accepted candidates so an
+  // ambiguous tag never confirms either one, without scanning completed receipt history.
+  private readonly acceptedBySession = new Map<string, Map<string, Set<Receipt>>>();
+  private readonly unfinished = new Set<Receipt>();
+  private session: string | undefined;
   private readonly pending = new Set<Receipt>();
   private active = 0;
 
@@ -137,6 +142,37 @@ export class NativeWriteReceipts {
     return receipt;
   }
 
+  private track(receipt: Receipt): void {
+    const { session_id, message_id } = receipt.address;
+    let messages = this.acceptedBySession.get(session_id);
+    let candidates = messages?.get(message_id);
+    if (receipt.state === "accepted") {
+      if (messages === undefined) {
+        messages = new Map();
+        this.acceptedBySession.set(session_id, messages);
+      }
+      if (candidates === undefined) {
+        candidates = new Set();
+        messages.set(message_id, candidates);
+      }
+      candidates.add(receipt);
+    } else if (candidates?.delete(receipt)) {
+      if (candidates.size === 0) messages?.delete(message_id);
+      if (messages?.size === 0) this.acceptedBySession.delete(session_id);
+    }
+    if (
+      receipt.dirty ||
+      receipt.recoverNative ||
+      receipt.stopAnswerDue !== undefined ||
+      receipt.state === "written"
+    ) {
+      this.unfinished.add(receipt);
+    } else {
+      this.unfinished.delete(receipt);
+      this.pending.delete(receipt);
+    }
+  }
+
   private writeRecord(file: string, record: NativeRecord): void {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeAtomically(file, `${JSON.stringify(record)}\n`);
@@ -153,6 +189,7 @@ export class NativeWriteReceipts {
   }
 
   private persist(receipt: Receipt): void {
+    this.track(receipt);
     if (receipt.state === "reserved") return;
     const record: NativeRecord = {
       ...receipt.address,
@@ -168,10 +205,22 @@ export class NativeWriteReceipts {
       privateError = error;
     }
     this.appendRecord(record);
+    this.track(receipt);
     if (privateError !== undefined) throw privateError;
   }
 
   restore(session: string, entries: readonly unknown[], live: readonly unknown[]): void {
+    if (this.session !== undefined && this.session !== session) {
+      // The host drops the left session's holds. Its next Stop must see these Sends even
+      // before redelivery. Re-reading the same live session leaves its handoffs alone.
+      for (const receipt of this.receipts.values()) {
+        if (
+          receipt.address.session_id === this.session &&
+          (receipt.state === "reserved" || receipt.state === "accepted")
+        ) receipt.restored = true;
+      }
+    }
+    this.session = session;
     const reservations = requestedWriteReceipts(entries);
     const records = new Map<string, NativeRecord>();
     for (const data of customEntries(entries, NATIVE_WRITE_RECEIPT_ENTRY)) {
@@ -194,7 +243,9 @@ export class NativeWriteReceipts {
         const saved = recordSchema.parse(JSON.parse(readFileSync(this.file(address), "utf8")));
         if (
           commandAddressKey(saved) === commandAddressKey(address) &&
-          (record === undefined || receiptRank[saved.state] > receiptRank[record.state])
+          (record === undefined ||
+            receiptRank[saved.state] > receiptRank[record.state] ||
+            (saved.state === "withdrawn" && record.state === "withdrawn" && saved.answered === true))
         ) {
           record = saved;
         }
@@ -205,15 +256,23 @@ export class NativeWriteReceipts {
           if (record !== undefined) receipt.dirty = true;
         }
       }
-      if (record !== undefined) {
-        // A withdrawal this process did not record itself is a process before this one's: its
-        // answer is owed at once, unless that process finished it.
-        if (record.state === "withdrawn" && receipt.state !== "withdrawn") {
-          if (record.answered === true) receipt.withdrawalAnswered = true;
-          else receipt.stopAnswerDue = { owed: "at-once" };
+      if (
+        record !== undefined &&
+        (receipt.state === "reserved" || receiptRank[record.state] >= receiptRank[receipt.state])
+      ) {
+        // Completion is monotonic, including a private completion whose transcript append
+        // failed and a second restore that already found the stale withdrawal owed.
+        if (record.state === "withdrawn") {
+          if (record.answered === true || receipt.withdrawalAnswered) {
+            receipt.withdrawalAnswered = true;
+            receipt.stopAnswerDue = undefined;
+          } else if (receipt.state !== "withdrawn") receipt.stopAnswerDue = { owed: "at-once" };
         }
         receipt.state = record.state;
-      } else if (!reservations.has(key)) receipt.state = "cancelled";
+      } else if (record === undefined && !reservations.has(key) && receipt.state === "reserved") {
+        receipt.state = "cancelled";
+      }
+      this.track(receipt);
     }
     // Only live message bodies may be inspected. All metadata, including records before the
     // compaction cut and on other branches, was restored above.
@@ -232,6 +291,7 @@ export class NativeWriteReceipts {
         reservations.has(handledAttemptKey(messageId, attempt))
       ) {
         receipt.recoverNative = true;
+        this.track(receipt);
       }
     }
   }
@@ -292,6 +352,7 @@ export class NativeWriteReceipts {
     receipt.recoverNative = false;
     receipt.dirty = false;
     receipt.stopAnswerDue = { owed: "after-window", recordedAt: Date.now() };
+    this.track(receipt);
     this.appendRecord(record);
     return true;
   }
@@ -316,6 +377,7 @@ export class NativeWriteReceipts {
       receipt.recoverNative = false;
       receipt.dirty = true;
       receipt.stopAnswerDue = { owed: "at-once" };
+      this.track(receipt);
       return { address: receipt.address, recorded: false, error };
     }
   }
@@ -373,7 +435,7 @@ export class NativeWriteReceipts {
     // A Stop's withdrawal outlasts whatever the Send's accept answered after it.
     if (receipt.state === "withdrawn") return;
     // Stop now uses the live handoff or host queue, not the restored-receipt path.
-    receipt.restored = false;
+    receipt.restored = this.session !== undefined && this.session !== address.session_id;
     if (accepted.receipt !== "unwritten") receipt.recoverNative = false;
     switch (accepted.receipt) {
       case "legacy":
@@ -385,7 +447,10 @@ export class NativeWriteReceipts {
       case "settled":
         // Dispatch keeps the write receipt apart from the outcome that settled the attempt: a
         // native write already seen stays for `send` to post, so the turn shows as written.
-        if (receipt.state === "written") return;
+        if (receipt.state === "written") {
+          this.track(receipt);
+          return;
+        }
         receipt.state = "confirmed";
         break;
       case "unwritten":
@@ -452,23 +517,13 @@ export class NativeWriteReceipts {
     receipt.state = "written";
     receipt.recoverNative = false;
     receipt.dirty = true;
+    this.track(receipt);
   }
 
   private nativeAttempt(session: string, message: string): Receipt | undefined {
     // A native tag names only the message. Its accepting attempt must be unambiguous.
-    let match: Receipt | undefined;
-    for (const receipt of this.receipts.values()) {
-      if (
-        receipt.address.session_id !== session ||
-        receipt.address.message_id !== message ||
-        receipt.state !== "accepted"
-      ) {
-        continue;
-      }
-      if (match !== undefined) return undefined;
-      match = receipt;
-    }
-    return match;
+    const candidates = this.acceptedBySession.get(session)?.get(message);
+    return candidates?.size === 1 ? candidates.values().next().value : undefined;
   }
 
   seenMessage(session: string, message: string): void {
@@ -584,7 +639,7 @@ export class NativeWriteReceipts {
   }
 
   flush(): void {
-    for (const receipt of this.receipts.values()) {
+    for (const receipt of this.unfinished) {
       if (
         !receipt.sending &&
         (receipt.dirty ||
@@ -611,6 +666,7 @@ export class NativeWriteReceipts {
         .catch((error: unknown) => this.options.warn(error))
         .finally(() => {
           receipt.sending = false;
+          this.track(receipt);
           this.active--;
           this.pump();
         });

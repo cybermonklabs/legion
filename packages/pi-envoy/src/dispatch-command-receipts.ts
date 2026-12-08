@@ -154,9 +154,11 @@ interface HeldOutcome {
   saved: boolean;
 }
 
-/** Each attempt's latest command outcome in this process, held until a save of it lands. */
+/** Each attempt's latest command outcome and result evidence, including after its transcript closes. */
 export class CommandOutcomes {
   private readonly outcomes = new Map<string, HeldOutcome>();
+  private readonly unsaved = new Set<HeldOutcome>();
+  private readonly unfinishedOutcomes = new Map<string, CommandReceipt>();
 
   constructor(
     private readonly options: {
@@ -174,21 +176,31 @@ export class CommandOutcomes {
     return this.outcomes.get(commandAddressKey(address))?.hasResult === true;
   }
 
+  /** Commands this process can still owe a reply for, regardless of the open transcript. */
+  unfinished(): IterableIterator<CommandReceipt> {
+    return this.unfinishedOutcomes.values();
+  }
+
   /** Records and saves `command`; false, recording nothing, once its attempt has finished. */
   complete(command: CommandReceipt): boolean {
     const key = commandAddressKey(command);
     // A late host answer must not overwrite an already restored terminal outcome.
-    if (commandFinished(this.outcomes.get(key)?.command)) return false;
+    const previous = this.outcomes.get(key);
+    if (commandFinished(previous?.command)) return false;
     const outcome: HeldOutcome = {
       command,
       hasResult:
-        this.outcomes.get(key)?.hasResult === true ||
+        previous?.hasResult === true ||
         command.state === "reply-pending" ||
         command.state === "succeeded" ||
         ("command_outcome" in command && command.command_outcome !== undefined),
       saved: false,
     };
     this.outcomes.set(key, outcome);
+    if (previous !== undefined) this.unsaved.delete(previous);
+    if (commandFinished(command)) this.unfinishedOutcomes.delete(key);
+    else this.unfinishedOutcomes.set(key, command);
+    this.unsaved.add(outcome);
     this.save(outcome);
     return true;
   }
@@ -200,15 +212,14 @@ export class CommandOutcomes {
 
   /** Saves again each outcome whose save failed. */
   retry(): void {
-    for (const outcome of this.outcomes.values()) {
-      if (!outcome.saved) this.save(outcome);
-    }
+    for (const outcome of this.unsaved) this.save(outcome);
   }
 
   private save(outcome: HeldOutcome): void {
     try {
       this.options.save(outcome.command);
       outcome.saved = true;
+      this.unsaved.delete(outcome);
     } catch (error) {
       this.options.warn(error);
     }

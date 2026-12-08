@@ -2914,6 +2914,39 @@ describe("the live view's stop", () => {
     expect(restored.replies).toEqual([]);
   });
 
+  test("Stop after A to B to resume A withdraws an accepted Send whose old host hold ended", async () => {
+    const host = createQueuedInputHost();
+    const slug = "stop-resumed-live-acceptance";
+    const row = await bootStop(slug, {
+      ...host,
+      idle: () => false,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+    });
+    row.agent.push(directDispatchEnvelope("steer", slug), `${slug}-first`);
+    await row.delivered(1);
+    await settle();
+    expect(host.queued.map(({ tag }) => tag)).toEqual([DIRECT_MESSAGE_ID]);
+    await row.emit("session_switch", { reason: "new" }, sessionContext("ses_between_stops"));
+    // The host drops its unwritten queue on a session change.
+    host.queued.splice(0);
+    await row.emit("session_switch", { reason: "resume" }, row.context);
+    await watch();
+    await row.emit("agent_start");
+    await interrupt(running(), `${slug}-stop`);
+    await row.emit("agent_end");
+    expect(answers(`${slug}-stop`)).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(stopEntries(row.fixture)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
+    const resumed = natsState.controls.get(`notifications.agent.${session}`);
+    if (resumed === undefined) throw new Error("the resumed session has no consumer");
+    resumed.push(directDispatchEnvelope("steer", slug), `${slug}-returned`);
+    await until("the withdrawn Send's returned frame to settle", () =>
+      relayAnswers(`${slug}-returned`).includes("done")
+    );
+    expect(row.inputs).toHaveLength(1);
+    expect(row.replies).toEqual([]);
+  });
+
   test("Stop before a new frame leaves a restored legacy native row alone while startup recovery is held", async () => {
     const recovering = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -21872,6 +21905,68 @@ console.log(JSON.stringify(args));
           expect(restored.sends).toEqual([]);
         });
       }
+
+      test("a heartbeat retries a failed command reply after its original transcript closes with the saved body and outcome", async () => {
+        const slug = "slash-moved-failed-reply";
+        const body = "/example";
+        const output = "The original command's exact output.\n";
+        const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+        const completion = Promise.withResolvers<UserInputResult>();
+        const failed = Promise.withResolvers<void>();
+        let rejectReply = true;
+        let hostSession = address.session_id;
+        const original = await bootDirectSession(slug, {
+          accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+          sendUserInput: () => completion.promise,
+          hostSessionID: () => hostSession,
+          replyRefusal: () => rejectReply
+            ? Response.json({ code: "INVALID_REPLY", error: "reply not stored" }, { status: 400 })
+            : undefined,
+        });
+        const stopSink = logger.registerLogSink((entry) => {
+          if (entry.message === "envoy: the reply to a person's typed input did not reach Dispatch")
+            failed.resolve();
+        });
+        try {
+          original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await original.delivered(1);
+          hostSession = "ses_after_failed_reply";
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "new" }, original.context
+          );
+          const beforeCompletion = original.fixture.entries.length;
+          completion.resolve({ handled: "command", output });
+          await settled("the original command's reply to fail", failed.promise);
+          await settle();
+          expect(readLateCommandReceipt(process.env, address)).toEqual({
+            ...address, state: "reply-pending", body: output, command_outcome: "ran",
+          });
+          expect(original.fixture.entries.slice(beforeCompletion).filter(
+            ({ customType }) => customType === COMMAND_RECEIPT_ENTRY
+          )).toEqual([]);
+          rejectReply = false;
+          const beforeRetry = original.replies.length;
+          await original.heartbeat();
+          await settled("the closed session's reply retry", original.replied(beforeRetry + 1));
+          expect(original.replies).toHaveLength(beforeRetry + 1);
+          await until("the closed session's command reply to finish", () =>
+            readLateCommandReceipt(process.env, address)?.state === "answered"
+          );
+          expect(original.replies.at(-1)).toEqual({
+            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            body: {
+              actor: { kind: "session", id: address.session_id },
+              attempt: 1, body: output, command_outcome: "ran",
+            },
+          });
+          await original.heartbeat();
+          expect(original.replies).toHaveLength(beforeRetry + 1);
+          expect(original.inputs.map(({ text }) => text)).toEqual([body]);
+        } finally {
+          completion.resolve({ handled: "command", output });
+          stopSink();
+        }
+      });
 
       for (const [name, result, outcome] of [
         ["refusal", { handled: "terminal-only" }, "refused"],

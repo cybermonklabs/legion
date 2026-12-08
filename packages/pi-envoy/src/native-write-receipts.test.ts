@@ -463,11 +463,192 @@ test("Stop candidates include only this session's restored reservations and acce
   receipts.reserve(address(8));
   receipts.restore(SESSION, entries, []);
   receipts.restore(SESSION, entries, []);
-  receipts.restore("ses_other", [reservation(1)], []);
   expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([address(1), address(2)]);
+  receipts.restore("ses_other", [reservation(1)], []);
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([
+    address(8), address(1), address(2),
+  ]);
   expect([...receipts.restoredUnwrittenSends("ses_other")]).toEqual([
     { ...address(1), session_id: "ses_other" },
   ]);
   receipts.withdraw(address(1));
-  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([address(2)]);
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([address(8), address(2)]);
+});
+
+test.each([false, true])(
+  "private withdrawal completion wins over a stale unanswered transcript after append failure (already restored: %s)",
+  async (alreadyRestored) => {
+    const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+    const entries: unknown[] = [];
+    const requests: string[] = [];
+    const warnings: unknown[] = [];
+    let failAppend = false;
+    const options = {
+      env: { DISPATCH_STATE_DIR: stateRoots() },
+      dispatch: async () => {
+        requests.push("dispatch");
+        throw new Error("a finished withdrawal needs no recovery");
+      },
+      append: (_session: string, type: string, data: unknown) => {
+        if (failAppend) throw new Error("the transcript append failed");
+        entries.push(customEntry(type, data));
+      },
+      outcomeSaved: () => true,
+      commandRunning: () => false,
+      answerWithdrawal: async () => {
+        throw new Error("a finished withdrawal needs no answer");
+      },
+      warn: (error: unknown) => warnings.push(error),
+    };
+    const first = new NativeWriteReceipts(options);
+    first.reserve(address);
+    first.withdraw(address);
+    const stale = [...entries];
+    const restarted = new NativeWriteReceipts(options);
+    if (alreadyRestored) {
+      restarted.restore(SESSION, stale, []);
+      expect(restarted.withdrawalOwed(address)).toBe(true);
+    }
+    failAppend = true;
+    first.withdrawalAnswered(address);
+    expect(warnings).toHaveLength(1);
+    restarted.restore(SESSION, stale, []);
+    expect(restarted.withdrawalFinished(address)).toBe(true);
+    expect(restarted.withdrawalOwed(address)).toBe(false);
+    expect(restarted.recoverable(address)).toBe(false);
+    restarted.restore(SESSION, stale, []);
+    restarted.flush();
+    await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
+    expect(requests).toEqual([]);
+    expect(entries).toEqual(stale);
+  }
+);
+
+test("leaving a session restores its live reserved and accepted Stop candidates, not repeated live restores", () => {
+  const entries: unknown[] = [];
+  const receipts = new NativeWriteReceipts({
+    env: { DISPATCH_STATE_DIR: stateRoots() },
+    dispatch: async () => undefined,
+    append: (_session, type, data) => entries.push(customEntry(type, data)),
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => undefined,
+    warn: (error) => { throw error; },
+  });
+  const rendered = renderInbound(personSends("stored words"), SESSION, DIRECT);
+  if (rendered.delivery === undefined) throw new Error("the Send has no delivery");
+  const accepted = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const reserved = { ...accepted, attempt: 2 };
+  receipts.restore(SESSION, [], []);
+  receipts.reserve(accepted);
+  receipts.reserve(reserved);
+  receipts.accepted(accepted, {
+    delivery: rendered.delivery,
+    turn: { messageId: MESSAGE, body: "stored words", mode: "steer" },
+    receipt: "unwritten",
+    confirmWrite: async () => undefined,
+  });
+  for (let pass = 0; pass < 2; pass++) {
+    receipts.restore(SESSION, entries, []);
+    expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([]);
+  }
+  receipts.restore("ses_other", [], []);
+  receipts.restore(SESSION, entries, []);
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([accepted, reserved]);
+  receipts.accepted(accepted, {
+    delivery: rendered.delivery,
+    turn: { messageId: MESSAGE, body: "stored words", mode: "steer" },
+    receipt: "unwritten",
+    confirmWrite: async () => undefined,
+  });
+  receipts.restore(SESSION, entries, []);
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([reserved]);
+});
+
+test("many completed receipts retain late-frame evidence while live native candidates remain unambiguous", async () => {
+  const address = (attempt: number) => ({ session_id: SESSION, message_id: MESSAGE, attempt });
+  const confirmations: number[] = [];
+  const receipts = new NativeWriteReceipts({
+    env: { DISPATCH_STATE_DIR: stateRoots() },
+    dispatch: async () => ({
+      confirmMessageDeliveryWritten: async (_message: string, attempt: number) => {
+        confirmations.push(attempt);
+      },
+    } as unknown as DispatchClient),
+    append: () => undefined,
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => { throw new Error("no Stop withdrew these Sends"); },
+    warn: (error) => { throw error; },
+  });
+  const entries = [
+    ...Array.from({ length: 2048 }, (_, index) =>
+      customEntry(NATIVE_WRITE_RECEIPT_ENTRY, { ...address(index + 3), state: "confirmed" })
+    ),
+    ...[1, 2].map((attempt) =>
+      customEntry(NATIVE_WRITE_RECEIPT_ENTRY, { ...address(attempt), state: "accepted" })
+    ),
+  ];
+  receipts.restore(SESSION, entries, []);
+  receipts.seenMessage(SESSION, MESSAGE);
+  expect(receipts.written(address(1))).toBe(false);
+  expect(receipts.written(address(2))).toBe(false);
+  expect(receipts.withdrawHanded(SESSION, MESSAGE)).toBeUndefined();
+  receipts.cancel(address(1));
+  receipts.seenMessage(SESSION, MESSAGE);
+  expect(receipts.written(address(2))).toBe(true);
+  receipts.flush();
+  await actOnAttempt(handledAttemptKey(MESSAGE, 2), () => undefined);
+  expect(confirmations).toEqual([2]);
+  expect(receipts.confirmed(address(2))).toBe(true);
+  // A stale same-process restore cannot resurrect completed candidates or erase late evidence.
+  receipts.restore(SESSION, entries, []);
+  receipts.seenMessage(SESSION, MESSAGE);
+  receipts.flush();
+  await actOnAttempt(handledAttemptKey(MESSAGE, 2), () => undefined);
+  expect(confirmations).toEqual([2]);
+  expect(receipts.confirmed(address(3))).toBe(true);
+  expect(receipts.confirmed(address(2050))).toBe(true);
+  expect(receipts.withdrawHanded(SESSION, MESSAGE)).toBeUndefined();
+});
+
+test("a failed acceptance save keeps its native candidate and unfinished write retryable", async () => {
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const env = { DISPATCH_STATE_DIR: `${import.meta.path}/not-a-directory` };
+  const warnings: unknown[] = [];
+  let confirmations = 0;
+  const receipts = new NativeWriteReceipts({
+    env,
+    dispatch: async () => ({
+      confirmMessageDeliveryWritten: async () => { confirmations++; },
+    } as unknown as DispatchClient),
+    append: () => undefined,
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => undefined,
+    warn: (error) => warnings.push(error),
+  });
+  const { delivery } = renderInbound(personSends("stored words"), SESSION, DIRECT);
+  if (delivery === undefined) throw new Error("the Send has no delivery");
+  expect(() =>
+    receipts.accepted(address, {
+      delivery,
+      turn: { messageId: MESSAGE, body: "stored words", mode: "steer" },
+      receipt: "unwritten",
+      confirmWrite: async () => undefined,
+    })
+  ).toThrow();
+  receipts.seenMessage(SESSION, MESSAGE);
+  expect(receipts.written(address)).toBe(true);
+  expect(confirmations).toBe(0);
+  env.DISPATCH_STATE_DIR = stateRoots();
+  receipts.flush();
+  await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
+  expect(confirmations).toBe(1);
+  expect(receipts.confirmed(address)).toBe(true);
+  receipts.seenMessage(SESSION, MESSAGE);
+  receipts.flush();
+  await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
+  expect(confirmations).toBe(1);
+  expect(warnings).toEqual([]);
 });
