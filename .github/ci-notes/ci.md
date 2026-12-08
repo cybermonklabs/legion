@@ -26,8 +26,8 @@ dorny/paths-filter step reads that path (an expression with no colon, which the 
 the path of a file, `isPathInput` in its src/main.ts, and opens with `fs.readFileSync` from the
 workspace). The job uploads the filters as computed (`ci-filters.computed.yaml`) as the run's
 `ci-filters` artifact: the lint job holds them to the tsc programs and the image builds
-(check-ts-filters.sh, check-image-trigger-paths.sh), and the test job's filter-check and
-router-outputs harnesses read them. A script run by hand computes them with
+(check-ts-filters.sh, check-image-trigger-paths.sh), and the test job's router-outputs harness
+reads them. A script run by hand computes them with
 `.github/scripts/check-ci-filters.sh generate <file>`. Each output of the job but ref_is_main
 reads its one paths-filter step, and rule 19 of .github/scripts/check-ci-filters.sh refuses an
 output naming a filter no gate declares. On pull_request
@@ -426,7 +426,8 @@ packages/contracts/schemas, and reads no file of pmdoc/schema itself.
 
 packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts, the
 Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit.
-CI workspace installs pass `--ignore-scripts`; no CI reader relies on the root postinstall.
+Default developer installs run the root postinstall; CI workspace installs pass `--ignore-scripts`
+and use explicit producers instead.
 Each `typecheck` script of a package whose program compiles one of them runs
 `packages/contracts/scripts/gen-api.ts` before its compiler.
 The standalone tooling-checks and envoy-go-build typechecks have an explicit generation step,
@@ -445,7 +446,7 @@ The lint job's quality report runs it in each tree it prepares
 commits the module instead.
 The producer is `packages/contracts/scripts/gen-api.ts`, which reads both
 schemas/dispatch-openapi.json and schemas/dispatch-openapi-v2.json.
-Local development keeps the root postinstall; CI invokes the producer directly instead.
+For local refreshes and direct compiler or editor use, see `packages/contracts/README.md#generated-files`.
 dispatch-api.ts and dispatch-api-v2.ts re-export the modules with `export type *`, and every
 production import is type-only, so Bun execution, `bun build`, Vite and Astro erase those imports.
 A change to an input changes what a typecheck compiles, so the gate of every such job declares
@@ -2196,8 +2197,7 @@ harness on every dispatch of a branch. Each of ci-job-test.yaml's two callers ha
 input, `matched-filters`, and the whole of each gated step's condition is
 `inputs.changes-result != 'success' || inputs.matched-filters == 'all' ||
 contains(inputs.matched-filters, '"<filter>"')`, with one more `|| contains(...)` term for each
-other filter whose match also runs the step (the step that fetches the computed filters runs for
-either of the two harnesses that read them). The quotes make the `contains` match one whole
+other filter whose match also runs the step. The quotes make the `contains` match one whole
 name of the array: `ci_tools_test` without them would match `mirror_ci_tools_test` too. Before,
 each gate was an output of the changes job and a `with:` line of its calling job, about 197
 bytes of ci.yaml per gate, in a file .github/scripts/check-workflow-files.sh holds under 64,000

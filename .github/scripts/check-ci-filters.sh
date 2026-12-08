@@ -762,7 +762,7 @@
 # Run from anywhere: .github/scripts/check-ci-filters.sh
 #                    .github/scripts/check-ci-filters.sh write
 #                    .github/scripts/check-ci-filters.sh generate "$RUNNER_TEMP/ci-filters.yaml"
-# CI runs it in ci.yaml's ci-filters job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's ci-filters job.
 #
 # On a machine whose `go` is a bootstrap that switches to a toolchain in the module cache - every
 # Legion worker pod is one - every closure above fails with `toolchain not available`, because the
@@ -827,9 +827,9 @@ export CI_FILTERS_MODE="${1:-check}"
 # (ci_ts_listing.start), with tsgo (ci_ts_listing.COMPILER), right after the engine's own import,
 # and every mode starts each Run's `go list -deps` as the table declares the Run
 # (ci_filter_coverage.start_early), so they run while the table loads. The TypeScript listings
-# read the tree and write nothing in it; the early go list commands run, like the walk's, in the
-# Session's environment (GOPROXY=off over an empty module cache), which rewrites no go.sum or
-# go.work.sum, and the guard below names any file of the tree that still changes. After the load,
+# can write only the ignored generated API modules; the early go list commands run, like the
+# walk's, in the Session's environment (GOPROXY=off over an empty module cache), which rewrites
+# no go.sum or go.work.sum, and the guard below names any other file of the tree that changes. After the load,
 # the generate mode prints the command the programs are listed with and how many listings start()
 # began (ci_ts_listing.started_summary).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts exec python3 -c '

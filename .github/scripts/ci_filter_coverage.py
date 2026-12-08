@@ -1457,8 +1457,7 @@ NOT_TRUE_REF = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)\s*!=\s*'(?
 # whose filter step is skipped. A step reads it in one shape alone, the whole of its
 # condition: `needs.changes.result != 'success' || <list> == 'all' || contains(<list>,
 # '"<filter>"')`, with more `|| contains(<list>, '"<filter>"')` terms for a step that runs when any
-# of several filters matched (the test job's fetch of the computed filters, for the two harnesses
-# that read them). The quotes make the `contains` match one whole name of the array, never a name
+# of several filters matched. The quotes make the `contains` match one whole name of the array, never a name
 # another name ends or begins with. It lets one `with:` line hand a called file every step gate of
 # a job, where an output and a `with:` line per gate cost ci.yaml about 197 bytes each
 # (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).

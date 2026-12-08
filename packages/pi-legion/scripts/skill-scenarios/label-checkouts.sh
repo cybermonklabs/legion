@@ -64,7 +64,7 @@ trap '[ -n "$kept" ] || rm -rf -- "$head" "$labels"' EXIT
 git clone --quiet --no-checkout "$repository" "$head/head"
 git -C "$head/head" checkout --quiet --detach "$commit"
 head_install=$(cd "$head/head" && bun install --force --ignore-scripts 2>&1) ||
-  refuse "bun install --force failed in the head's checkout: $head_install"
+  refuse "bun install --force --ignore-scripts failed in the head's checkout: $head_install"
 
 # new_checkout LABEL: a clone of <commit> under a random name, with LABEL's patch applied,
 # installed, and its line in labels.tsv.
@@ -80,7 +80,7 @@ new_checkout() {
     refuse "the patch of $label does not apply at $commit: $log"
   git -C "$checkout" apply "${patch_of[$label]}"
   [ -n "$(git -C "$checkout" status --porcelain)" ] || refuse "the patch of $label changes nothing at $commit"
-  log=$(cd "$checkout" && bun install --force --ignore-scripts 2>&1) || refuse "bun install --force failed in $label's checkout: $log"
+  log=$(cd "$checkout" && bun install --force --ignore-scripts 2>&1) || refuse "bun install --force --ignore-scripts failed in $label's checkout: $log"
   printf '%s\t%s\n' "$label" "$checkout" >>"$tsv"
 }
 for label in "${known[@]}"; do new_checkout "$label"; done

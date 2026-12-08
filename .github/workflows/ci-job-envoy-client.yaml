@@ -42,6 +42,7 @@ jobs:
         # packages/envoy/scripts/approve/session.ts runs the agent session approve-check.sh drives
         # with this package's broker credential and Dispatch client, and no other CI step loads it,
         # so a change here that breaks it fails this step rather than only a run on a stack.
+        # The preceding Envoy-client typecheck produces the generated API modules this step reads.
         run: bunx tsc --noEmit -p ../envoy/scripts/approve
         working-directory: packages/envoy-client
       - name: Pre-pull the NATS image the credential tests run

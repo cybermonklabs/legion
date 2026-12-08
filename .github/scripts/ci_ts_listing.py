@@ -28,6 +28,8 @@ from threading import Lock
 
 from ci_filter_coverage import REPO, background_priority, error
 
+API_GENERATOR = "packages/contracts/scripts/gen-api.ts"
+
 # The files a program lists that no commit holds, each with the committed files it is rendered
 # from. Before listing any program, render_api_types() runs the explicit producer once for this
 # process; CI installs skip lifecycle scripts. A filter holding a generated file would select
@@ -37,11 +39,11 @@ from ci_filter_coverage import REPO, background_priority, error
 RENDERED = {
     "packages/contracts/src/dispatch-api.generated.ts": (
         "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts",
+        API_GENERATOR,
     ),
     "packages/contracts/src/dispatch-api-v2.generated.ts": (
         "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts",
+        API_GENERATOR,
     ),
 }
 
@@ -68,14 +70,13 @@ def render_api_types():
     """The run of packages/contracts/scripts/gen-api.ts that renders the modules RENDERED names
     before a compiler lists a program that compiles them: CI's installs run no postinstall. None
     where the tree holds no generator, as one from before it committed the modules."""
-    generator = "packages/contracts/scripts/gen-api.ts"
-    if not (REPO / generator).is_file():
+    if not (REPO / API_GENERATOR).is_file():
         return None
     # The run reads the generator and both OpenAPI documents even for a program that imports
     # neither module, and a document it cannot render fails every listing (program_files), so
     # each is an input of the computation.
     RESOLVED.update(source for sources in RENDERED.values() for source in sources)
-    return subprocess.run(["bun", generator], cwd=REPO, capture_output=True, text=True)
+    return subprocess.run(["bun", API_GENERATOR], cwd=REPO, capture_output=True, text=True)
 
 
 # The files of this repository the listings resolve with besides the sources they list, which a
@@ -216,7 +217,7 @@ def program_files(project: str, problems: list) -> list | None:
     with API_TYPES_LOCK:
         generated = render_api_types()
     if generated is not None and generated.returncode != 0:
-        failed(project, "bun packages/contracts/scripts/gen-api.ts", generated, "program holds", problems)
+        failed(project, f"bun {API_GENERATOR}", generated, "program holds", problems)
         return None
     command = [*BUNX, COMPILER, "-p", project, "--noEmit", "--listFilesOnly"]
     result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)

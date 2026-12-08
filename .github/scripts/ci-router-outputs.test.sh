@@ -988,7 +988,7 @@ echo "case: the test job's step gates are read out of the one list"
 none=$(steps --event pull_request --verdicts false --verdict test=true)
 gated=$(grep -c . <<<"$none" || true)
 # Each step of the test job whose `if:` names the list in any spelling, once per filter its
-# quoted `contains` terms name (the step that fetches the computed filters names two), read from
+# quoted `contains` terms name, read from
 # ci-job-test.yaml's text and not by the evaluator under test, so a step the evaluator passed over
 # fails the count below by name.
 gates_of_text=$(python3 -c '

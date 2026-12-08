@@ -6,19 +6,19 @@ import openapiTS, { astToString } from "openapi-typescript";
 // Renders the Dispatch API's TypeScript types from the OpenAPI documents the Go route table emits
 // (MODULES: schemas/dispatch-openapi.json for /api/v1 and schemas/dispatch-openapi-v2.json for
 // /api/v2, which `go run ./cmd/dispatch openapi --check` holds to the table), one module per
-// document. Neither module is committed (.gitignore). The root package.json runs this script as
-// its postinstall, so every `bun install` renders both from the documents in the tree, and the
-// `typecheck` script of every package whose program compiles one runs this script first, so
-// `bun run typecheck` reads the documents the tree holds now. A `tsc` run by other means, or an
-// editor, reads the render of the last install or `bun run gen:api` (in packages/contracts), so
-// run one of those after a pull or a branch switch that changes a document. So two branches
-// that each add a route never edit one generated file.
+// document. Neither module is committed (.gitignore), so two branches that each add a route
+// never edit one generated file. A default developer `bun install` at the repository root runs
+// this script as its postinstall. CI installs pass `--ignore-scripts` and run explicit producers
+// before readers that need the modules. The `typecheck` script of every package whose program
+// compiles one runs this script first, so `bun run typecheck` reads the documents the tree holds
+// now. A `tsc` run by other means, or an editor, reads the last render: run `bun run gen:api` in
+// packages/contracts after a pull or a branch switch that changes a document.
 //
 // Only type checks read the modules: dispatch-api.ts and dispatch-api-v2.ts each re-export theirs
 // with `export type *` and every other import of one is an `import type`, so Bun erases each of
-// them, and no bundle and no `bun` run ever loads one. A type check in a tree that never ran
-// `bun install` fails naming the module (TS2307) rather than reading types the tree does not
-// hold. When this script fails inside the postinstall, the postinstall removes both modules (and
+// them, and no bundle and no `bun` run ever loads one. A type check in a tree where no producer
+// has rendered the modules fails naming one (TS2307) rather than reading types the tree does not
+// hold. When this script fails inside the developer postinstall, the postinstall removes both modules (and
 // fails the install if it cannot) and the install goes on: the jobs that never type-check the
 // Dispatch API do not depend on the documents, and every type check that does fails naming the
 // module rather than reading the render before.

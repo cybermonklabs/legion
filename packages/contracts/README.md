@@ -13,8 +13,8 @@ Run each from this directory.
 - `bun run gen:go` rewrites the files `scripts/gen-go.ts` generates; `bun run check:go` names a
   stale one and writes nothing.
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts`
-  again; every `bun install` at the repository root already does (the root `package.json`'s
-  postinstall).
+  again; a default developer `bun install` at the repository root runs it through the root
+  `package.json`'s postinstall. CI installs pass `--ignore-scripts` and use explicit producers.
 
 ## Generated files
 
@@ -37,12 +37,13 @@ Change the source and regenerate; never edit these by hand.
   job checks both with `--check`.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
-  a route never edit one generated file. Every `bun install` renders both, and so does the
-  `typecheck` script of every package that compiles one, so `bun run typecheck` reads the
-  documents the tree holds. A `tsc` run directly, or an editor, reads the last render: run
-  `bun run gen:api` after a pull or a branch switch that changes a document. Only type checks read
-  the modules: `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with
-  `export type *`, so a type check in a tree that never ran `bun install` fails naming one.
+  a route never edit one generated file. The default developer root postinstall renders both;
+  CI installs skip lifecycle scripts and use explicit producers. The `typecheck` script of every
+  package that compiles one renders them first, so `bun run typecheck` reads the documents the
+  tree holds. A `tsc` run directly, or an editor, reads the last render: run `bun run gen:api`
+  after a pull or a branch switch that changes a document. Only type checks read the modules:
+  `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with `export type *`, so a type
+  check in a tree where no producer has rendered them fails naming one.
 - `scripts/adopt-api-layout.sh` takes the modules out of a merge of main into a branch made while
   they were committed, with git or jj.
 
