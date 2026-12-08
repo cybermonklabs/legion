@@ -1,12 +1,12 @@
 import type { MessageDelivery } from "../../api/types";
-import { deliveryMode, deliveryOutcome } from "../conversation/delivery";
+import { attemptOutcome, deliveryMode, deliveryOutcome } from "../conversation/delivery";
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
-/** Whether a Stop withdrew the message from this session: its latest attempt to the session holds
- *  a withdrawal and no stored reply. Dispatch lists attempts in ascending order, and only the
- *  latest one to this session can mark the message. A reply means the Send reached the session,
- *  so it wins over a withdrawal an older writer left beside it, as `attemptOutcome` reads it. */
+/** Whether a Stop withdrew the message from this session, by the same outcome classifier the
+ *  card and live view read. A stored body or non-expiry error reply wins over withdrawal.
+ *  Dispatch lists attempts in ascending order, and only the latest one to this session can mark
+ *  the message. */
 export function withdrawnFromSession(
   deliveries: readonly MessageDelivery[] | null | undefined,
   sessionId: string
@@ -15,7 +15,7 @@ export function withdrawnFromSession(
   for (let index = deliveries.length - 1; index >= 0; index -= 1) {
     const attempt = deliveries[index];
     if (attempt?.session_id === sessionId) {
-      return attempt.withdrawn_at != null && attempt.reply_id == null;
+      return attemptOutcome(deliveryOutcome(attempt)) === "withdrawn";
     }
   }
   return false;

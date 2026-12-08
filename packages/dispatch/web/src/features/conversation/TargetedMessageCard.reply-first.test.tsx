@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 
+import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
@@ -25,35 +26,81 @@ function card(attempts: readonly TargetedMessageAttempt[]) {
   );
 }
 
+function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    accepted_as: "user_turn",
+    accepted_at: "2026-10-12T01:00:05Z",
+    attempt: 1,
+    created_at: "2026-10-12T01:00:00Z",
+    delivery: "steer",
+    envelope_id: "envelope-1",
+    error: null,
+    message_id: "message-1",
+    reply_id: null,
+    session_id: "planner",
+    state: "sent",
+    withdrawn_at: "2026-10-12T01:00:06Z",
+    ...overrides,
+  };
+}
+
 // A row an older writer left can hold both the session's reply and a Stop's withdrawal. The
 // reply means the Send reached the session, so the card reads it answered, not withdrawn.
 test("a delivery holding both a stored reply and a withdrawal reads answered", () => {
-  const attempts = deliveryAttempts(
-    [
-      {
-        ...messageDeliveryFields(),
-        accepted_as: "user_turn",
-        accepted_at: "2026-10-12T01:00:05Z",
-        attempt: 1,
-        created_at: "2026-10-12T01:00:00Z",
-        delivery: "steer",
-        envelope_id: "envelope-1",
-        error: null,
-        message_id: "message-1",
-        reply_id: "reply-1",
-        session_id: "planner",
-        state: "sent",
-        withdrawn_at: "2026-10-12T01:00:06Z",
-      },
-    ],
-    "planner"
-  );
+  const attempts = deliveryAttempts([row({ reply_id: "reply-1" })], "planner");
   const view = render(card(attempts));
   try {
     expect(screen.getByText("Answered")).toBeInTheDocument();
     expect(
       screen.queryByText("A stop withdrew this message before it ran.")
     ).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const receipt of ["pending", "legacy"] as const) {
+  test(`the card shows an error reply over withdrawal with ${receipt} receipt metadata`, () => {
+    const error = "The host refused the /hooks step.";
+    const attempts = deliveryAttempts(
+      [
+        row({
+          error,
+          state: "failed",
+          write_receipt: receipt === "legacy" ? undefined : receipt,
+        }),
+      ],
+      "planner"
+    );
+    const view = render(card(attempts));
+    try {
+      expect(screen.getByText(`Failed: ${error}`)).toBeInTheDocument();
+      expect(screen.queryByText(/A stop withdrew/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Not run/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("the card keeps withdrawal above Dispatch's own expiry", () => {
+  const attempts = deliveryAttempts(
+    [
+      row({
+        error: "The session ended without confirming a transcript write.",
+        state: "failed",
+        write_receipt: "unconfirmed",
+        write_receipt_expired_at: "2026-10-12T01:00:06Z",
+      }),
+    ],
+    "planner"
+  );
+  const view = render(card(attempts));
+  try {
+    expect(screen.getByText("A stop withdrew this message before it ran.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }

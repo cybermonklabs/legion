@@ -170,6 +170,7 @@ export interface DeliveryOutcome {
   /** ISO-8601, as both `MessageDelivery.created_at` and `CommentDelivery.created_at` carry it. */
   readonly createdAt: string;
   readonly duplicate?: boolean;
+  readonly error?: MessageDelivery["error"];
   readonly acceptedAs?: MessageDelivery["accepted_as"];
   readonly writeReceipt?: MessageDelivery["write_receipt"];
   /** When Dispatch itself failed the attempt because its session was gone with neither a native
@@ -215,14 +216,14 @@ export function deliveryOutcome(
 }
 
 /** The latest attempt's outcome, not the reservation that prevents retrying the same message.
- *  The most definite fact Dispatch holds about the attempt decides, in this order: a stored
- *  reply, which means the Send reached the session, so it wins over a withdrawal an older writer
- *  left beside it; a withdrawal; a positive native receipt; a failure of the host or the
- *  listener, which a surface tells in its own words; Dispatch's own expiry
- *  (`writeReceiptExpiredAt`), unconfirmed with its late-arrival warning; then waiting for the
- *  session. A failure stored after the expiry clears that fact, so it is told from the expiry by
- *  the fact, never by its words. Missing receipts retain the older protocol's acceptance
- *  precedence. */
+ *  A stored reply wins. A failed row with an error and no `writeReceiptExpiredAt` records a
+ *  non-expiry failure: it wins over withdrawal and legacy acceptance, without proving which
+ *  writer stored it. Otherwise a withdrawal wins over a positive native receipt and everything
+ *  below it. Without a withdrawal, a positive native receipt keeps its precedence over failure.
+ *  Dispatch's own expiry reads unconfirmed with its late-arrival warning, then comes waiting for
+ *  the session. A failure stored after the expiry clears that fact, so it is told from the expiry
+ *  by the fact, never by its words. Missing receipts otherwise retain the older protocol's
+ *  acceptance precedence. */
 export type AttemptOutcome =
   | "none"
   | "withdrawn"
@@ -241,6 +242,7 @@ export function attemptOutcome(
     | Pick<
         DeliveryOutcome,
         | "state"
+        | "error"
         | "acceptedAs"
         | "writeReceipt"
         | "writeReceiptExpiredAt"
@@ -251,6 +253,13 @@ export function attemptOutcome(
 ): AttemptOutcome {
   if (latest === undefined) return "none";
   if (latest.replyId != null) return "answered";
+  if (
+    latest.state === "failed" &&
+    latest.error != null &&
+    latest.writeReceiptExpiredAt == null &&
+    (latest.withdrawnAt != null || latest.writeReceipt !== "written")
+  )
+    return "refused";
   if (latest.withdrawnAt != null) return "withdrawn";
   if (latest.writeReceipt === "written") return "written";
   if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";

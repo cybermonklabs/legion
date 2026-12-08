@@ -10,7 +10,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent, Message } from "../../api/types";
+import type { Agent, Message, MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentConversationPage } from "./AgentConversationPage";
@@ -75,10 +75,12 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** Sami's Send to SESSION, which the session took as a turn and a Stop withdrew, and, where
- *  `answered`, the session's reply that its attempt names: the row an older writer can leave with
- *  both facts. */
-function withdrawnSend(answered: boolean): AgentConversationRead {
+/** Sami's Send to SESSION, accepted as a turn, with a withdrawal and optional reply or failure
+ *  facts an older writer can leave beside it. */
+function withdrawnSend(
+  answered: boolean,
+  overrides: Partial<MessageDelivery> = {}
+): AgentConversationRead {
   return {
     message: message("m1", "Queued for the session", {
       deliveries: [
@@ -96,6 +98,7 @@ function withdrawnSend(answered: boolean): AgentConversationRead {
           session_id: SESSION,
           state: "sent",
           withdrawn_at: "2026-09-27T21:16:17Z",
+          ...overrides,
         },
       ],
     }),
@@ -165,4 +168,35 @@ test("a Send a Stop withdrew before any reply still reads Not run with Send agai
   openLiveView(withdrawnSend(false));
   expect(await screen.findByText("Not run")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+});
+
+for (const receipt of ["pending", "legacy"] as const) {
+  test(`the live transcript shows an error reply over withdrawal with ${receipt} receipt metadata`, async () => {
+    const error = "The host refused the /hooks step.";
+    openLiveView(
+      withdrawnSend(false, {
+        error,
+        state: "failed",
+        write_receipt: receipt === "legacy" ? undefined : receipt,
+      })
+    );
+    await screen.findByText("Queued for the session");
+    expect(screen.getByText(`Failed: ${error}`)).toBeInTheDocument();
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+}
+
+test("the live transcript keeps withdrawal above Dispatch's own expiry", async () => {
+  openLiveView(
+    withdrawnSend(false, {
+      error: "The session ended without confirming a transcript write.",
+      state: "failed",
+      write_receipt: "unconfirmed",
+      write_receipt_expired_at: "2026-09-27T21:16:17Z",
+    })
+  );
+  expect(await screen.findByText("Not run")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+  expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
 });

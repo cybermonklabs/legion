@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
-import type { Agent, Message, MessageRead } from "../../api/types";
+import type { Agent, Message, MessageDelivery, MessageRead } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
@@ -73,10 +73,9 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** Alice's follow-up to the planner, which the session took as a turn and a Stop withdrew, and,
- *  where `answered`, the session's reply that its attempt names: the row an older writer can leave
- *  with both facts. Drawn in the Inbox's Agent row card, as `ThreadBody.test.tsx` draws it. */
-function readWithdrawnSend(answered: boolean): void {
+/** Alice's follow-up to the planner, accepted as a turn, with a withdrawal and optional reply or
+ *  failure facts an older writer can leave beside it. Drawn in the Inbox's Agent row card. */
+function readWithdrawnSend(answered: boolean, overrides: Partial<MessageDelivery> = {}): void {
   spy("listAgents", [session]);
   spy("listAgentMessages", [
     {
@@ -99,6 +98,7 @@ function readWithdrawnSend(answered: boolean): void {
               session_id: "planner",
               state: "sent",
               withdrawn_at: "2026-10-12T01:00:06Z",
+              ...overrides,
             },
           ],
           in_reply_to: "message-1",
@@ -140,4 +140,31 @@ test("a Send a Stop withdrew before any reply still says the stop withdrew it", 
   expect(await screen.findByTestId("agent-reply-withdrawn")).toHaveTextContent(
     "A stop withdrew this message before it ran."
   );
+});
+
+for (const receipt of ["pending", "legacy"] as const) {
+  test(`the Inbox shows an error reply over withdrawal with ${receipt} receipt metadata`, async () => {
+    const error = "The host refused the /hooks step.";
+    readWithdrawnSend(false, {
+      error,
+      state: "failed",
+      write_receipt: receipt === "legacy" ? undefined : receipt,
+    });
+    await screen.findByText("Running it now.");
+    expect(screen.getByText(`Failed: ${error}`)).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-reply-withdrawn")).not.toBeInTheDocument();
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+}
+
+test("the Inbox keeps withdrawal above Dispatch's own expiry", async () => {
+  readWithdrawnSend(false, {
+    error: "The session ended without confirming a transcript write.",
+    state: "failed",
+    write_receipt: "unconfirmed",
+    write_receipt_expired_at: "2026-10-12T01:00:06Z",
+  });
+  expect(await screen.findByTestId("agent-reply-withdrawn")).toBeInTheDocument();
+  expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
 });
