@@ -223,10 +223,9 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · a view, then back`),
     cells(`${HOST} · a document opened, then back`)
   ),
-  ...answers(
-    'IssuePage | IssueOutlinePage | conditional | (useIssuePageChoice()[0] === "outline") ? …',
-    { reason: REASONS[6] }
-  ),
+  ...answers('IssuePage | IssueOutlinePage | conditional | (choice === "outline") ? …', {
+    reason: REASONS[6],
+  }),
   ...answers("OutlineWriterProvider | - | form | if (opensDetails)", { reason: REASONS[12] }),
   ...answers("OutlineWriterProvider | - | form | (opensDetails) ? …", { reason: REASONS[13] }),
   ...answers("OutlineWriterProvider | - | form | (act === undefined) ? …", {

@@ -16,6 +16,7 @@ import { watchFocusLeaving } from "../shell/roving";
 import { dialogOpenWithin } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { type ContinuedFollowing, useFollowing } from "./slots/following";
+import type { IssuePageChoice } from "./stored-choice";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 
 /** A reader's own acts, any of which ends the page's own placing of the focus - the tree's
@@ -149,28 +150,60 @@ type ReaderActs = RefObject<AbortController | undefined>;
 const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
 
 /**
- * One watch per following, above the issue read and shared by the stage and Details' portal.
+ * One watch per following, shared by the stage and Details' portal. The issue page's chooser
+ * (`IssuePage.tsx`) owns it above the choice between today's page and the new one, and passes
+ * that choice; each page's own provider inherits the watch around it, so drawing the other page
+ * at the same address starts no second watch. A page drawn on its own owns its watch.
+ *
  * The shell's main stop, the stage's opening stop and Details' address stops belong to that
  * navigation; see the module doc of `components/focus-place.ts`. An address the page puts in
  * place of the one followed goes on with its following (`slots/following.ts`), and so with this
  * watch, the move to another issue's page among them (`ContinuedRedirect`), which today's page
  * makes too.
  */
-export function FollowingReaderActsProvider({ children }: { children: ReactNode }): ReactNode {
+export function FollowingReaderActsProvider({
+  children,
+  choice,
+}: {
+  children: ReactNode;
+  /** The page choice the chooser draws (`useIssuePageChoice`); undefined for a page's own. */
+  choice?: IssuePageChoice;
+}): ReactNode {
+  const inherited = useContext(FollowingReaderActs);
   const following = useFollowing();
-  const acts = useRef<AbortController | undefined>(undefined);
+  const own = useRef<AbortController | undefined>(undefined);
   return createElement(
     FollowingReaderActs.Provider,
-    { value: acts },
-    createElement(FollowingReaderActsWatch, { into: acts, key: following }),
+    { value: inherited ?? own },
+    inherited === undefined
+      ? createElement(FollowingReaderActsWatch, { choice, into: own, key: following })
+      : null,
     children
   );
 }
 
-/** Starts the keyed watch before the page's sibling layout effects read its ref. */
-function FollowingReaderActsWatch({ into }: { into: ReaderActs }): null {
+/**
+ * Starts the keyed watch before the page's sibling layout effects read its ref. A change of the
+ * page choice under the same following - another tab's stored choice, at an unchanged address -
+ * ends the watch, live or already ended, and nothing opens it again for that following: the page
+ * drawn in the other's place mounts its stage and rows afresh, and a fresh mount is no new
+ * following of the address, so it takes no initial landing. The choice is kept from the
+ * following's first one, so a reveal after a suspended swap, or a second swap back, finds it
+ * changed too. A new following, a move to another address, mounts a new watch.
+ */
+function FollowingReaderActsWatch({
+  choice,
+  into,
+}: {
+  choice: IssuePageChoice | undefined;
+  into: ReaderActs;
+}): null {
   const watch = useDelayedFocus();
+  const opened = useRef(choice);
+  const changed = useRef(false);
   useLayoutEffect(() => {
+    if (choice !== opened.current) changed.current = true;
+    if (changed.current) return;
     const landing = watch(
       (into) =>
         (into instanceof Element &&
@@ -181,7 +214,7 @@ function FollowingReaderActsWatch({ into }: { into: ReaderActs }): null {
     );
     into.current = landing;
     return () => landing.abort();
-  }, [into, watch]);
+  }, [choice, into, watch]);
   return null;
 }
 

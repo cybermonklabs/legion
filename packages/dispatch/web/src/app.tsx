@@ -49,6 +49,7 @@ import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
+import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
@@ -1230,6 +1231,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           ref={mainRef}
           tabIndex={-1}
         >
+          <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
               {dashboardPage}
