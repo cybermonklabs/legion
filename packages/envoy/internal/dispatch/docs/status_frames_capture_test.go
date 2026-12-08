@@ -353,7 +353,7 @@ func (s *statusFramePage) readToTheEnd(what string) {
 	}
 }
 
-// readOne reads the room's next message, until rowDeadline, and records it. A read that fails on
+// readOne reads the room's next message, until socketDeadline, and records it. A read that fails on
 // anything but that deadline is the socket's end: a close frame, or the connection closed under
 // it. A read that reaches the deadline fails the test, naming what it waited for. A sync message
 // is applied to the page's copy of the document, and the room's SyncStep1 answered with the page's
@@ -361,7 +361,7 @@ func (s *statusFramePage) readToTheEnd(what string) {
 // counted.
 func (s *statusFramePage) readOne(what string) {
 	s.t.Helper()
-	_ = s.connection.SetReadDeadline(rowDeadline(s.t))
+	_ = s.connection.SetReadDeadline(socketDeadline(s.t))
 	_, message, err := s.connection.ReadMessage()
 	if err != nil {
 		var timeout net.Error

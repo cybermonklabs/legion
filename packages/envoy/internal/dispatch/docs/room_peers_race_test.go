@@ -27,6 +27,7 @@ func TestThreeBrowsersAndTheAPIEditOneRoomAtOnce(t *testing.T) {
 	t.Parallel()
 	seeded := rules(2_000) + "# Heading\n\nbefore\n\nafter\n"
 	service, artifactID, serverURL := newPeeredService(t, seeded)
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	browsers := make([]crdt.ClientID, 3)
 	for index := range browsers {
 		browsers[index] = typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)

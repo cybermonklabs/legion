@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -188,10 +191,13 @@ func waitingStatement(t *testing.T, holder pgx.Tx) string {
 //
 // A document of more blocks than a write indexes in its own request writes no block row at all,
 // as it does today, and the block-index reconciliation then writes all three for it - proven by
-// killing the tick's transaction and finding none of them. The tick takes the document's owner
-// lock and then its owed row before it writes either, in that order. The item block pass writes
-// no row of the store. The rebuild writes refs and marks work owed and writes no row of
-// document_blocks, block_refs or comments.
+// killing the tick's transaction and finding none of them. The service holds its writes to a
+// bound of a few blocks (blockIndexBound) in place of deferBlockIndexBlocks, so that document is
+// a list a few blocks long: neither the deferral nor the tick's one transaction reads how many
+// blocks the bound is, and each tick renders and writes the document whole. The tick takes the
+// document's owner lock and then its owed row before it writes either, in that order. The item
+// block pass writes no row of the store. The rebuild writes refs and marks work owed and writes
+// no row of document_blocks, block_refs or comments.
 func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	t.Parallel()
 	requireEveryPassReadsItsSource(t)
@@ -202,8 +208,16 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	database, service := blockIndexService(t)
-	document := writeDocumentThroughTheRequestPath(t, service, database, "heavy", deferredList(deferredItems))
+	// The service runs on a fake clock that nothing moves, so the cold read's bound never ends a
+	// run a loaded machine runs slowly.
+	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Now()))
+	// The bound this service's writes are held to, and a bullet list one item past it: one block
+	// for the list and one for each item's paragraph, so items+1 blocks against the bound, as
+	// deferredItems is against deferBlockIndexBlocks.
+	const bound = 3
+	const items = bound + 1
+	service.blockIndexBound = bound
+	document := writeDocumentThroughTheRequestPath(t, service, database, "deferred", deferredList(items))
 	settle(t, database, document)
 
 	// The request indexed its references and left its blocks owed, as it does today.
@@ -254,8 +268,8 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 		t.Fatalf("the tick indexed %d documents, want the deferred one", tick.Documents)
 	}
 	blocks := countRows(t, database, "document_blocks", document)
-	if blocks != deferredItems+1 {
-		t.Fatalf("the tick wrote %d block rows of the %d-item list, want %d", blocks, deferredItems, deferredItems+1)
+	if blocks != items+1 {
+		t.Fatalf("the tick wrote %d block rows of the %d-item list, want %d", blocks, items, items+1)
 	}
 	if nodes := countBlockNodes(t, database, document); nodes != blocks {
 		t.Errorf("the tick wrote %d block nodes beside %d block rows, want one node a row", nodes, blocks)
@@ -367,7 +381,7 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release %s: %v", step.name, err)
 		}
-		<-ticked
+		testwait.Receive(t, "the tick waiting on "+step.name+" to end once it is free", ticked)
 		if rows := countRows(t, database, "document_blocks", document); rows == 0 {
 			t.Errorf("the tick wrote no block row of %s once %s was free, so this step proves nothing",
 				step.slug, step.name)
@@ -852,26 +866,27 @@ var indexPasses = map[string]string{
 	"refs/refs.go#queueStamp":      "the event that recorded the write",
 }
 
-// projectedWrite matches one statement of a Go source file that writes a projected table or the
-// store.
-var projectedWrite = regexp.MustCompile(`(?is)\b(insert into|update|delete from)\s+(document_blocks|block_refs|comments|graph_nodes|graph_tuples)\b`)
+// projectedTables are the tables a pass writes a projection through: the projected tables and
+// the store's.
+var projectedTables = []string{"document_blocks", "block_refs", "comments", "graph_nodes", "graph_tuples"}
 
-// storeWriterCall matches one use of the store's writer from outside its package, called or
-// passed on as a value: a pass that writes the store through graphstore holds no statement of its
-// own, and a scan of SQL alone would never see it. asks.Follow picks graphstore.WriteArms or
-// graphstore.WriteArmsUncaused by its cause and then calls what it picked, so a scan for calls
-// alone would read it as no writer, where graphstore's TestEveryStoreWriteCallSiteIsListed reads
-// the same use as one. The names are graphstoretest.WriteFunctions, the one list of every function
-// a write of the store from outside graphstore goes through, which that test and api's scan of
-// the projected tables' writers read too, so a writer the store gains is scanned here with no
-// second list to keep: QueueSessionRecorded writes a session's node through arms of its own, and a
-// pass that wrote the store through it alone would otherwise be read as no writer at all.
-var storeWriterCall = regexp.MustCompile(`\bgraphstore\.(` + strings.Join(graphstoretest.WriteFunctions(), "|") + `)\b`)
+// tableWrites are the words a statement that writes a table opens with, before a run of white
+// space and the table it writes.
+var tableWrites = []string{"insert into", "update", "delete from"}
+
+// storeWriters are graphstoretest.WriteFunctions, the one list of every function a write of the
+// store from outside graphstore goes through, which graphstore's TestEveryStoreWriteCallSiteIsListed
+// and api's scan of the projected tables' writers read too, so a writer the store gains is
+// scanned here with no second list to keep: QueueSessionRecorded writes a session's node through
+// arms of its own, and a pass that wrote the store through it alone would otherwise be read as no
+// writer at all.
+var storeWriters = graphstoretest.WriteFunctions()
 
 // projectionRead matches one read of either side of a projection: a projected table or the
-// store. A `delete from` is a write and no read, so the match takes the delete with it, and the
-// first group says it is one.
-var projectionRead = regexp.MustCompile(`(?is)(\bdelete\s+)?\b(?:from|join)\s+(document_blocks|block_refs|comments|graph_nodes|graph_tuples|graph_tuples_current)\b`)
+// store, projectedTables and graph_tuples_current. A `delete from` is a write and no read, so the
+// match takes the delete with it, and the first group says it is one.
+var projectionRead = regexp.MustCompile(`(?is)(\bdelete\s+)?\b(?:from|join)\s+(` +
+	strings.Join(projectedTables, "|") + `|graph_tuples_current)\b`)
 
 // goLineComment matches a whole line of Go comment, which the tree writes its reasoning in: one
 // of them spells out an update of a projected table in prose, and reading the prose as a
@@ -893,19 +908,18 @@ func requireEveryPassReadsItsSource(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}
-		text := goLineComment.ReplaceAllString(string(body), "")
-		writes := append(projectedWrite.FindAllStringIndex(text, -1), storeWriterCall.FindAllStringIndex(text, -1)...)
+		text := withoutLineComments(string(body))
+		writes := append(projectedWrites(text), storeWriterCall(text)...)
 		for _, match := range writes {
 			key := passKey(file, enclosingFunction(text, match[0]))
-			sides := projectionSides(functionBody(text, match[0]))
 			pass, declared := indexPasses[key]
 			if !declared {
 				t.Errorf("%s writes %q and is in no register of this test; it reads %s: say what it reads, so a reader can tell a writer from a repair",
-					key, strings.TrimSpace(text[match[0]:match[1]]), sides)
+					key, strings.TrimSpace(text[match[0]:match[1]]), projectionSides(functionBody(text, match[0])))
 				continue
 			}
 			if !seen[key] {
-				t.Logf("%s reads %s; its statements read %s", key, pass, sides)
+				t.Logf("%s reads %s; its statements read %s", key, pass, projectionSides(functionBody(text, match[0])))
 			}
 			seen[key] = true
 		}
@@ -915,6 +929,122 @@ func requireEveryPassReadsItsSource(t *testing.T) {
 			t.Errorf("the register names %s, which writes no projected table and no store table: remove it", key)
 		}
 	}
+}
+
+// withoutLineComments is goLineComment.ReplaceAllString(text, ""), found with strings.IndexByte
+// instead of by running the expression over the file: each line whose run of spaces and tabs from
+// its start reaches `//` loses all it holds up to its newline, since the expression's `.` takes
+// every byte but a newline.
+func withoutLineComments(text string) string {
+	var kept strings.Builder
+	kept.Grow(len(text))
+	// from is where the run of text not yet copied starts: the lines since the last comment.
+	from := 0
+	for start := 0; start < len(text); {
+		end := strings.IndexByte(text[start:], '\n')
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += start
+		}
+		if strings.HasPrefix(strings.TrimLeft(text[start:end], " \t"), "//") {
+			kept.WriteString(text[from:start])
+			from = end
+		}
+		start = end + 1
+	}
+	kept.WriteString(text[from:])
+	return kept.String()
+}
+
+// projectedWrites returns the offsets of every statement in text that writes a projected table or
+// the store, in the order they start. On an ASCII-lowercased copy of text, a match is a statement
+// word of tableWrites with no word byte before it, a run of ASCII white space, and a name in
+// projectedTables with no word byte after it. Matches never overlap: each tableWrites entry ends
+// in a distinct word, no table name is a prefix of another, and nothing inside a match begins a
+// tableWrites entry.
+func projectedWrites(text string) [][]int {
+	lower := asciiLower(text)
+	var writes [][]int
+	for _, table := range projectedTables {
+		for from := 0; ; {
+			at := strings.Index(lower[from:], table)
+			if at < 0 {
+				break
+			}
+			at += from
+			from = at + 1
+			end := at + len(table)
+			if end < len(lower) && wordByte(lower[end]) {
+				continue
+			}
+			space := at
+			for space > 0 && strings.IndexByte("\t\n\f\r ", lower[space-1]) >= 0 {
+				space--
+			}
+			if space == at {
+				continue
+			}
+			for _, statement := range tableWrites {
+				start := space - len(statement)
+				if strings.HasSuffix(lower[:space], statement) && (start == 0 || !wordByte(lower[start-1])) {
+					writes = append(writes, []int{start, end})
+					break
+				}
+			}
+		}
+	}
+	slices.SortFunc(writes, func(a, b []int) int { return a[0] - b[0] })
+	return writes
+}
+
+// storeWriterCall is every use of the store's writer from outside its package in text, called
+// or passed on as a value, by its offsets, in the order they stand: a pass that writes the store
+// through graphstore holds no statement of its own, and a scan of SQL alone would never see it.
+// asks.Follow picks graphstore.WriteArms or graphstore.WriteArmsUncaused by its cause and then
+// calls what it picked, so a scan for calls alone would read it as no writer, where graphstore's
+// TestEveryStoreWriteCallSiteIsListed reads the same use as one.
+//
+// A use is "graphstore." with no word byte before it, followed by the first name of storeWriters
+// in their order that ends at a non-word byte or at the text's end.
+func storeWriterCall(text string) [][]int {
+	const store = "graphstore."
+	var calls [][]int
+	for from := 0; ; {
+		at := strings.Index(text[from:], store)
+		if at < 0 {
+			return calls
+		}
+		at += from
+		from = at + len(store)
+		if at > 0 && wordByte(text[at-1]) {
+			continue
+		}
+		for _, name := range storeWriters {
+			end := from + len(name)
+			if strings.HasPrefix(text[from:], name) && (end == len(text) || !wordByte(text[end])) {
+				calls = append(calls, []int{at, end})
+				break
+			}
+		}
+	}
+}
+
+// asciiLower is text with each ASCII capital letter made small and every other byte as it is,
+// so each byte stands at its own offset in text.
+func asciiLower(text string) string {
+	lower := []byte(text)
+	for i, c := range lower {
+		if 'A' <= c && c <= 'Z' {
+			lower[i] = c + 'a' - 'A'
+		}
+	}
+	return string(lower)
+}
+
+// wordByte reports whether c is a byte of a word as \b reads one: [0-9A-Za-z_].
+func wordByte(c byte) bool {
+	return c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 // functionBody is the whole of the function a statement at offset lives in, from its `func`

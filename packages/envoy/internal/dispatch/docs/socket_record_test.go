@@ -262,16 +262,17 @@ type socketWrite struct {
 }
 
 // serverSocket is the server's end of one accepted connection, recording every write, how many
-// bytes the server has read, and when the server first closed it. The writes are recorded in the
-// order they began, which is the order their bytes went out in: ygo writes to a peer from one
-// goroutine of its own, and gorilla serialises that writer against the WriteControl a revoke's
-// close frame goes out on.
+// bytes the server has read, and how many writes had begun when the server first closed it. The
+// writes are recorded in the order they began, which is the order their bytes went out in: ygo
+// writes to a peer from one goroutine of its own, and gorilla serialises that writer against the
+// WriteControl a revoke's close frame goes out on.
 type serverSocket struct {
 	net.Conn
-	read     atomic.Int64
-	mu       sync.Mutex
-	writes   []socketWrite
-	closedAt time.Time
+	read        atomic.Int64
+	mu          sync.Mutex
+	writes      []socketWrite
+	closed      bool
+	closedAfter int
 }
 
 func (s *serverSocket) Read(buffer []byte) (int, error) {
@@ -295,21 +296,20 @@ func (s *serverSocket) Write(payload []byte) (int, error) {
 }
 
 func (s *serverSocket) Close() error {
-	now := time.Now()
 	s.mu.Lock()
-	if s.closedAt.IsZero() {
-		s.closedAt = now
+	if !s.closed {
+		s.closed, s.closedAfter = true, len(s.writes)
 	}
 	s.mu.Unlock()
 	return s.Conn.Close()
 }
 
-// record is every write this connection has taken so far and the instant the server first closed
-// it, zero while it is still open.
-func (s *serverSocket) record() ([]socketWrite, time.Time) {
+// record is every write this connection has taken so far, and, once the server has first closed
+// it (closed), how many writes had begun then.
+func (s *serverSocket) record() (writes []socketWrite, closedAfter int, closed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]socketWrite(nil), s.writes...), s.closedAt
+	return append([]socketWrite(nil), s.writes...), s.closedAfter, s.closed
 }
 
 // streamOf is the byte stream a socket's writes put on the wire: the bytes each write was

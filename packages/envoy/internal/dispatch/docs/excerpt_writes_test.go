@@ -706,7 +706,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 
 	for _, s := range sides {
 		s.database = open(t)
-		s.service = blockIndexServiceOn(t, s.database)
+		s.service = blockIndexServiceOn(t, s.database, nil)
 		installRefsUpdateTrigger(t, s.database)
 		s.stage(t, s.database)
 		if got, err := fleetOwesExcerptsByRow(ctx, s.database.Pool); err != nil || got != s.byRow {

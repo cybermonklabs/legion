@@ -137,10 +137,11 @@ type Deps struct {
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
 	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
 	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
-	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
-	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
-	// (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake and
-	// moves it past the wait; with a fake, every settlement waits until the test moves the fake
+	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments), a
+	// close's read of the document's pending-settlement row (closeRowFactsTimeout,
+	// readCloseRowFacts), Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement
+	// timer (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake
+	// and moves it past the wait; with a fake, every settlement waits until the test moves the fake
 	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
 	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
 	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
@@ -518,9 +519,9 @@ type Service struct {
 	// reads which load of the room to end. Nil outside tests; tests use it to hold one room's
 	// unload there while a later room of the same name loads and unloads in full. The rule it
 	// pins: the unload chooses its load only from what it reads under roomSlots.mu, after this
-	// point (roomUnloaded). An unload that chose from a read made before it - ygo's live document,
-	// at 849c00dd - left a load counted for good, and the either-order test held here fails on
-	// that order.
+	// point (roomUnloaded). An unload that chose from a read made before it - ygo's live document -
+	// would leave a load counted for good, and the either-order test held here fails on that
+	// order.
 	beforeUnloadEndsLoad func(room string)
 	// retireEntered runs once a retirement of the room a late departure's settlement loaded is
 	// inside the room (its own Server.Apply), before it takes the room's close gate
@@ -846,9 +847,9 @@ var errRoomReplaced = errors.New("document room was replaced")
 // own, so a slot matches exactly one. It returns the slot with the update when the transaction
 // changed the document, and otherwise neither, having released the slot: a slot left queued holds
 // the worker at the room's next update. A repair computed against the document as it stands finds
-// nothing to write when another writer has made it unnecessary since the caller read the document
-// (LEGION-479), and a transaction that changes nothing commits no update (ygo calls no update
-// observer for it), so its slot is cancelled, as a mutation that ran no transaction's is. One that
+// nothing to write when another writer has made it unnecessary since the caller read the document,
+// and a transaction that changes nothing commits no update (ygo calls no update observer for it),
+// so its slot is cancelled, as a mutation that ran no transaction's is. One that
 // fails after its transaction ran returns the slot and the update with its error: what it wrote is
 // in the room, so its caller discards the slot and fails the room.
 //
@@ -1204,10 +1205,9 @@ func New(deps Deps) *Service {
 	srv.AnswerOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
-	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
-	// ten times ygo's default; bounding what one peer's update can do to a room is LEGION-487.
-	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
-	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
+	// which ygo reads as each room loads. It is also the most a room's peers can park in it. ygo's
+	// check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending queue:
+	// the room has already applied the update (in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
 	srv.MaxMessageBytes = maxMessageBytes
 	srv.PeerWriteQueueSize = peerWriteQueueFrames
@@ -1220,12 +1220,12 @@ func New(deps Deps) *Service {
 	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline, 0)
 	// A room whose last peer leaves, or that only Server.Apply touches, stays resident until it has
 	// been idle for roomIdleTimeout: ygo stamps a room idle when its last peer leaves, and when an
-	// Apply on a room no peer is in returns (reearth/ygo#269). Idle eviction refuses a room any
-	// Apply holds (evictIdleRoom's inflight check) and counts its idle time from the last Apply's
+	// Apply on a room no peer is in returns. Idle eviction refuses a room any Apply holds
+	// (evictIdleRoom's inflight check) and counts its idle time from the last Apply's
 	// return, and the sweeper flushes the room before it evicts it, so every write a room the
 	// sweeper evicts has taken is durable before a successor can load. No other close retires a
 	// room under a caller either: ygo's CloseRoom answers ErrRoomInUse while an Apply, a relay
-	// Inject or a browser's join is inside the room (reearth/ygo#342), so the service's closes of
+	// Inject or a browser's join is inside the room, so the service's closes of
 	// an issue's rooms (setRoomIssueOpen, closeRefusedAppendRoom), of a room with an editor at
 	// Shutdown and of a room it evicts (evictRoom) wait for those callers to leave
 	// (roomServer.closeWhenFree), and its close of a room whose stored history was replaced under
@@ -3432,7 +3432,7 @@ const closeRowFactsTimeout = 2 * time.Second
 // is no reading of one (persistLastActor). Its caller leaves the record's source where it is
 // then, which is what a refused write leaves too (persistClosedLastActor).
 func (s *Service) readCloseRowFacts(ctx context.Context, room string) settlementRowFacts {
-	readCtx, cancel := context.WithTimeout(ctx, closeRowFactsTimeout)
+	readCtx, cancel := s.clock.WithTimeout(ctx, closeRowFactsTimeout)
 	defer cancel()
 	row, err := readSettlementRowFacts(readCtx, s.store.Pool, room)
 	if err != nil {
@@ -3603,7 +3603,7 @@ func (s *Service) invalidateForEviction(room string) *roomState {
 // is loaded or joined), the room that replaces the closed one loads onto it, and an edit made in
 // that room is credited and recorded on it. Dropping the record outright lost all of that: the
 // person's keystrokes were credited to nobody, the document forgot its issue was closed, and the
-// settlement the new load armed was left to a timer that found its record gone (INFRA-352).
+// settlement the new load armed was left to a timer that found its record gone.
 //
 // ctx bounds retries while a caller is inside the room, but cannot interrupt a ygo close once
 // started (roomServer.closeRoom).

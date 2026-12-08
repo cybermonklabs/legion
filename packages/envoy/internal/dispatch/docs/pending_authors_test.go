@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pendingAuthorRows is the document's durable pending authors (doc_pending_authors): every author
@@ -105,20 +106,26 @@ func editAsBrowserPeer(t *testing.T, service *Service, artifactID string, connec
 
 // resendUntilStored is what a browser's provider does after its room is closed under it: while the
 // store does not hold what peer, that browser's own document, has written, it waits for the room's
-// recovery and sends peer's state to the room that replaced it, as actor on connection.
+// recovery and sends peer's state to the room that replaced it, as actor on connection, up to five
+// times. Each wait ends on its fact - the room's idle signal, which a landed or a refused append
+// raises, and the failed room's eviction - with no span of its own: its one bound is the shared
+// wait's (testwait.Context), and a wait that reaches it fails the test naming what it waited for.
 func resendUntilStored(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, peer *crdt.Doc) {
 	t.Helper()
 	ctx := context.Background()
+	waits := testwait.Context(t)
 	state := crdt.EncodeStateAsUpdateV1(peer, nil)
 	for range 5 {
-		quiet, cancel := context.WithTimeout(ctx, roomWait(t))
-		_ = service.waitForPendingUpdates(quiet, artifactID)
-		_ = service.waitForDurableAppends(quiet, artifactID)
-		cancel()
+		if err := service.waitForPendingUpdates(waits, artifactID); err != nil {
+			t.Fatalf("wait for the room's updates to reach persistence before checking %s's edit is stored: %v", actor.ID, err)
+		}
+		if err := service.waitForDurableAppends(waits, artifactID); err != nil {
+			t.Fatalf("wait for the room's appends to land before checking %s's edit is stored: %v", actor.ID, err)
+		}
 		if storedHoldsPeerEdit(t, service.store, artifactID, peer) {
 			return
 		}
-		if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
+		if err := service.awaitRoomRecovery(waits, artifactID); err != nil {
 			t.Fatalf("wait for the room %s's browser was closed from: %v", actor.ID, err)
 		}
 		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
@@ -179,15 +186,16 @@ func waitForLandedAppends(t *testing.T, service *Service, artifactID string) {
 func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(roomWait(t))
-	for time.Now().Before(deadline) {
-		if !service.hasPendingUpdates(artifactID) &&
-			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_lock(hashtext%") > 0) {
-			return
+	testwait.Until(t, "the room's latest update to land or its append to wait for the document's lock", func() (string, bool) {
+		if service.hasPendingUpdates(artifactID) {
+			return "the update not yet handed to the store", false
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatal("the room's update neither landed nor waited for the document lock")
+		if !service.hasDurableAppend(artifactID) {
+			return "the append landed", true
+		}
+		waiting := lockWaits(t, ctx, service.store, "%pg_advisory_lock(hashtext%")
+		return fmt.Sprintf("the append not landed, %d session(s) waiting on the document's lock", waiting), waiting > 0
+	})
 }
 
 // countVersionAuthor is how many non-fixture versions list actor. The test artifact's initial
@@ -301,7 +309,8 @@ func TestABrowserEditBeforeAVersionCommitsLeavesOnlyItsOwnAuthorOwed(t *testing.
 }
 
 // roomSeedEnv names a seed TestTwoProcessesListEveryEditorOnExactlyOneVersion replays; unset, the
-// test picks one and logs it.
+// test draws one from math/rand/v2's global source and logs it. It names a seed alone, no server or
+// database: a replay still plays on a database and services of the test's own.
 const roomSeedEnv = "DISPATCH_TEST_PENDING_AUTHORS_SEED"
 
 // Two Dispatch processes serve one document's rooms at once, as a rolling deploy's overlap does.
@@ -311,7 +320,7 @@ const roomSeedEnv = "DISPATCH_TEST_PENDING_AUTHORS_SEED"
 // settlements interleave on one document.
 func TestTwoProcessesListEveryEditorOnExactlyOneVersion(t *testing.T) {
 	t.Parallel()
-	seed := time.Now().UnixNano()
+	seed := rand.Int64()
 	if fixed := os.Getenv(roomSeedEnv); fixed != "" {
 		parsed, err := strconv.ParseInt(fixed, 10, 64)
 		if err != nil {
@@ -323,7 +332,7 @@ func TestTwoProcessesListEveryEditorOnExactlyOneVersion(t *testing.T) {
 }
 
 // twoProcessRegressionSeeds are seeds TestTwoProcessesListEveryEditorOnExactlyOneVersion drew that
-// failed on every replay, kept so each run plays them again (INFRA-218). In both, one process's
+// failed on every replay, kept so each run plays them again. In both, one process's
 // room stood behind the durable head after the other process wrote the document, and that room's
 // settlement was refused there three times in a row: the third refusal failed the room, and the
 // process's next named version, made before the failure's eviction had run, was refused with it.
@@ -335,10 +344,15 @@ func TestTwoProcessesListEveryEditorOnExactlyOneVersion(t *testing.T) {
 var twoProcessRegressionSeeds = []int64{1792831380700443036, 1792844341416325912, 1793084442294211495}
 
 // TestTwoProcessesListEveryEditorOnExactlyOneVersion, for each seed of twoProcessRegressionSeeds.
+// Each seed plays on a database and two services of its own (playTwoProcesses), so the seeds run
+// beside each other.
 func TestTwoProcessesListEveryEditorOnExactlyOneVersionForSeedsThatFailed(t *testing.T) {
 	t.Parallel()
 	for _, seed := range twoProcessRegressionSeeds {
-		t.Run(strconv.FormatInt(seed, 10), func(t *testing.T) { playTwoProcesses(t, seed) })
+		t.Run(strconv.FormatInt(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			playTwoProcesses(t, seed)
+		})
 	}
 }
 
@@ -398,7 +412,9 @@ func playTwoProcesses(t *testing.T, seed int64) {
 }
 
 // arrangeNoVersionSettlement has alice's browser type "x" and delete it, then runs the settlement
-// her edits armed, which writes no version: the document reads as its latest version again.
+// her edits armed, which writes no version: the document reads as its latest version again. No
+// timer runs that settlement: the test runs it in the timer's place once her appends have landed,
+// and it has committed when that returns (runSettlementNow).
 func arrangeNoVersionSettlement(t *testing.T, service *Service, artifactID string, alice model.Actor) {
 	t.Helper()
 	service.settle = time.Hour
@@ -411,12 +427,7 @@ func arrangeNoVersionSettlement(t *testing.T, service *Service, artifactID strin
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
-	service.settle = 20 * time.Millisecond
-	service.ScheduleSettlement(artifactID)
-	waitFor(t, 30*time.Second, "the no-version settlement to commit", func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && !owed
-	})
+	runSettlementNow(t, service, artifactID)
 	if latest := latestVersionNumber(t, service, artifactID); latest != before {
 		t.Fatalf("latest version = %d after alice typed and deleted, want %d: the settlement wrote one", latest, before)
 	}
@@ -439,19 +450,24 @@ func TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart(t *testing.T) {
 }
 
 // A room whose settlement wrote no version is released once it idles out, like any other: the
-// state holds nothing the durable record does not (LEGION-513).
+// state holds nothing the durable record does not. The room idles out through ygo's
+// idle sweep, which reads the wall clock inside ygo (provider/websocket/idle_sweep.go) and has no
+// pass a test can run: newRoomReleaseService's rooms idle out a second after their last use, and
+// for that timeout the sweep ticks every second, so it evicts the room at its first tick past that
+// second. Each wait ends on its fact.
 func TestARoomWhoseSettlementWroteNoVersionIsReleasedWhenIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
 	artifactID := createDocument(t, database, "# First")
 	arrangeNoVersionSettlement(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
 
-	waitFor(t, 30*time.Second, "the idle room to be evicted", func() bool {
-		return service.srv.GetDoc(artifactID) == nil && !slices.Contains(service.srv.Rooms(), artifactID)
+	testwait.Until(t, "ygo's idle sweep to evict the idle room", func() (string, bool) {
+		resident, listed := service.srv.GetDoc(artifactID) != nil, slices.Contains(service.srv.Rooms(), artifactID)
+		return fmt.Sprintf("the room's document resident %t, the room listed %t", resident, listed), !resident && !listed
 	})
-	waitFor(t, 10*time.Second, "the evicted room's state to be released", func() bool {
+	testwait.Until(t, "the evicted room's state to be released", func() (string, bool) {
 		_, held := service.rooms.Load(artifactID)
-		return !held
+		return fmt.Sprintf("the room's state held %t", held), !held
 	})
 }
 
@@ -486,6 +502,7 @@ func TestAnAuthorAnotherProcessLandedIsListedOnce(t *testing.T) {
 func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "writer-session"}, "Writer's paragraph.\n", withoutVersion)
@@ -511,14 +528,25 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	const limit = 10 * time.Second
-	select {
-	case <-browser.Answers:
-	case <-browser.Ended:
-		t.Fatal("the socket closed before the room sent its document")
-	case <-time.After(limit):
-		t.Fatalf("the cold room did not load within %s while another transaction held the document lock", limit)
-	}
+	// A load that waited for the lock would never send the document: the holder keeps the lock
+	// until the test ends. So the wait ends on the document or on the socket's end, and its one
+	// bound is the shared wait's. The reader hands on every answer it read before it stops, so a
+	// document the room sent before a close is taken as sent.
+	testwait.Until(t, "the cold room to send its document while another transaction holds the document lock", func() (string, bool) {
+		select {
+		case <-browser.Answers:
+			return "the document", true
+		case <-browser.Ended:
+			select {
+			case <-browser.Answers:
+				return "the document", true
+			default:
+			}
+			t.Fatal("the socket closed before the room sent its document")
+		default:
+		}
+		return "no answer", false
+	})
 }
 
 // An upload clears only the edits its fork held: bob's, which landed before the fork, and not
@@ -630,15 +658,31 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 // the hold is not the room's cursor: the room stands at the head throughout, and its upload is
 // made on the room it holds. A row another process's append wrote afterwards, at a version this
 // room never took, stays pending through it.
+//
+// The appends are more than any batch, threshold or step of the product on their path, so no such
+// bound is what keeps the record small. The fold (roomHold.add, foldLocked) folds the whole run at
+// each append, the room's cursor takes each version in the same way (advanceRoomCursor), and the
+// upload's drop takes every entry the upload held in one pass (roomHold.consumed) and one
+// statement (deleteHeldPendingAuthors): none of them has a batch. Each append is one update in a
+// transaction of its own (appendCreditedTo, AppendUpdatesWithCredit), which stores the updates it
+// is handed as given, so roomAppendBatchUpdates, the cap on the run a room's own queued updates
+// land in (batchRunLocked), is not on their path. Each append notes the document to the compaction
+// queue, which folds its rows once compactMinRows of them are older than compactTail. No verdict
+// here depends on whether it does: with compactTail at zero and the queue's waits at a nanosecond,
+// the queue folded the document's rows twice during the appends and the test passed. The runs are
+// longer than that count all the same. The run folded before the break and the run held one by one
+// after it are each one longer than compactMinRows: the fewest appends that make both runs longer
+// than it.
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {
-	// Not parallel: alone under the race detector it holds 547 MB of live heap after a collection
-	// (build-cluster run legion-race-docssoak-1); with the detector's shadow of it that is about
-	// three times as much, so beside the package's other tests it would take the binary toward
-	// the step's 8 GB RACE_MEM_LIMIT_KB.
+	t.Parallel()
+	// appends/2 is the run folded before the uncredited append and appends-appends/2-1 the run held
+	// after it: compactMinRows+1 each, longer than the bound the comment above names.
+	const appends = 2*compactMinRows + 3
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, database)
+	holdRoomsResident(t, taskA)
 	seedServiceText(t, taskA, artifactID, "First.\n\nSecond.\n")
 	if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -649,8 +693,9 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 		t.Fatal("task A's room lists no record of the updates it holds")
 	}
 	hold := &instance.hold
-	// The appends below reach the store directly, which touches no room, so the room is kept
-	// resident past ygo's idle timeout by reading it, and must stay the instance the hold is of.
+	// holdRoomsResident keeps task A's room resident through the appends below, however slowly they
+	// run. Each append reaches the store directly and touches no room, so after each one the room is
+	// read to check that it is still the instance whose record hold is.
 	keepResident := func() {
 		t.Helper()
 		if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -662,7 +707,6 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 	}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	const appends = 10_000
 	for index := range appends {
 		credited := creditOf(nil)
 		switch index {
@@ -673,12 +717,14 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 			credited = creditOf(&alice, alice)
 		}
 		appendCreditedTo(t, taskA, artifactID, credited, instance)
-		if index%200 == 0 {
-			keepResident()
-		}
+		keepResident()
 	}
-	keepResident()
-	t.Logf("before the upload: %d held entries past the loaded head", heldEntries(hold))
+	before := heldEntries(hold)
+	t.Logf("before the upload: %d held entries past the loaded head", before)
+	if want := appends - appends/2 - 1; before != want {
+		t.Fatalf("task A's room holds %d entries past its loaded head before the upload, want %d: the %d appends before the uncredited one fold into its loaded head, and the %d after it are held one by one",
+			before, want, appends/2, want)
+	}
 
 	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded on task A.\n", model.Actor{Kind: "session", ID: "uploader-on-task-a"})
 	held := heldEntries(hold)
@@ -1121,22 +1167,31 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	if !slices.Contains(named.Version.Authors, alice) {
 		t.Fatalf("the version lists %+v, want alice", named.Version.Authors)
 	}
+	// The commit comes once the eviction has reached the room's close: the room server runs
+	// beforeClose for the room there, ahead of ygo's close, which flushes the room's appends.
+	closing := make(chan struct{})
+	var reached atomic.Bool
+	beforeClose := service.srv.beforeClose
+	service.srv.beforeClose = func(room string) {
+		if beforeClose != nil {
+			beforeClose(room)
+		}
+		if room == artifactID && reached.CompareAndSwap(false, true) {
+			close(closing)
+		}
+	}
 	evicted := make(chan error, 1)
 	go func() { evicted <- service.Evict(context.Background(), artifactID) }()
-	time.Sleep(50 * time.Millisecond) // let the eviction reach the room's close before the commit
+	testwait.Receive(t, "the eviction to reach the room's close", closing)
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
-	select {
-	case err := <-evicted:
-		if err != nil {
-			t.Fatalf("evict the room: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the eviction did not finish")
+	if err := testwait.Receive(t, "the eviction to finish once the version committed", evicted); err != nil {
+		t.Fatalf("evict the room: %v", err)
 	}
-	waitFor(t, 30*time.Second, "alice's append to land", func() bool {
-		return !service.hasDurableAppend(artifactID) && !service.hasPendingUpdates(artifactID)
+	testwait.Until(t, "alice's append to land", func() (string, bool) {
+		unlanded, unhanded := service.hasDurableAppend(artifactID), service.hasPendingUpdates(artifactID)
+		return fmt.Sprintf("an append not landed %t, an update not handed to the store %t", unlanded, unhanded), !unlanded && !unhanded
 	})
 	if owed := pendingAuthorRows(t, service.store, artifactID); len(owed) != 0 {
 		t.Fatalf("pending authors after the commit = %+v, want none: the version listed alice", owed)
@@ -1165,14 +1220,12 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 		Origins:     testOrigins,
 		Settle:      time.Hour,
 	})
+	shutDownAtTheEnd(t, service)
+	// Registered after the shutdown, so it runs first: a row that fails while bob's append is held
+	// lets it go rather than leave the shutdown waiting on it.
 	testcleanup.Add(t, func() {
 		if persistence.released.CompareAndSwap(false, true) {
 			close(release)
-		}
-	})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -1181,11 +1234,7 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 	second := model.Actor{Kind: "session", ID: "second-versioner"}
 
 	editAsConnectedPeer(t, service, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("bob's append never reached the store")
-	}
+	testwait.Receive(t, "bob's append to reach the store", entered)
 	v1 := commitNamedVersion(t, service, artifactID, first)
 	v2 := commitNamedVersion(t, service, artifactID, second)
 	if persistence.released.CompareAndSwap(false, true) {

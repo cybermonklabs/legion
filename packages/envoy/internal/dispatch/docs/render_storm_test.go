@@ -66,7 +66,8 @@ var stormMarks = []string{"strong", "emphasis", "inlineCode", "strike_through", 
 // - and holds the replica's rendering and every update's class to the shadow's independent whole
 // render after every commit. The touched blocks each update's splice is given come from
 // noteChangedTypes, the replica's own record of what its document's transactions changed, not
-// from the test, which is what the pmdoc differential cannot reach.
+// from the test, which is what the pmdoc differential cannot reach. Each seed plays on a database
+// and a service of its own (stormRound), so the seeds run beside each other.
 func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 	t.Parallel()
 	seeds, edits := []uint64{1, 2, 3, 4, 5, 6, 7, 8}, 320
@@ -75,6 +76,7 @@ func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 	}
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
 			stormRound(t, seed, edits)
 		})
 	}

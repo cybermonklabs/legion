@@ -136,6 +136,9 @@ func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsService(t, database)
+	// These rows exercise the production close margin; the shared fixture gives the staged
+	// straddling tests a longer one. Set it before the first append.
+	service.persistence.pgVersioned().closeMargin = closeMargin
 	r := &droppedAnswerRoom{
 		service:    service,
 		database:   database,

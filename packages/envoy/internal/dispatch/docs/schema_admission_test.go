@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,41 +21,28 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rowDeadline is the deadline every wait of these rows takes: the test binary's, less
-// roomWaitMargin for the failed row's cleanups (settlement_credit_test.go). A binary run with no
-// deadline (-timeout 0) gives the zero time, which puts no deadline on a socket's reads.
-func rowDeadline(t *testing.T) time.Time {
-	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		return time.Time{}
-	}
-	return deadline.Add(-roomWaitMargin)
-}
-
-// rowWait is rowDeadline for a wait that takes a duration: the time left until it, or no bound
-// when the binary has none.
-func rowWait(t *testing.T) time.Duration {
-	t.Helper()
-	deadline := rowDeadline(t)
-	if deadline.IsZero() {
-		return math.MaxInt64
-	}
-	return time.Until(deadline)
-}
+// liveProcessAge is the heartbeat age of a live process's row (fleetProcess): an hour ahead of
+// the database's now(), so the process counts as live (processes.Live) at every read the test
+// makes, however long the machine takes before it, and no verdict leans on
+// processes.LiveWindow not having passed.
+const liveProcessAge = -time.Hour
 
 // fleetProcess writes the server_processes row of another server process straight into the
 // registry: one that reads schema version, creates up to creatable and registers owner lock
-// protocol ownerLockProtocol, whose last heartbeat is age before the database's now(). A version
-// of 0 is the row of a build that predates the fleet columns.
+// protocol ownerLockProtocol, whose last heartbeat is age before the database's now(); a negative
+// age puts it that far ahead. A live process's row takes liveProcessAge. A version of 0 is the row
+// of a build that predates the fleet columns.
 //
 // The owner lock protocol is the row's build's, as it registers it: store.OwnerLockProtocol for
 // this build and every build after it (processes.admit), and 0, the column's default, for a build
@@ -105,7 +91,7 @@ func TestTheNextBuildsFleetProcessWaitsForNoOwnerLock(t *testing.T) {
 		t.Fatal("the owner lock's transaction holds no owner lock gate, so this cannot tell a row that waits for it from one that does not")
 	}
 	version := pmdoc.SchemaVersion()
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 }
 
 // page is the query a page presents on its document socket: schema_version, and schema_creatable
@@ -184,11 +170,11 @@ func sendToken(t *testing.T, connection *gws.Conn, artifactID, token string) {
 	}
 }
 
-// readUntil reads the room's messages, until rowDeadline, until it sends one of kind
-// (Hocuspocus's message type), and returns the rest of that message.
+// readUntil reads the room's messages until it sends one of kind (Hocuspocus's message type), and
+// returns the rest of that message.
 func readUntil(t *testing.T, connection *gws.Conn, kind uint64) *encoding.Decoder {
 	t.Helper()
-	_ = connection.SetReadDeadline(rowDeadline(t))
+	_ = connection.SetReadDeadline(readGiveUp(t))
 	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
 	for {
 		_, message, err := connection.ReadMessage()
@@ -257,12 +243,37 @@ func admission(t *testing.T, serverURL, artifactID string, query url.Values, tok
 	return socket, authenticated
 }
 
+// newAdmissionService builds a document service on database as newTestServiceOn does, with the
+// test's give-up for ygo's two deadlines on a document socket's writes (Deps.PeerWriteDeadline,
+// Deps.CloseFrameDeadline), in place of production's ten seconds from a write's start and one
+// second for a revoked socket's close frame. A row that reads a revoke's close, or that leaves a
+// page unread while the server writes it a message, depends on both: on production's spans a
+// machine slow to write the close frame, or the message that frame waits behind, drops the frame,
+// and the page reads 1006 for a revoke that went as it should. On the give-up such a machine
+// delays the close and fails nothing. Its shutdown is a cleanup of the test's that runs through
+// the shared wait (docstest.Shutdown), so a test that stages pmdoc's manifest registers its
+// restore before it calls this, as newTestServiceOn says.
+func newAdmissionService(t *testing.T, database *store.Store) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
+	deps.PeerWriteDeadline, deps.CloseFrameDeadline = giveUp, giveUp
+	// The service runs on a fake clock that nothing moves, so Shutdown's drain budget never ends
+	// a run a loaded machine runs slowly.
+	deps.Clock = clocktest.New(time.Now())
+	service := New(deps)
+	service.SetFormGate(formKept)
+	shutDownAtTheEnd(t, service)
+	return service
+}
+
 // newAdmissionServer is a document service on its own database, with a document on an open issue,
 // served over HTTP. Its process stages one typed block, "future", read from one version above the
 // shipped manifest and not creatable (UseStagedBlockForTest), so the process reads V one above
 // the shipped version and creates up to R, the shipped version: the cases below need a process
 // that creates less than it reads. With future, the document holds a "future" block too, so the
-// highest since it holds is that V.
+// highest since it holds is that V. The serving service is newAdmissionService's, since the rows
+// that re-check the fleet read the revoke's close (requireRevokedClose).
 //
 // The order the two manifests are staged in is what keeps those swaps off a running service.
 // pmdoc's readers do not lock the manifest (pmdoc.UseManifestForTest), so none may be installed
@@ -286,9 +297,13 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 	}
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	seeding := New(testServiceDeps(database))
+	// The seeding service runs on a fake clock that nothing moves too, so the drain budget of the
+	// shutdown below never ends a run a loaded machine runs slowly.
+	seedingDeps := testServiceDeps(database)
+	seedingDeps.Clock = clocktest.New(time.Now())
+	seeding := New(seedingDeps)
 	seedServiceText(t, seeding, artifactID, markdown)
-	if err := seeding.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, testwait.Context(t), seeding); err != nil {
 		t.Fatalf("shutdown the seeding document service: %v", err)
 	}
 	restoreUncreatable, err := pmdoc.UseStagedBlockForTest("future", false)
@@ -296,7 +311,7 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 		t.Fatalf("stage the future block as not creatable: %v", err)
 	}
 	testcleanup.Add(t, restoreUncreatable)
-	service := newTestServiceOn(t, database)
+	service := newAdmissionService(t, database)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 	return service, artifactID, server
@@ -338,11 +353,12 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	older, newer := current-1, current+1
 	// The build after this one registers this build's owner lock protocol; the first version's
 	// build, and one that predates the fleet columns, came before that protocol and register none
-	// (fleetProcess).
-	nextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol}
+	// (fleetProcess). A live process's row is dated ahead and a lapsed one's an hour back, so
+	// processes.LiveWindow decides neither.
+	nextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: liveProcessAge}
 	lapsedNextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: time.Hour}
-	firstVersion := process{version: 1, creatable: 1}
-	predatesFleetColumns := process{}
+	firstVersion := process{version: 1, creatable: 1, age: liveProcessAge}
+	predatesFleetColumns := process{age: liveProcessAge}
 	for _, c := range []struct {
 		name     string
 		future   bool
@@ -430,7 +446,9 @@ func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 // is read-only; a current page's socket stays open and writable. This process reads version and
 // creates up to creatable (newAdmissionServer), so the older page is one version below it, and
 // the process that joins is of the build after this one: it reads one version above version and
-// creates up to version.
+// creates up to version. The page reads the close's code through requireRevokedClose, so the row
+// depends on ygo's deadline on that close frame (Server.CloseFrameTimeout), which the serving
+// service sets to the test's give-up (newAdmissionService).
 func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
@@ -446,7 +464,7 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 		t.Fatal("a current page was authenticated read-only")
 	}
 
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
 		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
@@ -464,13 +482,16 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 // that page's socket with the admission-revoked code, and its reconnect is read-only. A current
 // page's socket stays open and writable. This process reads version and creates up to creatable
 // (newAdmissionServer), and the newer page is of the build after this one, beside a live process
-// of that build: both read one version above version and create up to version.
+// of that build: both read one version above version and create up to version. The page reads
+// the close's code through requireRevokedClose, so the row depends on ygo's deadline on that close
+// frame (Server.CloseFrameTimeout), which the serving service sets to the test's give-up
+// (newAdmissionService).
 func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	newerPage := page(version+1, version)
 	newer := mustDialPage(t, server.URL, artifactID, newerPage)
 	if !tokenWritable(t, newer, artifactID, newerPage.Get("schema_version")) {
@@ -499,11 +520,16 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 }
 
 // requireRevokedClose reads connection until it ends, and fails the test unless the server closed
-// it with the admission-revoked code. It reads until rowDeadline: what it judges is the code, not
-// how soon the close came.
+// it with the admission-revoked code. Its reads wait for that end until the shared wait gives up
+// (testwait.GiveUpAt): what it judges is the code, not how soon the close came. ygo writes that
+// close within its deadline on a close frame (Server.CloseFrameTimeout), a second from the moment
+// its context watcher reads the clock in production, past which it drops the frame and the page
+// reads 1006; the services these rows run set that deadline to the test's give-up
+// (newAdmissionService), so a loaded machine slow to write the frame delays the close and fails
+// nothing.
 func requireRevokedClose(t *testing.T, connection *gws.Conn, what string) {
 	t.Helper()
-	_ = connection.SetReadDeadline(rowDeadline(t))
+	_ = connection.SetReadDeadline(readGiveUp(t))
 	for {
 		_, _, err := connection.ReadMessage()
 		if err == nil {
@@ -581,39 +607,33 @@ type documentStall struct {
 // take that frame once it reads.
 const revokedPageReadsAfter = ygoCloseFrameTimeout / 4
 
-// waitForAStalledDocumentWrite waits, until rowDeadline, until the server's writer to socket has
-// stopped inside the room's answer to the page's sync step 1: at least one frame of the document
-// out whole, not the SyncStep2 that ends the answer, and a write that has run writeStalledAfter
-// without returning. Loading the room and writing the document to the page is the room's own
-// work, which takes as long as the loaded runner takes; no deadline of ygo's runs from the dial,
-// since the page's sync step 1 is the first read ygo's handshake deadline waits for.
+// waitForAStalledDocumentWrite waits until the server's writer to socket has stopped inside the
+// room's answer to the page's sync step 1: at least one frame of the document out whole, not the
+// SyncStep2 that ends the answer, and a write that has run writeStalledAfter without returning.
+// Loading the room and writing the document to the page is the room's own work, which takes as
+// long as the loaded runner takes; no deadline of ygo's runs from the dial, since the page's sync
+// step 1 is the first read ygo's handshake deadline waits for.
 func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed time.Time) documentStall {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
-		writes, _ := socket.record()
+	var stall documentStall
+	testwait.Until(t, "the server's writer to stall inside the document it owes the page: this test needs a frame of the document in flight when the revoke arrives", func() (string, bool) {
+		writes, _, _ := socket.record()
 		last := len(writes) - 1
 		pending := last >= 0 && writes[last].returnedAt.IsZero() && time.Since(writes[last].startedAt) >= writeStalledAfter
-		expired := !deadline.IsZero() && time.Now().After(deadline)
-		if !pending && !expired {
-			time.Sleep(5 * time.Millisecond)
-			continue
-		}
 		read, err := readServerStream(streamOf(writes))
 		if pending && err == nil && read.documentFrames > 0 && !read.answered {
-			return documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
+			stall = documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
+			return "", true
 		}
-		if expired {
-			t.Fatalf("by the row's deadline, %v after the dial, the server's writer had not stalled inside the document it owes the page: %d writes, the last of them returned=%t, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v. This test needs a frame of the document in flight when the revoke arrives",
-				time.Since(dialed), len(writes), last >= 0 && !writes[last].returnedAt.IsZero(), read.documentFrames, read.answered, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return fmt.Sprintf("%v after the dial, %d writes, the last of them returned=%t, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v",
+			time.Since(dialed), len(writes), last >= 0 && !writes[last].returnedAt.IsZero(), read.documentFrames, read.answered, err), false
+	})
+	return stall
 }
 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
-// the connection between two of ygo's frames: it waits up to a second for the frame already going
-// out and never cuts into one (cmd/dispatch/README.md, "Two builds at once"). ygo sends a page the
+// the connection between two of ygo's frames: it waits for the frame already going out and never
+// cuts into one (cmd/dispatch/README.md, "Two builds at once"). ygo sends a page the
 // document in frames of at most 64 KiB, so here the document is sized past what the server's send
 // buffer and the page's receive buffer hold together, and the page reads nothing until the
 // re-check has revoked its socket: the server's writer stops inside a frame of the document, and
@@ -630,6 +650,13 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 // to the database, 618 ms before the revoke. So the database work is done before the stall is
 // waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
 // revoke is read off the record afterwards rather than taken to be the one seen stalled.
+//
+// The row depends on both of ygo's deadlines on a socket, each of which ends that socket with no
+// close frame: the close's wait for the frame in flight, a second in production
+// (Server.CloseFrameTimeout), and that frame's write, ten seconds from its start in production
+// (Server.PeerWriteTimeout). Its service sets both to the test's give-up (newAdmissionService), so
+// a loaded machine that slows the server's write of that frame or of the close delays the close
+// and fails nothing.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest).
@@ -648,7 +675,9 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	}
 	testcleanup.Add(t, restore)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
-	service, artifactID := newTestService(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service := newAdmissionService(t, database)
 	seedServiceText(t, service, artifactID, sizedMarkdown(size))
 	// The server gives every socket it accepts that send buffer and records what it writes to it
 	// (recordingServer).
@@ -663,7 +692,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// represent, joins, and the re-check's read of the live fleet sees it. Both are database work,
 	// done while the server's writer runs into the page's buffers, so none of it stands between
 	// the stall and the revoke.
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	fleet, err := readSchemaFleet(context.Background(), service.store.Pool)
 	if err != nil {
 		t.Fatalf("read the live fleet: %v", err)
@@ -682,12 +711,12 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	time.Sleep(revokedPageReadsAfter)
 
 	// The page reads until the revoke's close, however long a loaded runner takes to deliver the
-	// frames queued before it: until rowDeadline, the one hang guard. The end is the revoke's by its
-	// code, not by how soon the revoke came: ygo ends a write that outlives its own deadline by
-	// closing the connection with no close frame (sjawhar/ygo provider/websocket/peer.go,
-	// writeToConn), which the page reads as 1006.
+	// frames queued before it: until the shared wait gives up (testwait.GiveUpAt), the one hang
+	// guard. The end is the revoke's by its code, not by how soon the revoke came: ygo ends a write
+	// that outlives its own deadline by closing the connection with no close frame
+	// (sjawhar/ygo provider/websocket/peer.go, writeToConn), which the page reads as 1006.
 	documentFrames := 0
-	_ = reader.SetReadDeadline(rowDeadline(t))
+	_ = reader.SetReadDeadline(readGiveUp(t))
 	for {
 		_, message, err := reader.ReadMessage()
 		if err != nil {
@@ -702,7 +731,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 			documentFrames++
 		}
 	}
-	writes, _ := serverConn.record()
+	writes, _, _ := serverConn.record()
 	// The write in flight at the revoke, which began before it and returned after it. gorilla
 	// serialises every write to the socket, so at most one write spans the revoke.
 	inFlight := slices.IndexFunc(writes, func(write socketWrite) bool {
@@ -777,26 +806,27 @@ const postRevokeMarker = "afterrevoke"
 // a page owed a document far bigger than its buffers, on real sockets, and nothing else. The
 // server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
 // document is seeded at a size that grant holds whole (slowPageDocumentSize): past 64 KB, so ygo
-// sends it in several of its frames of at most 64 KiB (stateFrameBytes), and hundreds of times
-// what the slow page's 4096-byte receive buffer takes. That page connects and never reads a byte,
-// so when the re-check revokes its socket the whole document is queued on the wire to a page that
-// has taken none of it, and the server's writes of it have returned, so every byte of it is in the
+// sends it in several of its frames of at most 64 KiB (stateFrameBytes), and many times what the
+// slow page's 4096-byte receive buffer takes. That page connects and never reads a byte, so when
+// the re-check revokes its socket the whole document is queued on the wire to a page that has
+// taken none of it, and the server's writes of it have returned, so every byte of it is in the
 // record this test reads. Of the revoke alone, this requires:
 //
 //   - the re-check returns that page's admission and no other;
 //   - the server's side of that socket ends on the revoke's own close: a write of the
 //     admission-revoked close frame begins after the revoke (ygo's context watcher sends it on
-//     errSchemaRevoked), whether or not the page's buffers take its bytes, and its ServeHTTP
-//     returns, once ygo's closing handshake, which the page never answers, has run out; a socket
-//     that ends with no such write ended for another reason;
+//     errSchemaRevoked) and before the server closes the socket (requireTheRevokesCloseFrame),
+//     whether or not the page's buffers take its bytes, and its ServeHTTP returns, once ygo's
+//     closing handshake, which the page never answers, has run out; a socket that ends with no
+//     such write ended for another reason;
 //   - no document byte reaches that socket after the revoke: one more edit goes into the room
 //     straight after it, and no write that began after the revoke carries a byte that is not the
 //     admission-revoked close frame, nor does any write carry a byte once the socket is closed. A
 //     write that began before the revoke and returned after it is the message already in flight,
 //     which the close waits for;
-//   - the bytes the server wrote to that socket are whole websocket frames throughout, and end
-//     either on that close frame or at a cut the page reads as 1006 - never a frame cut in half
-//     and resumed, never another close code, and never a byte after a close;
+//   - the bytes the server wrote to that socket are whole websocket frames throughout, and end on
+//     that close frame, which only the revoke writes - never a frame cut in half and resumed,
+//     never another close code, and never a byte after a close;
 //   - that stream holds the whole document, past 64 KB in several frames up to the SyncStep2
 //     that ends ygo's answer, so this is a page that really was owed more than its buffers could
 //     take;
@@ -819,6 +849,15 @@ const postRevokeMarker = "afterrevoke"
 // hundred kilobytes still needs many seconds to reach the FIN, and timing that would measure the
 // runner's TCP pacing and nothing of the revoke. TCP delivers the server's bytes in order and
 // then that FIN, so the stream checked here is exactly what the page reads.
+//
+// The row depends on ygo's deadline on the close frame (Server.CloseFrameTimeout): the handshake
+// is all on the wire before the revoke (waitForTheDocumentOnTheWire), so the close waits behind
+// no message of it, but on production's second a machine slow between the moment ygo's context
+// watcher reads the clock and gorilla's write of the frame drops the frame, and the stream ends at
+// a cut the page reads as 1006. Its service sets that deadline to the test's give-up
+// (newAdmissionService), so such a machine delays the close and fails nothing, and the send
+// buffer, which holds the document with as much again free (slowPageDocumentSize), takes the frame
+// whole behind it: the stream ends on the revoke's close frame.
 func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest).
@@ -840,7 +879,9 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	slowPage := schemaPage{version: version - 1, creatable: creatable, valid: true}
 	slowQuery := page(slowPage.version, slowPage.creatable)
-	service, artifactID := newTestService(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service := newAdmissionService(t, database)
 	seedServiceText(t, service, artifactID, markdown)
 	// The server records what it writes to each socket it accepts (recordingServer), so the slow
 	// page's own stream can be read below.
@@ -855,9 +896,8 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	// page's sync step 1, the last a SyncStep2), and the revoke is taken once that document is on
 	// the wire and unread, not after a fixed wait: a run that revoked before it would be revoking a
 	// socket the page was owed nothing on.
-	dialed := time.Now()
 	reader, pageConn, serverConn := server.dialUnreadPage(t, artifactID, slowQuery, slowPageReceiveBuffer)
-	onTheWire := waitForTheDocumentOnTheWire(t, serverConn, dialed)
+	waitForTheDocumentOnTheWire(t, serverConn)
 	// The slow page begins one more message before the revoke and finishes it only once the
 	// revoke's close frame is out, as a page on a slow link does with an edit it was part way
 	// through sending. ygo's read loop checks for the close only as a message's first frame
@@ -882,15 +922,21 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	waitForTheServerToReadThePage(t, serverConn, pageConn)
 	// A process of the build after this one joins: it creates up to version, which the slow page
 	// cannot represent, and reads one version above it.
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	fleet, err := readSchemaFleet(context.Background(), service.store.Pool)
 	if err != nil {
 		t.Fatalf("read the live fleet: %v", err)
 	}
 	// The re-check's own revoke (recheckSchemaAdmissions), taken here so the admissions it closed
 	// are read: this fleet still admits the writer's page, so the slow page's is the only socket
-	// it closes, and the end below is that revoke's and no other's.
-	revokedAt := time.Now()
+	// it closes, and the end below is that revoke's and no other's. The revoke's moment is a place
+	// in the slow page's own record, on no clock: the writes the server had begun to it by then,
+	// which every later write follows (serverSocket.Write).
+	begunWrites, _, closedBefore := serverConn.record()
+	if closedBefore {
+		t.Fatal("the server closed its side of the revoked page's socket before the revoke")
+	}
+	revokedAfter := len(begunWrites)
 	revoked := service.schemaAdmissions.revokeUnless(fleet)
 	if len(revoked) != 1 {
 		t.Fatalf("the re-check revoked %d sockets, want the slow page's alone", len(revoked))
@@ -909,7 +955,7 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	// does: ygo's closing handshake holds its socket open for ygoCloseHandshakeTimeout after that
 	// frame, and nothing the page sends in that window may reach the document. It first finishes
 	// the message it began before the revoke.
-	waitForTheRevokedClose(t, serverConn, revokedAt)
+	waitForTheRevokedClose(t, serverConn, revokedAfter)
 	if _, err := spanningWriter.Write(rest); err != nil {
 		t.Fatalf("write the rest of the slow page's spanning message: %v", err)
 	}
@@ -921,15 +967,14 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	sendUpdate(t, reader, artifactID, typedParagraph(t, revokedPageMarker))
 
 	// The revoke's own work, and all of it: the server has closed that socket and its ServeHTTP
-	// has returned, and the end is the revoke's own close (requireTheRevokesCloseFrame), however
-	// long the runner took to get there.
+	// has returned, and the end is the revoke's own close (requireTheRevokesCloseFrame).
 	requireRevokedSocketEnded(t, &service.schemaAdmissions, revoked[0])
-	writes, closedAt := serverConn.record()
-	if closedAt.IsZero() {
+	writes, closedAfter, closed := serverConn.record()
+	if !closed {
 		t.Fatal("the server never closed its side of the revoked page's socket, though its ServeHTTP returned")
 	}
-	requireTheRevokesCloseFrame(t, writes, revokedAt, closedAt)
-	requireNothingWrittenAfterTheRevoke(t, writes, revokedAt, closedAt)
+	requireTheRevokesCloseFrame(t, writes, revokedAfter, closedAfter)
+	requireNothingWrittenAfterTheRevoke(t, writes, revokedAfter, closedAfter)
 
 	// What the page reads, read off the bytes the server wrote to it: TCP delivers exactly these,
 	// in this order, and then the connection's end.
@@ -941,8 +986,13 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 		t.Fatalf("the server wrote the revoked page the document in %d frames carrying %d bytes; this test needs a page owed more than its buffers can take, past 64 KB and so in several of ygo's frames",
 			read.documentFrames, read.documentBytes)
 	}
-	t.Logf("the server had the document on the wire %v after the dial; the revoked page's socket ends %s, after the document in %d frames carrying %d bytes in a send buffer of %d",
-		onTheWire, read.end, read.documentFrames, read.documentBytes, grant)
+	// The close's cause: the admission-revoked frame, which only the revoke writes, so the end is
+	// the revoke's and neither of ygo's own deadlines', which end a socket with no close frame.
+	if read.end != endsOnTheRevokedClose {
+		t.Fatalf("the revoked page's socket ends %s, want %s: ygo's own deadlines end a socket with no close frame, so this end is not the revoke's", read.end, endsOnTheRevokedClose)
+	}
+	t.Logf("the revoked page's socket ends %s, after the document in %d frames carrying %d bytes in a send buffer of %d",
+		read.end, read.documentFrames, read.documentBytes, grant)
 
 	// Every room goes to the store, so the stored history holds every update any room took: the
 	// edit made after the revoke, which is the proof this reading would see a taken edit, and the
@@ -978,61 +1028,47 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	// neither of the revoked page's edits.
 	address := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?" + slowQuery.Encode()
 	reconnected := docstest.Dial(t, address, http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New())
-	if err := reconnected.WaitForText(peerMarkdown, want, rowWait(t)); err != nil {
+	if err := reconnected.AwaitText(t, peerMarkdown, want); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// waitForTheDocumentOnTheWire waits, until rowDeadline, until ygo's handshake to a slow page is
-// out: the document is on the wire whole, in the frames of ygo's answer to the page's sync step 1
-// up to the SyncStep2 that ends it, with the frame ygo queues behind that answer (its answer to
-// the page's token) written too, and the page has read none of it. It returns how long after the
-// dial that took. Revoking before this point would revoke a socket the page was owed nothing on;
-// revoking before the handshake's last frame is out would leave the server a frame still to write
-// that is not the close.
-func waitForTheDocumentOnTheWire(t *testing.T, socket *serverSocket, dialed time.Time) time.Duration {
+// waitForTheDocumentOnTheWire waits until ygo's handshake to a slow page is out: the document is
+// on the wire whole, in the frames of ygo's answer to the page's sync step 1 up to the SyncStep2
+// that ends it, with the frame ygo queues behind that answer (its answer to the page's token)
+// written too, and the page has read none of it. Revoking before this point would revoke a socket
+// the page was owed nothing on; revoking before the handshake's last frame is out would leave the
+// server a frame still to write that is not the close.
+func waitForTheDocumentOnTheWire(t *testing.T, socket *serverSocket) {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
-		writes, _ := socket.record()
+	testwait.Until(t, "the server to finish writing the slow page the document", func() (string, bool) {
+		writes, _, _ := socket.record()
 		read, err := readServerStream(streamOf(writes))
-		if err == nil && read.answered && read.framesAfter > 0 {
-			return time.Since(dialed)
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("by the row's deadline the server had not finished writing the slow page the document: %d writes, the last of them returned=%t, %d whole frames of the document carrying %d bytes, its closing SyncStep2 among them=%t, %d whole frames after that SyncStep2, reading the stream gave %v",
-				len(writes), len(writes) > 0 && !writes[len(writes)-1].returnedAt.IsZero(), read.documentFrames, read.documentBytes, read.answered, read.framesAfter, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d writes, the last of them returned=%t, %d whole frames of the document carrying %d bytes, its closing SyncStep2 among them=%t, %d whole frames after that SyncStep2, reading the stream gave %v",
+				len(writes), len(writes) > 0 && !writes[len(writes)-1].returnedAt.IsZero(), read.documentFrames, read.documentBytes, read.answered, read.framesAfter, err),
+			err == nil && read.answered && read.framesAfter > 0
+	})
 }
 
-// waitForTheRevokedClose waits, until rowDeadline, until the server has written the
-// admission-revoked close frame to socket, in a write begun after revokedAt.
-func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAt time.Time) {
+// waitForTheRevokedClose waits until the server has written the admission-revoked close frame to
+// socket, in a write begun after the revoke, which came once revokedAfter writes had begun.
+func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAfter int) {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
-		writes, _ := socket.record()
+	testwait.Until(t, "the server to write the admission-revoked close frame to the revoked page, in a write begun after the revoke", func() (string, bool) {
+		writes, _, _ := socket.record()
 		// A write still going out has no bytes yet (serverSocket.Write records them once it
 		// returns), and closeFrameCode reads a frame that must not be empty.
-		if slices.ContainsFunc(writes, func(write socketWrite) bool {
+		return fmt.Sprintf("%d writes", len(writes)), slices.ContainsFunc(writes[revokedAfter:], func(write socketWrite) bool {
 			if len(write.bytes) == 0 {
 				return false
 			}
 			code, ok := closeFrameCode(write.bytes)
-			return ok && !write.startedAt.Before(revokedAt) && code == contracts.DocumentAdmissionRevokedCloseCode
-		}) {
-			return
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("by the row's deadline the server had written no admission-revoked close frame to the revoked page (%d writes)", len(writes))
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+			return ok && code == contracts.DocumentAdmissionRevokedCloseCode
+		})
+	})
 }
 
-// waitForTheServerToReadThePage waits, until rowDeadline, until the server has read every byte
+// waitForTheServerToReadThePage waits until the server has read every byte
 // the page has written to its connection. The server reads the socket through the document
 // filter's 4096-byte bufio.Reader (newAwarenessLimitConn), which net/http's reader and gorilla
 // read through in turn. The filter hands on the rest of a frame only as ygo reads it. One of the
@@ -1041,17 +1077,10 @@ func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAt time.T
 // first frame and checked for a close.
 func waitForTheServerToReadThePage(t *testing.T, server *serverSocket, page *pageSocket) {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
+	testwait.Until(t, "the server to read every byte the slow page wrote to its socket", func() (string, bool) {
 		read, written := server.read.Load(), page.written.Load()
-		if read >= written {
-			return
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("by the row's deadline the server had read %d of the %d bytes the slow page wrote to its socket", read, written)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return fmt.Sprintf("the server had read %d of the %d bytes", read, written), read >= written
+	})
 }
 
 // typedParagraph is the update a page holding none of the room's state makes when it types text
@@ -1084,47 +1113,54 @@ func historyCarries(history []historyRow, text string) bool {
 
 // requireTheRevokesCloseFrame fails unless the socket's end is the revoke's own close
 // (revokesCloseBeganBeforeTheEnd).
-func requireTheRevokesCloseFrame(t *testing.T, writes []socketWrite, revokedAt, closedAt time.Time) {
+func requireTheRevokesCloseFrame(t *testing.T, writes []socketWrite, revokedAfter, closedAfter int) {
 	t.Helper()
-	if !revokesCloseBeganBeforeTheEnd(writes, revokedAt, closedAt) {
+	if !revokesCloseBeganBeforeTheEnd(writes, revokedAfter, closedAfter) {
 		t.Fatalf("the revoked page's socket ended with no write of the admission-revoked close frame begun after the revoke and before the server closed the socket, among the server's %d writes to it: it ended for another reason than the revoke", len(writes))
 	}
 }
 
 // revokesCloseBeganBeforeTheEnd is whether writes hold a write of the admission-revoked close
-// frame that began after revokedAt and before closedAt, when the server closed the socket: the
-// revoke's own close, which ygo's context watcher writes on errSchemaRevoked whether or not the
-// page's buffers then take its bytes, attempted while the socket was still open. A socket whose
-// end carries no such write ended for another reason - ygo's own deadline on a write, or the
-// page going away - which the slow-page row must not take for the revoke's end; and a close
-// frame attempted once the socket had already ended cannot explain that end.
-func revokesCloseBeganBeforeTheEnd(writes []socketWrite, revokedAt, closedAt time.Time) bool {
-	for _, write := range writes {
+// frame that began after the revoke, which came once revokedAfter of them had begun, and before
+// the server closed the socket, once closedAfter had: the revoke's own close, which ygo's context
+// watcher writes on errSchemaRevoked whether or not the page's buffers then take its bytes,
+// attempted while the socket was still open. A socket whose end carries no such write ended for
+// another reason - ygo's own deadline on a write, or the page going away - which the slow-page row
+// must not take for the revoke's end; and a close frame attempted once the socket had already
+// ended cannot explain that end. When a write began is its place in the record (serverSocket).
+func revokesCloseBeganBeforeTheEnd(writes []socketWrite, revokedAfter, closedAfter int) bool {
+	for i, write := range writes {
 		code, isClose := closeFrameCode(write.asked)
-		if isClose && code == contracts.DocumentAdmissionRevokedCloseCode &&
-			write.startedAt.After(revokedAt) && write.startedAt.Before(closedAt) {
+		if isClose && code == contracts.DocumentAdmissionRevokedCloseCode && i >= revokedAfter && i < closedAfter {
 			return true
 		}
 	}
 	return false
 }
 
-// The slow-page row's attribution of a socket's end to the revoke, on traces of the server's
+// The slow-page row's attribution of a socket's end to the revoke, on records of the server's
 // writes: only an admission-revoked close frame attempted after the revoke and while the socket
-// was still open explains its end. The times are a trace's own instants, a millisecond apart.
+// was still open explains its end. Each moment is a place in the record: the revoke and the close
+// each come once some number of writes had begun, and the write attempt(i) makes is the record's
+// write i, behind i writes of a document frame, which is no close.
 func TestOnlyARevokedCloseAttemptedBeforeTheEndIsTheRevokesEnd(t *testing.T) {
 	t.Parallel()
-	at := func(ms int) time.Time { return time.Unix(0, 0).Add(time.Duration(ms) * time.Millisecond) }
 	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
 	otherClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, 1001))
-	attempt := func(ms int, frame []byte) []socketWrite {
-		return []socketWrite{{startedAt: at(ms), asked: frame, returnedAt: at(ms)}}
+	document := serverFrame(opcodeBinary, []byte("document"))
+	attempt := func(at int, frame []byte) []socketWrite {
+		writes := make([]socketWrite, at+1)
+		for i := range at {
+			writes[i] = socketWrite{asked: document, returnedAt: time.Unix(0, 0), bytes: document}
+		}
+		writes[at] = socketWrite{asked: frame, returnedAt: time.Unix(0, 0)}
+		return writes
 	}
 	for _, c := range []struct {
-		name                string
-		writes              []socketWrite
-		revokedAt, closedAt int
-		want                bool
+		name                      string
+		writes                    []socketWrite
+		revokedAfter, closedAfter int
+		want                      bool
 	}{
 		{"the revoked close attempted after the revoke, before the end", attempt(2, revokedClose), 1, 3, true},
 		{"the revoked close attempted after an end that came before the revoke", attempt(3, revokedClose), 2, 1, false},
@@ -1133,62 +1169,55 @@ func TestOnlyARevokedCloseAttemptedBeforeTheEndIsTheRevokesEnd(t *testing.T) {
 		{"another close code attempted between the revoke and the end", attempt(2, otherClose), 1, 3, false},
 		{"no write at all", nil, 1, 3, false},
 	} {
-		if got := revokesCloseBeganBeforeTheEnd(c.writes, at(c.revokedAt), at(c.closedAt)); got != c.want {
+		if got := revokesCloseBeganBeforeTheEnd(c.writes, c.revokedAfter, c.closedAfter); got != c.want {
 			t.Errorf("%s: read as the revoke's end = %t, want %t", c.name, got, c.want)
 		}
 	}
 }
 
-// requireRevokedSocketEnded waits, until rowDeadline, for the server's side of admission's socket
-// to end. The socket has ended once its ServeHTTP has returned, which is when websocket.go
-// removes the admission, so this reads the admissions under their own lock, as every other reader
-// of them does. Why it ended is the caller's to judge (requireTheRevokesCloseFrame).
+// requireRevokedSocketEnded waits for the server's side of admission's socket to end. The socket
+// has ended once its ServeHTTP has returned, which is when websocket.go removes the admission, so
+// this reads the admissions under their own lock, as every other reader of them does. Why it
+// ended is the caller's to judge (requireTheRevokesCloseFrame).
 func requireRevokedSocketEnded(t *testing.T, admissions *schemaAdmissions, admission *schemaAdmission) {
 	t.Helper()
-	deadline := rowDeadline(t)
-	for {
+	testwait.Until(t, fmt.Sprintf("the revoked page's socket to end on the server: the revoke cancels its request context, on which ygo sends the close frame, waits at most %v for the page's close in reply, closes the connection and returns from ServeHTTP", ygoCloseHandshakeTimeout), func() (string, bool) {
 		admissions.mu.Lock()
 		_, open := admissions.sockets[admission]
 		admissions.mu.Unlock()
-		if !open {
-			return
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			t.Fatalf("the revoked page's socket was still open on the server at the row's deadline: the revoke cancels that socket's request context, on which ygo waits at most %v for the close frame to go out and then at most %v for the page's close in reply, closes the connection and returns from ServeHTTP",
-				ygoCloseFrameTimeout, ygoCloseHandshakeTimeout)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return "the server still holds the socket's admission, so its ServeHTTP has not returned", !open
+	})
 }
 
 // requireNothingWrittenAfterTheRevoke fails unless every write to a revoked socket that began
-// after revokedAt carried nothing but, at most, one admission-revoked close frame, and no write at
-// all carried a byte once the server had closed the socket at closedAt. A write that began before
-// the revoke and returned after it is the message the close waits for, and is left alone. A write
-// with no bytes recorded was still running when the record was taken, which cannot happen here:
-// the caller reads the record once ServeHTTP has returned and the connection is closed.
-func requireNothingWrittenAfterTheRevoke(t *testing.T, writes []socketWrite, revokedAt, closedAt time.Time) {
+// after the first revokedAfter of them carried nothing but, at most, one admission-revoked close
+// frame, and no write at all carried a byte once the server had closed the socket, when it had
+// begun closedAfter. A write that began before the revoke and returned after it is the message the
+// close waits for, and is left alone. A write with no bytes recorded was still running when the
+// record was taken, which cannot happen here: the caller reads the record once ServeHTTP has
+// returned and the connection is closed.
+func requireNothingWrittenAfterTheRevoke(t *testing.T, writes []socketWrite, revokedAfter, closedAfter int) {
 	t.Helper()
 	closes := 0
 	for i, write := range writes {
 		if len(write.bytes) == 0 {
 			continue
 		}
-		if write.startedAt.After(closedAt) {
-			t.Fatalf("write %d of %d to the revoked page's socket carried %d bytes, having begun %v after the server closed that socket",
-				i+1, len(writes), len(write.bytes), write.startedAt.Sub(closedAt))
+		if i >= closedAfter {
+			t.Fatalf("write %d of %d to the revoked page's socket carried %d bytes, having begun after the server closed that socket, once it had begun %d",
+				i+1, len(writes), len(write.bytes), closedAfter)
 		}
-		if !write.startedAt.After(revokedAt) {
+		if i < revokedAfter {
 			continue
 		}
 		code, isClose := closeFrameCode(write.bytes)
 		if !isClose {
-			t.Fatalf("write %d of %d to the revoked page's socket began %v after the revoke and carried %d bytes that are not a close frame (first bytes %x): the revoke must end that socket before the room's next update reaches it",
-				i+1, len(writes), write.startedAt.Sub(revokedAt), len(write.bytes), write.bytes[:min(len(write.bytes), 16)])
+			t.Fatalf("write %d of %d to the revoked page's socket began after the revoke, which came once %d had begun, and carried %d bytes that are not a close frame (first bytes %x): the revoke must end that socket before the room's next update reaches it",
+				i+1, len(writes), revokedAfter, len(write.bytes), write.bytes[:min(len(write.bytes), 16)])
 		}
 		if code != contracts.DocumentAdmissionRevokedCloseCode {
-			t.Fatalf("write %d of %d to the revoked page's socket began %v after the revoke and carried a close frame with code %d, want the admission-revoked %d, which the provider reconnects on",
-				i+1, len(writes), write.startedAt.Sub(revokedAt), code, contracts.DocumentAdmissionRevokedCloseCode)
+			t.Fatalf("write %d of %d to the revoked page's socket began after the revoke, which came once %d had begun, and carried a close frame with code %d, want the admission-revoked %d, which the provider reconnects on",
+				i+1, len(writes), revokedAfter, code, contracts.DocumentAdmissionRevokedCloseCode)
 		}
 		if closes++; closes > 1 {
 			t.Fatalf("the server wrote %d close frames to the revoked page's socket after the revoke, want at most one", closes)

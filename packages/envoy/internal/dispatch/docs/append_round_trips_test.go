@@ -188,18 +188,22 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	return runs
 }
 
-// connOf waits for a round trip naming room whose SQL holds statement, and returns the connection
-// it went on: the one the call that made it runs on, whose backend a lock wait watches
-// (storetest.WaitForQueuedBehind). pgx reports a query as it starts, before the server answers,
-// so the connection is named while the call still waits on its lock. The caller resets the
-// recorder first, so the trip found is the call's own. A result on answered, the call's, before
-// that trip is found fails the wait at once: a call that answered makes no more trips.
-func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answered <-chan error) *pgx.Conn {
+// connOf waits for a round trip naming room whose first statement holds statement - a pipeline's
+// where batch is set, one sent on its own otherwise - and answers the connection it went on: the
+// one the call that made it runs on, whose backend a lock wait watches
+// (storetest.WaitForQueuedBehind). pgx reports a trip as it starts, before the server answers, so
+// the connection is named while the call still waits on its lock. The caller resets the recorder
+// first, so the trip found is the call's own. A result on answered, the call's, before that trip
+// is found fails the wait at once: a call that answered makes no more trips.
+func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, batch bool, answered <-chan error) *pgx.Conn {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("a round trip running %q for document %s", statement, room), func() (*pgx.Conn, bool) {
-		for _, trip := range r.recorded() {
-			if !trip.batch && !trip.prepare && trip.names(room) && strings.Contains(trip.sql[0], statement) {
-				return trip.conn, true
+	var conn *pgx.Conn
+	testwait.Until(t, fmt.Sprintf("a round trip naming %s that runs %q (the trips recorded)", room, statement), func() (tripLabels, bool) {
+		trips := r.recorded()
+		for _, trip := range trips {
+			if trip.batch == batch && !trip.prepare && trip.names(room) && strings.Contains(trip.sql[0], statement) {
+				conn = trip.conn
+				return nil, true
 			}
 		}
 		select {
@@ -207,9 +211,17 @@ func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answere
 			t.Fatalf("the call answered (%v) before the wait found a round trip running %q for document %s", err, statement, room)
 		default:
 		}
-		return nil, false
+		return trips, false
 	})
+	return conn
 }
+
+// tripLabels are round trips a wait read, printed as their labels (roundTripLabels) when the
+// wait gives up: the reading of a wait that holds is never printed, so the labels are built only
+// for the failure.
+type tripLabels []roundTrip
+
+func (l tripLabels) String() string { return fmt.Sprint(roundTripLabels(l)) }
 
 // labelsOn names, in order, the round trips the recorder holds for conn, which is how far the
 // call running on it had got.
@@ -414,7 +426,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	// that never waited at its read. The wait returns at once if the write answers without having
 	// queued, and the trips it has made say where it queued: its transaction, the document's
 	// owner row and the room's lock, with none of its append's.
-	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", written)
+	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", false, written)
 	if err, early := storetest.WaitForQueuedBehind(t, holder, writeConn.PgConn().PID(), written); early {
 		t.Fatalf("the live write answered %v before it queued behind the room's lock: it waited on no lock of the room", err)
 	}
