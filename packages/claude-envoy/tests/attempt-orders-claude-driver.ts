@@ -37,6 +37,11 @@
  * Every timer the host arms runs on Bun's fake clock, which no order moves: a deadline of the
  * Dispatch client, the command's still-running reply, the tmux Stop's bounds. The Stop's answer
  * window is the turn state's own clock, which `expireStopAnswerWindow` moves.
+ *
+ * The pieces another host's driver of this package runs the same way are exported for it
+ * (`./attempt-orders-codex-driver`): the relay's frames (`personSend`, `enqueueRelayFrame`), a
+ * held native call (`HeldCall`), the replies on one process's client (`postReplyThrough`), and
+ * the flush's and settlement's rules (`turnsUntilQuiet`, `WriteChainWatch`, `Continuations`).
  */
 
 import { jest } from "bun:test"
@@ -108,9 +113,9 @@ const SESSION = ATTEMPT_SESSION_ID
 const MESSAGE = ATTEMPT_MESSAGE_ID
 const KEY = handledAttemptKey(MESSAGE, 1)
 const DIRECT = `notifications.agent.${SESSION}`
-const DISPATCH_URL = "http://dispatch.test"
+export const DISPATCH_URL = "http://dispatch.test"
 /** The fixture's token, never a credential; the real client builds its header. */
-const fixtureToken = fixtureSecret("ord")
+export const fixtureToken = fixtureSecret("ord")
 /** The turn Claude Code runs when the person's Stop comes. */
 const TURN = "turn-running"
 const PLAIN_BODY = "A person's Send"
@@ -122,7 +127,7 @@ const BRIDGE_WITHDREW = `withdrawn by a stop of turn ${TURN}`
 const QUEUE_NOTICE = "Envoy: an earlier notice this session is still taking"
 
 /** A frame of the person's Send, as the relay hands it to the channel. */
-function personSend(body: string, eventId: string): string {
+export function personSend(body: string, eventId: string): string {
   return JSON.stringify({
     event_id: eventId,
     source: "dispatch",
@@ -154,7 +159,7 @@ function personSend(body: string, eventId: string): string {
 }
 
 /** A call into the native host that the driver answers, once. */
-class HeldCall<T> {
+export class HeldCall<T> {
   readonly promise: Promise<T>
   readonly #resolve: (value: T) => void
   answered = false
@@ -278,10 +283,133 @@ interface ClaudeProcess {
 }
 
 /** A frame the relay handed the channel, and whether its ACK would reach the broker. */
-interface RelayFrame {
+export interface RelayFrame {
   readonly generation: number
   readonly eventId: string
   outcome: "in flight" | "acknowledged" | "unanswered"
+}
+
+/** One process's channel as the relay reaches it: open until the process dies. */
+interface RelayProcess {
+  readonly generation: number
+  readonly channel: ChannelDelivery
+  readonly dead: boolean
+}
+
+/** The relay hands `process`'s channel one frame of the person's Send with `body`, under an
+ *  Envoy event id of its own, and `frames` records whether its ACK would reach the broker: the
+ *  frame's enqueue settled (`acknowledged`), or failed or was left for a redelivery. */
+export function enqueueRelayFrame(frames: RelayFrame[], process: RelayProcess, body: string): void {
+  const frame: RelayFrame = {
+    generation: process.generation,
+    eventId: `evt-attempt-${frames.length + 1}`,
+    outcome: "in flight",
+  }
+  frames.push(frame)
+  const lifetime: Parameters<ChannelDelivery["enqueue"]>[1] = {
+    isOpen: () => !process.dead,
+    started: () => undefined,
+    replyOnClose: () => undefined,
+  }
+  void process.channel
+    .enqueue({ subject: DIRECT, raw: personSend(body, frame.eventId) }, lifetime)
+    .then(
+      async (result) => {
+        const settled = typeof result === "object" ? await result.settlement : "done"
+        frame.outcome = settled === "done" ? "acknowledged" : "unanswered"
+      },
+      () => {
+        frame.outcome = "unanswered"
+      },
+    )
+}
+
+/** `postDispatchReply` and `postDeliveryReply` (../src/envoy-channel-server.ts) on `client`,
+ *  one process's own: only the accepting session reports a command's outcome, and a follow-up
+ *  rides the route's query. */
+export async function postReplyThrough(
+  client: DispatchClient,
+  target: DeliveryReplyTarget,
+  result: DeliveryReplyArgs,
+  sessionId: string,
+  acceptingSessionId: string | undefined,
+): Promise<void> {
+  const { command_outcome, ...ordinary } = result
+  const sent = command_outcome !== undefined && sessionId !== acceptingSessionId ? ordinary : result
+  const { followUp, ...body } = sent
+  await client.deliveryReply(
+    target.resource,
+    target.id,
+    {
+      actor: { kind: "session", id: sessionId },
+      attempt: target.attempt,
+      ...target.replyFields,
+      ...body,
+    },
+    followUp === undefined ? {} : { followUp },
+  )
+}
+
+/** Whether a turn state's write chain (`UserTurnState.idle`) has settled: a chain seen for the
+ *  first time is watched, and reads as settled from the turn after it settles. */
+export class WriteChainWatch {
+  readonly #watched = new WeakSet<Promise<void>>()
+  readonly #settled = new WeakSet<Promise<void>>()
+
+  settled(idle: Promise<void>): boolean {
+    if (this.#settled.has(idle)) return true
+    if (!this.#watched.has(idle)) {
+      this.#watched.add(idle)
+      void idle.then(() => this.#settled.add(idle))
+    }
+    return false
+  }
+}
+
+/**
+ * Turns of the real event loop until one passes with `progress` unchanged and `settled` true: a
+ * host's work between gates is promise continuations, which drain within a turn, and file writes,
+ * which `settled` tracks, while every timer is held. No count of turns and no sleep.
+ */
+export async function turnsUntilQuiet(
+  progress: () => string,
+  settled: () => boolean,
+  what: string,
+  state: () => string,
+): Promise<void> {
+  let previous: string | undefined
+  await turnsUntil(
+    () => {
+      const current = progress()
+      const quiet = current === previous && settled()
+      previous = current
+      return quiet
+    },
+    what,
+    { state },
+  )
+}
+
+/** Settlement's fixed point: each continuation (a frame sent again, a heartbeat) runs once from
+ *  each saved state of Dispatch, the native host and the session's file. One whose requests, once
+ *  answered, left that state as it was would only repeat itself. */
+export class Continuations<Kind extends string> {
+  #from: string | undefined
+  readonly #run = new Set<Kind>()
+
+  /** The saved state settlement stands in now; a new one runs every continuation again. */
+  from(saved: string): void {
+    if (saved === this.#from) return
+    this.#from = saved
+    this.#run.clear()
+  }
+
+  /** Whether `kind` has not run from this saved state yet; it counts as run from here on. */
+  take(kind: Kind): boolean {
+    if (this.#run.has(kind)) return false
+    this.#run.add(kind)
+    return true
+  }
 }
 
 type StoppedAnswer = Extract<AgentStreamInterruptAnswer, { readonly outcome: "stopped" }>
@@ -317,12 +445,9 @@ export class ClaudeOrderDriver implements HostDriver {
   #stopping: Promise<void> | undefined
   #stopFailure: unknown
   #acknowledged = false
-  /** What Dispatch, the host and its file held when settlement last changed nothing new, and the
-   *  continuations (a frame sent again, a heartbeat) already run from it. */
-  #continuedFrom: string | undefined
-  readonly #continued = new Set<"frame" | "heartbeat">()
-  readonly #watchedWrites = new WeakSet<Promise<void>>()
-  readonly #settledWrites = new WeakSet<Promise<void>>()
+  /** The continuations settlement already ran from the state it stands in. */
+  readonly #continuations = new Continuations<"frame" | "heartbeat">()
+  readonly #writes = new WriteChainWatch()
 
   private constructor(variant: ClaudeOrderVariant, directory: string) {
     this.kind = variant.kind
@@ -388,30 +513,13 @@ export class ClaudeOrderDriver implements HostDriver {
         ...(deadlineMs === undefined ? {} : { deadlineMs }),
         userAgent: CLAUDE_ENVOY_USER_AGENT,
       })
-    /** `postDispatchReply` and `postDeliveryReply` on this process's fetch: only the accepting
-     *  session reports a command's outcome, and a follow-up rides the route's query. */
-    const postReply = async (
+    /** `postDispatchReply` and `postDeliveryReply` on this process's fetch. */
+    const postReply = (
       target: DeliveryReplyTarget,
       result: DeliveryReplyArgs,
       sessionId: string,
       acceptingSessionId: string | undefined,
-    ): Promise<void> => {
-      const { command_outcome, ...ordinary } = result
-      const sent =
-        command_outcome !== undefined && sessionId !== acceptingSessionId ? ordinary : result
-      const { followUp, ...body } = sent
-      await client().deliveryReply(
-        target.resource,
-        target.id,
-        {
-          actor: { kind: "session", id: sessionId },
-          attempt: target.attempt,
-          ...target.replyFields,
-          ...body,
-        },
-        followUp === undefined ? {} : { followUp },
-      )
-    }
+    ): Promise<void> => postReplyThrough(client(), target, result, sessionId, acceptingSessionId)
     const router = createUserTurnRouter({
       dispatch: (ms) => Promise.resolve(client(ms)),
       effortPicked: () => undefined,
@@ -496,29 +604,7 @@ export class ClaudeOrderDriver implements HostDriver {
   }
 
   #enqueue(): void {
-    const process = this.#live
-    const frame: RelayFrame = {
-      generation: process.generation,
-      eventId: `evt-attempt-${this.#frames.length + 1}`,
-      outcome: "in flight",
-    }
-    this.#frames.push(frame)
-    const lifetime: Parameters<ChannelDelivery["enqueue"]>[1] = {
-      isOpen: () => !process.dead,
-      started: () => undefined,
-      replyOnClose: () => undefined,
-    }
-    void process.channel
-      .enqueue({ subject: DIRECT, raw: personSend(this.#body, frame.eventId) }, lifetime)
-      .then(
-        async (result) => {
-          const settled = typeof result === "object" ? await result.settlement : "done"
-          frame.outcome = settled === "done" ? "acknowledged" : "unanswered"
-        },
-        () => {
-          frame.outcome = "unanswered"
-        },
-      )
+    enqueueRelayFrame(this.#frames, this.#live, this.#body)
   }
 
   frame(): Promise<void> {
@@ -663,32 +749,17 @@ export class ClaudeOrderDriver implements HostDriver {
    * held.
    */
   async flush(): Promise<void> {
-    let previous: string | undefined
-    await turnsUntil(
-      () => {
-        const current = this.#progress()
-        const quiet = current === previous && this.#writesSettled() && this.#stopping === undefined
-        previous = current
-        return quiet
-      },
+    await turnsUntilQuiet(
+      () => this.#progress(),
+      () => this.#writes.settled(this.#live.state.idle()) && this.#stopping === undefined,
       "the Claude Code session to reach its next external gate",
-      { state: () => this.#describe() },
+      () => this.#describe(),
     )
     if (this.#stopFailure !== undefined) {
       const failure = this.#stopFailure
       this.#stopFailure = undefined
       throw failure
     }
-  }
-
-  #writesSettled(): boolean {
-    const idle = this.#live.state.idle()
-    if (this.#settledWrites.has(idle)) return true
-    if (!this.#watchedWrites.has(idle)) {
-      this.#watchedWrites.add(idle)
-      void idle.then(() => this.#settledWrites.add(idle))
-    }
-    return false
   }
 
   #progress(): string {
@@ -775,25 +846,19 @@ export class ClaudeOrderDriver implements HostDriver {
       process.notice.answer("taken")
       return true
     }
-    const saved = this.#saved()
-    if (saved !== this.#continuedFrom) {
-      this.#continuedFrom = saved
-      this.#continued.clear()
-    }
+    this.#continuations.from(this.#saved())
     const before = this.#external()
     const frames = this.#frames.filter((frame) => frame.generation === process.generation)
     if (frames.some((frame) => frame.outcome === "acknowledged")) this.#acknowledged = true
     else if (
       !frames.some((frame) => frame.outcome === "in flight") &&
-      !this.#continued.has("frame")
+      this.#continuations.take("frame")
     ) {
-      this.#continued.add("frame")
       this.#enqueue()
       await this.flush()
       if (this.#external() !== before) return true
     }
-    if (this.#continued.has("heartbeat")) return false
-    this.#continued.add("heartbeat")
+    if (!this.#continuations.take("heartbeat")) return false
     this.#heartbeat()
     await this.flush()
     return this.#external() !== before
