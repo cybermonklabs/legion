@@ -3388,9 +3388,13 @@ Do not read production SQL, broker logs, private metrics ports, `exec` or `port-
 
    This request uses required deployment inputs, not public infrastructure names.
    `MONITORING_FILTER` is the complete saved filter, including `metric.type` and workload scope.
-   `PAGE_TOKEN` is empty for page 1.
-   Pass each response's `nextPageToken` to the next request.
-   Change `PAGE_FILE` for each page.
+   `PAGE_CURSOR` is the path of a file that holds this page's cursor.
+   For page 1, make it an empty file: `: > "$PAGE_CURSOR"`.
+   For each later page, write the previous page's `nextPageToken` into it:
+   `jq -j '.nextPageToken // ""' "$PREVIOUS_PAGE_FILE" > "$PAGE_CURSOR"`.
+   curl reads the cursor from that file, so the cursor is not on curl's command line.
+   Change `PAGE_FILE` and `PAGE_CURSOR` for each page.
+   Keep each cursor file with the capture commands, outside `RAW_MONITORING_RESPONSES`.
    Stop only when the response has no `nextPageToken`.
 
    ```sh
@@ -3400,7 +3404,7 @@ Do not read production SQL, broker logs, private metrics ports, `exec` or `port-
    : "${START:?set the UTC capture start}"
    : "${END:?set the UTC capture end}"
    : "${PAGE_FILE:?set this page output path}"
-   : "${PAGE_TOKEN?set empty for page 1 or to the previous nextPageToken}"
+   : "${PAGE_CURSOR:?set the file that holds this page's cursor, empty for page 1}"
    (
      set -o pipefail
      gcloud auth print-access-token --impersonate-service-account="$MONITORING_READER" |
@@ -3411,7 +3415,7 @@ Do not read production SQL, broker logs, private metrics ports, `exec` or `port-
          --data-urlencode "interval.endTime=$END" \
          --data-urlencode view=FULL \
          --data-urlencode pageSize=100000 \
-         --data-urlencode "pageToken=$PAGE_TOKEN" \
+         --data-urlencode "pageToken@$PAGE_CURSOR" \
          --output "$PAGE_FILE" \
          "https://monitoring.googleapis.com/v3/projects/$PROJECT/timeSeries"
    )
