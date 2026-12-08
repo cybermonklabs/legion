@@ -177,6 +177,9 @@ Environment:
   APPROVAL_EVAL_RESERVE=read:<reference>, APPROVAL_EVAL_CLAIM_RUN=<start reply id>
                         Required: the read claim.ts registers for this run's digest, and the
                         claim run the inputs stage recorded.
+  APPROVAL_EVAL_GATEWAY_AUDIENCE=<audience>
+                        Required: the audience of the sandbox's projected ServiceAccount token.
+                        Only ASCII letters, digits and ._~:/- are allowed.
 
 Exit status: 0 when every request has its outcome, 2 when the command could not run or stopped
 (a stopped run leaves its stage to be resumed by the same command)."""
