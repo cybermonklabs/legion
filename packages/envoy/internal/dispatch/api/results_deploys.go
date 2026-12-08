@@ -66,7 +66,7 @@ func deployWriterOf(actor model.Actor) model.Actor {
 		credential := actor.Credential
 		actor.Kind, actor.ID, actor.Owner = "user", *actor.Owner, nil
 		actor.Proven = true
-		actor.Act = &model.ActorAct{TokenID: credential.TokenID, TokenName: credential.TokenName, Scopes: credential.Scopes}
+		actor.Act = &model.ActorAct{TokenID: credential.TokenID, TokenName: credential.TokenName, Scopes: actScopes(credential)}
 	}
 	return actor.Recorded()
 }

@@ -44,6 +44,12 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
+	// Seed only the configured person's grant, before any request can resolve a cookie.
+	// No migration or shared browser credential grants force-start.
+	if err := database.SeedForceStartOwner(ctx, boot.ForceStartOwner); err != nil {
+		slog.Error("dispatch: seed the deployment owner's force-start grant", "error", err)
+		os.Exit(1)
+	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule

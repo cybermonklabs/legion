@@ -246,6 +246,8 @@ type bootConfig struct {
 	// leaves it under no labelled issue, but for the status write of the architect of an issue
 	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
 	LegionStatusScope bool
+	// ForceStartOwner is the one person whose explicit grant deployment configuration seeds.
+	ForceStartOwner string
 	// ProofOrigins is DISPATCH_PROOF_ORIGINS read (proofOriginEntries): the origins Dispatch is
 	// reached at beside DISPATCH_SERVER_URL's, each written scheme://host, which a broker token's
 	// proof may name in its 'htu' (proofOrigins). Empty, unset, adds none.

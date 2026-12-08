@@ -114,8 +114,8 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	// Each personal token writes as the session its body names, a session of its own holder's
 	// agent: a personal token proves its person and no session.
 	tokens := map[string]string{
-		"the token alice holds": personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.Scopes...),
-		"the token alicf holds": personalTokenOwnedBy(t, rig.database, identityTwin, model.Scopes...),
+		"the token alice holds": personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.BrowserScopes...),
+		"the token alicf holds": personalTokenOwnedBy(t, rig.database, identityTwin, model.BrowserScopes...),
 	}
 	tokenSessions := map[string]string{"the token alice holds": "ses-of-alices-token", "the token alicf holds": "ses-of-alicfs-token"}
 	tokenComments := map[string]string{}

@@ -759,8 +759,8 @@ func requireEveryCredentialReadsAsItsPerson(t *testing.T, fixture privateNodeFix
 	}
 	for _, pair := range []struct{ author, reader credential }{
 		{
-			underToken("the author's personal token", personalTokenOwnedBy(t, fixture.database, privateNodeAuthor().ID, model.Scopes...)),
-			underToken("the second person's personal token", personalTokenOwnedBy(t, fixture.database, privateNodeReader().ID, model.Scopes...)),
+			underToken("the author's personal token", personalTokenOwnedBy(t, fixture.database, privateNodeAuthor().ID, model.BrowserScopes...)),
+			underToken("the second person's personal token", personalTokenOwnedBy(t, fixture.database, privateNodeReader().ID, model.BrowserScopes...)),
 		},
 		{
 			underSession("a session the broker verified as the author's", verified(privateNodeAuthor().ID, "ses_a1b2c3d4e5f6")),

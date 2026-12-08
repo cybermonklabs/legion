@@ -1,0 +1,350 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const forceStartOwner = "owner@example.com"
+
+func requireForceStartRefusal(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	requireRefused(t, response, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+	if got := response.Header().Get("WWW-Authenticate"); got != insufficientScopeChallenge(model.ScopeForceStart) {
+		t.Errorf("force-start refusal challenge = %q, want the force-start challenge", got)
+	}
+}
+
+// requireForceStartCredential exercises both the resolved credential and the actual route gate.
+// Each request is fresh: a broker proof is spent by one resolution, not reusable by the gate.
+func requireForceStartCredential(t *testing.T, served *server, request func() *http.Request, want bool) {
+	t.Helper()
+	actor, _, err := served.optionalActor(request())
+	if err != nil {
+		t.Fatalf("resolve credential: %v", err)
+	}
+	if got := actor.Credential.Holds(model.ScopeForceStart); got != want {
+		t.Errorf("Credential.Holds(force-start) = %v, want %v: scopes=%v", got, want, actor.Credential.Scopes)
+	}
+	response := httptest.NewRecorder()
+	served.gateRouteScopes([]string{model.ScopeForceStart}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})(response, request())
+	if want {
+		if response.Code != http.StatusNoContent {
+			t.Errorf("usable-grant route gate: status=%d body=%s, want 204", response.Code, response.Body.String())
+		}
+	} else {
+		requireForceStartRefusal(t, response)
+	}
+}
+
+func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	relay := newFakeBrokerRig(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t), agentSecretsURL: relay.server.URL})
+	caller := newBrokerCaller(t)
+	ctx := t.Context()
+	browser := func(person string) func() *http.Request {
+		return func() *http.Request { return newDispatchRequest(t, http.MethodPost, "/_force-start-gate", nil, person) }
+	}
+	bearer := func(token string) func() *http.Request {
+		return func() *http.Request {
+			request := newDispatchRequest(t, http.MethodPost, "/_force-start-gate", nil, "")
+			request.Header.Set("Authorization", "Bearer "+token)
+			return request
+		}
+	}
+	broker := func(token string, answer ciphertoken.Introspection) func() *http.Request {
+		rig.broker.Says(token, answer)
+		return func() *http.Request { return caller.presenting(t, http.MethodPost, "/_force-start-gate", token, nil) }
+	}
+
+	t.Run("credentialSignIn browser without a stored grant", func(t *testing.T) {
+		requireForceStartCredential(t, rig.served, browser(forceStartOwner), false)
+	})
+	// Seed the configured identity, not a shared browser credential. A second boot preserves the
+	// same row, including its original source and timestamp. No people row is needed to seed it.
+	if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("credentialSignIn configured owner usable grant", func(t *testing.T) {
+		requireForceStartCredential(t, rig.served, browser(forceStartOwner), true)
+	})
+	var firstGrant string
+	if err := rig.database.Pool.QueryRow(ctx, `select granted_at::text from explicit_scope_grants where person = $1`, forceStartOwner).Scan(&firstGrant); err != nil {
+		t.Fatalf("configured owner seed is absent: %v", err)
+	}
+	if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	var source, secondGrant string
+	if err := rig.database.Pool.QueryRow(ctx, `select granted_by, granted_at::text from explicit_scope_grants where person = $1`, forceStartOwner).Scan(&source, &secondGrant); err != nil || source != "deployment-configuration" || secondGrant != firstGrant {
+		t.Fatalf("configured owner seed is not idempotent: source=%q time=%q first=%q err=%v", source, secondGrant, firstGrant, err)
+	}
+	mint := func(scopes []string, name string) agentTokenResponse {
+		t.Helper()
+		body := map[string]any{"name": name}
+		if scopes != nil {
+			body["scopes"] = scopes
+		}
+		response := dispatchRequest(t, rig.handler, http.MethodPost, agentTokensPath, body, forceStartOwner)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("mint %s: status=%d body=%s", name, response.Code, response.Body.String())
+		}
+		return decodeBody[agentTokenResponse](t, response)
+	}
+	defaults := mint(nil, "new default token")
+	existing := personalTokenOwnedBy(t, rig.database, forceStartOwner, model.ScopePerson, model.ScopeApprove)
+	p0 := personalTokenOwnedBy(t, rig.database, forceStartOwner, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+	readOnly := mint([]string{model.ScopeRead, model.ScopePerson}, "read only")
+	for _, row := range []struct {
+		name    string
+		request func() *http.Request
+	}{
+		{"credentialSignIn another person's browser", browser("bob")},
+		{"credentialPersonalToken new default despite the maker's grant", bearer(defaults.Token)},
+		{"credentialPersonalToken existing person approve despite its owner's grant", bearer(existing)},
+		{"credentialPersonalToken p0 token", bearer(p0)},
+		{"credentialPersonalToken agent_read_tokens reader", bearer(readOnly.Token)},
+		{"credentialSharedToken deployment shared bearer", bearer("agent-token")},
+		{"credentialServiceToken projected Kubernetes pod bearer", bearer(issuer.mint(t, serviceTokenAudience))},
+		{"credentialBrokerToken ordinary broker person", broker("ordinary-person", personScopedTokenAnswer(caller.jkt))},
+		{"credentialBrokerToken project broker person", broker("project-person", liveNamedToken(caller.jkt))},
+		{"credentialBrokerToken pod job", broker("pod-job", liveJobNamedToken(caller.jkt))},
+		{"credentialBrokerToken daemon legion-status", broker("daemon", liveDaemonToken(caller.jkt))},
+		{"credentialBrokerToken read-only service", broker("read-service", readOnlyToken(caller.jkt))},
+		{"credentialBrokerToken consented person without force-start", broker("ordinary-consent", consentedToken(caller.jkt, "person p0"))},
+	} {
+		t.Run(row.name, func(t *testing.T) { requireForceStartCredential(t, rig.served, row.request, false) })
+	}
+
+	// A person's grant does not widen their unscoped token. Both that token and a non-owner
+	// browser must fail before a mint, a scope rewrite or any consent relay changes state.
+	for _, giver := range []struct {
+		name string
+		send tokenSender
+	}{
+		{"non-owner browser with nil ActorAct", func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, method, path, body, "bob")
+		}},
+		{"unscoped personal token of the granted person", bearerSender(rig.handler, existing)},
+	} {
+		for _, operation := range []string{"mint", "widen", "consent"} {
+			t.Run("refused-delegation "+giver.name+" "+operation, func(t *testing.T) {
+				before := forceStartState(t, rig)
+				relays := len(relay.relaysSince(0))
+				method, path := http.MethodPost, agentTokensPath
+				body := map[string]any{"name": "must not be minted", "scopes": []string{model.ScopePerson, model.ScopeApprove, model.ScopeForceStart}}
+				if operation == "widen" {
+					owner := forceStartOwner
+					if strings.HasPrefix(giver.name, "non-owner") {
+						owner = "bob"
+					}
+					target := personalTokenOwnedBy(t, rig.database, owner, model.ScopePerson, model.ScopeApprove)
+					method, path = http.MethodPatch, agentTokensPath+"/"+personalTokenID(t, rig.database, target)
+					before = forceStartState(t, rig)
+				}
+				if operation == "consent" {
+					path = "/api/v1/credential-requests/" + strings.Repeat("a", 64) + "/approve"
+					body = map[string]any{"code": "ABCD-1234", "scopes": []string{model.ScopeForceStart}}
+				}
+				requireForceStartRefusal(t, giver.send(t, method, path, body))
+				if after := forceStartState(t, rig); after != before {
+					t.Errorf("refused-delegation changed stored grants or token scopes: before=%s after=%s", before, after)
+				}
+				if got := len(relay.relaysSince(0)); got != relays {
+					t.Errorf("refused-delegation consent reached the broker: relays=%d before=%d", got, relays)
+				}
+			})
+		}
+	}
+
+	granted := mint([]string{model.ScopeForceStart}, "explicit agent grant")
+	t.Run("credentialPersonalToken explicitly granted agent usable grant", func(t *testing.T) {
+		requireForceStartCredential(t, rig.served, bearer(granted.Token), true)
+		if got := actScopes(&model.Credential{Scopes: []string{model.ScopePerson, model.ScopeForceStart, model.ScopeP0}}); !slices.Equal(got, []string{model.ScopePerson, model.ScopeP0}) {
+			t.Errorf("recorded act gained force-start: %v", got)
+		}
+		authenticated, err := rig.served.personalTokenActor(t.Context(), granted.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recorded := deployWriterOf(authenticated); recorded.Act == nil || slices.Contains(recorded.Act.Scopes, model.ScopeForceStart) {
+			t.Errorf("deploy attribution recorded force-start or lost the token identity: %+v", recorded.Act)
+		}
+		for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
+			response := agentRequest(t, rig.handler, http.MethodGet, path, nil, granted.Token)
+			if response.Code != http.StatusOK || !slices.Contains(decodeBody[struct {
+				Scopes []string `json:"scopes"`
+			}](t, response).Scopes, model.ScopeForceStart) {
+				t.Errorf("holder's %s does not report force-start: %d %s", path, response.Code, response.Body.String())
+			}
+		}
+		listed := dispatchRequest(t, rig.handler, http.MethodGet, agentTokensPath, nil, forceStartOwner)
+		var found bool
+		for _, token := range decodeBody[[]agentTokenRow](t, listed) {
+			if token.ID == granted.ID {
+				found = slices.Contains(token.Scopes, model.ScopeForceStart)
+			}
+		}
+		if !found {
+			t.Error("token list omitted the explicit force-start grant")
+		}
+	})
+	// The generic consent vocabulary can carry force-start, but verification intersects it with
+	// the person's live grant. Revoking that grant must also affect a cached introspection.
+	consent := consentedToken(caller.jkt, "force-start person")
+	consent.Person = forceStartOwner
+	consentRequest := broker("force-consent", consent)
+	t.Run("credentialBrokerToken explicitly consented holder usable grant", func(t *testing.T) {
+		requireForceStartCredential(t, rig.served, consentRequest, true)
+	})
+	if _, err := rig.database.Pool.Exec(ctx, `delete from explicit_scope_grants where person = $1`, forceStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("credentialSignIn same cookie after person grant revoked", func(t *testing.T) {
+		requireForceStartCredential(t, rig.served, browser(forceStartOwner), false)
+	})
+	t.Run("credentialBrokerToken consent after person grant revoked", func(t *testing.T) {
+		requireForceStartCredential(t, rig.served, consentRequest, false)
+	})
+	t.Run("credentialPersonalToken grant is its own not its person's", func(t *testing.T) {
+		requireForceStartCredential(t, rig.served, bearer(granted.Token), true)
+	})
+}
+
+func forceStartState(t *testing.T, rig *brokerTokenRig) string {
+	t.Helper()
+	var state string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select jsonb_build_array(
+		(select jsonb_agg(to_jsonb(g) order by person, token_id) from explicit_scope_grants g),
+		(select jsonb_agg(jsonb_build_array(id, scopes) order by id) from agent_tokens),
+		(select jsonb_agg(jsonb_build_array(id, scopes) order by id) from agent_read_tokens)
+	)::text`).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// The pinned previous release reads arrays without grants and rewrites the complete scopes set.
+// Run its exact statements over this schema, as the two-build token test does on its shared DB.
+func TestAForceStartScopeSurvivesAMixedBuild(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	if err := database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	minted := dispatchRequest(t, handler, http.MethodPost, agentTokensPath,
+		map[string]any{"name": "mixed build", "scopes": []string{model.ScopeForceStart}}, forceStartOwner)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint explicit grant: %d %s", minted.Code, minted.Body.String())
+	}
+	token := decodeBody[agentTokenResponse](t, minted)
+	other := personalTokenOwnedBy(t, database, forceStartOwner, model.ScopePerson, model.ScopeApprove)
+	otherID := personalTokenID(t, database, other)
+	hash := sha256.Sum256([]byte(token.Token))
+	// 60bb598af71ecac915c7eefcfc01cb997814a031, api/agent_tokens.go personalTokenActor.
+	var id, name, owner string
+	var oldScopes []string
+	var revoked any
+	var readOnly bool
+	if err := database.Pool.QueryRow(ctx, `
+		select id::text, name, owner, scopes, revoked_at, false
+		from agent_tokens
+		where token_hash = $1
+		union all
+		select id::text, name, owner, scopes, revoked_at, true
+		from agent_read_tokens
+		where token_hash = $1
+	`, hash[:]).Scan(&id, &name, &owner, &oldScopes, &revoked, &readOnly); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(oldScopes, model.ScopePerson) || readOnly {
+		t.Fatalf("previous build read person in place of force-start: %v readOnly=%v", oldScopes, readOnly)
+	}
+	// The same release's agentTokensOf read. The grant is intentionally invisible to it.
+	rows, err := database.Pool.Query(ctx, `
+		select id::text, name, prefix, scopes, created_at, last_used_at, revoked_at
+		from agent_tokens
+		where owner = $1
+		union all
+		select id::text, name, prefix, scopes, created_at, last_used_at, revoked_at
+		from agent_read_tokens
+		where owner = $1
+		order by created_at desc
+	`, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		listed, err := scanAgentToken(rows)
+		if err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		if listed.ID == token.ID && slices.Contains(listed.Scopes, model.ScopePerson) {
+			t.Errorf("previous token list replaced the explicit grant with person: %v", listed.Scopes)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	// The pinned build's updateAgentTokenScopesFrom, byte-for-byte SQL and whole-array rewrite.
+	var rewritten model.AgentToken
+	rewritten, err = scanAgentToken(database.Pool.QueryRow(ctx, `
+		update agent_tokens
+		set scopes = $3
+		where id = $1 and owner = $2
+		returning id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`, id, owner, []string{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rewritten.Scopes) != 0 {
+		t.Errorf("older rewrite substituted person for the grant: %v", rewritten.Scopes)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update agent_tokens
+		set scopes = $3
+		where id = $1 and owner = $2
+		returning id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`, otherID, owner, []string{model.ScopePerson}); err != nil {
+		t.Fatal(err)
+	}
+	var grants, otherGrants int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where token_id = $1), count(*) filter (where token_id = $2) from explicit_scope_grants`, id, otherID).Scan(&grants, &otherGrants); err != nil {
+		t.Fatal(err)
+	}
+	if grants != 1 || otherGrants != 0 {
+		t.Errorf("older rewrite lost or copied the explicit grant: holder=%d another=%d", grants, otherGrants)
+	}
+	for _, row := range []struct {
+		token string
+		want  bool
+	}{{token.Token, true}, {other, false}} {
+		requireForceStartCredential(t, served, func() *http.Request {
+			r := newDispatchRequest(t, http.MethodPost, "/_force-start-gate", nil, "")
+			r.Header.Set("Authorization", "Bearer "+row.token)
+			return r
+		}, row.want)
+	}
+	current := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token.Token)
+	var answer struct {
+		Scopes []string `json:"scopes"`
+	}
+	if err := json.Unmarshal(current.Body.Bytes(), &answer); err != nil || current.Code != http.StatusOK || !slices.Equal(answer.Scopes, []string{model.ScopeForceStart}) {
+		t.Errorf("new reader after older rewrite: status=%d scopes=%v err=%v, want force-start alone", current.Code, answer.Scopes, err)
+	}
+}

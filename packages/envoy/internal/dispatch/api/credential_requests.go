@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -175,6 +176,18 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 	}
 	decision := cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
 	if approve {
+		if input.Scopes != nil && slices.Contains(*input.Scopes, model.ScopeForceStart) {
+			caller, _, err := s.optionalActor(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return cipher.Decision{}, false
+			}
+			if !caller.Credential.Holds(model.ScopeForceStart) {
+				refuseMissingScope(w, r, model.ScopeForceStart,
+					"this request's credential does not hold force-start, so it cannot approve that scope for a sign-in")
+				return cipher.Decision{}, false
+			}
+		}
 		decision.Scopes = input.Scopes
 	}
 	return decision, true

@@ -1575,9 +1575,17 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person, so their cookie holds every scope and names no agent
-	// that acted for them. The cookie proved the login, so the actor is Proven.
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+	// The cookie proves the person, not an all-scopes grant. Read that person's current grant
+	// on this request; keep the immutable ordinary credential shared by everyone without one.
+	credential := personCredential
+	granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), login)
+	if err != nil {
+		return model.Actor{}, false, err
+	}
+	if granted {
+		credential = &model.Credential{Scopes: append(slices.Clip(model.BrowserScopes), model.ScopeForceStart)}
+	}
+	return model.Actor{Kind: "user", ID: login, Credential: credential, Proven: true}, true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
@@ -1627,15 +1635,12 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 	return credentialPersonalToken, token
 }
 
-// The two credentials every request of their kind shares. Each is a fact of the deployment
-// rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve and p0), and the shared token and a service-account token hold none — and the cookie's
-// is on the dashboard's hottest path, so allocating either per request would be waste. Nothing
-// writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
-// onto the act it records, and tokenScopes builds a set of its own.
+// Ordinary defaults are immutable and shared. A browser request adds only its person's stored
+// grants on a new credential, never on these slices. The shared token and service accounts have
+// no person and hold no scope.
 var (
 	scopelessCredential = &model.Credential{}
-	personCredential    = &model.Credential{Scopes: model.Scopes}
+	personCredential    = &model.Credential{Scopes: model.BrowserScopes}
 )
 
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
@@ -1706,19 +1711,14 @@ func actorNamesWriter(supplied *model.Actor) bool {
 	return supplied != nil && (strings.TrimSpace(supplied.ID) != "" || strings.TrimSpace(supplied.Kind) != "")
 }
 
-// actScopes is the scopes an act records of credential: the ones of model.Scopes, which an act's
-// reader may ask about (ActorAct.Holds; DISPATCH_SCOPES and ActorActSchema in @legion/contracts).
-// An act records the credential's whole set, so the act of a personal token that holds p0 records
-// p0, though no reader of a recorded act asks for it: they ask for approve alone.
-// legion-status, which a Legion daemon's own broker token holds and holds alone, is the
-// credential's leave to write a Legion issue's status (legion_status_scope.go), not a grant an act
-// carries, so such a credential's act records no scope. No credential holds it beside another
-// scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
+// actScopes preserves the scope vocabulary deployed readers of recorded acts accept. Neither
+// force-start nor legion-status is an historical approval scope. In particular, a token's
+// explicit force-start grant must never enter the strict ActorActSchema of an older client.
 func actScopes(credential *model.Credential) []string {
 	if credential.Holds(model.ScopeLegionStatus) {
 		return nil
 	}
-	return credential.Scopes
+	return withoutForceStart(credential.Scopes)
 }
 
 // bearerSessionActor resolves the acting session for a bearer caller: the caller names its own
