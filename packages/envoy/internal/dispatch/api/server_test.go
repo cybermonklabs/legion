@@ -307,11 +307,9 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
-	// cutStatementBound is the whole bound a search at a cut splits between its meaning statement
-	// and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound, production's
-	// 15 s with its 9 s meaning share (searchMeaningBoundAtACutSetting) unless a serial test
-	// shortened it (endSearchStatementsAt). The large-corpus oracle and the cut-read tests pass
-	// cutRoutedStatementBound, so load under the race detector cannot decide their answers.
+	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
+	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
+	// Only a test sets it.
 	cutStatementBound time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that

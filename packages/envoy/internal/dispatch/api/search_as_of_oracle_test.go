@@ -385,7 +385,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
-// lock until its 100 ms share ends it, and requires cutRoutedPageProblem to report meaning_timeout.
+// lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"original", "one_message_crosses_cap"} {
@@ -996,28 +996,25 @@ type cutRoutedPage struct {
 }
 
 // cutRoutedStatementBound gives a large-corpus routed meaning statement at a cut 60 s and its
-// keyword fallback the usual 6 s, through the server's cutStatementBound. The large-corpus oracle
-// (TestASearchAtACutKeepsMainsWindowsAndAnswers) and the cut-read tests
-// (TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent,
-// TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows) use it. Among the oracle's 574
-// routed pages under the race detector, the median was 356 ms, p99 was 4.5 s, and one reached
-// production's 9 s meaning bound. These tests check answers and reads, not speed: the oracle's
-// direct comparison reads already allow a minute (cutReadResponse), and routed reads get the same
-// margin. searchMeaningBoundAtACutSetting still holds production's 9 s, unchanged.
+// keyword fallback the usual 6 s, through the server's cutStatementBound. These tests check
+// answers and reads, not speed, so the production 9 s meaning share must not decide a routed page
+// under load. Routed reads get the same margin as direct comparison reads (cutReadResponse).
 const cutRoutedStatementBound = 66 * time.Second
 
-// cutRoutedPageProblem is the oracle's check of one routed page's meaning answer. A degraded
+// cutRoutedPageCheck builds the check of one routed page's meaning answer at offset. A degraded
 // answer ran no undegraded meaning statement; an empty first page contradicts this corpus's
-// positive vectors. searchStatementSent fails on its answer, and cutControlDegradedPage requires
-// the same check to find a routed meaning_timeout page.
-func cutRoutedPageProblem(answer model.SearchResponse, offset int) string {
-	if answer.Degraded != "" {
-		return fmt.Sprintf("answered degraded %q: the routed page ran no undegraded meaning statement", answer.Degraded)
+// positive vectors. searchStatementSent fails on the check's answer, and cutControlDegradedPage
+// requires the same check to find a routed meaning_timeout page.
+func cutRoutedPageCheck(offset int) func(model.SearchResponse) string {
+	return func(answer model.SearchResponse) string {
+		if answer.Degraded != "" {
+			return fmt.Sprintf("answered degraded %q: the routed page ran no undegraded meaning statement", answer.Degraded)
+		}
+		if offset == 0 && len(answer.Results) == 0 {
+			return "answered no results: the fixture's positive vectors give real hits above the unchanged similarity floor"
+		}
+		return ""
 	}
-	if offset == 0 && len(answer.Results) == 0 {
-		return "answered no results: the fixture's positive vectors give real hits above the unchanged similarity floor"
-	}
-	return ""
 }
 
 // cutControlDegradedPage routes the first page of search through a server on the same corpus
@@ -1026,7 +1023,7 @@ func cutRoutedPageProblem(answer model.SearchResponse, offset int) string {
 // keyword hit that the unchanged one_message_crosses_cap corpus supplies, the message whose text
 // holds the query's word (cutReadsCrossingFixture), so the route answers a real meaning_timeout
 // page rather than a stand-in response. The control fails unless that response is degraded
-// meaning_timeout and the oracle's own undegraded-page check (cutRoutedPageProblem) reports
+// meaning_timeout and the routed sites' undegraded-page check (cutRoutedPageCheck) reports
 // meaning_timeout for it, and logs what that check found.
 func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeEmbedder, cut asof.Cut, search cutSearch, label string) {
 	t.Helper()
@@ -1047,11 +1044,11 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	if answer.Degraded != contracts.SearchDegradedMeaningTimeout {
 		t.Fatalf("%s control routed page at offset 0: answered degraded %q, want %q", label, answer.Degraded, contracts.SearchDegradedMeaningTimeout)
 	}
-	problem := cutRoutedPageProblem(answer, 0)
+	problem := cutRoutedPageCheck(0)(answer)
 	if !strings.Contains(problem, contracts.SearchDegradedMeaningTimeout) {
-		t.Fatalf("%s control routed page at offset 0: cutRoutedPageProblem = %q, want it to report %q", label, problem, contracts.SearchDegradedMeaningTimeout)
+		t.Fatalf("%s control routed page at offset 0: cutRoutedPageCheck = %q, want it to report %q", label, problem, contracts.SearchDegradedMeaningTimeout)
 	}
-	t.Logf("%s control routed page at offset 0: cutRoutedPageProblem found %s", label, problem)
+	t.Logf("%s control routed page at offset 0: cutRoutedPageCheck found %s", label, problem)
 	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
 }
 
@@ -1078,9 +1075,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 		capture.last = nil
 		routed := searchStatementSent(t, statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
 			func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
-			func(answer model.SearchResponse) string {
-				return cutRoutedPageProblem(answer, offset)
-			})
+			cutRoutedPageCheck(offset))
 		if capture.last == nil {
 			t.Fatalf("%s %s: the routed answer was not recorded", label, page.stage)
 		}
@@ -1936,25 +1931,18 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 // twice still reads fewer than main's arm: rule 6 rightly finds nothing there. For every reader
 // both arms make their check for each window the walk hands up, the check is most of what the
 // head's arm reads beside its walk, and the copy's comment arm reads more than main's in each
-// such case, on CI's PostgreSQL 18.6 and on 18.7.
+// such case.
 func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with the comment arm's check made twice for each window"
-	visibility := "case when " + searchAsOfVisibleItem("comment", windowItemUUID+"::text", searchMeaningSeenParam)
-	visible := visibility + " then "
-	if count := strings.Count(head.SQL, visible); count != 1 {
-		t.Fatalf("%s: the head's statement holds %d of the comment arm's test of a window's visibility before its check, want 1: the control has nothing to plant on", label, count)
-	}
-	start := strings.Index(head.SQL, visible) + len(visible)
-	check := ""
-	if length := strings.Index(head.SQL[start:], " end as kept"); length >= 0 {
-		check = head.SQL[start : start+length]
-	}
-	if !strings.HasPrefix(check, "(select ") || !strings.HasSuffix(check, ")") {
+	visibility := searchAsOfVisibleItem("comment", windowItemUUID+"::text", searchMeaningSeenParam)
+	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
+	check, _, found := strings.Cut(after, " end as kept")
+	planted := head
+	planted.SQL = cutReadsPlantBeforeCheck(t, head.SQL, visibility, check+" twice", label)
+	if !found || !strings.HasPrefix(check, "(select ") || !strings.HasSuffix(check, ")") {
 		t.Fatalf("%s: the comment arm's walk holds no check, a scalar subquery, between its test of a window's visibility and the end of kept: the control has nothing to plant on", label)
 	}
-	planted := head
-	planted.SQL = strings.Replace(head.SQL, visible, visibility+" and (select count(*) from "+check+" twice) >= 0 then ", 1)
 	reads := cutReadsArmBlocks(t, database, planted)
 	cutControlReadsFound(t, label, "comment", "made the comment arm's check twice for each window", reads, mainReads, cutReadsCostProblems(t, reads, mainReads, label))
 }
@@ -1997,12 +1985,7 @@ func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintes
 		default:
 			t.Fatalf("%s: no version-read control for the %s arm", kindLabel(kind), kind)
 		}
-		visibility = "case when " + visibility
-		visible := visibility + " then "
-		if count := strings.Count(planted.SQL, visible); count != 1 {
-			t.Fatalf("%s: the copy of the head's statement holds %d of the %s arm's test of a window's visibility before its check, want 1: the control has nothing to plant on", kindLabel(kind), count, kind)
-		}
-		planted.SQL = strings.Replace(planted.SQL, visible, visibility+" and (select count(*) from "+probe+") >= 0 then ", 1)
+		planted.SQL = cutReadsPlantBeforeCheck(t, planted.SQL, visibility, probe, kindLabel(kind))
 	}
 	reads := cutReadsArmBlocks(t, database, planted)
 	for _, kind := range kinds {
@@ -2015,6 +1998,24 @@ func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintes
 		t.Errorf("%s: the control read the %s's version before the row filters, and the checker did not find versionReads >= checked: the copy reads %.0f versions for %.0f windows checked; problem %q",
 			kindLabel(kind), kind, arm.versionReads, arm.checked, problem)
 	}
+}
+
+// cutReadsCheckAnchor is the SQL that selects an arm's check of a window when its visibility
+// test holds (searchAsOfWindows).
+func cutReadsCheckAnchor(visibility string) string {
+	return "case when " + visibility + " then "
+}
+
+// cutReadsPlantBeforeCheck adds a count of probe after the arm's visibility test and before its
+// check of a window. The count is always at least zero, so it keeps the same windows. sql must
+// hold the anchor once; otherwise it fails the test with label and the count.
+func cutReadsPlantBeforeCheck(t *testing.T, sql, visibility, probe, label string) string {
+	t.Helper()
+	anchor := cutReadsCheckAnchor(visibility)
+	if count := strings.Count(sql, anchor); count != 1 {
+		t.Fatalf("%s: the statement holds %d of the arm's test of a window's visibility before its check, want 1: the control has nothing to plant on", label, count)
+	}
+	return strings.Replace(sql, anchor, strings.TrimSuffix(anchor, " then ")+" and (select count(*) from "+probe+") >= 0 then ", 1)
 }
 
 // cutControlReadsFound is the end of a control of rule 6 that plants its fault on a copy of the

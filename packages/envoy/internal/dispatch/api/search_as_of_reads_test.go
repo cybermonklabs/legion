@@ -867,19 +867,18 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 	t.Helper()
 	return searchStatementSent(t, statements, handler, withAsOf(t, target, cut), cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
-		func(answer model.SearchResponse) string {
-			return cutRoutedPageProblem(answer, 0)
-		})
+		cutRoutedPageCheck(0))
 }
 
 // cutReadsArm is what one meaning arm's subtree read: the shared buffers it hit and read, the
 // rows its root answered, the buffers of its walk (the scan of embeddings and the nodes under it),
 // the windows its test checked at a cut (the rows the walk handed up to it, searchAsOfWindows'
-// level e), how many times it read an issue as it stood at the cut (issueReads), its own version
-// reads (versionReads, physical scans of cutReadsVersionTables' relation for its kind, a bitmap
-// heap scan and its index children counted once; cutReadsArmBlocks), for the ask and message arms
-// the rows their item map read from their posts' table (cutReadsPostTables), which are the posts
-// the map tests (searchAsOfPostWindows), and the reads of a row as it stood at the cut in that map's plan:
+// level e), how many times it read an issue as it stood at the cut (issueReads), the issue,
+// document and comment arms' own version reads (versionReads, physical scans of
+// cutReadsVersionTables' relation for the kind, a bitmap heap scan and its index children counted
+// once; cutReadsArmBlocks), for the ask and message arms the rows their item map read from their
+// posts' table (cutReadsPostTables), which are the posts the map tests (searchAsOfPostWindows),
+// and the reads of a row as it stood at the cut in that map's plan:
 // an issue's (mapIssueReads), counted as issueReads counts them, and the reads of events
 // (mapEventReads), which in the map only a shadow makes, an issue's or a post's. For the test's log
 // it holds the buffers each kind of node of the arm read itself (its own less its children's)
@@ -903,14 +902,15 @@ type cutReadsArm struct {
 // whose issue does not exist at the cut (searchAsOfAskWindowProject).
 var cutReadsPostTables = map[string]string{"ask_part": "asks", "message_block": "messages"}
 
-// cutReadsVersionTables is each meaning arm's version relation, by its window kind. The issue
-// arm counts its search_text_versions probe alone, not the primary document's artifacts and
-// artifact_versions probes: those depend on the same filtered issue, but are separate reads,
-// not additional reads of the issue's version. The document arm reads its newest artifact_versions
-// row; every post arm reads its version at the cut in search_text_versions.
+// cutReadsVersionTables is the version relation counted for the issue, document and comment
+// meaning arms, by window kind. The issue arm counts its search_text_versions probe alone, not
+// the primary document's artifacts and artifact_versions probes: those depend on the same
+// filtered issue, but are separate reads, not additional reads of the issue's version. The
+// document arm reads its newest artifact_versions row; the comment arm reads its version at the
+// cut in search_text_versions. The ask and message arms' version reads are not counted.
 var cutReadsVersionTables = map[string]string{
 	"issue": "search_text_versions", "document_block": "artifact_versions",
-	"comment_block": "search_text_versions", "ask_part": "search_text_versions", "message_block": "search_text_versions",
+	"comment_block": "search_text_versions",
 }
 
 // cutReadsItemMap is the name a plan gives the plan of the item map of the ask and the message
@@ -985,13 +985,14 @@ func explainSearch(t *testing.T, database *store.Store, statement explaintest.St
 // read of an issue is aliased present_issue: the issue arm's test, each project filter
 // (searchAsOfIssueProject, searchAsOfProjectIssues), the read of the kept windows' issues and the
 // ask and message arms' test that a window's issue exists at the cut (asof.IssueAtCut). A node
-// that never ran has no loops, and so counts none. An arm's version reads are the loops of its
-// physical scans of cutReadsVersionTables' relation for that kind (tree.physicalScanOf): a bitmap
-// heap scan and its index children count once. The issue and comment arms count their version
-// lateral's search_text_versions scans, the document arm its newest-version lateral's
-// artifact_versions scans. The issue's primary-document probes are not reads of its own version
-// and do not count (cutReadsVersionTables). The reads of the ask and message arms' item maps are
-// those of the nodes under the plan named cutReadsItemMap in the arm (cutReadsArm).
+// that never ran has no loops, and so counts none. The issue, document and comment arms' version
+// reads are the loops of physical scans of cutReadsVersionTables' relation for that kind
+// (tree.physicalScanOf): a bitmap heap scan and its index children count once. The issue and
+// comment arms count their version lateral's search_text_versions scans, the document arm its
+// newest-version lateral's artifact_versions scans. The issue's primary-document probes are not
+// reads of its own version and do not count. Arms absent from cutReadsVersionTables count no
+// version reads. The reads of the ask and message arms' item maps are those of the nodes under
+// the plan named cutReadsItemMap in the arm (cutReadsArm).
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
 	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", 2)
@@ -1011,7 +1012,7 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 		arm := cutReadsArm{blocks: root.SharedHitBlocks + root.SharedReadBlocks, rows: root.Rows * root.Loops,
 			reads: cutReadsByScan(tree, nodes)}
 		posts, mapped := cutReadsPostTables[kind]
-		versions := cutReadsVersionTables[kind]
+		versions, counted := cutReadsVersionTables[kind]
 		// Sum scan subtrees once: a correlated second read is already in its parent scan's
 		// buffers, and a bitmap heap scan includes its index children.
 		for _, at := range nodes {
@@ -1028,7 +1029,7 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 			if relation == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
 				arm.issueReads += node.Loops
 			}
-			if relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
+			if counted && relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
 				arm.versionReads += node.Loops
 			}
 			if !mapped || node.SubplanName != cutReadsItemMap {

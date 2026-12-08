@@ -97,10 +97,8 @@ type serverSearchState struct {
 	// needs the fallback to run is not a race against one second of wall clock.
 	searchFallbackBudget time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
-	// statement and keyword fallback (searchBoundsAtACut); zero, which every server the deployment
-	// builds leaves it, keeps searchStatementBound. Only a test sets it, so the large corpus's
-	// routed answer is not a race against the production meaning share under the race detector.
-	// searchMeaningBoundAtACutSetting holds the unchanged production meaning bound at 9 s.
+	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchStatementBound.
+	// Only a test sets it.
 	cutStatementBound time.Duration
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
