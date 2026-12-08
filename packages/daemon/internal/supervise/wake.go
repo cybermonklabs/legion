@@ -332,11 +332,12 @@ type wake struct {
 //
 // This is where a launch the claim is owed is raised (Claim.StartOwedSince): the gate dates the
 // start it takes now, where the claim was owed none, and keeps the moment of the one it is owed
-// already — a second launch raised over a waiting wake, a retry of a launch that passed here, a
-// relaunch raised again for the same dead process — so the time that start was queued stands
-// whichever way the gate then lets it out, and through the start's states until its ready.
+// already: a second launch over a wake still on the machine, a start under way, or the relaunch
+// of a process whose end the claim already records. Otherwise an earlier queue time belongs to
+// no start on its way and this raise takes its own time.
 func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
-	if m.claim.StartOwedSince.IsZero() || m.claim.StartOwedGeneration != m.claim.Generation {
+	if m.claim.OwedStartSince().IsZero() ||
+		(!m.launchMet() && !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = m.deps.Clock.Now(), m.claim.Generation
 	}
 	kind := m.pluginRelaunch.waitsUnder()
@@ -480,13 +481,10 @@ func (m *Machine) endLoggedWake() {
 
 // spendStart ends the start the claim is owed (Claim.StartOwedSince) where a launch it was owed
 // is spent with nothing started and the claim kept as it stands, once nothing of a launch is left
-// owed: no wake on the machine, no retry waiting (launchMet), and no start under way (unready).
-// Its callers are the four places such a launch is spent: the tree lifecycle's refusal over a
-// claim that keeps its process (relaunchRefused), a wake's turn that finds its plugin refresh
-// overturned or meets a take-back the store refuses (runWake), and a report that finds running
-// the process a death's relaunch waits to replace (dropOutlivedRelaunch). Every other end of an
-// owed launch is a start that ran, whose ready ends it (ready), or a stop, which NormalizeClaim
-// ends it with.
+// owed: no wake on the machine, no retry waiting (launchMet), and no start under way unless its
+// process has ended. A tree's own refusal, an overturned refresh and a running report that
+// disproves a death can end a launch this way. A store that did not answer ends no launch.
+// A start that ran ends at ready, and a stop ends it with the claim (NormalizeClaim).
 //
 // It answers whether it cleared a start that must be written. This includes a live process:
 // otherwise a restart could restore a canceled replacement's old queue time and date an
@@ -494,7 +492,7 @@ func (m *Machine) endLoggedWake() {
 // (persistSpentStart), not a take-back or notification judgement still held only in memory.
 func (m *Machine) spendStart() bool {
 	if m.claim.StartOwedSince.IsZero() || m.launchMet() ||
-		(slices.Contains(unready, m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
+		(IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
 		return false
 	}
 	m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
@@ -511,7 +509,7 @@ func (m *Machine) persistSpentStart(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !found || stored.Generation != generation || stored.StartOwedGeneration != generation {
+		if !found || stored.Generation != generation || stored.OwedStartSince().IsZero() {
 			return nil
 		}
 		stored.StartOwedSince, stored.StartOwedGeneration = time.Time{}, 0
@@ -738,10 +736,10 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // it may have begun in the wait, the task the take-back above took from it, its own last report
 // — rather than as it stood at the park (launchNow, letGo, recordEnd).
 //
-// A turn that launches nothing — its plugin refresh overturned, its lifecycle recheck refused
-// over the process the claim keeps, its take-back refused — spends the start the claim was owed
-// with it (spendStart, relaunchRefused), and writes that end even while the kept process lives.
-// A restart must not restore that canceled start for a later unrelated end of the process.
+// A turn that launches nothing because its plugin refresh was overturned, the tree refused it
+// or its take-back was refused spends the start the claim was owed (spendStart, relaunchRefused),
+// and writes that end even while the kept process lives. A store that did not answer the lifecycle
+// check leaves the start owed, so the next report can raise it again from its original time.
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
 	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
 		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",

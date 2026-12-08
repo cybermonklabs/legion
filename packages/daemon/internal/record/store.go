@@ -2337,7 +2337,7 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 			d.claim_token is not null and d.confirmed_at is null,
 			case when c.locator is not null and c.process_ended_generation = c.generation
 				and c.process_ended_incarnation = c.locator->>'incarnation' then c.process_ended_at end,
-			case when c.start_owed_generation = c.generation and c.state not in ('suspended', 'failed', 'retired')
+			case when c.start_owed_generation = c.generation and c.state <> all($3)
 				then c.start_owed_since end,
 			case when c.state = 'failed' then c.failed_at else c.stopped_at end
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
@@ -2349,7 +2349,7 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, null, false, null, null, null
 		from starts s
 		where not exists (select 1 from claims c where c.project = $1 and c.token = s.token)`,
-		project, string(OutboxKindSupervise))
+		project, string(OutboxKindSupervise), supervise.GoneStates())
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 	}

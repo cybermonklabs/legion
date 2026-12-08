@@ -77,10 +77,10 @@ const processReadBound = 5 * time.Second
 // recorded (reportedProcess). A running verdict that clears the death charge (Claim.DeathCharged),
 // or the record's judgement of that death (EndedWork.Died), is written here in the same write
 // judge makes for that report (writeCleared): the claim as the machine holds it, and with it, in
-// the same transaction, the pending delivery where the verdict changed the task's marks. So is a
-// verdict that moves the record of the process's end (Claim.ProcessEnded), the first gone verdict
-// that marks it and a running one that takes the mark off, as judge writes it. Whatever
-// an earlier decision set in memory and no write carried yet goes into the store with the clear —
+// the same transaction, the pending delivery where the verdict changed the task's marks. The read
+// neither records nor clears the process's end (Claim.ProcessEnded): judge does that when it judges
+// a report. Whatever an earlier decision set in memory and no write carried yet goes into the store
+// with the clear —
 // in the window a refused relaunch leaves, its launch failure count and its pending cause —
 // exactly as it would at the sweep's next running report. Held in memory alone, the clear would
 // be lost at a restart, the sweep's next report of the live process would find nothing to clear,
@@ -144,10 +144,8 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		return ProcessUnanswered
 	}
 	var clearErr error
-	if cleared, delivery, marked := m.reportedProcess(observation); cleared || marked {
-		if cleared {
-			m.spendStart()
-		}
+	if cleared, delivery := m.reportedProcess(observation); cleared {
+		m.spendStart()
 		// The read found the process running, and the charge or the death judgement standing in
 		// the store is of a death that is over (Claim.DeathCharged, reportedProcess), as are the
 		// marks that death's take-back left on the pending task. They are written here as judge
@@ -160,16 +158,9 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		// ends by reading the claim's row and building the machine again over it (unlock,
 		// settleRefusal), so the charge stands in memory as in the store, for the next read or
 		// report that finds the process running to clear, as this one did.
-		// The record of the process's end is written in the same write, for the same reason: the
-		// slots reading reads it from the store (Claim.ProcessEnded).
 		if clearErr = m.writeCleared(ctx, delivery); clearErr != nil {
-			if cleared {
-				m.log.Error("supervise: the read of the claim's process found it running and the cleared death charge was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the charge as the store holds it",
-					"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
-			} else {
-				m.log.Error("supervise: the read of the claim's process moved the record of its end and the record was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the record as the store holds it",
-					"incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind), "error", clearErr)
-			}
+			m.log.Error("supervise: the read of the claim's process found it running and the cleared death charge was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the charge as the store holds it",
+				"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
 		}
 	}
 	// The give-back can let the process go, as a held suspension it runs does, so the log names

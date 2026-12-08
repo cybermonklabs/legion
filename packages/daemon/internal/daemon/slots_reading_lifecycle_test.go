@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -282,7 +283,7 @@ func restartRefusedAtTurn(r *onItsWayRig) (string, time.Time) {
 	h.clock.advance(time.Minute)
 	h.observe(runtime.Gone, nil)
 	end := h.clock.Now()
-	h.st.launchErr = errors.New("the tree lifecycle refuses the parked launch")
+	h.st.launchErr = treelifecycle.ErrCleanupReserved
 	h.runWake()
 	if h.m.View().WakeWaiting != nil || len(h.rt.CallsOf("Resume")) != 0 {
 		r.t.Fatal("the lifecycle-refused turn left a launch queued or started")
@@ -367,10 +368,10 @@ func failedStartKeepsTime(kind string) func(*onItsWayRig) (string, time.Time) {
 	}
 }
 
-func liveReplacementRestartKeepsTime(state supervise.ClaimState) func(*onItsWayRig) (string, time.Time) {
+func liveReplacementRestartDatesLaterDeath(state supervise.ClaimState) func(*onItsWayRig) (string, time.Time) {
 	return func(r *onItsWayRig) (string, time.Time) {
 		h := r.machine(claim.RoleImplementer, state, nil)
-		raised, c := h.clock.Now(), h.m.Claim()
+		c := h.m.Claim()
 		live, since := "idle", c.LastTurnEnd
 		if state == supervise.StateWorking {
 			live, since = "working", c.LastTurnStart
@@ -382,7 +383,7 @@ func liveReplacementRestartKeepsTime(state supervise.ClaimState) func(*onItsWayR
 		r.wantSlot("the original process is still live after restart", live, since)
 		h.observe(runtime.Gone, nil)
 		h.parked()
-		return "working", raised
+		return "working", h.clock.Now()
 	}
 }
 
@@ -390,7 +391,7 @@ func canceledLiveReplacementDoesNotDateLaterWork(r *onItsWayRig) (string, time.T
 	h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 	start := h.m.Claim().LastTurnStart
 	h.observe(runtime.StaleAddress, nil)
-	h.st.launchErr = errors.New("the tree lifecycle refuses this live replacement")
+	h.st.launchErr = treelifecycle.ErrCleanupReserved
 	h.runWake()
 	if h.m.View().WakeWaiting != nil {
 		r.t.Fatal("the refused replacement still waits")
@@ -401,4 +402,41 @@ func canceledLiveReplacementDoesNotDateLaterWork(r *onItsWayRig) (string, time.T
 	h.observe(runtime.Gone, nil)
 	h.parked()
 	return "working", h.clock.Now()
+}
+
+// A backstop's parked replacement is lost at restart once the process has ended its turn.
+// Neither a later death nor an independent launch answers that forgotten start.
+func forgottenStallReplacementDoesNotDateLaterWork(verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
+	return func(r *onItsWayRig) (string, time.Time) {
+		h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+		c := h.m.Claim()
+		h.handle(supervise.StallBackstop{Claim: c.Token, Bound: time.Minute,
+			Deadline: c.Step.LastStep().Add(time.Minute), Step: c.Step})
+		h.parked()
+		h.clock.advance(time.Minute)
+		h.handle(supervise.StreamToolStep{Claim: c.Token, Tool: "bash", CallID: "resumed-turn"})
+		h.handle(supervise.StreamTurnEnd{Claim: c.Token})
+		end := h.clock.Now()
+		r.wantSlot("the process resumed and ended its turn under the backstop park", "idle", end)
+		h.restart()
+		r.wantSlot("the restart forgot the backstop park", "idle", end)
+		h.clock.advance(time.Minute)
+		raised := h.clock.Now()
+		h.observe(verdict, nil)
+		return "working", raised
+	}
+}
+
+func parkedDeathRelaunchSurvivesStoreOutage(r *onItsWayRig) (string, time.Time) {
+	h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+	raised := h.clock.Now()
+	h.observe(runtime.Gone, nil)
+	h.parked()
+	h.st.launchErr = errors.New("the store did not answer the parked relaunch's lifecycle check")
+	h.runWake()
+	r.wantSlot("the lifecycle store did not answer at the wake's turn", "working", raised)
+	h.st.launchErr = nil
+	h.clock.advance(time.Minute)
+	h.observe(runtime.Gone, nil)
+	return "working", raised
 }

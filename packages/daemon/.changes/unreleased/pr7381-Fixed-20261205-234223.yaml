@@ -13,18 +13,22 @@ body: |-
     reads `idle` since the turn's end.
 
     A claim's open turn now counts only while its process runs. Once the runtime reports that
-    process gone, the claim reads `working` since the moment the daemon queued the launch it owes
-    the claim, or is not `working` at all where no launch is on its way. This holds for a death,
+    process gone, the claim reads `working` from its owed launch's queue time or an unconfirmed
+    task's original queue time, whichever is older. With neither, it is not `working`. This holds for a death,
     for the daemon's replacement of the pod and for an end from outside the pod, in a turn or idle,
     and for a process that dies while a replacement queued over it waits in the wake pacing, which
     is dated by that replacement's queue. A claim whose process the daemon replaced in a turn read
     `working` since the start of the turn the replacement cut off, and a claim whose process died
     idle read `idle` while its relaunch was queued. The moment a launch was queued stands while the
-    launch waits in the wake pacing, across daemon restarts and through each step of its start until
-    the agent is ready. A replacement queued over a process that still runs reads by that process:
-    its turn, or `idle`. A launch that the tree's lifecycle refuses, or that ends with nothing
-    started, is no longer on its way, and its cancellation survives a restart. A death the daemon
-    then finds was false opens the turn it closed again, from that turn's start.
+    launch waits in the wake pacing and through each step of its start until the agent is ready.
+    A daemon restart keeps that time only for a start under way or a relaunch of an end the claim
+    records. A parked replacement over a process with no recorded end is forgotten at restart,
+    with its queue time: a later death or launch is dated by its own raise. A replacement queued
+    over a process that still runs reads by that process: its turn, or `idle`. A launch that the
+    tree's lifecycle refuses, or that ends with nothing started, is no longer on its way, and its
+    cancellation survives a restart. A store that did not answer the lifecycle check ends no
+    start. A death the daemon then finds was false opens the turn it closed again, from that
+    turn's start.
     A task successfully taken back from the ended process still dates work from its original queue
     time, even if the relaunch cannot queue. A failed take-back leaves the task confirmed, so it dates
     nothing. When no work is owed, an open turn terminated by the recorded process end dates idle

@@ -403,8 +403,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			h.parked()
 			return "working", h.clock.Now()
 		}},
-		// The architect corrected the old expected-idle contract: an actual queued restart is
-		// work on its way even when the process died idle holding no task.
 		{name: "a claim whose process died while idle, holding no task, keeps its restart raise through launching and unready", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
 			raised := h.clock.Now()
@@ -491,9 +489,12 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			h.parked()
 			return "working", start
 		}},
-		{name: "a live turn's queued replacement keeps its original raise across restart before death", seed: liveReplacementRestartKeepsTime(supervise.StateWorking)},
-		{name: "a live idle process's queued replacement keeps its original raise across restart before death", seed: liveReplacementRestartKeepsTime(supervise.StateIdle)},
+		{name: "a live turn's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateWorking)},
+		{name: "a live idle process's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateIdle)},
 		{name: "a canceled live replacement does not date a later death after restart", seed: canceledLiveReplacementDoesNotDateLaterWork},
+		{name: "a stall replacement forgotten after the turn ends does not date a later death", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.Gone)},
+		{name: "a stall replacement forgotten after the turn ends does not date a later launch", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.StaleAddress)},
+		{name: "a store outage at a dead process's parked relaunch keeps its original raise", seed: parkedDeathRelaunchSurvivesStoreOutage},
 		// A turn of the implementer that confirmed the task its phase's entry was given and ended an
 		// hour ago before that prompt's result came: the claim is idle holding the task that turn
 		// confirmed and took, whose row stays until that turn's result (pending_task_deliveries).

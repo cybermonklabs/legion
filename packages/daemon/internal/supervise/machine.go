@@ -628,14 +628,14 @@ type Claim struct {
 	// ProcessEnded is the record of the end of the process the claim records (EndedProcess): when
 	// a report of the runtime first found that process gone, and the generation of the launch it
 	// was. It is what tells the slots reading that an open turn of the claim is no turn on its way
-	// (record.HolderClaimFacts): a turn counts only while its own process lives. The first verdict
-	// that finds the process gone sets it, and no later one moves it (reportedProcess). The
-	// verdict's decision writes it with its judgement; judge also writes over an existing park
-	// and after an owed take-back failure. ReadProcess writes without judging. A refused row
-	// leaves no new durable snapshot. A running verdict or letGo clears it. It is read only
-	// beside its own recorded process, bound by generation and incarnation
-	// (NormalizeClaim). It reads nothing of
-	// EndedWork, which is what the next process is told, nor of DeathCharged, which is a charge.
+	// (record.HolderClaimFacts): a turn counts only while its own process lives. The first report
+	// judge finds gone sets it, and no later one moves it. The report's decision writes it with
+	// its judgement; judge also writes it over an existing park and after any error that leaves
+	// the same process recorded. ReadProcess neither records nor clears this end. A refused row
+	// leaves no new durable snapshot. A running report judged by judge or letGo clears it. It is
+	// read only beside its own recorded process, bound by generation and incarnation
+	// (NormalizeClaim). It reads nothing of EndedWork, which is what the next process is told,
+	// nor of DeathCharged, which is a charge.
 	// The store holds it (claims.process_ended_at, process_ended_generation and the three turn
 	// columns beside them).
 	ProcessEnded EndedProcess
@@ -644,12 +644,13 @@ type Claim struct {
 	// in the pacing over a live or a dead process, or was held by a gate. A second launch raised
 	// over it, every retry of it and every state of the start it makes keep it, until the agent's
 	// ready ends that start (ready): a relaunch raised at T0 and paced until T1 is on its way since
-	// T0. It goes where that launch ends with no start: the claim stops (suspended, failed or
-	// retired, NormalizeClaim), or the launch is spent with the claim kept as it stands
-	// (spendStart). A park over a process the claim records writes it (waitOnMachine), so a
-	// process that dies under the park is on its way again since T0. The slots reading reads it of
-	// a claim still starting and of one whose process ended (record.HolderClaimFacts): a live
-	// process's open turn is its own, and a live idle process waiting for its replacement is idle.
+	// T0. It goes where that launch ends with no start: the claim stops (NormalizeClaim), the launch
+	// is spent (spendStart), or a rebuild loses its wake with no start under way and no recorded
+	// process end to relaunch (build). A first process end keeps an earlier raise only while a
+	// launch waits on the machine or a start is under way (markProcessEnded). A park over a process
+	// writes it (waitOnMachine), so a process that dies under that park is on its way again since T0.
+	// The slots reading reads it of a claim still starting and of one whose process ended
+	// (record.HolderClaimFacts): a live process keeps its own turn or idleness.
 	// The store holds it (claims.start_owed_since).
 	StartOwedSince time.Time
 	// StartOwedGeneration binds StartOwedSince to the claim's current launch, advanced with each
@@ -2712,11 +2713,10 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
 //
-// A recorded queued start keeps its original raise across a restart (Claim.StartOwedSince),
-// including one parked over a process that still lives. Losing the in-memory wake does not
-// cancel that replacement: a report or pass that raises it again keeps the same queue time.
-// The live process's own turn or idleness still wins until it ends. Ready, an explicit spent
-// launch, or a stop ends the queued start, not the loss of the daemon's memory.
+// A queued start survives a restart only while the start is under way or the claim records the
+// process end whose relaunch a report or the boot's replay raises again (Claim.StartOwedSince).
+// A replacement parked over a process with no recorded end loses its wake here and is no longer
+// owed. Its queue time goes too, so a later launch is dated by its own raise.
 //
 // A delivery the row holds confirmed with no successful result recorded (Delivery.Ran), in a claim
 // ready, idle or working, is in doubt (Machine.restoredDoubt): the send, the prompts outstanding
@@ -2746,6 +2746,9 @@ func (m *Machine) build(c Claim, event string) {
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake, m.pluginRelaunch = nil, nil
+	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	}
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.restoredDoubt = restoredDoubt{}
@@ -4834,17 +4837,17 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 // built again over its row (settleRefusal), which still records that process where the launch
 // replaced one, and relaunches a row that names a launch no process carries (rebuild).
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
-	if m.claim.StartOwedGeneration != m.claim.Generation {
-		m.claim.StartOwedSince = time.Time{}
-	}
+	m.claim.State = StateLaunching
+	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
+	} else {
+		m.claim.StartOwedGeneration = 0
 	}
 	token = rand.Text()
 	m.claim.BootTokenHash = HashBootToken(token)
 
-	m.claim.State = StateLaunching
 	// The pod end goes with the failure: a claim being launched again carries nothing of the end
 	// that stopped the process before it (Claim.PodEnd).
 	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt, m.claim.PodEnd = "", "", time.Time{}, ""
@@ -6490,31 +6493,32 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 // claim no longer records, so judge returns nil there: such an observation decides nothing more,
 // as the fence decides one (Machine.fence).
 //
-// The record of the process's end is durable too (Claim.ProcessEnded, reportedProcess). A Gone
-// verdict's normal decision carries it with its own judgement, after the take-back, so recording
-// the fact adds no write ahead of that decision's refusal boundary. Two windows need a write
-// here: a launch already waiting decides nothing below, and a take-back whose write is owed can
-// end the verdict before a claim write. The first writes before the guard returns; the second
-// writes the claim after the verdict's error, without deciding the end or inventing queued work.
+// The record of the process's end is durable too (Claim.ProcessEnded). A gone verdict's normal
+// decision carries it with its judgement, after the take-back, so recording the fact adds no
+// write ahead of that decision's refusal boundary. A launch already waiting writes a fresh mark
+// before returning. Any error after a fresh gone mark writes that observation if the claim still
+// records the same process. That write publishes neither a tentative judgement nor a take-back.
 // A row the store refuses still ends by rebuilding from its row: no later write of that decision
 // can make a current durable snapshot (claimWriteFailed, settleRefusal).
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
-	observedGeneration := m.claim.Generation
-	cleared, delivery, marked := m.reportedProcess(observation)
-	gone := processReadOf(observation.Kind) == ProcessGone
+	cleared, delivery := m.reportedProcess(observation)
+	gone, marked := processReadOf(observation.Kind) == ProcessGone, false
+	switch processReadOf(observation.Kind) {
+	case ProcessGone:
+		marked = m.markProcessEnded()
+	case ProcessRuns:
+		marked = m.outlivedEnd()
+	}
 	defer func() {
-		if marked && gone && err != nil && m.refusal == nil &&
-			m.claim.Generation == observedGeneration && m.claim.Locator != nil &&
-			m.claim.Locator.Incarnation == observation.Locator.Incarnation && !m.claim.ProcessEndedAt().IsZero() {
+		if marked && gone && err != nil && m.refusal == nil && !m.claim.ProcessEndedAt().IsZero() {
 			err = errors.Join(err, m.persistEndedObservation(ctx))
 		}
 	}()
 	if cleared || marked && !gone {
 		if cleared && waitingRelaunch {
 			m.dropOutlivedRelaunch()
-		}
-		if cleared {
+		} else if cleared {
 			// A restart keeps a decided death's queued start over its recorded end (build), with no
 			// wake to carry it until the boot's replay. A running verdict that disproves the death
 			// before that replay ends the start unless a launch is still owed (spendStart).
@@ -6699,23 +6703,11 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // relaunch while it waits over an agent already up (dropOutlivedRelaunch), the drop stands in for
 // the relaunch's ready and sets the launch failures to 0 as that ready would. The cause that
 // relaunch left pending goes with the drop too, since no relaunch of a failure is then in flight.
-//
-// It keeps the record of the process's end, whose rule is Claim.ProcessEnded's, and answers in
-// marked whether this report moved it, for judge and ReadProcess to write: the first verdict that
-// finds the process gone marks it ended at this moment (markProcessEnded), a later one leaves the
-// first moment standing, and a verdict that finds it running takes the mark off (outlivedEnd).
-// That verdict also puts back the end of the turn a decision on that end closed, where the turn
-// still stands as that decision left it, so a false death leaves its turn open as it was. It
-// leaves the start the claim is owed as it stands: a launch parked over the process before the
-// false death was raised for a reason of its own, and only the drop of the death's own relaunch
-// ends the start that relaunch owed (dropOutlivedRelaunch, Claim.StartOwedSince).
-func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, delivery, marked bool) {
+func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, delivery bool) {
 	switch processReadOf(observation.Kind) {
 	case ProcessGone:
 		m.processGone, m.goneDeath = true, observation
-		marked = m.markProcessEnded()
 	case ProcessRuns:
-		marked = m.outlivedEnd()
 		ended := &m.claim.EndedWork
 		judged := ended.Died && ended.Generation == m.claim.Generation
 		cleared = m.claim.DeathCharged || judged
@@ -6770,39 +6762,57 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 			m.cutTurnOf = ""
 		}
 	}
-	return cleared, delivery, marked
+	return cleared, delivery
 }
 
-// markProcessEnded marks the process the claim records ended now, where no report has marked it
-// yet (Claim.ProcessEnded), and answers whether it marked it. A claim that records no process has
-// none to mark.
+// markProcessEnded records the first end of the process the claim records (Claim.ProcessEnded).
+// A standing queue time belongs to that end's relaunch only if a launch still waits on the
+// machine or a start is under way. Otherwise the old start is over and the relaunch takes its
+// own raise time. A claim that records no process has none to mark.
 func (m *Machine) markProcessEnded() bool {
 	if m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero() {
 		return false
+	}
+	if !m.launchMet() && !IsStarting(m.claim.State) {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
 	m.claim.ProcessEnded = EndedProcess{At: m.deps.Clock.Now(), Generation: m.claim.Generation,
 		Incarnation: m.claim.Locator.Incarnation}
 	return true
 }
 
-// persistEndedObservation writes only the observed process end after an owed take-back failure.
-// The judgement and the task's take-back still stand only in memory, exactly as that failure
-// left them. Read the durable claim before writing the observation so this write cannot publish
-// that judgement, change a budget, or settle a full-claim write the machine owes. The machine's
-// lock serializes its claim decisions; the store preserves separately owned activity and step
-// columns as for every claim write. A different stored process takes no observation.
+// persistEndedObservation writes the observed end and its owed-start fact after an error leaves
+// the same process recorded. Read the durable claim first so this write cannot publish a tentative
+// judgement, change a budget, or settle a full-claim write the machine owes. The machine's lock
+// serializes its decisions; a different stored process takes no observation.
+//
+// It writes the end without the undo of a turn close (EndedProcess.TurnStart, TurnClosedAt,
+// TurnEndBefore): that undo belongs to the decision's close of the turn (closeEndedTurn), which
+// this write leaves unwritten, so a durable undo always stands beside the close it undoes. A row
+// that already records this end keeps its own record, the first one, with the undo of the close
+// the row holds.
 func (m *Machine) persistEndedObservation(ctx context.Context) error {
-	ended, token := m.claim.ProcessEnded, m.claim.Token
+	observed, token := m.claim.ProcessEnded, m.claim.Token
+	ended := EndedProcess{At: observed.At, Generation: observed.Generation, Incarnation: observed.Incarnation}
+	owed, owedGeneration := m.claim.OwedStartSince(), m.claim.StartOwedGeneration
 	err := m.writeClaim(ctx, func(ctx context.Context) error {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
 		if err != nil {
 			return fmt.Errorf("read claim %s before recording its observed process end: %w", token, err)
 		}
-		if !found || stored.Generation != ended.Generation || stored.Locator == nil ||
-			stored.Locator.Incarnation != ended.Incarnation {
+		if !found {
 			return nil
 		}
+		recorded := stored.ProcessEnded
+		already := !stored.ProcessEndedAt().IsZero()
 		stored.ProcessEnded = ended
+		if stored.ProcessEndedAt().IsZero() {
+			return nil
+		}
+		if already {
+			stored.ProcessEnded = recorded
+		}
+		stored.StartOwedSince, stored.StartOwedGeneration = owed, owedGeneration
 		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))
 	})
 	return m.claimWriteFailed("PutClaim", err)
@@ -6847,8 +6857,8 @@ func (m *Machine) clearTurnUndo() {
 	e.TurnStart, e.TurnClosedAt, e.TurnEndBefore = time.Time{}, time.Time{}, time.Time{}
 }
 
-// writeCleared writes what a verdict cleared or marked (reportedProcess): the claim and, if it
-// removed or restored the pending delivery's interruption marks, the delivery in the same
+// writeCleared writes what a running verdict cleared (reportedProcess, outlivedEnd): the claim and,
+// if it removed or restored the pending delivery's interruption marks, the delivery in the same
 // transaction. A failure the rule owes is owed, as every claim write's is (claimWriteFailed,
 // repair), and one it refuses ends the decision with the machine built again over the claim's row
 // (settleRefusal), as persist's does.
@@ -7449,7 +7459,7 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	if c.ProcessEnded != (EndedProcess{}) && c.ProcessEndedAt().IsZero() {
 		c.ProcessEnded, changed = EndedProcess{}, true
 	}
-	if (IsGone(c.State) || c.StartOwedGeneration != c.Generation) &&
+	if c.OwedStartSince().IsZero() &&
 		(!c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0) {
 		c.StartOwedSince, c.StartOwedGeneration, changed = time.Time{}, 0, true
 	}

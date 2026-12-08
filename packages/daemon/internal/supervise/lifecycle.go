@@ -351,13 +351,14 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
 // the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
 //
-// A claim that keeps its process keeps it as it stands, but for the start it was owed: a refusal
-// that leaves no launch owed spends it (spendStart) and writes only that cancellation, so a
-// restart cannot restore an old queue time for unrelated later work (persistSpentStart).
-// A write the store would not take follows the existing owed/refused rule.
+// A claim that keeps its process keeps it as it stands. Only the tree's own refusal ends the
+// start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
+// That cancellation is written alone (persistSpentStart), so no restart restores its queue time
+// for unrelated work. A store that did not answer leaves the start owed for the next report.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
-		if m.spendStart() {
+		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
 		}
 		return err
