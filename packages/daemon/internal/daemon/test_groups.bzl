@@ -1997,8 +1997,25 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models-chain job's two e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
+# The step-models chain's logical group shares daemon_step_models_chain_test's e2e binary with
+# FORK_ROUTE_UNIT; both groups are in //go:build e2e files.
 STEP_MODELS_CHAIN = [
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",
+]
+
+# Pure fork-evidence regressions, separate from the step-models chain without another e2e binary.
+FORK_ROUTE_UNIT = [
+    "TestForkRouteJournalKeepsIncompleteEvidence",
+    "TestForkRouteJournalReadsTheRecordersOracle",
+    "TestForkRouteLocalUnitsKeepsUnreadableJournals",
+    "TestForkRouteToolEvidenceIsTheModelsOwnCall",
+    "TestForkRouteIndependentObservationsHoldTheJournal",
+    "TestForkRoutePhysicalCountHoldsTheJournal",
+    "TestForkRouteDecodeDispatchNotes",
+    "TestForkRouteBriefGapDetection",
+    "TestHeldForkRunRequiresAnOpenCurrentForkHead",
+    "TestForkRouteS8ClockProofConsumesReference",
+    "TestForkRouteS8ExpiredCaptureRequiresRealAnnotation",
+    "TestForkRouteS8CapturedObjectAndForkIdentityArePreserved",
 ]

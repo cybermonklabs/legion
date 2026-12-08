@@ -100,9 +100,11 @@ probe() {
   if grep -q '^    tags = ' "$build"; then
     die "$build sets tags already: add local and no-sandbox to its bun_test by hand"
   fi
+  [ -n "$(sed -n '/^    name = "bun_test",$/,/^)/{/^    script = "test:main",$/p}' "$build")" ] ||
+    die "$build's bun_test has no line '    script = \"test:main\",' to put its tags after"
   cp "$here/cache-probe.ts" "$pi_shared/test/fork-drill-cache-probe.test.ts"
   write_config "$pi_shared/test/fork-drill-cache-probe.json" > /dev/null
-  sed -i 's/^    name = "bun_test",$/&\n    tags = [\n        "local",\n        "no-sandbox",\n    ],/' "$build"
+  sed -i '/^    name = "bun_test",$/,/^)/s/^    script = "test:main",$/&\n    tags = [\n        "local",\n        "no-sandbox",\n    ],/' "$build"
   grep -q '^        "no-sandbox",$' "$build" || die "the tags did not reach $build"
 }
 

@@ -6,12 +6,41 @@ The list queries are in `skill://legion-controller/references/fork-contributions
 
 ## Start (steps 1 to 4)
 
+- Step 1: At each start, check the brief before any GitHub request or journal unit for this route.
+  It must name these six items:
+
+  1. The activation record.
+
+  2. The outside-reply citation, a link to the owner's standing exclusion for replies.
+     An exception paragraph without a link does not meet this item.
+
+  3. The merge path.
+
+  4. The destination for findings.
+
+  5. The open and closed list page caps and `ci_fork_jobs_runs_per_head`.
+
+  6. The technical-review author.
+
+  A missing item fails this check.
+  It also fails if the brief grants an `APPROVE` review, any bypass or direct merge.
+  On failure:
+
+  - Stop all fork-route work.
+
+  - Make no GitHub request for the route.
+
+  - Open no journal unit for the route.
+
+  - Report the missing item or forbidden grant on `<report>`.
+
 - The tick interval: `settings.controller_wake_interval_seconds` of `read_state` with `settings: true`.
 
 - The scratch clone, made once: `git clone --bare --filter=blob:none https://github.com/<repo>.git "$TMPDIR/fork-route/<owner>-<name>"`.
   A `git fetch` into it is no API request.
 
 - The opt-in: `git -C <clone> fetch origin HEAD`, then `git -C <clone> show FETCH_HEAD:CONTRIBUTING.md | grep -qx '## Pull requests from a fork'`.
+  Read the opt-in heading from the default branch.
 
 - The activation record: `dispatch doc-read --project <PROJECT> --artifact '<the brief's record>'`.
 
@@ -33,6 +62,9 @@ Read `skill://legion-controller/references/fork-contributions-journal.md` before
   For each review: `review_dir=$(mktemp -d "$TMPDIR/fork-route/<n>-<sha>-XXXXXX") && git -C <clone> worktree add --detach "$review_dir/tree" <sha>`.
   Keep `review_dir` for that review.
   After that reviewer's `wait` returns, remove only its worktree and empty directory: `git -C <clone> worktree remove --force "$review_dir/tree" && rmdir "$review_dir"`.
+
+- The base's policy and workflows (steps 8 and 9): after the diff's `git fetch`, `git -C <clone> show refs/base/<base>:<path>`, with `<path>` a file such as `.github/workflows/ci-fork.yaml`.
+  These reads use only the scratch clone's `git fetch` and `git show`, and make no API request.
 
 - The runs and their jobs, and the words of the comments about runs: `fork-contributions-runs.md`.
 

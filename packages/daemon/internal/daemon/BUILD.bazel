@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load(":test_groups.bzl", "FORK_ROUTE_UNIT", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
     name = "daemon",
@@ -1035,8 +1035,11 @@ go_test_part(
     tools = _PLUGIN_PACK_TOOLS,
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
-# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
+# Separate logical groups for the step-models chain and pure fork-evidence regressions share this
+# e2e binary to avoid compiling the daemon e2e package again. Only --config=e2e compiles their tagged
+# sources (`step_models_live_test.go` uses `live_agent_proof_test.go`'s `installProofPlugins`).
+# Kept off daemon_test for the same reason as the plugin-pack tests. This data overrides daemon_test's,
+# so the journal oracle files are listed explicitly.
 # It also holds the pinned Claude Code its tester panes run (LEGION_TEST_CLAUDE).
 # keep
 go_test_part(
@@ -1044,12 +1047,14 @@ go_test_part(
     of = "daemon_test",
     args = [
         "-test.run",
-        anchored(STEP_MODELS_CHAIN),
+        anchored(STEP_MODELS_CHAIN + FORK_ROUTE_UNIT),
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
         "//packages/claude-envoy:tree",
+        "//packages/daemon/cmd/legion:testdata/gh-journal/oracle-canonical.json",
+        "//packages/daemon/cmd/legion:testdata/gh-journal/oracle-journal.jsonl",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:pack-plugin.sh",

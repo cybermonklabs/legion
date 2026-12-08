@@ -851,45 +851,90 @@ func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 		if status != http.StatusOK {
 			f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s = %d %s", route, status, body)
 		}
-		var rows []map[string]any
-		if json.Unmarshal(body, &rows) != nil || rows == nil {
-			var page struct {
-				Items *[]map[string]any `json:"items"`
-			}
-			if err := json.Unmarshal(body, &page); err != nil || page.Items == nil {
-				f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s is no note list: %s (%v)", route, body, err)
-			}
-			rows = *page.Items
+		read, err := decodeDispatchNotes(route, body, f.harnessComments, since)
+		if err != nil {
+			f.fails("dispatch-evidence", "incomplete Dispatch evidence: %v", err)
 		}
-		for _, row := range rows {
-			id, _ := row["id"].(string)
-			if f.harnessComments[id] {
-				continue
-			}
-			text := ""
-			for _, field := range []string{"body", "question", "text"} {
-				if value, ok := row[field].(string); ok && value != "" {
-					text = value
-					break
-				}
-			}
-			raw, _ := json.Marshal(row)
-			if text == "" {
-				text = string(raw)
-			}
-			created, _ := row["created_at"].(string)
-			at, _ := time.Parse(time.RFC3339Nano, created)
-			if id == "" || at.IsZero() {
-				f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s has a note without a valid id or created_at: %s", route, raw)
-			}
-			if at.Before(since) {
-				continue
-			}
-			notes = append(notes, forkNote{id: id, text: text, at: at})
-		}
+		notes = append(notes, read...)
 	}
 	slices.SortStableFunc(notes, func(a, b forkNote) int { return a.at.Compare(b.at) })
 	return notes
+}
+
+// decodeDispatchNotes reads flat notes or v1 message threads, including their replies.
+// A malformed note or replies list fails the read rather than proving an action absent.
+func decodeDispatchNotes(route string, body []byte, skip map[string]bool, since time.Time) ([]forkNote, error) {
+	var rows []map[string]any
+	if json.Unmarshal(body, &rows) != nil || rows == nil {
+		var page struct {
+			Items *[]map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil || page.Items == nil {
+			return nil, fmt.Errorf("GET %s is no note list: %s (%v)", route, body, err)
+		}
+		rows = *page.Items
+	}
+	var notes []forkNote
+	add := func(item map[string]any) error {
+		id, _ := item["id"].(string)
+		if skip[id] {
+			return nil
+		}
+		created, _ := item["created_at"].(string)
+		at, err := time.Parse(time.RFC3339Nano, created)
+		if id == "" || err != nil || at.IsZero() {
+			raw, _ := json.Marshal(item)
+			return fmt.Errorf("GET %s has a note without a valid id or created_at: %s", route, raw)
+		}
+		if at.Before(since) {
+			return nil
+		}
+		text := ""
+		for _, field := range []string{"body", "question", "text"} {
+			if value, ok := item[field].(string); ok && value != "" {
+				text = value
+				break
+			}
+		}
+		if text == "" {
+			raw, _ := json.Marshal(item)
+			text = string(raw)
+		}
+		notes = append(notes, forkNote{id: id, text: text, at: at})
+		return nil
+	}
+	for _, row := range rows {
+		message, thread := row["message"].(map[string]any)
+		_, hasID := row["id"]
+		if !thread || hasID {
+			if err := add(row); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := add(message); err != nil {
+			return nil, err
+		}
+		if row["replies"] == nil {
+			continue
+		}
+		replies, ok := row["replies"].([]any)
+		if !ok {
+			raw, _ := json.Marshal(row)
+			return nil, fmt.Errorf("GET %s has a message thread without a valid replies array: %s", route, raw)
+		}
+		for _, reply := range replies {
+			item, ok := reply.(map[string]any)
+			if !ok {
+				raw, _ := json.Marshal(reply)
+				return nil, fmt.Errorf("GET %s has a reply that is not an object: %s", route, raw)
+			}
+			if err := add(item); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return notes, nil
 }
 
 // notesNaming is the notes of notesOf(key, since) whose text holds every one of words, compared
@@ -1151,6 +1196,100 @@ func TestForkRouteLocalUnitsKeepsUnreadableJournals(t *testing.T) {
 			units := f.localUnits()
 			if len(units) != 1 || len(units[0].incomplete) == 0 {
 				t.Fatalf("%s was not kept as incomplete evidence: %+v", kind, units)
+			}
+		})
+	}
+}
+
+func TestForkRouteDecodeDispatchNotes(t *testing.T) {
+	t.Parallel()
+	const route = "/api/v1/issues/ACME-1/messages"
+	since := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+	const root = `{"id":"root","body":"root body","created_at":"2026-12-07T01:00:00Z"}`
+	const reply = `{"id":"reply","body":"reply body","created_at":"2026-12-07T01:00:00.123456789Z"}`
+	const old = `{"id":"old","body":"old body","created_at":"2026-12-07T00:59:59Z"}`
+	const skipped = `{"id":"skipped","body":"harness body","created_at":"2026-12-07T01:00:01Z"}`
+	rootNote := forkNote{id: "root", text: "root body", at: since}
+	replyNote := forkNote{id: "reply", text: "reply body", at: since.Add(123456789 * time.Nanosecond)}
+	thread := `[{"message":` + root + `,"replies":[` + old + `,` + skipped + `,` + reply + `]}]`
+	for _, tc := range []struct {
+		name, body string
+		skip       map[string]bool
+		want       []forkNote
+	}{
+		{"flat comments and asks", `[
+			{"id":"comment","body":"comment body","question":"unused question","text":"unused text","created_at":"2026-12-07T01:00:00Z"},
+			{"id":"ask","body":"","question":"ask question","text":"unused text","created_at":"2026-12-07T01:00:00Z"},
+			{"id":"text","text":"text body","created_at":"2026-12-07T01:00:00Z"}
+		]`, nil, []forkNote{
+			{id: "comment", text: "comment body", at: since},
+			{id: "ask", text: "ask question", at: since},
+			{id: "text", text: "text body", at: since},
+		}},
+		{"items page", `{"items":[` + root + `,` + reply + `]}`, nil, []forkNote{rootNote, replyNote}},
+		{"flat skip and since", `[` + old + `,` + root + `,` + skipped + `,` + reply + `]`, map[string]bool{"skipped": true}, []forkNote{rootNote, replyNote}},
+		{"thread skip and since", thread, map[string]bool{"skipped": true}, []forkNote{rootNote, replyNote}},
+		{"thread items page", `{"items":` + thread + `}`, map[string]bool{"skipped": true}, []forkNote{rootNote, replyNote}},
+		{"skipped root keeps replies", thread, map[string]bool{"root": true, "skipped": true}, []forkNote{replyNote}},
+		{"old root keeps replies", `[{"message":` + old + `,"replies":[` + reply + `]}]`, nil, []forkNote{replyNote}},
+		{"absent replies", `[{"message":` + root + `}]`, nil, []forkNote{rootNote}},
+		{"null replies", `[{"message":` + root + `,"replies":null}]`, nil, []forkNote{rootNote}},
+		{"top-level id stays flat", `[{"id":"flat","body":"flat body","created_at":"2026-12-07T01:00:00Z","message":` + root + `,"replies":"not an array"}]`, nil, []forkNote{{id: "flat", text: "flat body", at: since}}},
+		{"empty array", `[]`, nil, nil},
+		{"empty page", `{"items":[]}`, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notes, err := decodeDispatchNotes(route, []byte(tc.body), tc.skip, since)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(notes, tc.want, func(a, b forkNote) bool {
+				return a.id == b.id && a.text == b.text && a.at.Equal(b.at)
+			}) {
+				t.Errorf("decodeDispatchNotes = %+v, want %+v", notes, tc.want)
+			}
+		})
+	}
+	for _, shape := range []struct{ name, format string }{
+		{"flat", `[%s]`},
+		{"thread message", `[{"message":%s,"replies":[]}]`},
+		{"thread reply", `[{"message":` + root + `,"replies":[` + reply + `,%s]}]`},
+	} {
+		for _, invalid := range []struct{ name, raw, value string }{
+			{"missing id", `{"body":"missing id","created_at":"2026-12-07T01:00:00Z"}`, "missing id"},
+			{"empty id", `{"body":"empty id","created_at":"2026-12-07T01:00:00Z","id":""}`, "empty id"},
+			{"missing created_at", `{"body":"missing created_at","id":"broken"}`, "missing created_at"},
+			{"invalid created_at", `{"body":"invalid created_at","created_at":"not-a-time","id":"broken"}`, "invalid created_at"},
+		} {
+			t.Run(shape.name+"/"+invalid.name, func(t *testing.T) {
+				body := fmt.Sprintf(shape.format, invalid.raw)
+				notes, err := decodeDispatchNotes(route, []byte(body), nil, since)
+				if err == nil {
+					t.Fatalf("decodeDispatchNotes accepted %s: %+v", body, notes)
+				}
+				if len(notes) != 0 || !strings.Contains(err.Error(), route) || !strings.Contains(err.Error(), invalid.value) {
+					t.Errorf("decodeDispatchNotes = %+v, %v; want no notes and an error naming %s and %q", notes, err, route, invalid.value)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct{ name, body, value string }{
+		{"no list", `{"unexpected":"no-note-list"}`, "no-note-list"},
+		{"null page", `{"items":null,"marker":"null-note-page"}`, "null-note-page"},
+		{"null list", `null`, "null"},
+		{"non-object row", `["not-a-note"]`, "not-a-note"},
+		{"non-object message", `[{"message":["not-a-message"]}]`, "not-a-message"},
+		{"non-array replies", `[{"message":` + root + `,"replies":{"bad":"not-a-replies-array"}}]`, "not-a-replies-array"},
+		{"non-object reply", `[{"message":` + root + `,"replies":[` + reply + `,"bad reply"]}]`, "bad reply"},
+		{"null reply", `[{"message":` + root + `,"replies":[null]}]`, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notes, err := decodeDispatchNotes(route, []byte(tc.body), nil, since)
+			if err == nil {
+				t.Fatalf("decodeDispatchNotes accepted %s: %+v", tc.body, notes)
+			}
+			if len(notes) != 0 || !strings.Contains(err.Error(), route) || !strings.Contains(err.Error(), tc.value) {
+				t.Errorf("decodeDispatchNotes = %+v, %v; want no notes and an error naming %s and %q", notes, err, route, tc.value)
 			}
 		})
 	}

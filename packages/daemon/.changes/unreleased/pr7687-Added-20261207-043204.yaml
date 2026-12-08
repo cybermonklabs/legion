@@ -12,7 +12,11 @@ body: |-
   It leaves out no earlier file, so the reader decides what reaches the window, and a refused, incomplete or mismatched read writes no manifest.
   The fork route's live proof (`scripts/e2e/fork-route.sh --case controller`, row `c-api-input`) runs the collector as the operator and as the daemon's own controller, whose launch it reads from an answered bash tool call of the controller's model that did not fail, and keeps both collections in its evidence.
   It holds the requests the journals record through gh of the controller's last launch to the sum of that launch's `legion_gh_calls` counts, REST, GraphQL and other hosts apart, and fails where they differ or where a call's count is not whole; the proof's local runtime gives each worker shim a pipe as its standard error, so those lines reach the pane log.
-  The proof's journal reader checks each close's `observation_digest` against the unit's other observations in their RFC 8785 form, and each record's `observation_id`, and holds the harness's recorded write to curl's own trace, read through `trace-metadata.py`, and the journals' answers to GitHub's `GET /rate_limit`.
+  The proof's journal reader checks each close's `observation_digest` against the unit's other observations in their RFC 8785 form, and each record's `observation_id`, holds the harness's recorded write to curl's own trace, read through `trace-metadata.py`, and holds the controller's journaled answers to GitHub's `GET /rate_limit` count at the quiet moment before the collection.
+  `forkRateAfter` compares only answers whose reset matches GitHub's count's reset, and at least one answer must match.
+  The proof holds each answer of the harness's recorded read and write between GitHub's `GET /rate_limit` counts before and after it: both counts must name one window of the answer's resource by the same positive reset, and the answer's `x-ratelimit-used` must be above the first and no more than the second.
+  The answer's `x-ratelimit-reset` must also be positive and is kept as evidence, not taken as the window's identity, since GitHub documents that a response's rate-limit headers may differ from `GET /rate_limit`.
+  A window that rolled over between the two counts fails the check.
 time: 2026-12-07T04:32:04Z
 custom:
     Issue: pr7687

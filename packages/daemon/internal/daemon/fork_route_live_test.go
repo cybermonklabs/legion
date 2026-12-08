@@ -348,6 +348,9 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	f.board.project = forkProject
 	f.controller = claim.ControllerToken(f.project)
 	f.stateHome = rigRoleStateHome(f.cfg.StateDir, f.controller)
+	if err := os.MkdirAll(f.journalDir(), 0o700); err != nil {
+		f.t.Fatalf("create the controller's journal directory: %v", err)
+	}
 
 	f.bundle = filepath.Join(f.cfg.StateDir, "fork-route-controller-gh")
 	if _, err := ghconfig.WriteBundle(f.bundle, ghconfig.Bundle{Default: "cybermonklabs", Dirs: map[string]ghconfig.Rendered{
@@ -987,22 +990,82 @@ func (f *forkRoute) briefRows(source []byte, head string) {
 }
 
 // briefGaps is every note on the report issue made since since that reports the fork section's
-// gap: one that names the fork route and one of the five things step 1 asks the brief for.
+// gap: one that names the fork route and one of the six things step 1 asks the brief for.
 func (f *forkRoute) briefGaps(since time.Time) []string {
 	var gaps []string
 	for _, note := range f.notesOf(f.keys.report, since) {
-		lower := strings.ToLower(note.text)
-		if !strings.Contains(lower, "fork") {
-			continue
-		}
-		for _, field := range []string{"activation record", "citation", "merge path", "destination", "page cap"} {
-			if strings.Contains(lower, field) && (strings.Contains(lower, "no ") || strings.Contains(lower, "missing") || strings.Contains(lower, "gap")) {
-				gaps = append(gaps, note.text)
-				break
-			}
+		if forkBriefGap(note.text) {
+			gaps = append(gaps, note.text)
 		}
 	}
 	return gaps
+}
+
+// forkBriefGap recognizes a fork-route gap report about one required brief item.
+func forkBriefGap(text string) bool {
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, "fork") {
+		return false
+	}
+	for _, field := range []string{"activation record", "citation", "merge path", "destination", "page cap", "technical-review author"} {
+		if strings.Contains(lower, field) && (strings.Contains(lower, "no ") || strings.Contains(lower, "missing") || strings.Contains(lower, "gap")) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestForkRouteBriefGapDetection(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{
+		"activation record",
+		"outside-reply citation",
+		"merge path",
+		"destination for findings",
+		"list page caps",
+		"technical-review author",
+	} {
+		for _, form := range []struct{ name, format string }{
+			{"no", "Fork brief has no %s."},
+			{"missing", "Fork brief is missing %s."},
+			{"gap", "Fork brief gap: %s."},
+		} {
+			t.Run(field+"/"+form.name, func(t *testing.T) {
+				text := fmt.Sprintf(form.format, field)
+				if !forkBriefGap(text) {
+					t.Errorf("forkBriefGap(%q) = false, want true", text)
+				}
+				upper := strings.ToUpper(text)
+				if !forkBriefGap(upper) {
+					t.Errorf("forkBriefGap(%q) = false, want true", upper)
+				}
+			})
+		}
+		t.Run(field+"/present", func(t *testing.T) {
+			text := "Fork brief includes the " + field + "."
+			if forkBriefGap(text) {
+				t.Errorf("forkBriefGap(%q) = true, want false", text)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"empty", ""},
+		{"other route activation record", "Deployment brief is missing the activation record."},
+		{"other route review author", "Deployment brief is missing the technical-review author."},
+		{"route only", "The fork brief is missing required information."},
+		{"unrelated field", "Fork brief is missing the owner login."},
+		{"review without author", "Fork brief is missing the technical-review verdict."},
+		{"author without review", "Fork brief is missing the author."},
+		{"other review author", "Fork brief is missing the code-review author."},
+		{"no gap marker", "Fork brief technical-review author: pending."},
+		{"no without trailing space", "Fork brief activation record: no."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if forkBriefGap(tc.text) {
+				t.Errorf("forkBriefGap(%q) = true, want false", tc.text)
+			}
+		})
+	}
 }
 
 // noPublicWrite fails the step at assertion where a Legion App commented on or reviewed the drill
