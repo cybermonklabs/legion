@@ -35,5 +35,5 @@ jq -n --rawfile paths "$work/paths" --rawfile attrs "$work/attrs" \
   --rawfile base_gitattributes "$work/base-gitattributes" --arg base_ref "$base" \
   '{paths: $paths, attrs: $attrs, nested: $nested, gitattributes: $gitattributes, base_gitattributes: $base_gitattributes, base_ref: $base_ref}' \
   > "$work/census.json"
-conftest verify --policy rules/conftest/census --data rules/conftest/census/fixtures.json
-conftest test --parser json --policy rules/conftest/census "$work/census.json"
+python3 -c 'import json, subprocess, sys, time; start=time.monotonic_ns(); result=subprocess.run(sys.argv[2:]); print("ConftestTiming "+json.dumps({"policy":sys.argv[1],"command":sys.argv[3],"wall_ns":time.monotonic_ns()-start,"exit":result.returncode}),file=sys.stderr,flush=True); sys.exit(result.returncode if result.returncode>=0 else 128-result.returncode)' census conftest verify --policy rules/conftest/census --data rules/conftest/census/fixtures.json
+python3 -c 'import json, subprocess, sys, time; start=time.monotonic_ns(); result=subprocess.run(sys.argv[2:]); print("ConftestTiming "+json.dumps({"policy":sys.argv[1],"command":sys.argv[3],"wall_ns":time.monotonic_ns()-start,"exit":result.returncode}),file=sys.stderr,flush=True); sys.exit(result.returncode if result.returncode>=0 else 128-result.returncode)' census conftest test --parser json --policy rules/conftest/census "$work/census.json"

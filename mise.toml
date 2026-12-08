@@ -35,8 +35,8 @@ run = ".github/scripts/census-input.sh"
 [tasks."check:tool-pins"]
 description = "The eight row-backed tool assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
 run = '''
-conftest verify --policy rules/conftest/tool-pins --data .github/ci-tools.yaml
-conftest test --combine --parser toml --policy rules/conftest/tool-pins --data .github/ci-tools.yaml mise.toml mise.lock
+python3 -c 'import json, subprocess, sys, time; start=time.monotonic_ns(); result=subprocess.run(sys.argv[2:]); print("ConftestTiming "+json.dumps({"policy":sys.argv[1],"command":sys.argv[3],"wall_ns":time.monotonic_ns()-start,"exit":result.returncode}),file=sys.stderr,flush=True); sys.exit(result.returncode if result.returncode>=0 else 128-result.returncode)' tool-pins conftest verify --policy rules/conftest/tool-pins --data .github/ci-tools.yaml
+python3 -c 'import json, subprocess, sys, time; start=time.monotonic_ns(); result=subprocess.run(sys.argv[2:]); print("ConftestTiming "+json.dumps({"policy":sys.argv[1],"command":sys.argv[3],"wall_ns":time.monotonic_ns()-start,"exit":result.returncode}),file=sys.stderr,flush=True); sys.exit(result.returncode if result.returncode>=0 else 128-result.returncode)' tool-pins conftest test --combine --parser toml --policy rules/conftest/tool-pins --data .github/ci-tools.yaml mise.toml mise.lock
 '''
 
 # ShellCheck at error severity over the shell-class files of the change from MISE_AFFECTED_BASE,

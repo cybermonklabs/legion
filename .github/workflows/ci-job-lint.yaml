@@ -184,7 +184,9 @@ jobs:
       - name: Check image triggers cover every image input
         env:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
-        run: .github/scripts/harness-pool.sh start check-image-trigger-paths .github/scripts/check-image-trigger-paths.sh
+        run: |
+          ps -o pid,ppid,ni,comm -p "$$"
+          .github/scripts/harness-pool.sh start check-image-trigger-paths .github/scripts/check-image-trigger-paths.sh
 
       # Only events with a base to compare with: on a pull request the check reads HEAD's
       # first parent, and on a merge group it reads main's commit under the group. The base
