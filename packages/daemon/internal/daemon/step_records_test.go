@@ -257,10 +257,10 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run in
-// the order the guide gives before the step records' block (docs/kubernetes.md, "Rolling back the
-// release that records each step"), newest release to reach main first, regardless of migration
-// stamps, then the step records' way back. The test runs every way back of that list but the cap
-// prompt's.
+// the order the rollback page gives before the step records' block
+// (docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md, "Rolling back the release
+// that records each step"), newest release to reach main first, regardless of migration stamps,
+// then the step records' way back. The test runs every way back of that list but the cap prompt's.
 // The phase-key and step-record ways back preserve every outbox row and count they find.
 //
 // After reading this release's rows, rollBackOwnersPlans also removes outbox kinds and the
@@ -301,8 +301,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run in the order the guide gives (docs/kubernetes.md, "Rolling back the release
-	// that records each step"), newest release to reach main first, whatever their stamps, so
+	// The ways back run in the order the rollback page gives
+	// (docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md, "Rolling back the
+	// release that records each step"), newest release to reach main first, whatever their stamps, so
 	// merge-forward own's and plan roles' run first. Plan roles' drops plan_roles, whose foreign key
 	// references issue_plans, before rollBackOwnersPlans drops that table below. The sign-off
 	// wake's runs next, then the status write identities' with the run's project for <PROJECT>:

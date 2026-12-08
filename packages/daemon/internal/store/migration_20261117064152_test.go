@@ -208,8 +208,8 @@ func (s rollBackStore) recordID(place string) string {
 // above it that the store recorded, in the guide's rollback order. It writes the key (issue, role)
 // again: the earlier release's upsert names it, and no newer-key index answers it.
 // This fixture omits the ways back of the migrations above it, which an operator runs first in
-// the order of the numbered list in docs/kubernetes.md, "Rolling back the release that records
-// each step".
+// the order of the numbered list in docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md,
+// "Rolling back the release that records each step".
 // The index of pod releases has no way back and stays. The plan roles' way back drops plan_roles,
 // which these tests do not read or seed. The merge-forward-own way back only changes merge-forward
 // asks and queued messages these tests do not seed, besides deleting its version row. The
