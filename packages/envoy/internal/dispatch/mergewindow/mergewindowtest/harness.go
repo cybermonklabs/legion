@@ -1072,9 +1072,9 @@ func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-// node is p as the reconcile's selection reads a pull request: with the writers' reviews alone
-// where the read asks GitHub for them (writersOnly), and with every reviewer's otherwise.
-func (p Pull) node(writersOnly bool) map[string]any {
+// node is p as the reconcile's selection reads it, with its base branch's current commit and
+// the writers' reviews alone where requested (writersOnly).
+func (g *GitHub) node(p Pull, writersOnly bool) map[string]any {
 	reviews := []any{}
 	for i, a := range p.Approvals {
 		if writersOnly && !a.WriteAccess {
@@ -1097,7 +1097,18 @@ func (p Pull) node(writersOnly bool) map[string]any {
 	if p.Stack != nil {
 		stack = map[string]any{"number": p.Stack.Number, "baseRefName": p.Stack.Trunk}
 	}
-	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
+	base := ""
+	if p.BaseRef == "main" {
+		base = g.base
+	} else {
+		for _, lower := range g.sorted() {
+			if !lower.Cross && lower.HeadRef == p.BaseRef {
+				base = lower.Head
+				break
+			}
+		}
+	}
+	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef, "baseRefOid": base,
 		"isCrossRepository": p.Cross, "isDraft": false, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": reviews}}
@@ -1170,7 +1181,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		end := min(start+100, len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
-			nodes[i] = p.node(writersOnly)
+			nodes[i] = g.node(p, writersOnly)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
 			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
@@ -1178,7 +1189,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		var nodes []any
 		for _, p := range g.sorted() {
 			if p.approved() && !g.staleSearch {
-				nodes = append(nodes, p.node(writersOnly))
+				nodes = append(nodes, g.node(p, writersOnly))
 			}
 		}
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
@@ -1192,7 +1203,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			}
 			alias := fmt.Sprintf("p%d", i)
 			if p, found := g.pulls[int(n)]; found {
-				repository[alias] = p.node(writersOnly)
+				repository[alias] = g.node(p, writersOnly)
 				continue
 			}
 			repository[alias] = nil
