@@ -123,7 +123,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 //
 // Negative control: the fill without its last statement leaves the row, which the read over the
 // stored fields counts under no status, and the read with no project named fails the comparison.
-func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill(t *testing.T) {
+func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFillRenamed(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
 	corpus.census.hold(t)

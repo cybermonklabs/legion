@@ -793,7 +793,7 @@ func TestAForeignOriginIsRefused(t *testing.T) {
 	client.refusal(t, "", "INVALID_FRAME")
 }
 
-func TestABearerMayReadTheSocket(t *testing.T) {
+func TestABearerMayReadTheSocketRenamed(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	seedHubSettings(t, rig.database)
