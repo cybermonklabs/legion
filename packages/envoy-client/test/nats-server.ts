@@ -49,14 +49,17 @@ export interface NatsServer {
    * {@link NATS_REMOVAL_MS} before `deadline`, so the removal keeps its own bound, and the removal
    * is killed at `deadline`. A removal that exits non-zero, with what docker printed, or is killed
    * throws naming the container. After the removal, a stop whose server still had a client when
-   * the read ended throws naming each one: the server listens on 127.0.0.1, on a port Docker takes
-   * from the kernel's ephemeral range, so a client a test left open would keep reconnecting to that
-   * address after the container is gone, and Docker can publish another test's server on the same
-   * port, which the stray client then reaches. Every client a test opens is closed before its
-   * server stops.
+   * the read ended throws naming the container and each client: the server listens on 127.0.0.1,
+   * on a port Docker takes from the kernel's ephemeral range, so a client a test left open would
+   * keep reconnecting to that address after the container is gone, and Docker can publish another
+   * test's server on the same port, which the stray client then reaches. Every client a test opens
+   * is closed before its server stops.
    *
-   * If the first monitor response cannot be read, cleanup still runs before the stop throws. A
-   * second stop after removal can also fail that read.
+   * If the first monitor response cannot be read, cleanup still runs before the stop throws.
+   * Once the first stop's read settles, it retires the monitor address before removal can release
+   * its port. Later stops still remove the container by its unique name and the configuration
+   * file, without reading the retired address. A removal error takes precedence over a read or
+   * leak error.
    *
    * `leftOpen` names clients the caller left open on purpose, as the leak check's control does: the
    * read then ends the moment the server's clients are exactly those, since a client left open never
@@ -302,7 +305,9 @@ export function natsServerWithConfig(directory: string, configuration: string): 
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
   let url: string | undefined;
-  // The server's monitor, `host:port`, which `stop` reads its clients from; set once `start` read it.
+  // The server's monitor, `host:port`, which the first `stop` reads its clients from; set once
+  // `start` read it. That stop retires it as soon as its read has ended, before its removal can
+  // release the port to another server, so a later stop reads no retired address.
   let monitor: string | undefined;
   return {
     name,
@@ -383,6 +388,8 @@ export function natsServerWithConfig(directory: string, configuration: string): 
             ).catch(
               (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
             );
+      // The read has ended; the removal below can release the monitor's port.
+      monitor = undefined;
       try {
         // With -v, since the image declares a VOLUME a plain `docker rm -f` leaves on the host
         // (docs/testing.md). With -f, a container that is not there, one a start never made or
@@ -396,7 +403,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       if (clients instanceof Error) throw new Error(`NATS container ${name}: ${clients.message}`);
       if (clients.length > 0) {
         throw new Error(
-          `the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
+          `NATS container ${name}: the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
             "a client left open keeps reconnecting to that address after the container is gone, and Docker can publish " +
             "another test's server on the same port; close every client before stopping its server"
         );

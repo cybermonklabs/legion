@@ -116,12 +116,7 @@ exec "$NATS_STOP_PROBE_DOCKER" "$@"
 
 /** Only a logs read which names a missing container proves absence, not a failed docker call. */
 function containerAbsent(read: ContainerRead): boolean {
-  return (
-    read.exit !== null &&
-    read.exit !== 0 &&
-    read.exit !== 125 &&
-    read.stderr.includes("No such container")
-  );
+  return read.exit === 1 && read.stderr.includes("No such container");
 }
 
 /** A captured stop again as a promise, for the same assertions as a stop called in this process. */
