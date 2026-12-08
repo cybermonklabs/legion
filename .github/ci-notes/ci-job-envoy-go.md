@@ -8,23 +8,17 @@ The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why
 
 ## What the unit step counts and skips
 
-Each leg runs its reached targets of the `envoy-go/legs` unit through `.github/actions/bazel-test`
-(which sets `-test.v=test2json` under `--config=ci` and uploads each target's `test.log` in
-`bazel-bep-envoy-go-legs-*`). Once every leg passed, the job `envoy-go-database-skips` downloads
-their `test.log` files, converts each reached table package's log with `go tool test2json`, and
-feeds the combined events to `packages/envoy/scripts/database-skips.sh --report`, which holds the
-database broker suites (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`)
-to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing, failing on any
-skip there except the airlock's model comparisons named in `EXPECTED_SKIPS` (each needs a built
-Lean model of the airlock, and the formal-models job runs them). The auth service's `natscallout`
-is included in `envoy-go/legs` as well as in `envoy-go-race`, since its hold rows open the
-broker's Postgres and skip without it: this step counts their skips. A report that shows no run of
-a reached table package prints `database_skips=UNKNOWN` and fails too, a run that reached none of
-them prints `database_skips=NONE`, and a failed test of any package fails its leg.
+Each of the five static native legs runs the packages `.github/go-legs.yaml` gives it.
+`.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 5 with a warning.
+The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`.
+The skip counter runs `go test -json -count=1`, keeps its events, and holds the database broker suites
+(`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing,
+except the airlock's model comparisons named in `EXPECTED_SKIPS`.
+A missing run of a table package is `database_skips=UNKNOWN` and fails.
+A leg holding no table package reports `database_skips=NONE`, while a failed test of any package fails the leg.
+The other units of this workflow keep their Bazel execution.
 
-Each package's `go_test` target skips the tests that another unit runs as a `go_test_part` target,
-and `.github/scripts/go_name_lists.py` (rules 1 and 4) holds every `-test.run` and `-test.skip`
-pair in step:
+The native command's anchored `--skip` leaves the following rows to the existing modelled units:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
@@ -37,7 +31,7 @@ pair in step:
 
 ## Why the unit leg samples its Postgres connections
 
-“Unit test envoy Go package” runs each leg's targets in one `bazel test`, with several test binaries using the same Postgres service at once.
+“Unit test envoy Go package” runs each leg's packages in one native `go test`, with several test binaries using the same Postgres service at once.
 Some binaries also run tests in parallel, with a database and connection pools for each test.
 “Sample the service's connections while the unit tests run” counts the Postgres service's client connections every 2 s.
 “Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.

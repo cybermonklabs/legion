@@ -49,7 +49,7 @@ env:
 jobs:
   # The cmd/listener race test groups (2 legs).
   envoy-go-race-legs:
-    name: envoy-go-race (listener ${{ matrix.leg }})
+    name: envoy-go-race (listener share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['listener'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -59,13 +59,13 @@ jobs:
     timeout-minutes: 50
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -156,7 +156,7 @@ jobs:
   # limit of 45, the most a new job may hold. Its two legs, cold (no Bazel cache): every other step
   # 41 and 42 s, the race step 646 and 351 s.
   envoy-go-race-packages:
-    name: envoy-go-race (packages ${{ matrix.leg }})
+    name: envoy-go-race (packages share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['packages'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -166,13 +166,13 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -271,7 +271,7 @@ jobs:
   # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
   # 44 s, the race step 519 and 803 s.
   envoy-go-race-store:
-    name: envoy-go-race (store ${{ matrix.leg }})
+    name: envoy-go-race (store share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -281,13 +281,13 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -380,7 +380,7 @@ jobs:
   # analysis at the latest, and with the setup's minute that is under 45, the most a new job may
   # hold. Cold (no Bazel cache), with the four side by side: every other step 24 s, the step 124 s.
   envoy-go-race-forced-order:
-    name: envoy-go-race (forced-order)
+    name: envoy-go-race (forced-order share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45

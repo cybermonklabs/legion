@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -208,7 +209,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 		if x.loading != nil {
 			x.loading(repo)
 		}
-		s, err := delivery.LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
+		s, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
 		if err != nil {
 			return s, err
 		}
