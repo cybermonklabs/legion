@@ -157,8 +157,9 @@ def go_test_report(name, of, tests, report, report_args = [], data = [], **kwarg
     data, beside `report`, `data`, the go whose test2json makes the events (the `go` tool of
     bazel/tools/defs.bzl), //:bazel_pins and its own fetch marker, and it takes `of`'s env,
     env_inherit, size, timeout and tags unless it gives its own. A go_test whose env names tools
-    of its own (bazel/tools/defs.bzl) is refused: its variables hold runfiles paths of labels this
-    target would have to hold as well.
+    of its own (bazel/tools/defs.bzl) beyond that go is refused: their variables hold runfiles paths
+    of labels this target would have to hold as well. `of`'s tools = ["go"] names the go this
+    target holds already, so the variable is the same and is taken.
 
     Args:
       name: the target's name.
@@ -178,11 +179,11 @@ def go_test_report(name, of, tests, report, report_args = [], data = [], **kwarg
     for attr in _REPORT_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+    held = tool_attributes(["go"])
     env = dict(kwargs.pop("env", {}))
     for variable in env:
-        if variable.startswith("LEGION_TOOL_"):
+        if variable.startswith("LEGION_TOOL_") and env[variable] != held.env.get(variable):
             fail("go_test_report %s: %s's env names its tools (%s), which a report does not hold" % (name, of, variable))
-    held = tool_attributes(["go"])
     env.update(held.env)
     sh_test(
         name = name,
@@ -206,10 +207,11 @@ def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run in the checkout by the host go (step_test), so its
-    data are what that go reads: the module's tree, go_build_tags.py, //:go_work (the root go.work
-    and the module files it binds, which choose the toolchain and each module's version) and the
-    trees of the other modules this one imports through go.work.
+    off the module's own build constraints, run in the checkout (step_test) by the go of the Go SDK
+    the target holds, first on its PATH (bazel/tools/defs.bzl), so its data are what that go reads:
+    the module's tree, go_build_tags.py, //:go_work (the root go.work and the module files it
+    binds, which choose the toolchain and each module's version) and the trees of the other modules
+    this one imports through go.work.
 
     Args:
       name: the target's name.
@@ -240,4 +242,5 @@ def go_vet_darwin(name, data = [], tags = []):
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["go"],
     )

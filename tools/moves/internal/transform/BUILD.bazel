@@ -33,16 +33,23 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":transform"],
-    # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
-    # they extract, go test of each tree whose moved external test they carry, and go list -export
-    # of the standard library), which write the build cache that GOCACHE names: outside the
-    # sandbox, which mounts the runner's HOME read-only (.bazelrc). Its TypeScript tests start a
-    # bridge in Bun, which installs the bridge's TypeScript with `bun install --frozen-lockfile`
-    # from npm's registry.
+    # Its goextract tests run the go of the Go SDK the target holds in temporary modules (go build
+    # and go vet of each tree they extract, go test of each tree whose moved external test they
+    # carry, and go list -export of the standard library), which write the build cache that GOCACHE
+    # names: outside the sandbox, which mounts the runner's HOME read-only (.bazelrc). Its
+    # TypeScript tests start a bridge in Bun, which installs the bridge's TypeScript with `bun
+    # install --frozen-lockfile` from npm's registry.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The tree's Bun and jj (bazel/tools/defs.bzl's _GO_TOOLS), and that Go SDK, each first on its
+    # PATH.
+    tools = [
+        "bun",
+        "go",
+        "jj",
+    ],
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",

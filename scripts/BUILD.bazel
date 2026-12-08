@@ -3,7 +3,8 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 
 # Job daemon-go (unit daemon-go/legs): the Stage 1 live proof (`bash
-# scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the host go, checks its vcs
+# scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the go of the Go SDK it
+# holds, first on its PATH (bazel/tools/defs.bzl), checks its vcs
 # stamp against the checkout's HEAD and boots it on the job's Postgres (LEGION_E2E_PG_DSN) with
 # tmux, in the checkout: no-sandbox. Its data is legion's sources (go_srcs) and the files its
 # lines read.
@@ -26,8 +27,11 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    # The daemon it boots supervises under tmux and refuses to start without it.
-    tools = ["tmux"],
+    # The Go SDK that builds legion, and the tmux the daemon it boots supervises under.
+    tools = [
+        "go",
+        "tmux",
+    ],
 )
 
 # The daemon's legion, which stage1-skeleton.sh builds.
@@ -47,10 +51,9 @@ harness_test(
 
 # Job test (unit test/test): the red-at-base tool's test (`bash
 # scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
-# with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
-# GOWORK=off, under the job's build cache (GOCACHE), which the sandbox mounts read-only, so
-# no-sandbox; the Go it runs is the one the job installs from the daemon's go.mod (in its data),
-# and the Bun is the one .bun-version pins, first on its PATH (bazel/tools/defs.bzl).
+# with the go of the Go SDK it holds and runs go test and bun test over a scratch repository, with
+# GOPROXY=off and GOWORK=off, under the job's build cache (GOCACHE), which the sandbox mounts
+# read-only, so no-sandbox; that go and the pinned Bun are first on its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "red_at_base_test",
     timeout = "long",
@@ -62,7 +65,10 @@ harness_test(
         "//scripts/red-at-base:srcs",
     ],
     tags = ["no-sandbox"],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "go",
+    ],
 )
 
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's

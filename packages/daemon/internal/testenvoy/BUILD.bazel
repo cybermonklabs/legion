@@ -24,6 +24,16 @@ go_test(
     data = [
         "//packages/envoy:listener_go_srcs",  # keep
     ],
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and the Go SDK whose go builds the
+    # listener (testbuild.EnvoyBinary), each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",

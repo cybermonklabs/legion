@@ -77,6 +77,9 @@ bun_test(
     data = _WEB_DATA,
     script = "test:web",
     tags = ["cpu:8"],
+    # clone-gate.test.ts runs jscpd's Node.js launcher: the pinned Node.js this target holds,
+    # first on its PATH (bazel/tools/defs.bzl).
+    tools = ["node"],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the sign-out lane
@@ -100,8 +103,9 @@ bun_test(
 # e2e/__tests__`), eight workers in random order. e2e/__tests__/row-configurations.test.ts spawns
 # Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
 # its copy first (`bun run build:contracts`, the first command of the test script). Two files run
-# a row under zsh, which skips where zsh is missing from PATH, and psql-session.test.ts skips
-# without psql: the target holds Ubuntu's zsh and PostgreSQL 18's psql, first on its PATH
+# a row under zsh, which skips where zsh is missing from PATH, psql-session.test.ts skips without
+# psql, and harness-control.test.ts starts its stand-in server with Node.js: the target holds
+# Ubuntu's zsh, PostgreSQL 18's psql and the pinned Node.js, first on its PATH
 # (bazel/tools/defs.bzl). The database cases of psql-session.test.ts, harness-stacks.test.ts and
 # replace-blocks-guard.test.ts skip where LEGION_TEST_PG_DSN names no server, as they do in that
 # job. e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
@@ -143,6 +147,7 @@ bun_test(
     script = "test:harness",
     tags = ["cpu:8"],
     tools = [
+        "node",
         "postgresql",
         "zsh",
     ],
@@ -272,6 +277,7 @@ step_test(
     tools = [
         "bun",
         "bun_checkout",
+        "node",
     ],
 )
 

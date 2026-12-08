@@ -243,11 +243,13 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cputest",
@@ -271,7 +273,8 @@ go_test(
 )
 
 # envoy-go-build's check that the committed web display fixture is what this build makes: it reads
-# the web app's fixture and the corpus it renders (this package's own files).
+# the web app's fixture and the corpus it renders (this package's own files). It names its own
+# data, so it names pmdoc_test's tools too.
 # keep
 go_test_part(
     name = "pmdoc_web_fixture_test",
@@ -282,6 +285,7 @@ go_test_part(
         "--check",
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
+    tools = ["go"],
 )
 
 # envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources

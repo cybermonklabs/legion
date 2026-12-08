@@ -1688,7 +1688,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
-        # The workspace and module files the host go reads where a test runs it: go run of
+        # The workspace and module files the target's go reads where a test runs it: go run of
         # cmd/cipher-refgen, go list of cmd/dispatch and go test -c of this package.
         "//:go_work",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -1734,20 +1734,22 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command (`bun
     # packages/envoy-client/bin/dispatch.ts`, runDispatchCLI) with the pinned Bun and @bun_deps'
-    # install in the checkout, and TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
+    # install in the checkout, TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
     # (api_group2_test) dumps and restores its database with the pg_dump and pg_restore of the
-    # pinned PostgreSQL 18, first on PATH, where requireR3RestoreTools looks first
-    # (bazel/tools/defs.bzl).
+    # pinned PostgreSQL 18, first on PATH, where requireR3RestoreTools looks first, and the tests
+    # that run go run that Go SDK's (bazel/tools/defs.bzl).
     tools = [
         "bun",
         "bun_checkout",
+        "go",
         "postgresql",
     ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
@@ -1942,6 +1944,7 @@ go_test_part(
         "-test.run",
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
+    # These database-only rows start none of api_test's tools, so they need no tool env.
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "exclusive",
@@ -1969,16 +1972,17 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    # These SQL-plan rows start none of api_test's tools, so they need no tool env.
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
 # The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
-# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
-# //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
-# of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
-# read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
+# builds with api_test's Go SDK in the checkout (spec_form_terms_counted_test.go). The other four
+# are in //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU
+# time and of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the
+# priorities read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
 # and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
 # unless DISPATCH_APPEND_COST is 1).
 # keep
@@ -2022,9 +2026,10 @@ go_test_part(
 # The source guards of the text-checks pattern set: the //go:build !race guards and
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts. The guards' graph lists and type-checks cmd/dispatch with the host go
-# (copy_lock_order_test.go), which reads :commands_go_srcs and //:go_work. Its own data holds
-# none of api_test's tools, so it takes none of the env that names them: no guard runs Bun.
+# api_test parts. The guards' graph lists and type-checks cmd/dispatch with the go of the Go SDK
+# it holds (copy_lock_order_test.go), which reads :commands_go_srcs and //:go_work. Of api_test's
+# tools it holds that Go SDK alone, so it takes none of the env that names the others: no guard
+# runs Bun.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2065,6 +2070,7 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     env = {},
+    tools = ["go"],
 )
 
 # Job envoy-go-build (unit envoy-go-build/compile-only): api's tests built with the benchdb tag and
@@ -2106,7 +2112,7 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-# The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,
+# The commands the tests run or inspect with the target's go (cmd/cipher-refgen via `go run`,
 # cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test runs
 # a binary Bazel built, so a run of api_test or of a part of it compiles none of them.
 # keep

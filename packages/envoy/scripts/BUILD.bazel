@@ -98,14 +98,15 @@ harness_test(
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
 # daemon-release-gate.sh (fakes gh and docker; no registry or GitHub): harness.sh runs each group
-# that --groups prints, over two shards. The --clients groups find the real npm and node on PATH,
-# as --real-npm does.
+# that --groups prints, over two shards. The --clients groups run npm and Node.js from the pinned
+# Node.js distribution the target holds, first on its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
     data = [":files"],
     parts = "--groups",
     shard_count = 2,
+    tools = ["node"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-airlock.sh
@@ -234,7 +235,8 @@ harness_test(
 # against both databases of the job's Postgres service: it runs in the checkout, outside the
 # sandbox, and holds what those runs compile and read: the sources of each package's tests and of
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them.
+# package's own files, its testdata among them. The go of the Go SDK the target holds is first on
+# its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -254,6 +256,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
@@ -272,12 +275,12 @@ go_srcs(
 )
 
 # Job envoy-go-race (unit envoy-go-race/forced-order, its envoy-go-race-forced-order job):
-# forced-order.sh's refusal harness. Its summary case runs the host go's go test -race in a module
-# of its own against the hooked nats-server, which forced-order.sh copies out of the module cache
-# (go mod download fetches what it lacks) and patches with internal/testnats/testdata/hooked:
-# no-sandbox, requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest
-# packages, which the host go builds in the module of the checkout, as the sibling
-# forced_order_*_test targets run it.
+# forced-order.sh's refusal harness. Its summary case runs go test -race in a module of its own
+# against the hooked nats-server, which forced-order.sh copies out of the module cache (go mod
+# download fetches what it lacks) and patches with internal/testnats/testdata/hooked: no-sandbox,
+# requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest packages,
+# which the go of the Go SDK the target holds builds in the checkout, as the sibling
+# forced_order_*_test targets run it. That go is first on its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -293,7 +296,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["patch"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # The packages forced-order.test.sh's cases run forced-order.sh on, with every package their tests
@@ -310,9 +316,9 @@ go_srcs(
 
 # Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the refusal test for e2e-local.sh
 # (scripts/e2e-local.test.sh). Its last case starts a whole run of the driver, which builds the
-# listener and the NATS server with the host go, imports nats with bun -e from the checkout's
-# scripts workspace (scripts/package.json) and claims packages/envoy/out/e2e: it runs in the
-# checkout, outside the sandbox, and holds what the driver builds and reads.
+# listener and the NATS server with the go of the Go SDK it holds, imports nats with bun -e from
+# the checkout's scripts workspace (scripts/package.json) and claims packages/envoy/out/e2e: it
+# runs in the checkout, outside the sandbox, and holds what the driver builds and reads.
 harness_test(
     name = "e2e_local_test",
     timeout = "long",
@@ -331,18 +337,19 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    # The pinned Bun first on PATH, and @bun_deps' install in the checkout where it has none, for
-    # its bun -e of the scripts workspace (bazel/tools/defs.bzl).
+    # The pinned Bun and Go SDK first on PATH, and @bun_deps' install in the checkout where it has
+    # none, for its bun -e of the scripts workspace (bazel/tools/defs.bzl).
     tools = [
         "bun",
         "bun_checkout",
+        "go",
     ],
 )
 
 # Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the local end-to-end acceptance run,
 # `bash scripts/e2e-local.sh` in packages/envoy. It builds the listener and the NATS server with
-# the host go, imports nats with bun -e from the checkout's scripts workspace and writes its
-# evidence to packages/envoy/out/e2e, which the job uploads when it fails: it runs in the
+# the go of the Go SDK it holds, imports nats with bun -e from the checkout's scripts workspace and
+# writes its evidence to packages/envoy/out/e2e, which the job uploads when it fails: it runs in the
 # checkout, outside the sandbox, alone, since it holds the ports the refusal test above also takes.
 step_test(
     name = "e2e_local",
@@ -369,10 +376,11 @@ step_test(
     tools = [
         "bun",
         "bun_checkout",
+        "go",
     ],
 )
 
-# What e2e-local.sh builds with the host go: the listener and the NATS server.
+# What e2e-local.sh builds with its targets' go: the listener and the NATS server.
 go_srcs(
     name = "e2e_local_go_srcs",
     deps = [
@@ -384,9 +392,9 @@ go_srcs(
 # Job envoy-refill (unit envoy-refill/envoy-refill, step "Refill live proof"): `bash
 # packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
 # the proof, from the root of the checkout, outside the sandbox: the script builds refillrig, the
-# listener and natsd with the host go, runs them on host ports and needs curl, flock, jq and setsid
-# on PATH. Its evidence directory, less the binaries it built, is kept in the target's undeclared
-# outputs, which the job's step uploads.
+# listener and natsd with the go of the Go SDK it holds, first on its PATH (bazel/tools/defs.bzl),
+# runs them on host ports and needs curl, flock, jq and setsid on PATH. Its evidence directory,
+# less the binaries it built, is kept in the target's undeclared outputs, which the job uploads.
 step_test(
     name = "e2e_refill",
     timeout = "eternal",
@@ -409,9 +417,10 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
-# What e2e-refill.sh builds with the host go: the refill rig, the listener and the NATS server.
+# What e2e-refill.sh builds with its target's go: the refill rig, the listener and the NATS server.
 go_srcs(
     name = "e2e_refill_go_srcs",
     deps = [
@@ -508,10 +517,11 @@ exports_files(
 
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
 # forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
-# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# internal/testnats/testdata/hooked and runs `go test -tags odatrace -race` of the packages against
+# the copy, in the checkout: no-sandbox, requires-network. It fails a package whose forced-order
+# tests all skipped. Each holds the Go SDK whose go it runs, first on PATH (bazel/tools/defs.bzl),
+# and what that go test compiles (go_srcs, the packages' own files, whose odatrace files no default
+# build compiles, and the hooks).
 # A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub
 # runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
@@ -541,7 +551,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["patch"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # keep
@@ -568,7 +581,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["patch"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # keep
@@ -595,7 +611,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["patch"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # keep
@@ -624,7 +643,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["patch"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
@@ -657,7 +679,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["patch"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # The packages the forced-order runs compile, with every package their tests import.
@@ -673,9 +698,10 @@ go_srcs(
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
-# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
-# and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
-# no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
+# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the go of
+# the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl), and runs them on the job's
+# Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
+# commands' sources (go_srcs) and the scripts it sources.
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -692,6 +718,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # The eight commands dev-stack.sh --callout builds.

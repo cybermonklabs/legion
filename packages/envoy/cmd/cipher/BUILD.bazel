@@ -381,11 +381,13 @@ go_test(
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",
@@ -565,7 +567,7 @@ go_test_report(
     tests = BACKEND_COUNT,
 )
 
-# The commands the tests build with the host go (this package and cmd/cipherd, through
+# The commands the tests build with the target's go (this package and cmd/cipherd, through
 # cmdtest.BuildCommand / requireModules), as their sources (bazel/go:srcs.bzl): no test runs a
 # binary Bazel built, so a run of cipher_test or of a part of it compiles none of them.
 # keep

@@ -3,10 +3,10 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
-# bun_test_worker_tar). Eight
-# workers. held-port.test.ts builds the listener with the host go, which reads the job's module
-# and build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and
-# GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the tar row of
+# bun_test_worker_tar). Eight workers. held-port.test.ts builds the listener with the go of the Go
+# SDK the target holds, first on its PATH (bazel/tools/defs.bzl), which reads the job's module and
+# build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so
+# the target runs outside the sandbox. tar-pin-verdict.test.ts parses the tar row of
 # .github/ci-tools.yaml (//:reads_scripts_e2e_lib); claude-backend-choices.test.ts reads
 # testnats.HubImage from nats.go.
 bun_test(
@@ -55,13 +55,15 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun
 # test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
-# script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
-# runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
-# lint's own step runs the file. It imports node: and bun: alone.
+# script and text file (git ls-files) and builds natsversion's natsfloor with the go of the Go SDK
+# the target holds, first on its PATH (bazel/tools/defs.bzl), so it runs in the checkout itself,
+# outside the sandbox, and reads the whole tree, on every change, as lint's own step runs the file.
+# It imports node: and bun: alone.
 bun_test(
     name = "bun_test_nats_image",
     srcs = ["nats-image.test.ts"],
@@ -75,6 +77,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job lint: "Check the worker image's tar sources and that every tar option called has a

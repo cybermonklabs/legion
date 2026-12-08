@@ -51,7 +51,7 @@ _COMPILED = [
     "//scripts/sessions:archive_reader",
 ]
 
-# The Go the suite runs with the host go, declared by the
+# The Go the suite runs with the go of the Go SDK its lanes hold, declared by the
 # go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
 # `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
@@ -76,10 +76,10 @@ _LANES_BEFORE = same_test_script(
 
 # What both lanes read and how they run, the same for both (the test files a lane does not run
 # stay in its copy). The suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS
-# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host
-# go on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching
-# what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
+# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the go of
+# the Go SDK the lanes hold on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go
+# caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
+# runs outside the sandbox. rig.sh
 # judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
 # HEAD) before it asks Docker anything, and CI's checkout is a git repository: the copy is one too,
 # whose index holds what the checkout's does (git_index), committed once before the tests. Its git
@@ -107,7 +107,8 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//packages/pi-envoy:package.json",
 ]
 
-# The tools both lanes run (bazel/tools/defs.bzl).
+# The tools both lanes run, held as data with their directories first on PATH
+# (bazel/tools/defs.bzl).
 _LANE_TOOLS = [
     "go",
     "jj",
@@ -117,8 +118,8 @@ _LANE_TOOLS = [
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
 # test-timings.json; timeouts and preloads from bunfig.toml). Its *-omp.test.ts files run the
-# pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the host
-# go: the lane holds the three (bazel/tools/defs.bzl).
+# pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the go
+# of the Go SDK the lane holds: the lane holds all three (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test",
     timeout = "eternal",

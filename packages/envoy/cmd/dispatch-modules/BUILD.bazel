@@ -55,12 +55,14 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":dispatch-modules_lib"],
-    # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
-    # trees outside the runfiles, with the runner's module cache.
+    # Its tests read the checkout (testcheckout), and run go list (the go of the Go SDK the target
+    # holds, first on its PATH: bazel/tools/defs.bzl) and git over fixture trees outside the
+    # runfiles, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/testcheckout",

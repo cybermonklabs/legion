@@ -198,7 +198,8 @@ harness_test(
     ],
 )
 
-# Job test: the image build input check.
+# Job test: the image build input check. Its builds run the pinned Bun, first on its PATH
+# (bazel/tools/defs.bzl).
 harness_test(
     name = "check_image_build_inputs_test",
     src = "check-image-build-inputs.test.sh",
@@ -208,6 +209,7 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
     ],
+    tools = ["bun"],
 )
 
 # Job test: the CI image check. Its package case reads this repository's image list and
@@ -407,11 +409,11 @@ harness_test(
 )
 
 # Job private-names-port: "Test the private-name rules' port against the frozen script". It builds
-# the daemon's legion with the host go and runs its port of the rules beside the frozen script.
-# legion embeds files (go:embed), and go refuses to embed the links a runfiles tree is made of, so
-# the harness runs in the checkout, outside the sandbox, where the job's module and build caches
-# are and the proxy answers what they lack; it holds the Go it builds
-# (//packages/daemon:legion_go_srcs).
+# the daemon's legion with the go of the Go SDK it holds, first on its PATH (bazel/tools/defs.bzl),
+# and runs its port of the rules beside the frozen script. legion embeds files (go:embed), and go
+# refuses to embed the links a runfiles tree is made of, so the harness runs in the checkout,
+# outside the sandbox, where the job's module and build caches are and the proxy answers what they
+# lack; it holds the Go it builds (//packages/daemon:legion_go_srcs).
 harness_test(
     name = "check_private_names_port_test",
     timeout = "long",
@@ -428,6 +430,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job test: the changelog fragment warnings.
@@ -891,10 +894,10 @@ harness_test(
     ],
 )
 
-# Job test: the build cache prune of the cache fills. It builds a scratch module with the
-# host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the Go
-# the job installs from the daemon's go.mod, and the cache fills' prunes rest on the Go of Envoy's
-# go.mod too.
+# Job test: the build cache prune of the cache fills. It builds a scratch module with the go of the
+# Go SDK it holds, first on its PATH (bazel/tools/defs.bzl), under a GOCACHE and GOMODCACHE of its
+# own. Its real-go cases hold the marking of that Go; the cache fills' prunes rest on the Go of the
+# daemon's and Envoy's go.mod, which are in its data.
 harness_test(
     name = "go_cache_working_set_test",
     src = "go-cache-working-set.test.sh",
@@ -904,11 +907,13 @@ harness_test(
         "//packages/daemon:go.mod",
         "//packages/envoy:go.mod",
     ],
+    tools = ["go"],
 )
 
-# Job test: the testcontainers link check. The check runs go list over fixture modules with
-# the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE): the
-# sandbox mounts that read-only, so no-sandbox.
+# Job test: the testcontainers link check. The check runs go list over fixture modules with the go
+# of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl), GOPROXY=off and
+# GOWORK=off, which writes the job's build cache (GOCACHE): the sandbox mounts that read-only, so
+# no-sandbox.
 harness_test(
     name = "testcontainers_links_test",
     src = "testcontainers_links.test.sh",
@@ -918,11 +923,12 @@ harness_test(
         "testcontainers_links.py",
     ],
     tags = ["no-sandbox"],
+    tools = ["go"],
 )
 
-# Job test: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-# which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-# own.
+# Job test: the go.work.sum check over fixture workspaces and a file proxy. The go of the Go SDK
+# the target holds, first on its PATH (bazel/tools/defs.bzl), fetches from a file:// proxy of the
+# harness's own.
 harness_test(
     name = "check_go_work_sum_test",
     src = "check-go-work-sum.test.sh",
@@ -931,12 +937,13 @@ harness_test(
         "test-lib.sh",
         "//packages/daemon:go.mod",
     ],
+    tools = ["go"],
 )
 
-# Job test: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go test,
-# go run, go vet and go list through the wrapper over a scratch module that imports nothing, with a
-# build cache, module cache and GOFLAGS of its own; its runner cases read fixtures captured from
-# real runners.
+# Job test: the Go CPU record's wrapper and runner. Its W12 case runs go test, go run, go vet and
+# go list, with the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+# through the wrapper over a scratch module that imports nothing, with a build cache, module cache
+# and GOFLAGS of its own; its runner cases read fixtures captured from real runners.
 harness_test(
     name = "go_cpu_test",
     src = "go-cpu.test.sh",
@@ -945,6 +952,7 @@ harness_test(
         "go-cpu-runner.py",
         "test-lib.sh",
     ],
+    tools = ["go"],
 )
 
 # Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
@@ -978,9 +986,9 @@ harness_test(
 # module go.work uses (//:go_work), with the other files of those modules linked in, since go
 # work sync reads their packages: each module's tree (//packages/envoy:tree holds
 # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
-# runner copies those trees. The host go downloads every module, and the go.mod of each version
-# a module's own graph names, from the proxy into the job's module cache: no-sandbox,
-# requires-network.
+# runner copies those trees. The go of the Go SDK the target holds, first on its PATH
+# (bazel/tools/defs.bzl), downloads every module, and the go.mod of each version a module's own
+# graph names, from the proxy into the job's module cache: no-sandbox, requires-network.
 harness_test(
     name = "check_go_work_sum",
     src = "check-go-work-sum.sh",
@@ -995,11 +1003,13 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
-# Job test: the legion release path check and the legion build it asks. It runs the host
-# go's go list and go build over scratch modules of its own, which write the job's build cache
-# (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
+# Job test: the legion release path check and the legion build it asks. It runs the go list and go
+# build of the Go SDK it holds, first on its PATH (bazel/tools/defs.bzl), over scratch modules of
+# its own, which write the job's build cache (GOCACHE): the sandbox mounts that read-only, so
+# no-sandbox.
 harness_test(
     name = "check_legion_release_paths_test",
     src = "check-legion-release-paths.test.sh",
@@ -1012,12 +1022,13 @@ harness_test(
         "test-lib.sh",
     ],
     tags = ["no-sandbox"],
+    tools = ["go"],
 )
 
 # Job test: the legion release path check and the legion build it asks, its second harness.
-# Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a scratch module
-# of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that read-only, so
-# no-sandbox, as check_legion_release_paths_test above.
+# Its build cases run go build, with the go of the Go SDK it holds, for linux/amd64 and darwin/arm64
+# over a scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
+# that read-only, so no-sandbox, as check_legion_release_paths_test above.
 harness_test(
     name = "release_build_legion_test",
     src = "release-build-legion.test.sh",
@@ -1027,6 +1038,7 @@ harness_test(
         "test-lib.sh",
     ],
     tags = ["no-sandbox"],
+    tools = ["go"],
 )
 
 # Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
@@ -1201,7 +1213,9 @@ harness_test(
 # "Check every configuration's targets, the reads of the targets that read more than they name,
 # the tree aggregates, the lock and pin inputs and the Go name lists against the Bazel graph": the
 # cases of ci-bazel-jobs.test.sh but every-test-file-in-a-target, which //bazel:test_inventory
-# runs. They ask Bazel about the tree, through a server of their own (bazel/sh/nested-bazel.sh).
+# runs. They ask Bazel about the tree, through a server of their own (bazel/sh/nested-bazel.sh),
+# and step-transitive-reads runs `go -C tools run ./models/cmd/models reads` with the go of the Go
+# SDK the target holds, first on its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "ci_bazel_jobs_test",
     timeout = "long",
@@ -1225,6 +1239,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # "Check every image a CI job fetches is a row of .github/ci-images.yaml": its tree mode, which
@@ -1733,8 +1748,9 @@ step_test(
 
 # Job ci-filters, the third check: no command or self-starting test binary links
 # testcontainers-go, by go list over the envoy and daemon modules of the checkout (the script finds
-# the repository from its own path), with the module cache go fills as it needs, so it runs in the
-# checkout. Not testcontainers_links_test, which is its harness's target (job test).
+# the repository from its own path), with the go of the Go SDK the target holds, first on its PATH
+# (bazel/tools/defs.bzl), and the module cache go fills as it needs, so it runs in the checkout.
+# Not testcontainers_links_test, which is its harness's target (job test).
 harness_test(
     name = "testcontainers_links",
     src = "testcontainers_links.py",
@@ -1749,6 +1765,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # The files of this package other packages' targets read, one filegroup for each package whose

@@ -42,11 +42,12 @@ bun_test(
 # build, unit docs/site): the build of the Dispatch dashboard the screenshots show (`bun run
 # build:web` in packages/dispatch), the screenshots (`bun run docs:media`, which boots Dispatch on
 # the e2e harness against the job's Postgres, DATABASE_URL) and the site's build (`bun run
-# docs:build`, whose generator builds six Go commands with the host go, then the listing of the
-# notices it writes), in that order, from the checkout, outside the sandbox, then the public-only
-# private-name check of the built site, as docs-site.yaml's build job runs it before its uploads:
-# the site's generated reference pages and copied media captions exist only after the build, so
-# no scan of the sources reads them. The job's uploads read what it writes there. Its data are
+# docs:build`, whose generator builds six Go commands with the go of the Go SDK it holds, then the
+# listing of the notices it writes), in that order, from the checkout, outside the sandbox, then
+# the public-only private-name check of the built site, as docs-site.yaml's build job runs it
+# before its uploads: the site's generated reference pages and copied media captions exist only
+# after the build. No scan of the sources reads them. The job's uploads read what it writes there.
+# Its data are
 # what those commands read, each as a label: this directory (its own outputs left out: dist,
 # .astro, media/.work), the install, the web app's build inputs (not its target: this one builds
 # it, with the pinned Bun and install it holds), the six commands' go_srcs (each command's whole Go
@@ -107,8 +108,8 @@ step_test(
     ],
 )
 
-# The six commands docs/site/scripts/build-binaries.sh builds with the host go, as their sources
-# (bazel/go:srcs.bzl): :build never runs a binary Bazel built, so Bazel compiles none of them.
+# The six commands docs/site/scripts/build-binaries.sh builds with :build's Go SDK, as their
+# sources (bazel/go:srcs.bzl): :build never runs a binary Bazel built, so Bazel compiles none of them.
 go_srcs(
     name = "commands_go_srcs",
     deps = [

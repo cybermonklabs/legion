@@ -65,8 +65,8 @@ _QUINT_ENV = {
 }
 
 # A leg runs alone (exclusive), as each leg had a runner of its own: its limit is measured against
-# a machine no other test shares. The host go needs the job's module cache, and the proxy for a
-# module it lacks (requires-network).
+# a machine no other test shares. The go of the Go SDK each target holds needs the job's module
+# cache, and the proxy for a module it lacks (requires-network).
 _LEG_TAGS = [
     "exclusive",
     "manual",

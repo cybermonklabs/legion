@@ -36,12 +36,12 @@ go_test(
         "main_test.go",
         "specifiers_test.go",
     ],
-    # TestASignalEndsTheCommandThroughItsDeferredCalls builds this command with the host go in the
-    # test's directory (its sources, and the workspace and module files that go reads), with
-    # GOPROXY=off, so from the module cache (GOMODCACHE) that setup-bazel restores from main's
-    # go-modules entry, which holds every module of the root go.work's graph, and
-    # TestSpecifiersPrintsTheFixturesResolutions copies the specifier pass's fixture from
-    # ../../internal/transform/testdata/specifiers.
+    # TestASignalEndsTheCommandThroughItsDeferredCalls builds this command with the go of the Go
+    # SDK the target holds, first on its PATH, in the test's directory (its sources, and the
+    # workspace and module files that go reads), with GOPROXY=off, so from the module cache
+    # (GOMODCACHE) that setup-bazel restores from main's go-modules entry, which holds every module
+    # of the root go.work's graph, and TestSpecifiersPrintsTheFixturesResolutions copies the
+    # specifier pass's fixture from ../../internal/transform/testdata/specifiers.
     data = [
         ":legion-carry_go_srcs",  # keep
         "//:go_work",  # keep
@@ -53,14 +53,20 @@ go_test(
     # //go:embed bridge.ts package.json bun.lock) only under this setting; the build passes the
     # test's environment on.
     env = {"GODEBUG": "embedfollowsymlinks=1"},  # keep
-    # The host go build writes the build cache that GOCACHE names: outside the sandbox, which
-    # mounts the runner's HOME read-only (.bazelrc). Its TypeScript tests start a bridge in Bun,
-    # which installs the bridge's TypeScript with `bun install --frozen-lockfile` from npm's
-    # registry.
+    # The go build writes the build cache that GOCACHE names: outside the sandbox, which mounts the
+    # runner's HOME read-only (.bazelrc). Its TypeScript tests start a bridge in Bun, which installs
+    # the bridge's TypeScript with `bun install --frozen-lockfile` from npm's registry.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The tree's Bun and jj (bazel/tools/defs.bzl's _GO_TOOLS), and the Go SDK that builds the
+    # command, each first on its PATH.
+    tools = [
+        "bun",
+        "go",
+        "jj",
+    ],
     deps = [
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
@@ -69,7 +75,7 @@ go_test(
     ],
 )
 
-# The command TestASignalEndsTheCommandThroughItsDeferredCalls builds with the host go, as its
+# The command TestASignalEndsTheCommandThroughItsDeferredCalls builds with the target's go, as its
 # sources (bazel/go:srcs.bzl): the test runs no binary Bazel built, so its run compiles none of it.
 # keep
 go_srcs(
