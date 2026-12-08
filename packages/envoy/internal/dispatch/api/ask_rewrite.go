@@ -189,7 +189,8 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteAnswer{}, project, true, err
 	}
 	s.publish(ctx, event)
-	s.detached.goDetached(func() { s.runAskRewrite(s.postContext(), run) })
+	rewriting := s.postContext()
+	s.detached.goDetached(rewriting, func() { s.runAskRewrite(rewriting, run) })
 	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
 }
 
