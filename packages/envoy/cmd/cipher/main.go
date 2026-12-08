@@ -995,7 +995,9 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 			return exitUsageError
 		}
 	}
-	return renewLoop(ctx, newClient(base), signer, enrollmentID, *podTokenFile, model, stderr, clock.Real())
+	code := renewLoop(ctx, newClient(base), signer, enrollmentID, *podTokenFile, model, stderr, clock.Real())
+	flushRenewalTrace(stderr)
+	return code
 }
 
 // tokenUnreadable is the ERROR a pod's renewer prints when it cannot read its token: it sends
@@ -1022,6 +1024,7 @@ func tokenUnreadable(enrollmentID string, err error) string {
 // code, so through a gap in its serving renew keeps the backoff the broker's lease bound walks
 // (leasetime), whatever wait a front door's 503 names.
 func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
+	trace := newRenewalTrace(enrollmentID)
 	backoff := model.BackoffInitial
 	for {
 		var token string
@@ -1029,11 +1032,13 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 		if podTokenFile != "" {
 			token, tokenErr = readPodToken(podTokenFile)
 		}
+		trace.attempt(tokenErr)
 		var expires time.Time
 		err := tokenErr
 		if err == nil {
 			expires, err = c.RenewEnrollment(ctx, signer, enrollmentID, token)
 		}
+		trace.answer(ctx, tokenErr, expires, err)
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0
@@ -1054,18 +1059,27 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 			} else {
 				fmt.Fprintf(stderr, "agent-secrets renew: %v; retrying in %s\n", err, wait)
 			}
-			if clk.Sleep(ctx, wait) != nil {
+			trace.sleep(wait)
+			err := clk.Sleep(ctx, wait)
+			trace.wake(err)
+			if err != nil {
 				return 0
 			}
 			backoff = model.NextBackoff(backoff)
 			continue
 		}
 		backoff = model.BackoffInitial
-		lease := expires.Sub(clk.Now())
+		now := clk.Now()
+		trace.now(now)
+		lease := expires.Sub(now)
 		if lease <= 0 {
 			lease = model.Unit
 		}
-		if clk.Sleep(ctx, leasetime.RenewAfter(lease)) != nil {
+		wait := leasetime.RenewAfter(lease)
+		trace.sleep(wait)
+		err = clk.Sleep(ctx, wait)
+		trace.wake(err)
+		if err != nil {
 			return 0
 		}
 	}

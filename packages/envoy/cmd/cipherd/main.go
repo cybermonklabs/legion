@@ -976,6 +976,7 @@ func main() {
 		EndServing: started.EndServing, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
+	flushRenewalTrace()
 }
 
 // secondSignalFindsServing takes the first two signals off again and then answers whether

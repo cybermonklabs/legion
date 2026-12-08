@@ -38,7 +38,7 @@ func startCipherdEarlyBuilds() func() {
 		waits = append(waits, cmdtest.StartBuildAtOnce(brokerCommand()))
 	}
 	outage := cmdtest.SelectedTopLevel("TestABrokerOutageLongerThanALease")
-	if outage || selectedCipherdTest(
+	if selectedCipherdTest(
 		"TestABrokerThatDiesBeforeServingRecordsNoServingBeat",
 		"TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction",
 		"TestARestrictedMembersMachineLoginEnrollsNothing",
@@ -47,7 +47,8 @@ func startCipherdEarlyBuilds() func() {
 		waits = append(waits, cmdtest.StartBuildAtOnce(brokerWithTestTimeUnitCommand()))
 	}
 	if outage {
-		waits = append(waits, cmdtest.StartBuildAtOnce(agentSecretsWithTestTimeUnitCommand()))
+		waits = append(waits, cmdtest.StartBuildAtOnce(outageBrokerCommand()))
+		waits = append(waits, cmdtest.StartBuildAtOnce(outageAgentSecretsCommand()))
 	}
 	if plainCLI {
 		waits = append(waits, cmdtest.StartBuild(agentSecretsCommand()))

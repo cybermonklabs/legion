@@ -2125,16 +2125,19 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 // the log miss it, yet its next phase enrolls an unmarked row). That release also drops
 // podTokenRatcheted and its partial index, which only the ratchet needs.
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
+	trace := beginRenewalTrace(id)
 	withToken := podToken != ""
 	var claims identity.PodClaims
 	if withToken {
 		var err error
 		if claims, err = s.verifyPodToken(ctx, podToken); err != nil {
+			trace.end()
 			return Renewal{}, err
 		}
 	}
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
+		trace.end()
 		return Renewal{}, err
 	}
 	defer tx.Rollback(ctx)
@@ -2150,40 +2153,55 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e`, id).
 		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &cred.Operator, &cred.Service, &cred.Subject, &credLive)
 	if errors.Is(err, pgx.ErrNoRows) {
+		trace.end()
 		return Renewal{}, ErrNotLive
 	}
 	if err != nil {
+		trace.end()
 		return Renewal{}, err
 	}
 	if err := s.heldCredentialEnded(kind, cred, credLive); err != nil {
+		trace.end()
 		return Renewal{}, err
 	}
 	switch {
 	case kind != "pod" && withToken:
+		trace.end()
 		return Renewal{}, ErrPodIdentity
 	case kind == "pod" && withToken:
 		if claims.PodUID != renewal.RuntimeID || subject == nil || claims.Subject != *subject {
+			trace.end()
 			return Renewal{}, ErrPodIdentity
 		}
 	case kind == "pod":
 		ratcheted, err := podTokenRatcheted(ctx, tx, renewal.RuntimeID)
 		if err != nil {
+			trace.end()
 			return Renewal{}, err
 		}
 		if ratcheted {
+			trace.end()
 			return Renewal{}, ErrPodTokenRequired
 		}
 		renewal.WithoutPodToken = true
 	}
-	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond) // as stored, as in Create
-	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
+	issued := time.Now()
+	renewal.LeaseExpires = issued.Add(s.Lease).Truncate(time.Microsecond) // as stored, as in Create
+	_, err = tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
 		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
-		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
+		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken)
+	trace.exec(issued, renewal.LeaseExpires, err)
+	if err != nil {
+		trace.end()
 		return Renewal{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	err = tx.Commit(ctx)
+	trace.commit(err)
+	if err != nil {
+		trace.end()
 		return Renewal{}, err
 	}
+	trace.end()
 	return renewal, nil
 }
 

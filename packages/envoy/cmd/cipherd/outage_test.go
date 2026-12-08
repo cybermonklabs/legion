@@ -69,6 +69,8 @@ import (
 // renewing moments after the renewal before it.
 func TestABrokerOutageLongerThanALease(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`gap >= lease*5/12`).
+	trace := &outageTrace{}
+	defer trace.drain(t)
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
@@ -110,8 +112,8 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	if err := os.WriteFile(memorySecretsFile, []byte(memorySecrets), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	brokerBinary := buildBrokerWithTestTimeUnit(t)
-	renewCLI := buildAgentSecretsWithTestTimeUnit(t)
+	brokerBinary := cmdtest.BuildCommand(t, outageBrokerCommand())
+	renewCLI := cmdtest.BuildCommand(t, outageAgentSecretsCommand())
 	// Started before either broker, so its cleanup runs after theirs and never waits on a
 	// connection to a broker still running.
 	front := startForwarder(t)
@@ -131,7 +133,9 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	}
 	serve := func() *brokerProcess {
 		t.Helper()
-		process := startBroker(t, brokerOptions{Binary: brokerBinary, Env: env})
+		process := startBroker(t, brokerOptions{Binary: brokerBinary, Env: env, NoWaitForListening: true})
+		trace.brokers = append(trace.brokers, process)
+		process.AwaitListening(t)
 		front.route(process.Addr)
 		return process
 	}
@@ -140,6 +144,8 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	ctx := context.Background()
 	db := connectToBroker(t, databaseURL)
+	trace.db = db
+	trace.probeOffsets(t, "startup")
 	// leaseOf answers an enrollment's lease_expires_at and the database's now(), so every
 	// comparison of the two is on Postgres's clock, the one the broker's liveness reads.
 	leaseOf := func(enrollmentID string) (expires, now time.Time) {
@@ -183,12 +189,14 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	}
 	const survivorUID = "survivor-pod"
 	survivorID := enrollKey(broker, launcher, survivorUID, strings.TrimSpace(string(thumbprint)), podToken(survivorUID, podAccount))
+	trace.id = survivorID
 	writeWhole(t, filepath.Join(keyDir, "enrollment"), survivorID+"\n")
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWhole(t, tokenFile, podToken(survivorUID, podAccount))
 	renew := exec.Command(renewCLI, "renew", "--pod-token-file", tokenFile)
 	renew.Env = append(agentSecretsEnv(front.url, keyDir), "AGENT_SECRETS_RENEW_TEST_SECOND="+unit.String())
 	renewer := cmdtest.Start(t, "agent-secrets renew", renew)
+	trace.renewer = renewer
 	renewerRunning := func(when string) {
 		t.Helper()
 		select {
@@ -248,6 +256,8 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		renewals := renewalsOf(t, db, survivorID)
 		return renewals, len(renewals) >= seen+2
 	})
+	trace.cadence = append(trace.cadence, renewals[seen], renewals[seen+1])
+	trace.seen = seen
 	gap := renewals[seen+1].expires.Sub(renewals[seen].expires)
 	if promised := lease / leasetime.RenewDivisor; gap <= lease*7/24 || gap >= lease*5/12 {
 		t.Fatalf("the survivor's renewer renewed its lease %s after the renewal before it; want a third of its %s lease, %s (leasetime.RenewAfter), nearer that than a quarter or a half of one:\n%s",
@@ -353,6 +363,8 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		renewerRunning("after the restart")
 		return leaseWrite{}, false
 	})
+	trace.restart = &renewed
+	trace.renewedBefore = renewedBefore
 	if left := renewed.expires.Sub(renewed.at); left < lease-2*unit || left > lease+unit {
 		t.Fatalf("the survivor's renewal against the second broker set its lease to run out %s after the renewal, want about %s", left, lease)
 	}
@@ -508,22 +520,6 @@ func agentSecretsCommand() cmdtest.Command {
 		Name: "agent-secrets",
 		Dir:  filepath.Join("..", "cipher"),
 		Env:  append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	}
-}
-
-// buildAgentSecretsWithTestTimeUnit builds cmd/cipher with the cipher_test_time_unit tag so
-// TestABrokerOutageLongerThanALease can run agent-secrets renew on AGENT_SECRETS_RENEW_TEST_SECOND.
-func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
-	t.Helper()
-	return cmdtest.BuildCommand(t, agentSecretsWithTestTimeUnitCommand())
-}
-
-func agentSecretsWithTestTimeUnitCommand() cmdtest.Command {
-	return cmdtest.Command{
-		Name:  "agent-secrets-test-time-unit",
-		Dir:   filepath.Join("..", "cipher"),
-		Flags: []string{"-tags", "cipher_test_time_unit"},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	}
 }
 
