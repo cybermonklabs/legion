@@ -6,6 +6,7 @@ body: |-
   The controller's admission reference says the same of the waiting line: Dispatch orders it in
   one board order across projects, in one band, and only a Dispatch release before that order
   decides priority bands, which `waitingLine.priority` then names.
+  The P0-bound help says that a bounded issue waits in delivery-rank order, not first by priority.
 time: 2026-12-07T06:47:33Z
 custom:
     Issue: pr7693

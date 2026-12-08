@@ -1429,7 +1429,13 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). " +
+            "Numeric levels do not order delivery rank. " +
+            "The admission line, the merge window and the next issue follow board rank. " +
+            "The following P0 effects remain until a later change retires them: " +
+            "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+            "and a holder's resolved level determines which cap counts it. " +
+            "To set 0, use a credential with the p0 scope " +
             "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
             "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
             "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
@@ -1583,7 +1589,13 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. " +
+            "Numeric levels do not order delivery rank. " +
+            "The admission line, the merge window and the next issue follow board rank. " +
+            "The following P0 effects remain until a later change retires them: " +
+            "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+            "and a holder's resolved level determines which cap counts it. " +
+            "A write that changes the issue's " +
             "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
             "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
             "its project's registered controller uses its own broker credential. The controller's credential must prove " +

@@ -18,6 +18,7 @@ body: |-
 
   The Dispatch command metadata includes `next-issue`: read a project's todo issues, exclude
   issues with an open ask or an unfinished blocker, and take Dispatch's delivery-rank order.
+  Numeric-level descriptions name the P0 admission effects that still apply.
 
   No project has a delivery-rank setting: project responses and `project.created` and
   `project.updated` events carry no `rank_order`, in place of the `rank_order`, and its

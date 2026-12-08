@@ -3339,8 +3339,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				//
 				// An issue that starts outside the cap is held here by the P0 bound alone, never
 				// by the cap: the bound is set and as many such issues as it allows hold a slot.
-				// It waits first in the line, where its priority places it (record.Waiting), and
-				// the pass says why.
 				if takes && rule.StartsOutsideCap(issue) {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)

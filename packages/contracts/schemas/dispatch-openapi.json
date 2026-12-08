@@ -5288,6 +5288,80 @@
         ]
       }
     },
+    "/api/v1/delivery-rank": {
+      "post": {
+        "description": "Read the delivery rank of up to 2000 issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. inherits says whether an issue's rank is another issue's own rank, and rank_source names that ultimate source. rank_chain lists a deterministic path of blocked_by links from that source to the requested issue, or an empty array for an own rank. rank_inputs lists all distinct readable unfinished dependents that can affect each key's rank, excluding the key itself, not only the winning source or path. done_boundary lists the distinct readable done issues blocked_by that key or one of its rank_inputs through a stored link; the walk stops at those issues until they reopen. rank_inputs and done_boundary are in key byte order, and all three arrays are present and non-null. Stack lending does not affect this order. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and appears in no explanation or count, as if it did not exist. A requested key of such an issue answers unread RANK_INPUT_MISSING, as a key that does not exist does. The refusal names neither key. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.",
+        "operationId": "postApiV1DeliveryRank",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryRankOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankOrder"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankOrderUnread"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project-in-body"
+      }
+    },
     "/api/v1/delivery/measures": {
       "get": {
         "description": "The four delivery measures and the default KPI targets for [from, to) (default the last 7 days) and the same facets the timeline takes: deploys a day, lead time (merge, first commit and open to production; open to merge), change failure rate per PR and per deploy (flags_source says whether stored flags fed it), time to restore, rework share, deploy-run success, a per-UTC-day series, the open P0 issues with no owner, and whether each target is met; 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
@@ -14246,7 +14320,7 @@
     },
     "/api/v1/projects/{key}/delivery-rank": {
       "post": {
-        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
         "operationId": "postApiV1ProjectsByKeyDeliveryRank",
         "parameters": [
           {
@@ -20192,11 +20266,6 @@
         "properties": {
           "band": {
             "enum": [
-              "P0",
-              "P1",
-              "P2",
-              "P3",
-              "none",
               "all"
             ],
             "type": "string"
@@ -22916,7 +22985,7 @@
           "priority": {
             "anyOf": [
               {
-                "description": "an issue priority, P0 to P3",
+                "description": "an issue priority, P0 to P3. Numeric levels do not order delivery rank. The admission line, the merge window and the next issue follow board rank. The following P0 effects remain until a later change retires them: starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, and a holder's resolved level determines which cap counts it.",
                 "maximum": 3,
                 "minimum": 0,
                 "type": "integer"
@@ -23204,13 +23273,6 @@
           },
           "proven_sessions": {
             "type": "boolean"
-          },
-          "rank_order": {
-            "enum": [
-              "priority_first",
-              "board_rank_alone"
-            ],
-            "type": "string"
           }
         },
         "required": [
@@ -24942,7 +25004,6 @@
           },
           "rank_order": {
             "enum": [
-              "priority_first",
               "board_rank_alone"
             ],
             "type": "string"
@@ -24963,6 +25024,55 @@
           "holders",
           "read_set",
           "hidden_inputs",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankOrder": {
+        "properties": {
+          "order": {
+            "items": {
+              "$ref": "#/components/schemas/OrderEntry"
+            },
+            "type": "array"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankOrderRequest": {
+        "properties": {
+          "issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "issues"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankOrderUnread": {
+        "properties": {
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unread": {
+            "$ref": "#/components/schemas/Unread"
+          }
+        },
+        "required": [
+          "unread",
           "read_at"
         ],
         "type": "object"
@@ -33048,6 +33158,45 @@
         ],
         "type": "object"
       },
+      "OrderEntry": {
+        "properties": {
+          "done_boundary": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "inherits": {
+            "type": "boolean"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "rank_chain": {
+            "items": {
+              "$ref": "#/components/schemas/RankLink"
+            },
+            "type": "array"
+          },
+          "rank_inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rank_source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "inherits",
+          "rank_chain",
+          "rank_inputs",
+          "done_boundary"
+        ],
+        "type": "object"
+      },
       "OutgoingReference": {
         "properties": {
           "artifact": {
@@ -34496,13 +34645,6 @@
           },
           "proven_sessions": {
             "type": "boolean"
-          },
-          "rank_order": {
-            "enum": [
-              "priority_first",
-              "board_rank_alone"
-            ],
-            "type": "string"
           }
         },
         "required": [
@@ -34893,6 +35035,21 @@
         },
         "required": [
           "queued"
+        ],
+        "type": "object"
+      },
+      "RankLink": {
+        "properties": {
+          "blocked_by": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "blocked_by"
         ],
         "type": "object"
       },
@@ -39387,7 +39544,7 @@
           "priority": {
             "anyOf": [
               {
-                "description": "an issue priority, P0 to P3",
+                "description": "an issue priority, P0 to P3. Numeric levels do not order delivery rank. The admission line, the merge window and the next issue follow board rank. The following P0 effects remain until a later change retires them: starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, and a holder's resolved level determines which cap counts it.",
                 "maximum": 3,
                 "minimum": 0,
                 "type": "integer"
