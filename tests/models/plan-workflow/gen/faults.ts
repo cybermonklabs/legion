@@ -374,6 +374,13 @@ export const FAULTS: Fault[] = [
     fixture: "add-cycle",
   },
   {
+    name: "version-wait-cycle",
+    cites: "R14, R16, INFRA-6542 plan v51",
+    rule: "Legion reads the candidate plan's waits when its owner proposes each later version, and refuses a cycle while retaining the accepted plan and its runtime and telling the proposing owner",
+    breaks: "completionOnFixtures",
+    fixture: "version-cycle",
+  },
+  {
     name: "refuse-cycle",
     cites: "R14",
     rule: "a plan where a task needs itself through other tasks is refused",

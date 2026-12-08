@@ -50,6 +50,7 @@ module deep_fault {
     else if (name == "ciNotice") wf::ciNotice(a.id)
     else if (name == "stop") wf::doStop(a.id)
     else if (name == "restart") wf::doRestart(a.id)
+    else if (name == "proposeVersion") wf::doProposeVersion
     else if (name == "reportDefect") wf::doReportDefect(a.id)
     else if (name == "rerunCi") wf::doRerunCi(a.id, a.res)
     else if (name == "returnByOwner") wf::doReturnByOwner(a.id)
@@ -78,6 +79,7 @@ module deep_fault {
   action ciNotice(t) = act("ciNotice", wf::arg(t))
   action stop(t) = act("stop", wf::arg(t))
   action restart(t) = act("restart", wf::arg(t))
+  action proposeVersion = act("proposeVersion", wf::arg(-1))
   action reportDefect(t) = act("reportDefect", wf::arg(t))
   action rerunCi(t, res) = act("rerunCi", wf::arg(t).with("res", res))
   action returnByOwner(t) = act("returnByOwner", wf::arg(t))
@@ -147,6 +149,7 @@ module faults_deep_test {
 
   // Rules of root spec version 40 where the model's variant4 departed from it.
   import deep_fault(FAULT = "add-wait-cycle", FIXTURE = "add-cycle") as awc
+  import deep_fault(FAULT = "version-wait-cycle", FIXTURE = "version-cycle") as vwc
 
   // Refusals and action faults.
   import deep_fault(FAULT = "refuse-needs-part", FIXTURE = "needs-added-part") as rp
@@ -403,4 +406,12 @@ module faults_deep_test {
     .then(aoc::startFix(1)).then(aoc::pass(1, false)).then(aoc::settle(1)).then(aoc::runFix(1))
     .then(aoc::endFix(1, false)).then(aoc::ciReport(1, "fail")).then(aoc::afterFix(1)).then(aoc::tellAttested(1))
     .then(aoc::ciNotice(1)).expect(not(aoc::completionOnFixtures))
+
+  // The earlier plan and its first version run before a second version introduces the cycle. Every act is offered
+  // under chains+uncoded; dropping only this delivery-time refusal leaves both merges waiting for an attester.
+  run versionWaitCycleDeepTest = vwc::init.then(vwc::startTask(0)).then(vwc::startTask(1))
+    .then(vwc::acquire(0)).then(vwc::acquire(1)).then(vwc::proposeVersion)
+    .then(vwc::pass(0, true)).then(vwc::settle(0)).then(vwc::ciPassed(0)).then(vwc::proposeVersion)
+    .then(vwc::pass(1, true)).then(vwc::settle(1)).then(vwc::ciPassed(1))
+    .expect(not(vwc::completionOnFixtures))
 }

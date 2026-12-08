@@ -134,6 +134,16 @@ module faults_test {
   import fault_basis(POLICY = "approved", FAULT = "action-subReport", REDUCED = true, CI_FAILURES = 1) as asrr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "action-restart", REDUCED = false, CI_FAILURES = 1) as ar from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "action-restart", REDUCED = true, CI_FAILURES = 1) as arr from "./faults"
+  pure val VERSION_CYCLE = FIXTURES.select(r => r.name == "version-cycle")[0]
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_CYCLE.with("reduce", false)],
+    DROP = "version-wait-cycle", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vwc from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_CYCLE],
+    DROP = "version-wait-cycle", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vwcr from "./workflow"
+  // As in deep_fault: accept either CI choice of reduction R1, without inserting a workflow act.
+  action versionCiPassed(t) = if (vwcr::state.ci.get(t) == "pass")
+    all { vwcr::state' = vwcr::state, vwcr::viol' = vwcr::viol } else vwcr::ciReport(t, "pass")
 
   run startNeedsTest = sn::initPlan(earlyPlan).then(sn::startTask(1)).expect(sn::viol.contains("startOrder"))
   run startNeedsReducedTest = snr::initPlan(earlyPlan).then(snr::startTask(1)).expect(snr::viol.contains("startOrder"))
@@ -605,4 +615,17 @@ module faults_test {
     .then(rswr::pass(2, false)).then(rswr::settle(1)).then(rswr::ciReport(1, "fail")).then(rswr::startFix(1))
     .then(rswr::runFix(1)).then(rswr::endFix(1, true)).then(rswr::afterFix(1)).then(rswr::acquire(2))
     .then(rswr::reportFailure(0, Set(1), -1)).then(rswr::settle(0)).expect(not(rswr::onlyAllowedStarts))
+
+  // A valid version first changes task 2's wait. The earlier workflow then pushes task 0's implementation.
+  // With version-wait-cycle dropped, the next version is accepted and both separate merges wait in a cycle.
+  run versionWaitCycleTest = vwc::initSetup(VERSION_CYCLE.with("reduce", false))
+    .then(vwc::startTask(0)).then(vwc::startTask(1)).then(vwc::acquire(0)).then(vwc::acquire(1))
+    .then(vwc::proposeVersion).then(vwc::pass(0, true)).then(vwc::settle(0)).then(vwc::ciReport(0, "pass"))
+    .then(vwc::proposeVersion).then(vwc::pass(1, true)).then(vwc::settle(1)).then(vwc::ciReport(1, "pass"))
+    .expect(not(vwc::completion))
+  run versionWaitCycleReducedTest = vwcr::initSetup(VERSION_CYCLE)
+    .then(vwcr::startTask(0)).then(vwcr::startTask(1)).then(vwcr::acquire(0)).then(vwcr::acquire(1))
+    .then(vwcr::proposeVersion).then(vwcr::pass(0, true)).then(vwcr::settle(0)).then(versionCiPassed(0))
+    .then(vwcr::proposeVersion).then(vwcr::pass(1, true)).then(vwcr::settle(1)).then(versionCiPassed(1))
+    .expect(not(vwcr::completion))
 }

@@ -6,6 +6,9 @@ module plan_form {
     attests: Set[int], hasAttests: bool, added: bool
   }
   type Plan = { name: str, tasks: int -> TaskDef, steps: int -> StepDef }
+  // A bounded later version, given by its owner. Setups list proposals in delivery order; init reads only the
+  // accepted plan. The version slice changes waits on the same task/step structure (`versionShape` below).
+  type Proposal = { owner: int, plan: Plan }
   type Shape = {
     tasks: int, parts: int, depth: int, steps: int, sharedKeys: int,
     separateMerges: int, longestChain: int
@@ -23,7 +26,7 @@ module plan_form {
   // twin (workflow.qnt, `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES` names them,
   // a plan of `PLANS` and a setup of `WITNESSES` none.
   type Setup = {
-    name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str]
+    name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str], proposals: List[Proposal]
   }
   // The two scopes of the reduction (workflow.qnt, `REDUCE_OUTSIDE`; README.md, "Reductions"): the moves
   // of Legion, by name, that an act of an agent, the environment or the owner may come before; every
@@ -93,6 +96,18 @@ module plan_form {
   pure def restrict(p: Plan, ts: Set[int]): Plan = p.with("tasks", ts.mapBy(t => p.tasks.get(t)))
     .with("steps", stepIds(p).filter(s => ts.contains(p.steps.get(s).task)).mapBy(s => p.steps.get(s)))
 
+  // The later-version bound: tasks, steps, owners and part reservations stay fixed. Needs, separate merges and
+  // explicit attestation targets may change, so a proposal can introduce waits that the accepted plan did not have.
+  // Adding/removing tasks, changing steps and text-only versions are outside this slice; R10's added parts and
+  // R16's existing restart remain separate actions. This is an input bound, not an additional refusal of R14.
+  pure def versionShape(before: Plan, after: Plan): bool =
+    taskIds(before) == taskIds(after) and before.steps == after.steps and taskIds(before).forall(t => {
+      val d = before.tasks.get(t)
+      val n = after.tasks.get(t)
+      d.with("needs", n.needs).with("merges", n.merges).with("attests", n.attests)
+        .with("hasAttests", n.hasAttests) == n
+    })
+
   // F-D: the early-start arm of first/fixes.go:waitCycle. Its L(t) is the
   // last-group report barrier, and its M(t) is finalization (including merge).
   // Separate starts, and extend the same edges to parents, parts, and merges.
@@ -143,9 +158,9 @@ module plan_form {
   // R14. Version 40 refuses an attester keyed to an implementation step of its target and a cycle of waits; version
   // 37 refuses a keyed attester only where every attester of the task is keyed, and two joined steps with one key.
   // Version 40 reads the waits at each version of the plan and at each part that a sub-owner adds: here, among the
-  // tasks that the plan holds at its start (`initialTasks`), and workflow.qnt's rule add-wait-cycle at each added part.
-  // A later version of the model adds no task (workflow.qnt, `restart`), so it brings no wait to read.
-  pure def refusals(p: Plan, text: str): Set[str] = {
+  // tasks that the plan holds at its start (`initialTasks`), and workflow.qnt's rules version-wait-cycle and
+  // add-wait-cycle when the owner proposes a later version or the sub-owner adds a part.
+  pure def refusalsAt(p: Plan, text: str, present: Set[int]): Set[str] = {
     val ts = taskIds(p)
     val ss = stepIds(p)
     val impls = ts.filter(t => implTask(p, t))
@@ -170,10 +185,11 @@ module plan_form {
         val d = p.steps.get(s)
         group(p, d.task, d.pos).exists(u => u != s and p.steps.get(u).agent == d.agent)
       })),
-      ("wait-cycle", isV40(text) and waitCycle(restrict(p, initialTasks(p))))
+      ("wait-cycle", isV40(text) and waitCycle(restrict(p, present)))
     )
     checks.filter(c => c._2).map(c => c._1)
   }
+  pure def refusals(p: Plan, text: str): Set[str] = refusalsAt(p, text, initialTasks(p))
 
   pure def shape(p: Plan): Shape = {
     val ts = initialTasks(p)

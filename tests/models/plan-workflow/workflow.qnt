@@ -86,7 +86,8 @@ module workflow {
     "merger-at-attested",    // R7, R13
     "replay-ended-notice",   // R24
     "return-waits-fix",      // R7, R7a
-    "add-wait-cycle"         // R10, R14
+    "add-wait-cycle",        // R10, R14
+    "version-wait-cycle"     // R14, R16
   )
   // A guard of rule `name` of RULES: `condition`, or true in a run that drops the rule.
   pure def rule(w: WorkflowState, name: str, condition: bool): bool = condition or name == w.info.drop
@@ -109,8 +110,8 @@ module workflow {
     ciFails: int -> int, cleanups: int -> int, mergeRefusals: int -> int,
     stops: int, versions: int, defects: int
   }
-  // Every fact that depends only on the run (its plan, text, bounds and fault), computed once by
-  // `facts` from plan_form.qnt's definitions. It never changes after init.
+  // Every fact that depends only on the accepted plan, text, bounds and fault, computed by `facts` from
+  // plan_form.qnt's definitions. Only acceptance of a later version replaces it; VERSIONS=0 keeps it constant.
   type Info = {
     name: str, text: str, bounds: Bounds, reduce: bool, twins: Set[str], drop: str,
     tasks: Set[int], steps: Set[int], taskOf: int -> int, roleOf: int -> Role,
@@ -138,6 +139,10 @@ module workflow {
     restarted: Set[int], tookHead: bool, joinedReturn: bool, nextChanged: bool,
     sent: int -> Offer, toTell: int -> Offer,
     probeBack: int -> ProbeBack,
+    // Only setups with explicit proposals retain their accepted plan and pending candidates here. The first
+    // entry is accepted; each later entry is a proposal, unread by admission. With no proposals (in particular
+    // every existing VERSIONS=0 plan) this is the constant empty list and no new action is enabled.
+    versions: List[Proposal],
     // The completion measure of this state (`measure`), a function of the rest: each step computes the
     // measure of the state it reaches alone and compares it with this one.
     measured: List[int]
@@ -237,7 +242,7 @@ module workflow {
   // Whether text `text` admits plan p as a plan of PLANS, whose setups drop DROP (workflow_test.qnt).
   pure def accepts(p: Plan, text: str): bool = admits(planSetup(p, text))
   pure def planSetup(p: Plan, text: str): Setup = {
-    name: "", plan: p, text: text, reduce: REDUCE, twins: Set(),
+    name: "", plan: p, text: text, reduce: REDUCE, twins: Set(), proposals: [],
     bounds: {
       k: K, ciFails: CI_FAILS, ciTasks: taskIds(p), cleanups: CLEANUPS, mergeRefusals: MERGE_REFUSALS,
       stops: STOPS, versions: VERSIONS, defects: DEFECTS
@@ -286,6 +291,7 @@ module workflow {
       repairing: Set(), announce: Set(), paused: Set(), restarted: Set(),
       tookHead: false, joinedReturn: false, nextChanged: false,
       sent: ts.mapBy(_ => noOffer), toTell: ts.mapBy(_ => noOffer), probeBack: ts.mapBy(_ => noProbe),
+      versions: if (b.versions == 0 or r.proposals == []) [] else [{ owner: 0, plan: r.plan }].concat(r.proposals),
       measured: List()
     }
     all {
@@ -1078,6 +1084,69 @@ module workflow {
   }
   action stop(t) = all { othersMayAct(state), doStop(t) }
 
+  // R14/R16: a setup supplies a finite sequence of actual candidate plans, not restarts. Delivery is an owner's
+  // act while the issue runs, spending the same bounded version budget as `restart`. The input bound keeps the
+  // task/step structure (`versionShape`); each candidate can change needs, merges and attestation targets.
+  // Admission never reads a candidate's refusals. In particular a future wait cycle does not reject the earlier
+  // valid plan. The accepted entry stays first after either answer, followed by proposals not delivered yet.
+  pure def canProposeVersion(w: WorkflowState): bool =
+    if (not(v40(w)) or w.left.versions == 0 or w.versions.length() <= 1) false
+    else w.present.exists(t => started(w, t)) and versionShape(w.versions[0].plan, w.versions[1].plan)
+  pure def changedTasks(before: Plan, after: Plan): Set[int] =
+    taskIds(before).filter(t => before.tasks.get(t) != after.tasks.get(t))
+  pure def versionRefusals(w: WorkflowState): Set[str] = {
+    val before = w.versions[0].plan
+    val proposal = w.versions[1]
+    val after = proposal.plan
+    val changed = changedTasks(before, after)
+    // R16: a structural change is allowed only on an unstarted or stopped task written by this owner. Text is
+    // outside Plan's representation; these candidates cannot use the text-only exception to change waits.
+    val immutable = changed.exists(t => owner(before, t) != proposal.owner or
+      not(Set(Wait, Stopped).contains(w.phase.get(t))))
+    // R14 also refuses a newly added attestation of a task already done, even on an otherwise editable task.
+    val doneTarget = stepIds(after).exists(s =>
+      targets(after, s).exclude(targets(before, s)).exists(t => w.phase.get(t) == Done))
+    val cycleFault = rule(w, "version-wait-cycle", false)
+    refusalsAt(after, w.info.text, w.present).exclude(if (cycleFault) Set("wait-cycle") else Set())
+      .union(addIf(immutable, "version-task")).union(addIf(doneTarget, "attests-done"))
+  }
+  // The restart effect shared by the unchanged-plan restart and an accepted edit of a stopped task. It does not
+  // spend a second version or change an agent's session.
+  pure def restartTasks(w: WorkflowState, roots: Set[int]): WorkflowState = {
+    val affected = roots.map(t => w.info.subtree.get(t).intersect(w.present)
+      .filter(u => u == t or w.phase.get(u) == Stopped)).flatten()
+    val steps = affected.map(u => stepsOf(w, u)).flatten()
+    w.with("phase", affected.fold(w.phase, (m, u) => m.set(u, Wait)))
+      .with("pos", affected.fold(w.pos, (m, u) => m.set(u, -1)))
+      .with("offers", affected.fold(w.offers, (m, u) => m.set(u, Set())))
+      .with("passes", w.passes.filter(v => not(steps.contains(v.step)) or w.phase.get(v.target) == Done))
+      .with("restarted", w.restarted.union(affected))
+  }
+  action doProposeVersion = all {
+    canProposeVersion(state),
+    {
+      val w = state
+      val proposal = w.versions[1]
+      val refused = versionRefusals(w) != Set()
+      val accepted = if (refused) w.versions[0] else proposal
+      val delivered = w.with("versions", [accepted].concat(w.versions.tail().tail()))
+        .with("left", w.left.with("versions", w.left.versions - 1))
+      // A refusal changes only delivery bookkeeping, its budget, its measure and the proposing owner's notice.
+      // Do not normalize or capture runtime state on this path: no accepted task or running agent changed.
+      if (refused) applyStep(delivered.with("notices", w.notices.union(Set((proposal.owner, "version-refused")))),
+        "proposeVersion", arg(proposal.owner))
+      else {
+        val r: Setup = {
+          name: "", plan: proposal.plan, text: w.info.text, bounds: w.info.bounds,
+          reduce: w.info.reduce, twins: w.info.twins, proposals: []
+        }
+        val stopped = changedTasks(w.versions[0].plan, proposal.plan).filter(t => w.phase.get(t) == Stopped)
+        recordStep(restartTasks(delivered.with("info", facts(r)), stopped), "proposeVersion", arg(proposal.owner))
+      }
+    }
+  }
+  action proposeVersion = all { othersMayAct(state), doProposeVersion }
+
   // R16: a later plan version restarts a stopped task at its first group. DROP = "action-restart" turns the
   // restart off, the control of `restartable`.
   pure def canRestart(w, t) = actionOn(w, "action-restart") and w.left.versions > 0 and
@@ -1086,13 +1155,7 @@ module workflow {
     canRestart(state, t),
     {
       val w = state
-      val affected = w.info.subtree.get(t).intersect(w.present).filter(u => u == t or w.phase.get(u) == Stopped)
-      val steps = affected.map(u => stepsOf(w, u)).flatten()
-      val updated = w.with("phase", affected.fold(w.phase, (m, u) => m.set(u, Wait)))
-        .with("pos", affected.fold(w.pos, (m, u) => m.set(u, -1)))
-        .with("offers", affected.fold(w.offers, (m, u) => m.set(u, Set())))
-        .with("passes", w.passes.filter(v => not(steps.contains(v.step)) or w.phase.get(v.target) == Done))
-        .with("restarted", w.restarted.union(affected)).with("left", w.left.with("versions", w.left.versions - 1))
+      val updated = restartTasks(w, Set(t)).with("left", w.left.with("versions", w.left.versions - 1))
       recordStep(updated, "restart", arg(t))
     }
   }
@@ -1146,7 +1209,7 @@ module workflow {
       .union(offerAction("close", -1, canClose(w)))
   }
   // The agents', the environment's and the owner's actions: pass, fail, takeHead, endFix, subReport, ciReport, merge,
-  // refuseMerge, reportDefect, stop, restart, rerunCi and returnByOwner.
+  // refuseMerge, reportDefect, stop, restart, proposeVersion, rerunCi and returnByOwner.
   pure def otherMoves(w: WorkflowState): Set[(str, Args)] = {
     val tasks = w.info.tasks.map(t => Set(
       offerAction("takeHead", t, canTakeHead(w, t)),
@@ -1169,7 +1232,7 @@ module workflow {
           .map(g => ("fail", arg(s).with("targets", js).with("ret", g)))).flatten()
       reports.union(failures)
     }).flatten()
-    tasks.union(steps)
+    tasks.union(steps).union(offerAction("proposeVersion", -1, canProposeVersion(w)))
   }
   // A CI pass of a task that the run's bounds give no CI failure is not reported while its task runs, unless
   // nothing else can happen: nothing reads it there, and a later write resets it. The pass that came while the
@@ -1228,6 +1291,7 @@ module workflow {
           all { move._1 == "ciNotice", ciNotice(a.id) },
           all { move._1 == "stop", doStop(a.id) },
           all { move._1 == "restart", doRestart(a.id) },
+          all { move._1 == "proposeVersion", doProposeVersion },
           all { move._1 == "rerunCi", doRerunCi(a.id, a.res) },
           all { move._1 == "returnByOwner", doReturnByOwner(a.id) },
           all { move._1 == "reportDefect", doReportDefect(a.id) },

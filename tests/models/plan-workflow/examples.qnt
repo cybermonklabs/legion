@@ -151,6 +151,16 @@ module examples {
     Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(3, 0, Impl, 3), 3 -> sd(4, 0, Impl, 4),
         4 -> sd(5, 0, Test, 5), 5 -> sd(6, 0, Review, 6)))
 
+  // R14/R16: two independent implementations and their separate attesters. The first later version makes tester 2
+  // wait for task 1's merge, still acyclic. The next makes reviewer 3 wait for task 0's merge too: mergeCycle's
+  // cycle, introduced only after the earlier workflow ran. All four tasks merge explicitly so these edits change
+  // no already-started task's merge choice.
+  pure val versionBase = mergeCycle.with("name", "version-cycle").with("tasks", mergeCycle.tasks
+    .setBy(2, t => t.with("needs", Set(0)).with("merges", true))
+    .setBy(3, t => t.with("needs", Set(1)).with("merges", true)))
+  pure val versionValid = versionBase.with("tasks", versionBase.tasks.setBy(2, t => t.with("needs", Set(0, 1))))
+  pure val versionCycle = versionValid.with("tasks", versionValid.tasks.setBy(3, t => t.with("needs", Set(0, 1))))
+
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
     mergeCycle, multitarget, noAttester, oldinput, plainCycle, refusedMerge, serialClean, serial, stale, stopped,
@@ -169,7 +179,7 @@ module examples {
   // Its name is what a fault's test in faults_deep_test.qnt names (`FIXTURE`; the fault's `fixture` in
   // gen/faults.ts).
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
-    { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins }
+    { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, proposals: [] }
 
   // The setup of each fault test of faults_test.qnt: its plan and text, and the bounds that its
   // counterexample uses, without a stop, a later version or a defect that only spends the owner's
@@ -278,6 +288,10 @@ module examples {
     fixture("merge-cycle", mergeCycle, "approved", noBounds, Set("completion")),
     // add-wait-cycle: GitHub refuses task 0's merge once, and its sub-owner adds task 2, whose waits form a cycle.
     fixture("add-cycle", addCycle, "approved", noBounds.with("mergeRefusals", 1), Set("completion")),
+    // version-wait-cycle: delivery, not init, reads each candidate's waits. Two proposals share the version budget
+    // with the unchanged-plan restart; neither is a restart, and the second must preserve the accepted runtime.
+    fixture("version-cycle", versionBase, "approved", noBounds.with("versions", 2), Set("completion"))
+      .with("proposals", [{ owner: 0, plan: versionValid }, { owner: 0, plan: versionCycle }]),
     // Finding 7 (README.md, "Findings"; workflow_test.qnt, doneTargetRestartFindingTest): the tester
     // passes both, task 0 becomes done, the owner stops task 2 and a later version starts it again,
     // the tester fails both, task 0 stays done, task 1 returns and its implementer pushes, the tester

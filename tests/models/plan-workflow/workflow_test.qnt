@@ -60,8 +60,16 @@ module workflow_test {
   pure val INDEPENDENT: Setup = fixtureNamed("independent")
   pure val STOPPED_CI_FAIL: Setup = fixtureNamed("stopped-ci-fail")
   pure val ADD_CYCLE: Setup = fixtureNamed("add-cycle").with("reduce", false)
+  pure val VERSION_CYCLE: Setup = fixtureNamed("version-cycle").with("reduce", false)
+  pure val VERSION_RUNNING: Setup = VERSION_CYCLE.with("name", "version-running").with("proposals",
+    [{ owner: 0, plan: versionBase.with("tasks", versionBase.tasks.setBy(0, t => t.with("merges", false))) }])
+  pure val VERSION_OWNER: Setup = VERSION_CYCLE.with("name", "version-owner")
+    .with("proposals", [{ owner: 77, plan: versionValid }])
+  pure val VERSION_STOPPED: Setup = VERSION_CYCLE.with("name", "version-stopped")
+    .with("bounds", VERSION_CYCLE.bounds.with("stops", 1)).with("proposals", [{ owner: 0, plan: versionValid }])
   import workflow(PLANS = [], TEXTS = Set("approved"),
-    SETUPS = [STALE_TWICE, SHARED_PART, INDEPENDENT, STOPPED_CI_FAIL, ADD_CYCLE], DROP = "", FOCUS = "", REDUCE = true,
+    SETUPS = [STALE_TWICE, SHARED_PART, INDEPENDENT, STOPPED_CI_FAIL, ADD_CYCLE,
+      VERSION_CYCLE, VERSION_RUNNING, VERSION_OWNER, VERSION_STOPPED], DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,
     DEFECTS = 0, WITNESS_FLAGS = true) as wx from "./workflow"
   // v37, the text of root spec version 37, which only the tests of findings 1 to 7 run (README.md, "Findings"),
@@ -788,4 +796,66 @@ module workflow_test {
     .then(w::nextChange).then(w::close)
     .expect(w::completion and w::state.closed and w::state.retros.get(1) == 1 and w::state.merges.get(1) == 1 and
       w::viol == Set())
+
+  // R14/R16: init accepts the earlier plan, not either candidate. The owner first gives an acyclic edit of task 2,
+  // while both implementers run. It changes the accepted waits without ending, starting or restarting a step.
+  pure val versionPlansTest = assert(and {
+    refusals(versionBase, "approved") == Set(), refusals(versionValid, "approved") == Set(),
+    refusals(versionCycle, "approved") == Set("wait-cycle")
+  })
+  action versionRunning = wx::initSetup(VERSION_CYCLE).then(wx::startTask(0)).then(wx::startTask(1))
+    .then(wx::acquire(0)).then(wx::acquire(1))
+    .expect(wx::state.versions[0].plan == versionBase and wx::state.left.versions == 2 and
+      wx::state.sst.get(0) == wx::Active and wx::state.sst.get(1) == wx::Active)
+  action validVersion = versionRunning.then(wx::proposeVersion)
+    .expect(wx::state.versions[0].plan == versionValid and wx::state.info == wx::facts(VERSION_CYCLE.with("plan", versionValid))
+      and wx::state.info.needs.get(2) == Set(0, 1) and wx::state.left.versions == 1 and
+      wx::state.phase.get(2) == wx::Wait and wx::state.sst.get(0) == wx::Active and
+      wx::state.sst.get(1) == wx::Active and wx::state.restarted == Set() and wx::state.notices == Set() and
+      wx::viol == Set())
+    .then(wx::pass(0, true)).then(wx::settle(0)).then(wx::ciReport(0, "pass"))
+    .expect(wx::state.head.get(0) == Set(1) and wx::state.writes.get(0) == 1 and
+      wx::state.phase.get(0) == wx::Last and wx::state.sst.get(1) == wx::Active and wx::viol == Set())
+  run validVersionTest = validVersion.expect(wx::completion and wx::measureDecreases)
+
+  // Compare the whole state across the refusal. Only the delivered proposal, version budget, owner notice and
+  // derived measure change; this includes the accepted plan/facts, every runtime map, reports, heads and sessions.
+  action refusedVersionPreserves = {
+    val before = wx::state
+    val expected = before.with("versions", [before.versions[0]])
+      .with("left", before.left.with("versions", before.left.versions - 1))
+      .with("notices", before.notices.union(Set((0, "version-refused"))))
+    all {
+      wx::versionRefusals(before) == Set("wait-cycle"),
+      wx::otherMoves(before).contains(("proposeVersion", wx::arg(-1))),
+      wx::proposeVersion
+    }.expect(wx::state == expected.with("measured", wx::measure(expected)))
+  }
+  // After refusing the second version, the accepted earlier workflow still runs to its unchanged end: reviewer 3
+  // releases task 1's merge, which releases tester 2, which releases task 0's merge, and the issue closes.
+  run refusedVersionTest = validVersion.then(refusedVersionPreserves)
+    .expect(wx::state.versions[0].plan == versionValid and wx::state.left.versions == 0 and
+      wx::state.notices.contains((0, "version-refused")) and wx::viol == Set())
+    .then(wx::pass(1, true)).then(wx::settle(1)).then(wx::ciReport(1, "pass"))
+    .then(wx::startTask(3)).then(wx::acquire(3)).then(wx::pass(3, false)).then(wx::settle(3))
+    .then(wx::tellAttested(1)).then(wx::lastDone(1)).then(wx::merge(1))
+    .then(wx::lastDone(3)).then(wx::ciReport(3, "pass")).then(wx::merge(3))
+    .then(wx::startTask(2)).then(wx::acquire(2)).then(wx::pass(2, false)).then(wx::settle(2))
+    .then(wx::tellAttested(0)).then(wx::lastDone(0)).then(wx::merge(0))
+    .then(wx::lastDone(2)).then(wx::ciReport(2, "pass")).then(wx::merge(2)).then(wx::close)
+    .expect(wx::state.closed and wx::completion and wx::viol == Set())
+
+  run versionRunningTaskRefusedTest = wx::initSetup(VERSION_RUNNING).then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::versionRefusals(wx::state) == Set("version-task"))
+    .then(wx::proposeVersion).expect(wx::state.versions[0].plan == versionBase and
+      wx::state.sst.get(0) == wx::Active and wx::state.notices == Set((0, "version-refused")) and wx::viol == Set())
+  run versionOtherOwnerRefusedTest = wx::initSetup(VERSION_OWNER).then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::versionRefusals(wx::state) == Set("version-task"))
+    .then(wx::proposeVersion).expect(wx::state.versions[0].plan == versionBase and
+      wx::state.notices == Set((77, "version-refused")) and wx::viol == Set())
+  run versionStoppedTaskTest = wx::initSetup(VERSION_STOPPED).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::stop(2)).then(wx::proposeVersion)
+    .expect(wx::state.versions[0].plan == versionValid and wx::state.phase.get(2) == wx::Wait and
+      wx::state.pos.get(2) == -1 and wx::state.restarted == Set(2) and wx::state.sst.get(0) == wx::Active and
+      wx::state.subst.get(0) == -1 and wx::state.subst.get(2) == -1 and wx::viol == Set())
 }
