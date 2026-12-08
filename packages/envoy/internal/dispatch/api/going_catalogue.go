@@ -103,12 +103,6 @@ type GoingUndo struct {
 // dispatch_issue_update's rows are one, PATCH /api/v2/issues/{key}, whose body takes the
 // status-change options.
 var goingToolRoutesV2 = map[string][]goingToolRoute{
-	"dispatch_rewrite_ask": {{
-		Method: http.MethodPost, Pattern: "/api/v2/asks/{id}/rewrites", Path: map[string]string{"id": "ask"},
-	}},
-	"dispatch_define_words": {{
-		Method: http.MethodPost, Pattern: "/api/v2/definitions", Path: map[string]string{},
-	}},
 	"dispatch_issue": {{
 		Method: http.MethodPost, Pattern: "/api/v2/issues", Path: map[string]string{},
 		Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
