@@ -141,11 +141,13 @@ filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
         # guide_and_skill_texts_test.go and waiting_line_texts_test.go read legion.yaml.example.
-        # role_model_doc_test.go reads operator-route/README.md. way_back_doc_test.go reads every
-        # Markdown file of docs/rollbacks, from the directory as it stands.
+        # role_model_doc_test.go reads operator-route/README.md and operator-route/overlay.yml.
+        # way_back_doc_test.go's shippedPages reads every Markdown file of docs/rollbacks except
+        # its README.md, and of docs/rollbacks/sections, from the directories as they stand.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+        "deploy/kubernetes/operator-route/overlay.yml",
+    ] + glob(["docs/rollbacks/*.md", "docs/rollbacks/sections/*.md"]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 

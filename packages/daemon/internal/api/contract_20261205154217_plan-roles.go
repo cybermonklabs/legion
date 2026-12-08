@@ -5,7 +5,8 @@ package api
 // whose `type` and `model` are the role's type and model and whose text is its prompt, and a step
 // of a task names that role as it names any other; it refuses (`PLAN_REFUSED`) a role whose name or
 // type the step record cannot hold, a name the deployment or Legion holds already, a name Legion
-// gives a second or later agent of another role, a model the deployment does not list, a key whose
+// gives a second or later agent of another role, a role whose second or later agent Legion would
+// name as a role of the deployment, a model the deployment does not list, a key whose
 // steps name roles of two models or two harnesses, a step of the key owner on a model that is not
 // the owner's, a later version that changes a role a step of the running task names, under
 // Kubernetes an agent whose physical slot name does not end in a letter or digit, under Kubernetes
