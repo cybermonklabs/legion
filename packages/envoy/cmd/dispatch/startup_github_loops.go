@@ -138,6 +138,9 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	// windowLoops is how many merge-window loops this start schedules, which a process with the
+	// test hooks reports below; the listening line comes after that report.
+	windowLoops := 0
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
@@ -162,8 +165,12 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
+		windowLoops = 2
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
+	}
+	if boot.TestHooksEnabled {
+		slog.Info("dispatch: test merge window loops scheduled", "loops", windowLoops)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead

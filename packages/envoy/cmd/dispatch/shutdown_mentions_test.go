@@ -198,14 +198,14 @@ func newHandoverListener(t *testing.T) *handoverListener {
 	return l
 }
 
-// awaitSends waits up to 10 s for n sends to arrive, and fails the test with process's output when
-// they do not.
+// awaitSends waits for n sends to arrive, and names the process's output when the sends never
+// arrive.
 func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n int) {
 	t.Helper()
 	for range n {
 		select {
 		case <-l.arrived:
-		case <-time.After(10 * time.Second):
+		case <-testwait.Context(t).Done():
 			t.Fatalf("the mention's sends never all reached the listener:\n%s", process.Output.String())
 		}
 	}

@@ -347,10 +347,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1"}})
 	// The unheld boot runs the step's first phase before it serves, over every row the base release
-	// wrote, so it takes longer than a held boot does.
-	if err := current.healthyWithin(3 * time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	// wrote, so it takes longer than a held boot does; the wait for it has no bound of its own.
+	current.waitHealthy(t)
 	owed := -1.0
 	for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(time.Second) {
 		if member, present := healthzMembers(t, current)["decisions_step_owed"].(float64); present {
