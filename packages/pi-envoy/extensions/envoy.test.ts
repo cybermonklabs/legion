@@ -21420,11 +21420,15 @@ console.log(JSON.stringify(args));
         });
       }
 
-      for (const [name, result] of [
-        ["refusal", { handled: "terminal-only" }],
-        ["output", { handled: "prompt", output: "Prompt submitted." }],
-      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
-        test(`recovers the actual slash ${name} after its reply post fails without rerunning the input`, async () => {
+      for (const [name, result, outcome] of [
+        ["refusal", { handled: "terminal-only" }, "refused"],
+        ["output", { handled: "prompt", output: "Prompt submitted." }, "ran"],
+      ] as const satisfies readonly (readonly [
+        string,
+        UserInputResult,
+        DeliveryReplyArgs["command_outcome"],
+      ])[]) {
+        test(`recovers the actual slash ${name} and its outcome after its reply post fails without rerunning the input`, async () => {
           const slug = `slash-${name}-failed-post`;
           const body = "/example";
           const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
@@ -21487,6 +21491,7 @@ console.log(JSON.stringify(args));
                   name === "refusal"
                     ? "/example runs only in the session's own terminal; nothing was sent."
                     : "Prompt submitted.",
+                command_outcome: outcome,
               },
             ]);
             if (name === "refusal") {
@@ -21499,6 +21504,38 @@ console.log(JSON.stringify(args));
           }
         });
       }
+
+      // A reply-pending receipt an earlier build wrote holds the reply's body and no outcome.
+      test("recovers the body of an earlier build's failed slash reply, with no outcome", async () => {
+        const body = "/example runs only in the session's own terminal; nothing was sent.";
+        const recovered = await bootDirectSession("slash-earlier-build-failed-post", {
+          entries: [
+            {
+              type: "custom",
+              customType: COMMAND_RECEIPT_ENTRY,
+              data: {
+                session_id: "ses_delivery",
+                message_id: DIRECT_MESSAGE_ID,
+                attempt: 1,
+                state: "reply-pending",
+                body,
+              },
+            },
+          ],
+          sendUserInput: async () => {
+            throw new Error("a failed-post command ran again");
+          },
+        });
+        await recovered.heartbeat();
+        await recovered.replied(1);
+        await settle();
+        await recovered.heartbeat();
+        expect(recovered.replies.map((reply) => reply.body)).toEqual([
+          { actor: { kind: "session", id: "ses_delivery" }, attempt: 1, body },
+        ]);
+        expect(recovered.inputs).toEqual([]);
+        expect(recovered.sends).toEqual([]);
+      });
 
       for (const [name, first] of [
         ["a command", async () => ({ handled: "command" as const, output: "done" })],

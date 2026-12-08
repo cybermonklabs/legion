@@ -41,14 +41,6 @@ export const MOVED_COMMAND_REFUSAL =
 export const INTERRUPTED_COMMAND_REPLY =
   "The session ended before it confirmed this command's result. The result is unknown. The command was not run again.";
 
-/** A returned command never runs again; a host's fixed refusal wins over an unknown result. */
-export function commandRecoveryReply(
-  status: string | undefined,
-  refusal: string | undefined
-): string {
-  return refusal ?? (status === "interrupted" ? INTERRUPTED_COMMAND_REPLY : MOVED_COMMAND_REFUSAL);
-}
-
 /**
  * Transcript entry recording one attempt of a person's direct message this session delivered, as
  * a card or as a turn: `{ message_id, attempt }`. Written before the card or turn goes out and

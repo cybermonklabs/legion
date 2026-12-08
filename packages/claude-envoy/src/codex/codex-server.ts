@@ -1281,13 +1281,14 @@ function startCodexThreadRuntime(
             },
             expect: (text, messageId, receipt) => stream?.expect(text, messageId, receipt),
             // Freeze the reply's actor before a credential lookup can move the live identity.
-            reply: (delivery, result) =>
+            reply: (delivery, result, acceptingSessionId) =>
               postDispatchReply(
                 { id: id.id, directory: id.directory },
                 configFile,
                 delivery,
                 result,
                 CODEX_ENVOY_USER_AGENT,
+                acceptingSessionId,
               ),
             sessionId: () => id.id,
             state,

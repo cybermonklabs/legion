@@ -453,8 +453,23 @@ try {
         route !== null &&
         request.method === "POST" &&
         (kind === "reply" || receipt === null || receipt === "required");
+      // A reply's request names the command outcome it reports in its body, which goes on to
+      // Dispatch unchanged.
+      let commandOutcome: unknown;
+      if (route?.kind === "reply" && body !== undefined) {
+        try {
+          commandOutcome = JSON.parse(body)?.command_outcome;
+        } catch {
+          // A body that is not JSON names no outcome.
+        }
+      }
       if (route && request.method === "POST")
-        observe({ at: Date.now(), phase: "request", ...route });
+        observe({
+          at: Date.now(),
+          phase: "request",
+          ...route,
+          ...(typeof commandOutcome === "string" ? { command_outcome: commandOutcome } : {}),
+        });
       if (route && holdable && gate?.kind === kind) {
         const held = gate;
         gate = undefined;

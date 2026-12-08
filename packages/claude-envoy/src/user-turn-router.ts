@@ -47,8 +47,9 @@ import {
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
-  commandRecoveryReply,
   handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
+  MOVED_COMMAND_REFUSAL,
   parseAttemptKey,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -1104,16 +1105,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 }
 
-/** The answer to a returned command, which never runs again (`commandRecoveryReply`): one that
- *  never started was not sent, and one a restart interrupted has no known outcome. A closed
- *  relay (`./envoy-channel-server`) and a restart (`recoverCommandReplies`) answer in these
- *  words. */
+/** The answer to a returned command, which never runs again: one that never started was not
+ *  sent, and one a restart interrupted has no known outcome. A host's fixed refusal wins over an
+ *  unknown result. A closed relay (`./envoy-channel-server`) and a restart
+ *  (`recoverCommandReplies`) answer in these words. */
 export function commandRecoveryAnswer(
-  status: string | undefined,
+  status: ReturnType<UserTurnState["command"]>,
   refusal: string | undefined,
 ): DeliveryReplyArgs {
-  const body = commandRecoveryReply(status, refusal)
-  return status === "interrupted" ? { body } : { body, command_outcome: "not_sent" }
+  return status === "interrupted"
+    ? { body: refusal ?? INTERRUPTED_COMMAND_REPLY }
+    : { body: refusal ?? MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }
 }
 
 /** A restart retries missing command replies, never the command itself. Stored replies win, and

@@ -279,6 +279,7 @@ import {
   readLateCommandReceipt,
   recordLateCommandReceipt,
   recoveredCommandReply,
+  savedCommandOutcome,
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
@@ -527,17 +528,23 @@ const LATE_BTW_NOTE =
 // Use Dispatch's accept window, measured from confirmation on Pi's clock.
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
-function commandReply(
+function commandReply<Outcome extends NonNullable<DeliveryReplyArgs["command_outcome"]>>(
   body: string,
-  outcome: DeliveryReplyArgs["command_outcome"]
-): DeliveryReplyArgs {
+  outcome: Outcome | undefined
+): { readonly body: string; readonly command_outcome?: Outcome } {
   return { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) };
 }
+
+/** A typed input's reply, which a `reply-pending` receipt keeps until Dispatch stores it. */
+type TypedInputAnswer = Pick<
+  Extract<CommandReceipt, { state: "reply-pending" }>,
+  "body" | "command_outcome"
+>;
 
 function typedInputAnswer(
   turn: AcceptedUserTurn,
   result: TypedInputOutcome
-): DeliveryReplyArgs | undefined {
+): TypedInputAnswer | undefined {
   const body = typedInputReply(turn.body, result);
   if (body === undefined) return undefined;
   const command = slashCommandFrom(turn.body);
@@ -2184,11 +2191,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     underWay(session, () => postDispatchReply(delivery, { error: STOP_WITHDREW_SEND }, session));
 
   type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
+  type MarkedCommand = Exclude<
+    CommandReceipt,
+    PendingCommand | { state: "succeeded" | "reply-pending" | "answered" }
+  >;
   type CommandReportAddress = CommandAddress &
-    Pick<
-      Exclude<CommandReceipt, PendingCommand | { state: "succeeded" | "reply-pending" }>,
-      "command_outcome"
-    >;
+    Pick<Exclude<CommandReceipt, PendingCommand | { state: "succeeded" }>, "command_outcome">;
   interface PendingCommandHandoff {
     readonly receipt: PendingCommand;
     readonly delivery: DispatchDelivery;
@@ -2598,7 +2606,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           if (reply?.body !== undefined) {
             if (command !== undefined)
-              completeCommand({ ...address, state: "reply-pending", body: reply.body });
+              completeCommand({ ...address, state: "reply-pending", ...reply });
             await postTypedInputReply(delivery, replySessionID, reply);
           }
           // Prompt and skill completion proves no native write. A failed reply keeps its
@@ -2783,8 +2791,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const markCommand = (
-    address: CommandReportAddress,
-    state: Exclude<CommandReceipt["state"], "pending" | "reply-pending">
+    address: CommandAddress & Pick<MarkedCommand, "command_outcome">,
+    state: MarkedCommand["state"]
   ): void => {
     const { session_id, message_id, attempt, command_outcome } = address;
     rememberCommand(handledAttemptKey(message_id, attempt), {
@@ -2806,13 +2814,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const body =
         command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
       if (body === undefined) continue;
-      // A pending slash command was not sent; a marked receipt reports the outcome it saved.
-      const outcome =
-        command.state === "pending"
-          ? "not_sent"
-          : "command_outcome" in command
-            ? command.command_outcome
-            : undefined;
+      // A pending slash command was not sent; any other receipt reports the outcome it saved.
+      const outcome = command.state === "pending" ? "not_sent" : savedCommandOutcome(command);
       ownedCommands.add(key);
       void (async () => {
         const client = await timedDispatchClient(
@@ -2824,8 +2827,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         await client.deliveryReply("message", command.message_id, {
           actor: { kind: "session", id: command.session_id },
           attempt: command.attempt,
-          body,
-          ...(outcome === undefined ? {} : { command_outcome: outcome }),
+          ...commandReply(body, outcome),
         });
         completeCommand({
           session_id: command.session_id,
@@ -3519,10 +3521,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // A pending command runs, or is refused, below.
         const reply = command.state === "pending" ? undefined : recoveredCommandReply(command);
         if (reply !== undefined) {
-          const result = commandReply(
-            reply,
-            "command_outcome" in command ? command.command_outcome : undefined
-          );
+          const result = commandReply(reply, savedCommandOutcome(command));
           finishCommand(answerCommand(command, () => postAttemptReply(direct, result, session)));
           return;
         }

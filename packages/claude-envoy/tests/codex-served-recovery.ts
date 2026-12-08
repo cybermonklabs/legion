@@ -111,13 +111,14 @@ const router = createCodexUserTurnRouter({
     )
     return active === null ? undefined : codexDispatchClient(active, ms)
   },
-  reply: (delivery, result) =>
+  reply: (delivery, result, acceptingSessionId) =>
     postDispatchReply(
       { id: session, directory: cwd },
       configFile,
       delivery,
       result,
       CODEX_ENVOY_USER_AGENT,
+      acceptingSessionId,
     ),
   // The native queue call that never answers: the process ends before the turn is queued.
   deliver: (item) => {

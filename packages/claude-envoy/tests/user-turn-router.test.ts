@@ -185,7 +185,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 interface Harness {
   readonly recover: () => Promise<void>
   readonly nativeRouter: UserTurnRouter
-  readonly router: Pick<UserTurnRouter, "prepare"> & {
+  readonly router: {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
   }
   /** The Claude Code session under the router: the card path writes through it too, as this
@@ -323,7 +323,6 @@ async function harness(input: {
     replies,
     replySessions,
     router: {
-      prepare: router.prepare,
       async route(rendered) {
         const write = await router.prepare(
           rendered,
@@ -843,7 +842,7 @@ for (const [body, suffix] of [
       sessionId: () => live,
     })
     try {
-      const write = await session.router.prepare(
+      const write = await session.nativeRouter.prepare(
         frame(personSends("/compact")),
         () => undefined,
         () => undefined,
@@ -885,7 +884,7 @@ test("a prepared slash Send runs only at handoff and replies for the session tha
     sessionId: () => live,
   })
   try {
-    const write = await session.router.prepare(
+    const write = await session.nativeRouter.prepare(
       frame(personSends("/clear")),
       () => undefined,
       () => undefined,

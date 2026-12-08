@@ -93,6 +93,9 @@ export interface HttpObservation {
   status?: number;
   // The code of Dispatch's refusal, on a response that is not 2xx.
   code?: string;
+  // The `command_outcome` a reply's request body names, on that request's row; a body that is not
+  // JSON, or that names none, leaves it out.
+  command_outcome?: string;
 }
 
 /** What a host's log says of the recovery steps of one attempt: the file of the line saying that

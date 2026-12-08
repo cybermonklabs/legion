@@ -259,11 +259,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             checkActor(actorId)
             await state.settleCommand(key, async () => {
               checkActor(actorId)
-              await options.reply(delivery, {
-                body:
-                  typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL }) ??
-                  CODEX_COMMAND_REFUSAL,
-              })
+              // As on the frame, only the session that accepted the line reports its outcome.
+              await options.reply(
+                delivery,
+                {
+                  body:
+                    typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL }) ??
+                    CODEX_COMMAND_REFUSAL,
+                  command_outcome: "refused",
+                },
+                actorId,
+              )
               return true
             })
           } else await handoff(accepted, () => checkActor(actorId))
@@ -360,8 +366,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           return {
             acceptedKind: "command",
             handoff: () => {
-              // The refusal writes nothing into Codex: it is a Dispatch reply posted as the
-              // session that accepted the line, also after the live session moved.
+              // The refusal writes nothing into Codex, so it still goes out after the live session
+              // moved; only the session that accepted the line reports its outcome
+              // (`postDispatchReply`).
               checkRecipient()
               const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
               if (said !== undefined) {

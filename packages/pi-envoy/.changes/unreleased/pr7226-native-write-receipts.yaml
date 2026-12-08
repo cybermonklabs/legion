@@ -9,7 +9,7 @@ body: |-
   Pi persists positive receipt confirmations and limits pending confirmation work to four concurrent calls across session changes.
   Receipt restore preserves compaction cuts and matches each tagged native message ID to the exact accepted attempt.
   An earlier card never inherits a later attempt's receipt.
-  Silent commands have a distinct succeeded outcome; private-state failures remain retryable, and failed command replies retain their actual output or refusal.
+  Silent commands have a distinct succeeded outcome; private-state failures remain retryable, and failed command replies retain their actual output or refusal. A slash reply that recovery posts after its first post failed reports the command's outcome, ran or refused, as the live reply does.
   An uncertain Pi acceptance keeps its reservation and defers its frame until dedicated recovery resolves it, including after a committed acceptance loses its answer and Pi restarts.
   Known-unaccepted cards retain their persisted card boundary, so later frames cannot turn them into fresh acceptance authority.
   Pi keeps the client's uncertain-write classification even when its last response is an authentication refusal; only a definite first token-check refusal keeps its card.

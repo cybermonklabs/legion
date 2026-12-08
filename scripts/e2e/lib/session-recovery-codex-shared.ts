@@ -11,6 +11,7 @@ import {
   refusedSend,
   replyPosts,
   requests,
+  requireOneRefusedReply,
   type ServedCodexSession,
 } from "./session-recovery-codex";
 import {
@@ -395,6 +396,9 @@ export async function codexSharedRecovery(
   }
 
   if (scenario === "recovery-slash") {
+    // Before the resume, the Send's only reply post is the original thread frame's refusal, which
+    // the proxy held and dropped (`endInFlight`).
+    requireOneRefusedReply(wire, id, "the original thread frame's refusal of the slash Send");
     const expiry = await requireExpiry(setup, fixture, sinceEnd);
     const resumeFrom = wire.length;
     const resumedAt = Date.now();

@@ -1375,6 +1375,9 @@ for (const [failure, error] of [
     const body = "/unknown-command"
     const refusal = typedInputReply(body, { error: CODEX_COMMAND_REFUSAL }) ?? CODEX_COMMAND_REFUSAL
     const posted: DeliveryReplyArgs[] = []
+    // The session each post names as the one that accepted the Send: a reply carries its command
+    // outcome only as that session (`postDispatchReply`, `../src/envoy-channel-server`).
+    const accepting: (string | undefined)[] = []
     const warnings: string[] = []
     let stored = 0
     let recoveries = 0
@@ -1398,8 +1401,9 @@ for (const [failure, error] of [
             return answer()
           },
         }) as unknown as DispatchClient,
-      reply: async (_delivery, result) => {
+      reply: async (_delivery, result, acceptingSessionId) => {
         posted.push(result)
+        accepting.push(acceptingSessionId)
         if (posted.length === 1) throw error
         stored++
       },
@@ -1437,7 +1441,11 @@ for (const [failure, error] of [
 
     await router.recover()
     expect(recoveries).toBe(1)
-    expect(posted).toEqual([{ body: refusal, command_outcome: "refused" }, { body: refusal }])
+    expect(posted).toEqual([
+      { body: refusal, command_outcome: "refused" },
+      { body: refusal, command_outcome: "refused" },
+    ])
+    expect(accepting).toEqual(["s1", "s1"])
     await router.recover()
     await router.recover()
     expect(recoveries).toBe(1)
@@ -1854,6 +1862,9 @@ test("a positive receipt lost after frame settlement recovers on restart without
       async () => (await readUserTurnState(file)).rows.length === 1,
       "native identity persisted",
     )
+    // The receipt this row loses: the frame's confirmation of the native write, which the fake
+    // fails in the step that records it. The restart comes after that failure.
+    await until("the frame's write receipt to fail", () => modes.includes("written"))
     await state.idle()
     expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
     failReceipt = false

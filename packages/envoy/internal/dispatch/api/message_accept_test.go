@@ -706,14 +706,10 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 }
 
 // An accept is judged fresh when it reads the attempt under the message's lock, not when its
-// transaction began. An accept's transaction can begin inside the attempt's minute and pause
-// before its lock request reaches Postgres, while the host's recovery finds no acceptance and its
-// fresh accept is refused as stale, so the host retires the attempt; judged at its transaction's
-// start, the paused accept would then commit, and the Send would read as accepted with no turn
-// behind it. Here the delay between the accept's transaction start and its read is its wait, on a
-// backend of its own, behind the test's hold of the message row, and the attempt is then dated so
-// that it was fresh when that accept's transaction began and is past its minute by the database's
-// clock.
+// transaction began (acceptFresh says why). Here the delay between the accept's transaction start
+// and its read is its wait, on a backend of its own, behind the test's hold of the message row,
+// and the attempt is then dated so that it was fresh when that accept's transaction began and is
+// past its minute by the database's clock.
 func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

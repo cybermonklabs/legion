@@ -99,9 +99,9 @@ const acceptedAsUserTurn = "user_turn"
 // The minute is measured back from statement_timestamp(), the start of the accept's read once it
 // holds the message's lock (acceptDeliveryAs), not from now(), the start of its transaction. An
 // accept's transaction can begin inside the minute and pause before its lock request reaches
-// Postgres, while a recovery finds no acceptance, a fresh accept is refused as stale and the host
-// retires the attempt. Judged at its transaction's start, that accept would then commit, leaving
-// the Send accepted though no session took it as a turn.
+// Postgres, while a recovery finds no acceptance, the accept that follows it is refused as stale
+// and the host retires its reservation of the attempt. Judged at its transaction's start, that
+// accept would then commit, leaving the Send accepted though no session took it as a turn.
 const acceptFresh = `created_at >= statement_timestamp() - interval '1 minute'`
 
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is

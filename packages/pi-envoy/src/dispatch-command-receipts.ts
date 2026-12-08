@@ -25,12 +25,16 @@ const markedReceipt = address.extend({
   state: z.enum([
     "refuse",
     "spent",
-    "answered",
     "shell-launching",
     "shell-started",
     "shell-refused",
     "shell-too-late",
   ]),
+});
+const answeredReceipt = address.extend({
+  // The outcome the reply Dispatch stored reported, where the session recorded one.
+  command_outcome: z.enum(["ran", "not_sent", "refused"]).optional(),
+  state: z.literal("answered"),
 });
 const succeededReceipt = address.extend({
   // A silent command ran without writing a user row or posting a reply.
@@ -39,6 +43,10 @@ const succeededReceipt = address.extend({
 const replyPendingReceipt = address.extend({
   state: z.literal("reply-pending"),
   body: z.string(),
+  // The outcome the reply reports (`typedInputAnswer`), posted with its body. A reply whose
+  // outcome `typedInputAnswer` cannot determine has none, and neither has a receipt an earlier
+  // build wrote. Its body is then posted with no outcome.
+  command_outcome: z.enum(["ran", "refused"]).optional(),
 });
 const receipt = z.union([
   address.extend({
@@ -49,13 +57,12 @@ const receipt = z.union([
   }),
   succeededReceipt,
   replyPendingReceipt,
+  answeredReceipt,
   markedReceipt,
 ]);
 export type CommandAddress = z.infer<typeof address>;
 export type CommandReceipt = z.infer<typeof receipt>;
-type FinishedCommand =
-  | (CommandAddress & { readonly state: "answered" })
-  | z.infer<typeof succeededReceipt>;
+type FinishedCommand = z.infer<typeof answeredReceipt> | z.infer<typeof succeededReceipt>;
 
 /** The one key of an attempt's address that `CommandOutcomes`, `NativeWriteReceipts` and the
  *  command lock share, since each looks entries up by the others' keys. */
@@ -134,6 +141,11 @@ export function recoveredCommandReply(
   }
 }
 
+/** The outcome the receipt saved for its command's reply, if it saved one. */
+export function savedCommandOutcome(command: CommandReceipt) {
+  return "command_outcome" in command ? command.command_outcome : undefined;
+}
+
 interface HeldOutcome {
   readonly command: CommandReceipt;
   saved: boolean;
@@ -190,7 +202,8 @@ export class CommandOutcomes {
 const lateReceipt = z.union([
   succeededReceipt,
   replyPendingReceipt,
-  markedReceipt.extend({ state: z.enum(["refuse", "spent", "answered", "shell-too-late"]) }),
+  answeredReceipt,
+  markedReceipt.extend({ state: z.enum(["refuse", "spent", "shell-too-late"]) }),
 ]);
 
 // Outcomes belong to the addressed session even while its transcript is closed.

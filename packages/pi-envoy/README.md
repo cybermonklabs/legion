@@ -362,7 +362,7 @@ Heartbeat and restart recovery retry the write receipt, never the command.
 Dispatch shows the command as delivered while the host lives and after the listener declares it gone.
 Completion belongs only to the original session, even when the command changes sessions.
 A non-prompt input with a reply releases its native tracker only after Dispatch stores that reply.
-A failed reply post keeps its actual text in a `reply-pending` command receipt for heartbeat or restart recovery.
+A failed reply post keeps its actual text and the command's outcome in a `reply-pending` command receipt for heartbeat or restart recovery.
 If private persistence fails, Pi retains the original-session outcome, attempts the transcript fallback and retries private persistence without running the command again.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn

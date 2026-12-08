@@ -375,6 +375,8 @@ async function codexRecoverySlash(
     return held.id !== undefined;
   });
   requireCondition(held.id === id, "the proxy held another message's reply");
+  // The held request is the Send's only reply post so far: the original session frame's refusal.
+  requireOneRefusedReply(wire, id, "the original session frame's refusal of the slash Send");
   await killTake(
     setup,
     recovery,
@@ -695,6 +697,22 @@ function recoveryPasses(resume: CodexRecoveryProcess): number {
 /** The proxy's observations of the reply POSTs for the message `id`. */
 export function replyPosts(wire: readonly HttpObservation[], id: string): HttpObservation[] {
   return wire.filter((row) => row.id === id && row.kind === "reply");
+}
+
+/** Requires the reply POSTs for the message `id` to hold one request, reporting the command
+ *  outcome `refused`. `refusal` names that reply in the failure. */
+export function requireOneRefusedReply(
+  wire: readonly HttpObservation[],
+  id: string,
+  refusal: string
+): void {
+  const outcomes = replyPosts(wire, id)
+    .filter((row) => row.phase === "request")
+    .map((row) => row.command_outcome ?? null);
+  requireCondition(
+    outcomes.length === 1 && outcomes[0] === "refused",
+    `${refusal} reported the command outcomes ${JSON.stringify(outcomes)}, not one "refused"`
+  );
 }
 
 /** How many `kind` requests for the message `id` reached the proxy. */
