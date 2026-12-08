@@ -212,7 +212,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 // (plan_tasks_hold_origin_unknown_check).
 //
 // The fault it catches is a release of a hold at no act that leaves the task running at no act,
-// where no role works (its control: ReleaseTask's `case when running_kind = '' then 'waiting' else
+// where no role works (its control: ReleaseTask's `case when running_kind = ” then 'waiting' else
 // 'running' end` read as `'running'`, under which LEGION-331's task runs at no act).
 func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	t.Parallel()
