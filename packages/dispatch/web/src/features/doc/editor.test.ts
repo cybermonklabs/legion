@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/testing";
+import { settled } from "@legion/test-fixtures/wait";
 import { within } from "@testing-library/react";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { createEditor, type StoredMark } from "./editor";
@@ -90,7 +91,6 @@ test("bindRemoteMarks keeps an accepted suggestion's text when its projection ar
 // `createEditor` installs Dispatch's typed-block node views in `beforeBuild` rather than after the
 // build resolves, so no second `view.setProps({ nodeViews })` forces ProseMirror to destroy and
 // redraw the whole document once the batches have finished.
-// Its first visible batch is already the named multiline textbox, before the handle arrives.
 test("an editor built through createEditor still holds the element its first batch drew for a block", async () => {
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
@@ -133,8 +133,28 @@ test("an editor built through createEditor still holds the element its first bat
     resolved = true;
     return handle;
   });
+  const tearDown = async (): Promise<void> => {
+    lastBatches.resolve();
+    try {
+      const handle = await settled("createEditor's build, for its teardown", building);
+      await settled("the editor's teardown", handle.destroy());
+    } finally {
+      root.remove();
+    }
+  };
   try {
-    await firstBatch.promise;
+    // The build's own end races the first batch, so a build that rejects, or resolves with no
+    // pause after its first batch, ends this wait rather than leaving it on `firstBatch`.
+    const reached = await settled(
+      "the first batch of createEditor's build, or the build's end",
+      Promise.race([
+        firstBatch.promise.then(() => "first batch" as const),
+        building.then(() => "built" as const),
+      ])
+    );
+    if (reached === "built") {
+      throw new Error("createEditor's build resolved before it paused after its first batch");
+    }
     expect(batches).toBe(1);
     expect(resolved).toBe(false);
     const textbox = within(root).getByRole("textbox", { name: "Document editor" });
@@ -145,18 +165,34 @@ test("an editor built through createEditor still holds the element its first bat
     expect(textbox.contains(firstBatchElement)).toBe(true);
 
     lastBatches.resolve();
-    const handle = await building;
+    const handle = await settled("createEditor's build after its first batch", building);
     expect(batches).toBeGreaterThan(1);
     expect(firstBatchElement).not.toBeNull();
     expect(handle.view.dom).toBe(textbox);
     expect(handle.view.dom.contains(firstBatchElement)).toBe(true);
     expect(handle.view.dom.querySelector('[data-block-id="block-0"]')).toBe(firstBatchElement);
-  } finally {
-    lastBatches.resolve();
-    const handle = await building;
-    await handle.destroy();
-    root.remove();
+  } catch (rowError) {
+    // A teardown that fails too keeps the row's own failure first, as `ownDatabase` does
+    // (`@legion/test-fixtures/postgres`). A build that rejected fails both with one error.
+    try {
+      await tearDown();
+    } catch (teardownError) {
+      if (teardownError !== rowError) {
+        throw new AggregateError(
+          [
+            rowError,
+            new Error("Tearing down the editor failed after the row failed", {
+              cause: teardownError,
+            }),
+          ],
+          "Failed to tear down the editor after the row failed",
+          { cause: rowError }
+        );
+      }
+    }
+    throw rowError;
   }
+  await tearDown();
 });
 
 // A document is not a body: the raw-HTML policy is a parse option its body renderers pass and
