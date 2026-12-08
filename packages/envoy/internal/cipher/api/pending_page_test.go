@@ -36,6 +36,92 @@ func pendingCorpus(t *testing.T, ts *testServer, count int) []string {
 	return storetest.ClonePendingRecords(t, ts.Store, first, count)
 }
 
+// pendingOtherApprover is a second person, the owner of OTHER_KEY, whose own list a test reads
+// beside testApprover's on one broker (withOtherApproverSecret).
+const pendingOtherApprover = "erin@example.com"
+
+// withOtherApproverSecret adds OTHER_KEY, human-tier and pendingOtherApprover's, to the server's
+// secrets and policy, so a request for it names pendingOtherApprover to decide it.
+func withOtherApproverSecret(t *testing.T) func(*api.Deps) {
+	return func(d *api.Deps) {
+		local := d.Machine.Secrets.(*memory.Store)
+		local.Put(policytest.Secret("OTHER_KEY", pendingOtherApprover, policy.TierHuman, "other-v1"))
+		cur := policytest.Current(t, local)
+		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
+	}
+}
+
+// otherApproverCorpus is pendingCorpus for pendingOtherApprover, on a server built with
+// withOtherApproverSecret: count records of OTHER_KEY, in page order.
+func otherApproverCorpus(t *testing.T, ts *testServer, count int) []string {
+	t.Helper()
+	enrollment, key := ts.newSessionEnrollment(t, "session-"+t.Name()+"-other-approver", testApprover)
+	created := ts.ask(t, key, enrollment, "OTHER_KEY")
+	if created.State != "pending" || created.RecordID == nil || string(created.Approver) != approverJSON(pendingOtherApprover) {
+		t.Fatalf("POST /v1/requests OTHER_KEY = %+v, want a pending record %s decides", created, pendingOtherApprover)
+	}
+	return storetest.ClonePendingRecords(t, ts.Store, *created.RecordID, count)
+}
+
+// pendingStateShapes are the two state selections a reader of the list sends: none, the list
+// from before a record had a state, and both states, as Dispatch sends them.
+var pendingStateShapes = []string{"", "&state=pending&state=expired"}
+
+// pendingAnswer asks approver's list with query, answering the status and the body.
+func pendingAnswer(t *testing.T, ts *testServer, approver, query string) (int, []byte) {
+	t.Helper()
+	return ts.ui(t, http.MethodGet, "/v1/pending?approver="+url.QueryEscape(approver)+query, nil)
+}
+
+// requireCompleteUnmarked fails t unless approver's list with query, which sends no limit,
+// answers 200 with want, in page order, and no next_after member: the complete answer.
+func requireCompleteUnmarked(t *testing.T, ts *testServer, approver, query string, want []string) {
+	t.Helper()
+	status, body := pendingAnswer(t, ts, approver, query)
+	if status != http.StatusOK {
+		t.Fatalf("unmarked %q for %s = %d %s, want 200", query, approver, status, body)
+	}
+	_, cursor := decode[map[string]json.RawMessage](t, body)["next_after"]
+	page := decode[wire.PendingResponse](t, body)
+	if cursor || page.NextAfter != nil || !slices.Equal(pendingIDs(page.Pending), want) {
+		t.Fatalf("unmarked %q for %s = %s, want its %d records %v in page order and no next_after", query, approver, body, len(want), want)
+	}
+}
+
+// requirePagingRequired fails t unless approver's list with query, which sends no limit, is
+// refused 409 PENDING_PAGING_REQUIRED with a body that holds no pending member.
+func requirePagingRequired(t *testing.T, ts *testServer, approver, query string) {
+	t.Helper()
+	status, body := pendingAnswer(t, ts, approver, query)
+	_, listed := decode[map[string]json.RawMessage](t, body)["pending"]
+	if status != http.StatusConflict || decode[wireError](t, body).Code != "PENDING_PAGING_REQUIRED" || listed {
+		t.Fatalf("unmarked %q for %s = %d %s, want 409 PENDING_PAGING_REQUIRED and no pending member", query, approver, status, body)
+	}
+}
+
+// traversePending follows testApprover's explicit pages of query from the first, failing t on a
+// page of more than 100 records, one with no string next_after, or a traversal that stops
+// progressing before count, and answers each record id in the order the pages hold them.
+func traversePending(t *testing.T, ts *testServer, query string, count int) []string {
+	t.Helper()
+	got := []string{}
+	after := ""
+	for {
+		page := pendingPage(t, ts, query+"&after="+url.QueryEscape(after))
+		if page.NextAfter == nil || len(page.Pending) > 100 {
+			t.Fatalf("explicit page %q = %+v, want at most 100 records and a string next_after", query, page)
+		}
+		got = append(got, pendingIDs(page.Pending)...)
+		after = *page.NextAfter
+		if after == "" {
+			return got
+		}
+		if len(page.Pending) == 0 || len(got) > count {
+			t.Fatalf("non-progressing traversal of %q: %d of %d", query, len(got), count)
+		}
+	}
+}
+
 func pendingPage(t *testing.T, ts *testServer, query string) wire.PendingResponse {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+url.QueryEscape(testApprover)+query, nil)
@@ -96,31 +182,113 @@ func TestThePendingListAnswersPagesOfAtMostOneHundred(t *testing.T) {
 	}
 }
 
+// TestThePendingListDefaultsToAtMostOneHundred: a request that sends no limit, for at most 100
+// records, is answered the complete list, in the order the pages hold it and with no next_after,
+// under no state and under both states.
+func TestThePendingListDefaultsToAtMostOneHundred(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{0, 1, 99, 100} {
+		t.Run(fmt.Sprintf("n%d", count), func(t *testing.T) {
+			ts := newTestServer(t)
+			want := pendingCorpus(t, ts, count)
+			for _, query := range pendingStateShapes {
+				requireCompleteUnmarked(t, ts, testApprover, query, want)
+			}
+		})
+	}
+}
+
+// TestLegacyPendingCannotSilentlyTruncate: a request that sends no limit while more than 100
+// records match is refused 409 PENDING_PAGING_REQUIRED, holding none of them, rather than
+// answered a first page its caller would read as the whole list. Each other spelling of the page
+// markers is an explicit page of at most 100 records with a string next_after, or 400
+// PAGE_INVALID: none reaches a 200 of more than 100 records, or one without next_after.
+func TestLegacyPendingCannotSilentlyTruncate(t *testing.T) {
+	t.Parallel()
+	t.Run("n101", func(t *testing.T) {
+		ts := newTestServer(t)
+		pendingCorpus(t, ts, 101)
+		for _, query := range pendingStateShapes {
+			requirePagingRequired(t, ts, testApprover, query)
+		}
+	})
+	ts := newTestServer(t)
+	want := pendingCorpus(t, ts, 251)
+	t.Run("n251", func(t *testing.T) {
+		for _, query := range pendingStateShapes {
+			requirePagingRequired(t, ts, testApprover, query)
+		}
+	})
+	for _, marker := range []struct {
+		name, query string
+		refused     bool // 400 PAGE_INVALID
+		full        bool // a first page of exactly 100, not only at most 100
+	}{
+		{name: "marker_empty_limit", query: "&limit=", full: true},
+		{name: "marker_zero_limit", query: "&limit=0", full: true},
+		{name: "marker_negative_limit", query: "&limit=-1", refused: true},
+		{name: "marker_nonnumeric_limit", query: "&limit=abc", refused: true},
+		{name: "marker_repeated_limit", query: "&limit=1000&limit=1"},
+		{name: "marker_after_without_limit", query: "&after=x", refused: true},
+		{name: "marker_empty_after_without_limit", query: "&after=", refused: true},
+	} {
+		t.Run(marker.name, func(t *testing.T) {
+			for _, states := range pendingStateShapes {
+				status, body := pendingAnswer(t, ts, testApprover, marker.query+states)
+				if marker.refused {
+					if status != http.StatusBadRequest || decode[wireError](t, body).Code != "PAGE_INVALID" {
+						t.Fatalf("%s%s = %d %s, want 400 PAGE_INVALID", marker.query, states, status, body)
+					}
+					continue
+				}
+				if status != http.StatusOK {
+					t.Fatalf("%s%s = %d %s, want an explicit page", marker.query, states, status, body)
+				}
+				page := decode[wire.PendingResponse](t, body)
+				got := pendingIDs(page.Pending)
+				if page.NextAfter == nil || *page.NextAfter == "" || len(got) == 0 || len(got) > 100 || !slices.Equal(got, want[:len(got)]) ||
+					(marker.full && len(got) != 100) {
+					t.Fatalf("%s%s = %d records, next_after %v; want the first records of 251 in page order, at most 100, and a nonempty next_after",
+						marker.query, states, len(got), page.NextAfter)
+				}
+			}
+		})
+	}
+}
+
+// TestExplicitPendingLimitCannotExceedOneHundred: an explicit limit of 100, or of 1000, which
+// cannot raise the page, reads pages of at most 100 records, each with its string next_after,
+// whose traversal answers every record once and in order, from an empty list to 251 records.
+func TestExplicitPendingLimitCannotExceedOneHundred(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{0, 1, 99, 100, 101, 251} {
+		t.Run(fmt.Sprintf("n%d", count), func(t *testing.T) {
+			ts := newTestServer(t)
+			want := pendingCorpus(t, ts, count)
+			for _, limit := range []string{"100", "1000"} {
+				for _, states := range pendingStateShapes {
+					if got := traversePending(t, ts, "&limit="+limit+states, count); !slices.Equal(got, want) {
+						t.Fatalf("limit %s%s: got %v want %v", limit, states, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
-	want := pendingCorpus(t, ts, 251)
+	pendingCorpus(t, ts, 251)
 	for _, states := range []requests.PendingStates{{}, {Pending: true, Expired: true}} {
 		rows, err := ts.machine.PendingForApprover(t.Context(), testApprover, states)
 		if err != nil || len(rows) != 251 {
 			t.Fatalf("complete in-process list = %d, %v", len(rows), err)
 		}
 	}
-	for _, query := range []string{"", "&state=pending&state=expired"} {
-		page := pendingPage(t, ts, query)
-		// All records share one timestamp. Legacy reads leave those ties unordered;
-		// check primary order and exact membership without imposing the page tie-breaker.
-		if !slices.IsSortedFunc(page.Pending, func(a, b wire.PendingEntry) int {
-			return b.RequestedAt.Compare(a.RequestedAt)
-		}) {
-			t.Fatalf("legacy primary order = %+v", page)
-		}
-		got := pendingIDs(page.Pending)
-		slices.Sort(got)
-		slices.Reverse(got)
-		if page.NextAfter != nil || !slices.Equal(got, want) {
-			t.Fatalf("legacy answer = %+v", page)
-		}
+	// More than 100 records match, so the unmarked request is refused rather than answered in part.
+	for _, query := range pendingStateShapes {
+		requirePagingRequired(t, ts, testApprover, query)
 	}
 	for _, query := range []string{"&limit=-1", "&limit=abc", "&after=cursor", "&after=", "&limit=100&after=broken"} {
 		status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+query, nil)
@@ -128,11 +296,18 @@ func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
 			t.Errorf("%s = %d %s", query, status, body)
 		}
 	}
+	t.Run("unmarked_list_of_at_most_one_hundred_is_complete", func(t *testing.T) {
+		small := newTestServer(t)
+		want := pendingCorpus(t, small, 100)
+		for _, query := range pendingStateShapes {
+			requireCompleteUnmarked(t, small, testApprover, query, want)
+		}
+	})
 }
 
 func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newTestServerWith(t, withOtherApproverSecret(t))
 	want := pendingCorpus(t, ts, 251)
 	first := pendingPage(t, ts, "&limit=100&state=expired&state=pending&state=pending")
 	if first.NextAfter == nil || *first.NextAfter == "" {
@@ -159,6 +334,15 @@ func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
 			t.Fatalf("expired-only answer = %+v", page)
 		}
 	}
+	// Unmarked, each state selection that holds more than 100 of testApprover's records is
+	// refused, and for testApprover alone: another approver's 40 on the same broker are still
+	// answered whole, as is testApprover's empty expired list.
+	others := otherApproverCorpus(t, ts, 40)
+	for _, query := range []string{"", "&state=pending", "&state=pending&state=expired"} {
+		requirePagingRequired(t, ts, testApprover, query)
+		requireCompleteUnmarked(t, ts, pendingOtherApprover, query, others)
+	}
+	requireCompleteUnmarked(t, ts, testApprover, "&state=expired", []string{})
 	// Invalid signatures sort before the visible records. They must not turn the
 	// first candidate batch into a short or falsely terminal visible page.
 	if _, err := ts.Store.Pool.Exec(t.Context(), `insert into credential_requests (id,body,kind,approver,expires_at,created_at)
@@ -189,10 +373,16 @@ func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
 				t.Fatalf("hidden record %s leaked", id)
 			}
 		}
+		// Unmarked, the 151 hidden candidates count for nothing: the 100 visible are the whole list.
+		requireCompleteUnmarked(t, private, testApprover, "", publicIDs)
 		access.Serve(projectsDownDispatch(t))
 		status, body := private.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+"&limit=100", nil)
 		if status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {
 			t.Fatalf("visibility failure became a terminal page: %d %s", status, body)
+		}
+		status, body = pendingAnswer(t, private, testApprover, "")
+		if status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {
+			t.Fatalf("visibility failure became a complete unmarked answer: %d %s", status, body)
 		}
 	})
 	t.Run("group_anyone_and_other_approver_isolation", func(t *testing.T) {
@@ -241,6 +431,11 @@ func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
 		next := pendingPage(t, states, "&limit=100&state=pending&state=expired&after="+url.QueryEscape(*first.NextAfter))
 		if !slices.Equal(pendingIDs(next.Pending), all[:100]) {
 			t.Fatal("expired continuation lost exact membership")
+		}
+		// Unmarked, the 100 pending alone are a whole list, and each selection over 100 is refused.
+		requireCompleteUnmarked(t, states, testApprover, "&state=pending", all[151:])
+		for _, query := range []string{"", "&state=expired", "&state=pending&state=expired"} {
+			requirePagingRequired(t, states, testApprover, query)
 		}
 	})
 }

@@ -41,11 +41,14 @@ var pendingReaderContracts = []callerRow{
 		files: pendingFiles("packages/envoy/internal/cipher/", `requests/machine_read.go api/handlers_ui_pending.go wire/wire.go api/routes_table.go`),
 		tests: []namedTest{
 			goTest("packages/envoy/internal/cipher/api", "TestThePendingListAnswersPagesOfAtMostOneHundred"),
+			goTest("packages/envoy/internal/cipher/api", "TestThePendingListDefaultsToAtMostOneHundred"),
+			goTest("packages/envoy/internal/cipher/api", "TestLegacyPendingCannotSilentlyTruncate"),
+			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingLimitCannotExceedOneHundred"),
 			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingPagesAndLegacyResponseRemainComplete"),
 			goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters"),
 			goTest("packages/envoy/internal/cipher/requests", "TestTheNewQueriesAnswerWhatTodaysAnswer"),
 		},
-		why: "reader/producer: complete in-process method, unmarked complete route, and bounded explicit response; preserve visibility, state order and string terminal cursor",
+		why: "reader/producer: complete in-process method, unmarked route complete at most 100 and 409 PENDING_PAGING_REQUIRED past it, and bounded explicit response; preserve visibility, state order and string terminal cursor",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/approval/page.go"},

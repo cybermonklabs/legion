@@ -95,6 +95,7 @@ var (
 	brokerSigninIDInputRefusal            = apicode.Refusal{Condition: apicode.BrokerSigninIDInput, Code: apicode.SigninIDInput}
 	brokerStateInputRefusal               = apicode.Refusal{Condition: apicode.BrokerStateInput, Code: apicode.StateInput}
 	brokerPageInvalidRefusal              = apicode.Refusal{Condition: apicode.BrokerPageInvalid, Code: apicode.PageInvalid}
+	brokerPendingPagingRequiredRefusal    = apicode.Refusal{Condition: apicode.BrokerPendingPagingRequired, Code: apicode.PendingPagingRequired}
 )
 
 // brokerAccountRefusal is a refusal the broker answers Dispatch's own call with before the route
@@ -192,7 +193,7 @@ var (
 		Routes: []string{"GET /v1/pending"},
 		Refusals: []apicode.Refusal{
 			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerRequestEndedRefusal,
-			brokerStateInputRefusal, brokerPageInvalidRefusal,
+			brokerStateInputRefusal, brokerPageInvalidRefusal, brokerPendingPagingRequiredRefusal,
 		},
 	}
 	// brokerDecisionCall is Client.Approve and Client.Deny, whose routes answer alike.

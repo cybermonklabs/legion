@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The broker's unmarked pending list, a read that sends no limit, answers at most 100 requests:
+  at most 100 matches stay one complete answer, now in page order and with no next_after, and
+  more than 100 are refused 409 PENDING_PAGING_REQUIRED, naming none of them, rather than
+  answered in part. Its read stops after the 101st visible request, and a failed visibility
+  read fails it as it fails an explicit page. Dispatch, which sends limit and follows every
+  next_after, declares the new refusal and still relays its complete list.
+time: 2026-12-08T11:00:10Z
+custom:
+    Issue: INFRA-8218

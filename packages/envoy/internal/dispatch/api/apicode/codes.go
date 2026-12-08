@@ -727,6 +727,7 @@ var (
 	SigninIDInput            = v2Only("SIGNIN_ID_INPUT", http.StatusBadRequest)
 	StateInput               = v2Only("STATE_INPUT", http.StatusBadRequest)
 	PageInvalid              = v2Only("PAGE_INVALID", http.StatusBadRequest)
+	PendingPagingRequired    = v2Only("PENDING_PAGING_REQUIRED", http.StatusConflict)
 
 	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
 	// before the route runs (accountAuth in its route table), each under the broker's name: those

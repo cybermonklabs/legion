@@ -432,6 +432,14 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 			want: apicode.StateInput, message: `state is "pending" or "expired"`, members: map[string]any{"answer_id": "answer-4"},
 		},
 		{
+			name: "a request list the broker refuses to answer in one read", v2Route: "GET /api/v2/credential-requests",
+			v2Path: "/api/v2/credential-requests", v1Method: http.MethodGet, v1Path: "/api/v1/credential-requests?approver=me",
+			call: brokerPendingCall, status: http.StatusConflict,
+			body: `{"code":"PENDING_PAGING_REQUIRED","error":"more than 100 requests match; send limit, then send each next_after as after until next_after is empty","answer_id":"answer-15"}`,
+			want: apicode.PendingPagingRequired, message: "more than 100 requests match; send limit, then send each next_after as after until next_after is empty",
+			members: map[string]any{"answer_id": "answer-15"},
+		},
+		{
 			name: "an approval of a secret request, its page kept", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "approved"},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/approve",

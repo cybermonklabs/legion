@@ -2,9 +2,13 @@
 // approver that nobody has decided, each with its state, pending or expired, and its deadline.
 // With no ?state=, the list is every record still pending by what is stored, newest first, as it
 // was before a record had a state; each ?state=pending or ?state=expired asks for the records of
-// that state, the expired ones nobody has dismissed, the pending ones first. Part of the routes a
-// listed service calls with its own ServiceAccount token (accountAuth), relaying a person's own
-// page: each secret request names the broker's own page where that person decides it.
+// that state, the expired ones nobody has dismissed, the pending ones first. A request that sends
+// limit reads one keyset page of at most 100 records and its next_after. A request that sends no
+// limit reads the complete list when at most 100 records match, and is refused 409
+// PENDING_PAGING_REQUIRED when more do, so no answer of that request is a first page read as the
+// whole list. Part of the routes a listed service calls with its own ServiceAccount token
+// (accountAuth), relaying a person's own page: each secret request names the broker's own page
+// where that person decides it.
 package api
 
 import (
@@ -23,11 +27,19 @@ import (
 // declares, as introspectionResponse names oauthwire.Introspection (handlers_introspect.go).
 type pendingResponse = wire.PendingResponse
 
-// listPending answers GET /v1/pending. A read of the records that failed because its caller went
-// away first (context.Canceled) is 503 REQUEST_ENDED, writes no line and is counted cancelled, as
-// a reread and a held read are: it says nothing of the store. Any other failed read, one that
-// passed the request bound (context.DeadlineExceeded) on a store too slow to answer among them,
-// is 500 INTERNAL and "broker: list pending requests failed".
+// listPending answers GET /v1/pending. A request that sends limit is one explicit page
+// (requests.Machine.PendingPageForApprover): a limit of zero, an empty one or one past 100 reads
+// 100, and the answer always carries next_after, "" once the list ends. A request that sends no
+// limit reads the same operation's first page of 100 in the same order: an empty continuation
+// means that page is the complete list, answered 200 with no next_after; any other means more
+// than 100 records match, answered 409 PENDING_PAGING_REQUIRED with none of them, so the caller
+// pages rather than take 100 for the whole list. That read stops at the 101st visible record,
+// and a failed visibility read fails it, the unmarked answer as much as an explicit page. A read
+// of the records that failed because its caller went away first (context.Canceled) is 503
+// REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it
+// says nothing of the store. Any other failed read, one that passed the request bound
+// (context.DeadlineExceeded) on a store too slow to answer among them, is 500 INTERNAL and
+// "broker: list pending requests failed".
 func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	approver := r.URL.Query().Get("approver")
 	if !requireApprover(w, approver) {
@@ -45,6 +57,7 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	var rows []requests.PendingSummary
 	var next *string
+	var beyond string
 	var err error
 	if explicit {
 		limit, ok := grantLogNumber(w, query.Get("limit"), "limit", requests.MaxPendingPage)
@@ -62,7 +75,7 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		next = &after
 	} else {
-		rows, err = s.deps.Machine.PendingForApprover(r.Context(), approver, states)
+		rows, beyond, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, requests.MaxPendingPage, "")
 	}
 	if err != nil && errors.Is(r.Context().Err(), context.Canceled) {
 		answer.FromWriter(w).NoteCallerEnded()
@@ -71,6 +84,10 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	if err != nil {
 		writeInternal(w, "list pending requests", err)
+		return
+	}
+	if beyond != "" {
+		writeError(w, http.StatusConflict, "PENDING_PAGING_REQUIRED", "more than 100 requests match; send limit, then send each next_after as after until next_after is empty")
 		return
 	}
 	entries := make([]wire.PendingEntry, len(rows))
