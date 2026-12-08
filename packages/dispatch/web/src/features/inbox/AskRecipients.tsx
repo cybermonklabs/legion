@@ -11,6 +11,7 @@ import {
 } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
@@ -23,7 +24,6 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { drawsFailure } from "../refs/reference-target";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 

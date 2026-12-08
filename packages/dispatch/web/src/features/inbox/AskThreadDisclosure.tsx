@@ -2,10 +2,10 @@ import { type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type { Ask } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import { drawsFailure } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
 import { composerFirst } from "../threads/thread-layout";

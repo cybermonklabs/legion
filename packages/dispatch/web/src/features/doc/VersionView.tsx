@@ -4,10 +4,11 @@ import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from
 
 import { isText } from "../../api/artifact-version";
 import { whoAmIQuery } from "../../api/queries";
+import { drawsLoading } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { drawsLoading, watchPicturePath } from "../refs/reference-target";
+import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";

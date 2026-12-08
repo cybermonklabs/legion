@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
-import { drawsFailure, useNewIssuePageFreshness } from "../refs/reference-target";
+import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
 /**

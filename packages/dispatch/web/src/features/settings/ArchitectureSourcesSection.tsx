@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -27,7 +28,6 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import {
   refusedNote,

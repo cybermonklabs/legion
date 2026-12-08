@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
@@ -19,7 +20,6 @@ import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
 import type { IssueListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
-import { drawsFailure } from "../refs/reference-target";
 import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PrioritiesTable } from "./PrioritiesTable";

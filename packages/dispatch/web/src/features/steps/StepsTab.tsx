@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react
 
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
@@ -27,7 +28,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
 import {
   type PlannedStep,
   type ShownState,

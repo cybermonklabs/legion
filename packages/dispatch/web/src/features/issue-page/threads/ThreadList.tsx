@@ -18,6 +18,7 @@ import {
 } from "react";
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { standsFailed } from "../../../api/read-failure";
 import { promoteFetchOutOf } from "../../../api/read-purpose";
 import { useReadRetries, useReadRetry } from "../../../api/read-retry";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
@@ -26,7 +27,7 @@ import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";

@@ -35,7 +35,7 @@ Any other failure of that read ends the upload and says so, rather than uploadin
 
 Only an automatic refresh (window focus, a reconnect, an interval, an event's refresh) waits for the browser's shared budget of background starts; a read a person waits on never does.
 TanStack Query sets a read that holds no answer back to `pending`, and clears its error, the moment any fetch of it starts.
-So a page asks whether the read stands failed (`standsFailed` in `web/src/features/refs/reference-target.ts`) before it draws a loading line, and keeps the failure and its Retry on screen while an automatic refresh of it waits for that budget.
+So a page asks whether the read stands failed (`standsFailed` in `web/src/api/read-failure.ts`) before it draws a loading line, and keeps the failure and its Retry on screen while an automatic refresh of it waits for that budget.
 Every Retry of a query read goes through `useReadRetry` in `web/src/api/read-retry.ts`, or `useReadRetries` there for reads drawn together in one list.
 A press promotes the automatic fetch it finds out and joins it, so the person's read starts at once and no second request is sent.
 Retry reads busy only while a fetch a person waits on is out.

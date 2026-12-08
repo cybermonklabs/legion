@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, nextOffsetPage } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useKeptReadError } from "../../api/read-retry";
 import type { MyAnswerRow } from "../../api/types";
@@ -27,7 +28,6 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";

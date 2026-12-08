@@ -11,6 +11,7 @@ import {
 
 import { isText } from "../../api/artifact-version";
 import { whoAmIQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -25,7 +26,6 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { standsFailed } from "../refs/reference-target";
 import { textSourceOf } from "../refs/text-references";
 import { useThreadOrder } from "../threads/thread-order";
 import {

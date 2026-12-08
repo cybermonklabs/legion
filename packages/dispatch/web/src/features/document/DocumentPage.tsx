@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Artifact } from "../../api/types";
@@ -16,7 +17,6 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
-import { drawsFailure } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";

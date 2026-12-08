@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type {
   IssueCollaboratorAgent,
@@ -21,7 +22,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 
 /** The tab's three sections, in the order the reader meets them. Each holds the server's own

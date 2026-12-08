@@ -7,11 +7,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { DispatchQueryClient } from "../../api/query-client";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";

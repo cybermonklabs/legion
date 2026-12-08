@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type {
   Agent,
@@ -64,7 +65,6 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { drawsFailure } from "../refs/reference-target";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";

@@ -2,13 +2,13 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import {
   askQuery,
   commentQuery,
-  drawsFailure,
   messageQuery,
   referencesQuery,
   useWholeRouteRead,

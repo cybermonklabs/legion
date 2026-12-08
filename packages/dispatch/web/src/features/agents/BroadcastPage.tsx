@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useKeptReadError } from "../../api/read-retry";
 import type {
   Agent,
@@ -42,7 +43,6 @@ import {
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

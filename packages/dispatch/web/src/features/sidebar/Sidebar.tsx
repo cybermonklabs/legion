@@ -8,6 +8,7 @@ import {
   projectsQuery,
   userAgentStateQuery,
 } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
@@ -43,7 +44,6 @@ import {
   routeIsInbox,
   unknownToShell,
 } from "../refs/page-routes";
-import { drawsFailure } from "../refs/reference-target";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */

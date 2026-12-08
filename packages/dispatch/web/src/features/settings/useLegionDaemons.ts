@@ -6,9 +6,9 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading } from "../../api/read-failure";
 import { useReadRetries } from "../../api/read-retry";
 import type { LegionSetting, Project } from "../../api/types";
-import { drawsFailure, drawsLoading } from "../refs/reference-target";
 
 /** The daemons of every project, and the state of the reads behind them. `daemons` and
  *  `projects` are set once every read has answered, `daemons` by project key, as a list of

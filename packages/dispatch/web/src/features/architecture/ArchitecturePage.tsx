@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type {
@@ -53,7 +54,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { architectureQuery, drawsFailure } from "../refs/reference-target";
+import { architectureQuery } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";

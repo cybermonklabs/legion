@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { priorityHistoryQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { PriorityAct } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import { AgentName } from "../refs/AgentName";
-import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 
 /** One act of the history in the words a person reads, with no field name and no value a

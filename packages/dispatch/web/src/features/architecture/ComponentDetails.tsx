@@ -3,6 +3,7 @@ import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } f
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
@@ -27,7 +28,6 @@ import { GitHubLink } from "../issue/GitHubLink";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
-import { drawsFailure } from "../refs/reference-target";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";

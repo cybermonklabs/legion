@@ -17,6 +17,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
 import { personWaitsOn } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Project, SearchResult } from "../../api/types";
@@ -56,7 +57,6 @@ import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { drawsFailure, standsFailed } from "../refs/reference-target";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";

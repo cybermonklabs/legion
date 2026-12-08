@@ -17,6 +17,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -52,7 +53,6 @@ import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { buildIssuePath } from "../refs/page-routes";
 import { closeRefPreview } from "../refs/RefPreview";
-import { drawsFailure } from "../refs/reference-target";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";

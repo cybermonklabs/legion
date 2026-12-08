@@ -8,6 +8,7 @@ import {
   type ReferenceTargetsAnswer,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
@@ -40,7 +41,7 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH, referencesQuery } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

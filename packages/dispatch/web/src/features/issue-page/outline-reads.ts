@@ -8,11 +8,12 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetries } from "../../api/read-retry";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-target";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
 import {

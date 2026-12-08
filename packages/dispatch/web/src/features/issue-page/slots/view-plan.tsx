@@ -4,8 +4,8 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
+import { standsFailed } from "../../../api/read-failure";
 import { useReadRetry } from "../../../api/read-retry";
-import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
@@ -61,7 +61,7 @@ export function ViewPlanSlot({
   // does not name needs no read.
   //
   // A read has answered where it holds data, whatever its status, and has failed where it stands
-  // failed (`refs/reference-target.ts`'s `standsFailed`, the one rule, which says why neither
+  // failed (`api/read-failure.ts`'s `standsFailed`, the one rule, which says why neither
   // is read from the status). Each failed read draws one line, which stays while the read runs
   // again or waits for the network, its Retry busy while a read the reader waits on runs
   // (`retrying`), and says each failure again (`failure`). The view draws its tasks, its switch

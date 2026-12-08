@@ -27,6 +27,7 @@ import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
+import { drawsFailure } from "./api/read-failure";
 import { INTERACTIVE_READ, useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
 import { useReadRetry } from "./api/read-retry";
 import type { AuthenticatedUser } from "./api/types";
@@ -76,7 +77,6 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
-import { drawsFailure } from "./features/refs/reference-target";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";

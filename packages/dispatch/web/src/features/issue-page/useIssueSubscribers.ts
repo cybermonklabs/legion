@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Subscriber } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
-import { standsFailed } from "../refs/reference-target";
 import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
 import { CONTROL_LABELS } from "./page-words";
 

@@ -3,11 +3,11 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
+import { drawsLoading } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { drawsLoading } from "../refs/reference-target";
 
 /** The part of an artifact query its page's loading and failure states read. */
 type ArtifactQueryState = Pick<

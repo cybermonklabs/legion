@@ -4,6 +4,7 @@ import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react
 import { Link } from "react-router-dom";
 
 import { apiErrorMessage } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
@@ -36,7 +37,6 @@ import {
 } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { drawsFailure } from "../refs/reference-target";
 import {
   buildReferencePath,
   documentRoute,

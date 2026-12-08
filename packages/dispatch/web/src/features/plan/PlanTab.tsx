@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { artifactBlocksQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { Artifact, ArtifactBlock } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -12,7 +13,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { withBlock } from "../refs/block-reference";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { drawsFailure, useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
+import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
 
 /** The `block[]` attribute `name` of `block` as the pointers it holds; empty for a block that

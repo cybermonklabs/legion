@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
@@ -15,7 +16,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { drawsFailure } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";

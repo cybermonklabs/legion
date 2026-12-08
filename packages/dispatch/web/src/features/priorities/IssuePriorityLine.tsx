@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -25,7 +26,6 @@ import {
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
-import { drawsFailure } from "../refs/reference-target";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";

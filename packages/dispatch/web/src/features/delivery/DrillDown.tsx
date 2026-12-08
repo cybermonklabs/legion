@@ -3,6 +3,7 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { deliveryRunQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type {
   DeliveryComponent,
   DeliveryPR,
@@ -22,7 +23,6 @@ import {
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { drawsFailure } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
 import { formatMinutes } from "./lib/format";

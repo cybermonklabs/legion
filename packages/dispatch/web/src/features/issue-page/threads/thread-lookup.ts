@@ -20,16 +20,10 @@ import { useEffect, useRef } from "react";
 
 import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
+import { drawsFailure, drawsLoading, standsFailed } from "../../../api/read-failure";
 import { readerOf, readInBackground } from "../../../api/read-purpose";
 import { useReadRetry } from "../../../api/read-retry";
-import {
-  askQuery,
-  commentQuery,
-  drawsFailure,
-  drawsLoading,
-  EVENT_FRESH,
-  standsFailed,
-} from "../../refs/reference-target";
+import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 /** What the main column draws for an id no page holds. */
@@ -202,7 +196,9 @@ export function useThreadLookup(
   // its own, so it is a background read (`readInBackground`).
   const queryClient = useQueryClient();
   const forgotten =
-    held === true ? answers.filter((answer) => answer.failed && answer.source === undefined) : [];
+    held === true
+      ? answers.filter((answer) => answer.settledFailure && answer.source === undefined)
+      : [];
   const resetKeys = useRef(new Set<string>());
   useEffect(() => {
     if (held !== true) resetKeys.current.clear();
@@ -253,6 +249,12 @@ interface Answer {
   readonly out: boolean;
   /** Whether the read is drawn as failed (`drawsFailure`) with no refusal of the server's. */
   readonly failed: boolean;
+  /** Whether the read failed past its retries with no refusal of the server's: its status is
+   *  `error` (`isError`), which a fetch of a read that holds no answer clears as it starts. The
+   *  reset of a failure that a page holding the record makes moot asks this, not `failed`
+   *  (`useThreadLookup`): a read that stands failed is drawn failed while another reader of its
+   *  key reads it again, and a reset during that read would drop it and send it again. */
+  readonly settledFailure: boolean;
   readonly retry: () => void;
 }
 
@@ -278,6 +280,7 @@ function answerOf(
     out: drawsLoading(read) || (standsFailed(read) && kept.retrying),
     queryKey,
     retry: () => void kept.retry(),
+    settledFailure: read.isError && !isRefusal(read.error),
     source: read.data,
   };
 }

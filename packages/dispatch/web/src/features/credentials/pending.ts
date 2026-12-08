@@ -6,9 +6,9 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 
+import { standsFailed } from "../../api/read-failure";
 import { readerOf, readInBackground } from "../../api/read-purpose";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
-import { standsFailed } from "../refs/reference-target";
 
 /** How long a credential request may sit unseen on an open tab before the poll below notices it:
  *  short enough that an approver waiting on it never feels the wait, long enough that one GET a

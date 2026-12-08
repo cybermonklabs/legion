@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
 import {
   INTERACTIVE_READ,
   promoteFetchOutOf,
@@ -11,7 +12,6 @@ import { useReadRetry } from "../../api/read-retry";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
-import { drawsFailure, standsFailed } from "../refs/reference-target";
 import { openIssueStatuses } from "./board-model";
 import { buildItems, type EpicAncestor, isEpic } from "./issues-table-model";
 

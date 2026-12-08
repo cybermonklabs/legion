@@ -20,6 +20,7 @@ import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading, standsFailed } from "../../api/read-failure";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
 import type { BarActionProps } from "../../components/BarAction";
@@ -77,7 +78,6 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
-import { drawsFailure, drawsLoading, standsFailed } from "../refs/reference-target";
 import {
   buildReferencePath,
   INBOX_FILTER_VOCABULARY,

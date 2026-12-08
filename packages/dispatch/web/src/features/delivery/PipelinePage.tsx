@@ -26,6 +26,7 @@ import { Link } from "react-router-dom";
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { deliveryPipelineQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type {
   DeliveryLeadTimeCell,
@@ -55,7 +56,6 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { drawsFailure } from "../refs/reference-target";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { formatDue, formatMinutes, formatRate } from "./lib/format";
 import { SourceFreshness } from "./SourceFreshness";

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueResultsQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type {
   Artifact,
   CheckBasis,
@@ -25,7 +26,6 @@ import { resultRoleWords } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 
 /**

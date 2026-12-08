@@ -13,6 +13,7 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { useReadScopeHold } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssuePriority } from "../../api/types";
@@ -41,7 +42,6 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
-import { drawsFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";

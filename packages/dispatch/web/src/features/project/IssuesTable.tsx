@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { userStateQuery } from "../../api/queries";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -33,7 +34,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { drawsFailure, standsFailed } from "../refs/reference-target";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";

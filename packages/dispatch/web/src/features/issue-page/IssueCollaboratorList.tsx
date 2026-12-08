@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type { IssueCollaboratorPerson } from "../../api/types";
 import { pagePaperBg } from "../../theme/classes";
@@ -15,7 +16,6 @@ import {
 } from "../../theme/shell-classes";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
-import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";

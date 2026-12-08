@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading } from "../../api/read-failure";
 import { openInteractiveScope, readerOf } from "../../api/read-purpose";
 import { useKeptReadError } from "../../api/read-retry";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
@@ -41,12 +42,7 @@ import {
   rankPickerRows,
   readTrigger,
 } from "./ref-picker";
-import {
-  agentArtifactsQuery,
-  architectureQuery,
-  drawsFailure,
-  drawsLoading,
-} from "./reference-target";
+import { agentArtifactsQuery, architectureQuery } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,

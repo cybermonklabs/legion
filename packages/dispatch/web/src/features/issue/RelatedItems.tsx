@@ -2,6 +2,7 @@ import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/r
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
+import { standsFailed } from "../../api/read-failure";
 import { openInteractiveScope, readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
@@ -14,7 +15,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
-import { standsFailed } from "../refs/reference-target";
 import { kindLabel, searchResultKind } from "../search/search-model";
 import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
 

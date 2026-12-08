@@ -2,6 +2,7 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import type { ReactNode } from "react";
 
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
+import { standsFailed } from "../../api/read-failure";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -24,7 +25,6 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
-import { standsFailed } from "../refs/reference-target";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";

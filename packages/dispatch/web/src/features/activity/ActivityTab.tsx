@@ -2,6 +2,7 @@ import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/re
 import { type ReactNode, useMemo } from "react";
 
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { UserState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -18,7 +19,6 @@ import {
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { drawsFailure } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";

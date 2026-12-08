@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { agentMessagesQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -26,7 +27,6 @@ import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
-import { drawsFailure } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";

@@ -4,9 +4,10 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { standsFailed } from "../../../api/read-failure";
 import { useReadRetry } from "../../../api/read-retry";
 import type { CheckBlock } from "../../../api/types";
-import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";

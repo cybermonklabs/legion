@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -30,7 +31,6 @@ import { CreateDocument } from "../artifacts/CreateDocument";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { drawsFailure } from "../refs/reference-target";
 import { documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 

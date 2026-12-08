@@ -20,6 +20,7 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../../api/queries";
+import { standsFailed } from "../../../api/read-failure";
 import { useReadRetries } from "../../../api/read-retry";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
@@ -44,7 +45,6 @@ import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
-import { standsFailed } from "../../refs/reference-target";
 import {
   buildReferencePath,
   type PagedReferenceRoute,
