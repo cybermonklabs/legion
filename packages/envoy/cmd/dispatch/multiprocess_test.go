@@ -13,7 +13,7 @@
 // they run at once (dispatchSlots.reserve) before their first start. Each row already has a database
 // cloned for it (storetest.Open) and a NATS server of its own (multiprocessNATS), and spends its
 // run waiting rather than computing: run one after another, the rows kept 0.13 of one core of CI's
-// four busy over 13 minutes (2026-11-27). A row that runs one process at a time reserves nothing,
+// four busy over 13 minutes. A row that runs one process at a time reserves nothing,
 // since its next start waits for a slot only once its last process has exited. A row with a
 // documented wall-clock bound may instead run alone (no t.Parallel in it or above it).
 // It can take free slots directly without a reservation.
