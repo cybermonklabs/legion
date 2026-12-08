@@ -1047,4 +1047,24 @@ for body in \
     "$(contains "$out" 'ci_log_guard_stderr blocks only stderr')"
 done
 
+echo "case: an expanding here-document is held to its consumer's stdout"
+root=$(fixture heredoc-log "$(cat <<'SH'
+cat <<EOF
+$(ci_log_guard_stderr curl -sS https://example.invalid)
+EOF
+SH
+)")
+run_check "$root"
+check "a here-document copied to the log fails" "$(is "$status" 1)"
+check "naming the stderr-only guard whose stdout reaches the log" \
+  "$(contains "$out" 'ci_log_guard_stderr blocks only stderr')"
+root=$(fixture heredoc-file "$(cat <<'SH'
+cat >file <<EOF
+$(ci_log_guard_stderr curl -sS https://example.invalid)
+EOF
+SH
+)")
+run_check "$root"
+check "a here-document retained in a file passes" "$(is "$status" 0)"
+
 summary "check-log-guard.sh"
