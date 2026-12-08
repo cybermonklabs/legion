@@ -520,36 +520,37 @@ func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *t
 		installedNames = append(installedNames, name)
 	}
 	slices.Sort(installedNames)
-	for _, name := range []string{"graph_nodes", "graph_tuples"} {
-		found := false
+	// boundedOnce is entry's census of the table name, which it fails t unless the census read it
+	// above the one-byte limit and admitted it for one bounded write.
+	boundedOnce := func(t *testing.T, entry pgmigrate.MigrationCensus, name string) pgmigrate.TableCensus {
+		t.Helper()
 		for _, table := range entry.Tables {
-			if table.Name != name || table.Through != "" {
-				continue
-			}
-			found = true
-			if !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 1 {
-				t.Fatalf("%s must exceed the limit and be admitted for one bounded write: %+v", name, table)
-			}
-			if name == "graph_tuples" && !slices.Equal(table.Triggers, installedNames) {
-				t.Fatalf("the admission lost enabled graph_tuples triggers: %+v", table)
+			if table.Name == name && table.Through == "" {
+				if !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 1 {
+					t.Fatalf("%s must exceed the limit and be admitted for one bounded write: %+v", name, table)
+				}
+				return table
 			}
 		}
-		if !found {
-			t.Fatalf("the census did not read %s: %+v", name, entry)
-		}
+		t.Fatalf("the census did not read %s: %+v", name, entry)
+		return pgmigrate.TableCensus{}
+	}
+	boundedOnce(t, entry, "graph_nodes")
+	if tuples := boundedOnce(t, entry, "graph_tuples"); !slices.Equal(tuples.Triggers, installedNames) {
+		t.Fatalf("the admission lost enabled graph_tuples triggers: %+v", tuples)
 	}
 	text := reportText(report)
 	if !strings.Contains(text, "admitted for bounded writes") || !strings.Contains(text, "graph_tuples_question_revisions_inserted") {
 		t.Fatalf("the report does not explain the admission:\n%s", text)
 	}
-	for table, want := range map[string]map[string]string{
-		"graph_nodes": {},
-		"graph_tuples": {
-			"graph_tuples_question_revisions_changed":  "by event",
-			"graph_tuples_question_revisions_deleted":  "by event",
-			"graph_tuples_question_revisions_inserted": "by guard",
-		},
-	} {
+	// tuplesNonFiring is what the report of an admitted insert says of graph_tuples' triggers: each
+	// cannot run, with its reason.
+	tuplesNonFiring := map[string]string{
+		"graph_tuples_question_revisions_changed":  "by event",
+		"graph_tuples_question_revisions_deleted":  "by event",
+		"graph_tuples_question_revisions_inserted": "by guard",
+	}
+	for table, want := range map[string]map[string]string{"graph_nodes": {}, "graph_tuples": tuplesNonFiring} {
 		if got := nonFiringAttributed(t, text, table); !maps.Equal(got, want) {
 			t.Fatalf("the report says of %s's triggers that %v cannot run, want exactly %v:\n%s", table, got, want, text)
 		}
@@ -592,22 +593,9 @@ values ('waits_on_person', 'value', 'true', 'supertag', 'callout', true, null, 0
 		if len(admitted.Pending) != 1 || len(admitted.Pending[0].Refusals) != 0 {
 			t.Fatalf("want the reordered insert admitted:\n%s", reportText(admitted))
 		}
-		tuplesAdmitted := false
-		for _, table := range admitted.Pending[0].Tables {
-			if table.Name == "graph_tuples" && table.Through == "" {
-				tuplesAdmitted = table.Exists && table.Bytes > 1 && table.BoundedWrites == 1
-			}
-		}
-		if !tuplesAdmitted {
-			t.Fatalf("want graph_tuples above the limit and admitted for one bounded write:\n%s", reportText(admitted))
-		}
-		want := map[string]string{
-			"graph_tuples_question_revisions_changed":  "by event",
-			"graph_tuples_question_revisions_deleted":  "by event",
-			"graph_tuples_question_revisions_inserted": "by guard",
-		}
-		if got := nonFiringAttributed(t, reportText(admitted), "graph_tuples"); !maps.Equal(got, want) {
-			t.Fatalf("the report says of graph_tuples' triggers that %v cannot run, want exactly %v:\n%s", got, want, reportText(admitted))
+		boundedOnce(t, admitted.Pending[0], "graph_tuples")
+		if got := nonFiringAttributed(t, reportText(admitted), "graph_tuples"); !maps.Equal(got, tuplesNonFiring) {
+			t.Fatalf("the report says of graph_tuples' triggers that %v cannot run, want exactly %v:\n%s", got, tuplesNonFiring, reportText(admitted))
 		}
 		tx, err := store.Pool.Begin(ctx)
 		if err != nil {

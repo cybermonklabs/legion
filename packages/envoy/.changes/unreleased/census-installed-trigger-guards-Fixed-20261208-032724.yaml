@@ -2,10 +2,15 @@ kind: Fixed
 body: |-
   The pre-deploy census can admit a bounded INSERT VALUES on a large table when installed
   trigger events and guards prove that no unreviewed trigger body can run for any inserted row.
-  It reads each guard and default as the catalog stores them, in its own snapshot, resolves each
-  statement's target table from that snapshot, and names each trigger it proved cannot run.
+  This general proof replaces the earlier admission of `graph_tuples` alone: any table and any
+  trigger name can take it. It reads each guard and default as the catalog stores them, in its
+  own snapshot, so an equivalent guard, a cast to text, a constant default and SQL NULL are read
+  rather than refused, and it resolves each statement's target table from that snapshot.
   The proof refuses unknown values, function-bearing guards and possible BEFORE ROW rewrites,
   and leaves migration files, the table-size limit and reviewed-trigger admissions unchanged.
+  A delete-only migration of a large table is still refused on its size alone. The report keeps
+  the list of enabled triggers and adds each trigger the proof showed cannot run, with its
+  reason: by event or by guard.
 time: 2026-12-08T03:27:24Z
 custom:
     Issue: census-installed-trigger-guards

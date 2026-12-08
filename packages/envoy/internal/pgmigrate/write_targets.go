@@ -21,6 +21,12 @@ type statementWriteTargets struct {
 	reason         writeTargetReason
 }
 
+// unreadWhy says, in words that follow "and", that a statement whose write targets these are, one
+// of them unread, is no bounded write, and why that target is unread.
+func (t statementWriteTargets) unreadWhy() string {
+	return "a statement whose write target is unread is not one: " + t.reason.explanation()
+}
+
 type writeTargetReason uint8
 
 const (
