@@ -202,6 +202,9 @@ type Store interface {
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
 	// GroupAtOrBefore answers repo's newest group at or before at, and false where none is.
 	GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (Group, bool, error)
+	// TestedBases answers GitHub's recorded bases for the requested group heads. A head absent
+	// from the map has no tested base; the queue reader's fallback is not evidence.
+	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
 	// DayGroups answers repo's groups whose PassAt falls in day.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
