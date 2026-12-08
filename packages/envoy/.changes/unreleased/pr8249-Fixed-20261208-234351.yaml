@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `session.KnownStore` bounds each background repair attempt with `attemptContext` and wraps
+  its initial `KeyValue` bucket lookup in `bus.Bounded`, so an unanswered NATS request releases
+  `repairMu` when the attempt bound ends.
+time: 2026-12-08T23:43:51Z
+custom:
+    Issue: pr8249
