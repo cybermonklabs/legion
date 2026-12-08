@@ -127,12 +127,12 @@ func (e TagsLanded) Error() string { return e.Err.Error() }
 // Unwrap is the error, so errors.Is still finds ErrTagsChanged through it.
 func (e TagsLanded) Unwrap() error { return e.Err }
 
-// TagsUnknown is a tag write's error that leaves open whether the write landed: the store answered
+// OutcomeUnknown is a write's error that leaves open whether the write landed: the store answered
 // with no definite refusal, which may follow a call it carried out. It has no Unwrap: the store's
 // error is in its text alone, so no reader of a refusal takes an open outcome for one.
-type TagsUnknown struct{ Err error }
+type OutcomeUnknown struct{ Err error }
 
-func (e TagsUnknown) Error() string {
+func (e OutcomeUnknown) Error() string {
 	return e.Err.Error() + "; the store's answer leaves open whether this write landed"
 }
 
@@ -142,7 +142,7 @@ func Landed(err error) bool {
 }
 
 func Unknown(err error) bool {
-	var unknown TagsUnknown
+	var unknown OutcomeUnknown
 	return errors.As(err, &unknown)
 }
 
@@ -197,6 +197,7 @@ type Writer interface {
 	SignIn
 	Failures
 	PrepareCreate(id string, tags map[string]string) Create
+	// Set stores a new value. An error that is no definite refusal is OutcomeUnknown.
 	Set(ctx context.Context, id, value string) error
 	CurrentTags(ctx context.Context, id string) (HeldTags, error)
 	// SetTags writes tags, keeping every other tag, against held; check reads the tags back where
@@ -204,10 +205,11 @@ type Writer interface {
 	SetTags(ctx context.Context, id string, held HeldTags, tags map[string]string, check TagCheck) error
 	RemoveTags(ctx context.Context, id string, held HeldTags, keys []string, check TagCheck) error
 	// Delete schedules the secret for deletion and answers when the store removes it for good,
-	// the zero time where it keeps it archived with no end.
+	// the zero time where it keeps it archived with no end. An error that is no definite refusal
+	// is OutcomeUnknown.
 	Delete(ctx context.Context, id string) (time.Time, error)
 	// Restore brings a deleted secret back, or answers an error wrapping ErrNoRestore and leaves
-	// it deleted.
+	// it deleted. An error from a restore call that is no definite refusal is OutcomeUnknown.
 	Restore(ctx context.Context, id string) error
 	Close() error
 }

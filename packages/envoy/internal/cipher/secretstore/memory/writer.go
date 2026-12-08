@@ -443,7 +443,7 @@ func held(secrets []Secret, id string, deleted bool) (int, error) {
 }
 
 func (w *Writer) Set(ctx context.Context, id, value string) error {
-	return w.write(ctx, "set", func(secrets []Secret) ([]Secret, error) {
+	err := w.write(ctx, "set", func(secrets []Secret) ([]Secret, error) {
 		i, err := held(secrets, id, false)
 		if err != nil {
 			return nil, err
@@ -451,6 +451,10 @@ func (w *Writer) Set(ctx context.Context, id, value string) error {
 		secrets[i].Value = value
 		return secrets, nil
 	})
+	if errors.Is(err, errAnswerLost) {
+		return secretstore.OutcomeUnknown{Err: err}
+	}
+	return err
 }
 
 func (w *Writer) CurrentTags(ctx context.Context, id string) (secretstore.HeldTags, error) {
@@ -494,7 +498,7 @@ func (w *Writer) writeTags(ctx context.Context, id string, heldTags secretstore.
 		return secrets, nil
 	})
 	if errors.Is(err, errAnswerLost) {
-		return secretstore.TagsUnknown{Err: err}
+		return secretstore.OutcomeUnknown{Err: err}
 	}
 	return err
 }
@@ -512,13 +516,16 @@ func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 		secrets[i].DeletedAt = &now
 		return secrets, nil
 	}); err != nil {
+		if errors.Is(err, errAnswerLost) {
+			return time.Time{}, secretstore.OutcomeUnknown{Err: err}
+		}
 		return time.Time{}, err
 	}
 	return now.AddDate(0, 0, secretstore.RecoveryWindowDays), nil
 }
 
 func (w *Writer) Restore(ctx context.Context, id string) error {
-	return w.write(ctx, "restore", func(secrets []Secret) ([]Secret, error) {
+	err := w.write(ctx, "restore", func(secrets []Secret) ([]Secret, error) {
 		i, err := held(secrets, id, true)
 		if err != nil {
 			return nil, err
@@ -526,4 +533,8 @@ func (w *Writer) Restore(ctx context.Context, id string) error {
 		secrets[i].DeletedAt = nil
 		return secrets, nil
 	})
+	if errors.Is(err, errAnswerLost) {
+		return secretstore.OutcomeUnknown{Err: err}
+	}
+	return err
 }
