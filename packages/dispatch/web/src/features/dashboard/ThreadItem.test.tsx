@@ -272,10 +272,10 @@ test("the reply control sends no agents read while its draft names nobody, and h
   }
 });
 
-// Dashboard names what its rows cite from its own batched read and sends only the reads R8 lists
-// (dispatch://INFRA-5702/spec#b-r-reads). A citation a row reads on its own, one the page named
-// no words for, names its author as no registry answer does, the page's word for an agent, and
-// opens no `agents` view for the session, though the listener lists it under a title.
+// A Dashboard citation takes its words from the names the page publishes, and opens no `agents`
+// view for that citation alone. A citation a row reads on its own, one the page named no words
+// for, names its author as no registry answer does, the page's word for an agent, and opens no
+// `agents` view for the session, though the listener lists it under a title.
 test("a Dashboard row whose words cite a comment by a session opens no agents view for it", async () => {
   const reviewer = { id: "dashboard-reviewer", kind: "session" } as const;
   const cited = `dispatch://${KEY}/comment/c-cited`;

@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -240,3 +240,83 @@ test("a door opens in a link's address, and a party picked there is its bare add
     restore();
   }
 });
+
+/** The ways a press of the primary button ends with no click, each sent as the browser sends it. */
+const CLICKLESS_ENDS = [
+  // user-event has no form for a drag, and so none for a drag's end.
+  [
+    "its drag's end",
+    (target: HTMLElement) => {
+      target.dispatchEvent(new Event("dragend", { bubbles: true }));
+    },
+  ],
+  // user-event has no form for a context menu that takes the press's release.
+  [
+    "its context menu",
+    (target: HTMLElement) => {
+      target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    },
+  ],
+  // user-event has no form for the window losing the focus.
+  [
+    "the window's blur",
+    () => {
+      window.dispatchEvent(new FocusEvent("blur"));
+    },
+  ],
+] as const;
+
+// A press of the primary button that makes no click is over all the same: at its drag's end, at
+// the context menu that takes its release, or at the window's blur, as the reader may let go
+// outside the page. A press in the box that ends so leaves no press under way, so a key's or a
+// host's move of the focus after it closes the list at once, as it does with no press at all.
+test.each(CLICKLESS_ENDS)(
+  "a press in the box that ends at %s leaves no press under way, so the next blur closes the list at once",
+  async (_ending, end) => {
+    const user = userEvent.setup();
+    const { restore } = renderField();
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+
+    try {
+      const field = screen.getByRole("textbox", { name: "Comment" });
+      await user.click(field);
+      await user.paste("@");
+      await screen.findByRole("option", PLANNER_ROW);
+      await user.pointer({ keys: "[MouseLeft>]", target: field });
+      act(() => end(field));
+      // The box keeps the focus, so the list stays.
+      expect(screen.getByRole("option", PLANNER_ROW)).toBeInTheDocument();
+      act(() => elsewhere.focus());
+      expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
+    } finally {
+      elsewhere.remove();
+      restore();
+    }
+  }
+);
+
+// The same press on another control takes the focus as its button goes down, and the list stays
+// open through that blur, as for a press that clicks; it closes where the press ends, click or no.
+test.each(CLICKLESS_ENDS)(
+  "a press that takes the focus from the box and ends at %s closes the list at that end",
+  async (_ending, end) => {
+    const user = userEvent.setup();
+    const { restore } = renderField();
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+
+    try {
+      const field = screen.getByRole("textbox", { name: "Comment" });
+      await user.click(field);
+      await user.paste("@");
+      await screen.findByRole("option", PLANNER_ROW);
+      await user.pointer({ keys: "[MouseLeft>]", target: elsewhere });
+      expect(elsewhere).toHaveFocus();
+      expect(screen.getByRole("option", PLANNER_ROW)).toBeInTheDocument();
+      act(() => end(elsewhere));
+      expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
+    } finally {
+      elsewhere.remove();
+      restore();
+    }
+  }
+);

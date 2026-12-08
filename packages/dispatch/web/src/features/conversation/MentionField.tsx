@@ -242,10 +242,17 @@ export function MentionField({
   // mousedown the browser sends once the finger is up - and a list closed with that blur would
   // move the control out from under the pointer before the press's click. So while the box holds
   // the focus the window's presses are heard, from their `pointerdown` to the `click` they make
-  // (a mouse press let go off its control clicks the parent the two share) or their
-  // `pointercancel`, and a blur during one closes the list at that end; a blur with no press
-  // under way, as a key's or a host's, closes it at once (`onBlur` below). A press of any other
-  // button makes no click, so it is not heard.
+  // (a mouse press let go off its control clicks the parent the two share), and a blur during one
+  // closes the list at that end; a blur with no press under way, as a key's or a host's, closes
+  // it at once (`onBlur` below). A press that makes no click ends where `hearPresses`
+  // (`features/issue-page/focus-keeper.ts`) ends one, so it leaves no press under way to hold a
+  // later blur: at its `pointercancel`, which a touch the browser turns into a scroll sends; its
+  // `dragend`, where a drag ends that no pointercancel ended; its `contextmenu`, whose menu takes
+  // the release; or the blur of the window itself, since the reader may let go outside the page.
+  // That blur is heard outside the capture phase: there a listener on the window hears every
+  // element's blur, the box's own among them, which the press may cause and must outlast. Unlike
+  // `hearPresses`, no press ends here at its pointerup, since a tap's blur comes after it. A press
+  // of any other button makes no click, so it is not heard.
   useEffect(() => {
     if (!focused) return;
     const pressed = (event: PointerEvent) => {
@@ -260,10 +267,16 @@ export function MentionField({
     window.addEventListener("pointerdown", pressed, true);
     window.addEventListener("click", over, true);
     window.addEventListener("pointercancel", over, true);
+    window.addEventListener("dragend", over, true);
+    window.addEventListener("contextmenu", over, true);
+    window.addEventListener("blur", over);
     return () => {
       window.removeEventListener("pointerdown", pressed, true);
       window.removeEventListener("click", over, true);
       window.removeEventListener("pointercancel", over, true);
+      window.removeEventListener("dragend", over, true);
+      window.removeEventListener("contextmenu", over, true);
+      window.removeEventListener("blur", over);
       pressUnderWay.current = false;
       leftByPress.current = false;
     };
