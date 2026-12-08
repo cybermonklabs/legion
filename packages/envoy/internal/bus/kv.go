@@ -699,15 +699,12 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // when it comes before the watch sees the event. The context request is handed ends with ctx and
 // at that loss.
 //
-// request is waited for within ctx as Bounded waits for a call on a nil conn: when ctx can end,
-// request runs on a goroutine of its own, and ctx's end is answered at once, with ctx's own error,
-// without waiting for request. A request handed a context waits for nats.go's connection lock once
-// that context ends, to take its reply wait out of nats.go's request map (nats.go@v1.55.0
-// context.go:75-79), and nats.go holds that lock through a reconnect's dial and handshake, and
-// through a write to a socket whose peer has stopped reading. request then returns on its own once
-// nats.go lets the lock go, and its answer is dropped. An answer ready when ctx ends wins over
-// ctx's error. A ctx that has already ended makes no request, and a ctx that can never end
-// (context.Background) makes request on the caller's goroutine.
+// request is waited for within ctx as Bounded waits for a call on a nil conn.
+// After its context ends, a nats.go request takes the connection lock to remove its reply entry
+// (nats.go@v1.55.0 context.go:75-79). nats.go holds that lock during a reconnect's dial and
+// handshake, and during a write to a socket whose peer has stopped reading. request may still
+// run after RequestOnConnection returns, so it must not change state its caller can then read or
+// reuse.
 //
 // It takes no deadline of its own: a deadline ctx carries is request's bound, and a request on a
 // context without one waits the JetStream context's MaxWait, as it does without this. A client with
