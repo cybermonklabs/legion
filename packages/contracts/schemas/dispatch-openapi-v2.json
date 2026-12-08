@@ -346,6 +346,23 @@
           },
           "204": {
             "description": "No Content"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -609,6 +626,23 @@
           },
           "204": {
             "description": "No Content"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -651,6 +685,23 @@
           },
           "204": {
             "description": "No Content"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -2064,6 +2115,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -2140,6 +2208,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -2257,6 +2342,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -2410,6 +2512,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     }
                   ]
                 }
@@ -2582,6 +2687,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -2712,6 +2834,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     }
                   ]
                 }
@@ -2847,6 +2972,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -2963,6 +3105,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -3068,6 +3227,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -3194,6 +3370,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     }
                   ]
                 }
@@ -3353,6 +3532,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/AmbiguousTargetError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     }
                   ]
                 }
@@ -3427,7 +3609,7 @@
     },
     "/api/v2/artifacts/{id}/events": {
       "get": {
-        "description": "Page a project document's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. 404 ARTIFACT_NOT_FOUND for a document that does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED.",
+        "description": "Page a project document's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. An event of a comment's, an ask's or a message's text carries question_document: the id of the document a #id in that text resolves against for the caller, or null where it resolves against none for the caller. A comment's event that quotes the question of the ask it replies to also carries ask_question_document, the ask's document for the caller. Neither member is stored or carried by the live feed. 404 ARTIFACT_NOT_FOUND for a document that does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED.",
         "operationId": "getApiV2ArtifactsByIdEvents",
         "parameters": [
           {
@@ -3520,7 +3702,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PageOfEvent"
+                  "$ref": "#/components/schemas/PageOfScopedEvent"
                 }
               }
             }
@@ -3536,6 +3718,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -3657,6 +3856,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -3768,6 +3984,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -3927,6 +4160,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -4037,6 +4287,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -4161,6 +4428,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     }
                   ]
                 }
@@ -4304,6 +4574,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -4402,6 +4689,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -4557,6 +4861,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -4653,6 +4974,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -4800,6 +5138,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -5011,6 +5366,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -5149,6 +5521,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -5250,6 +5639,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -5404,6 +5810,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -5511,6 +5934,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -5720,6 +6160,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     }
                   ]
                 }
@@ -6524,6 +6967,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -6612,6 +7072,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -6732,6 +7209,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -6890,6 +7384,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -6993,6 +7504,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -7127,6 +7655,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -7330,6 +7875,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     }
                   ]
                 }
@@ -12263,7 +12811,7 @@
     },
     "/api/v2/issues/{key}/events": {
       "get": {
-        "description": "Page an issue's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. The answer carries an ETag over the issue's event sequence and the query; If-None-Match answers 304. An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "Page an issue's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. The answer carries an ETag over the issue's event sequence, the query, the caller and what decides the documents the page's texts resolve against; If-None-Match answers 304. An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. An event of a comment's, an ask's or a message's text carries question_document: the id of the document a #id in that text resolves against for the caller, or null where it resolves against none for the caller. A comment's event that quotes the question of the ask it replies to also carries ask_question_document, the ask's document for the caller. Neither member is stored or carried by the live feed. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "getApiV2IssuesByKeyEvents",
         "parameters": [
           {
@@ -12356,7 +12904,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PageOfEvent"
+                  "$ref": "#/components/schemas/PageOfScopedEvent"
                 }
               }
             }
@@ -17688,6 +18236,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -17778,6 +18343,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -17895,6 +18477,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -18050,6 +18649,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -18155,6 +18771,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -18316,6 +18949,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "bearer",
@@ -18459,6 +19109,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -22049,6 +22716,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AmbiguousIDError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -24092,6 +24776,12 @@
               "null"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reply_block": {
             "anyOf": [
               {
@@ -24656,6 +25346,12 @@
               "string"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reply_block": {
             "anyOf": [
               {
@@ -24874,6 +25570,12 @@
               "string"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "replies": {
             "items": {
               "$ref": "#/components/schemas/AgentConversationMessage"
@@ -25005,6 +25707,32 @@
           "created_at",
           "last_used_at",
           "revoked_at"
+        ],
+        "type": "object"
+      },
+      "AmbiguousIDError": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidates",
+          "code",
+          "error"
         ],
         "type": "object"
       },
@@ -27514,6 +28242,12 @@
           "question_block_id": {
             "type": "string"
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "question_tree": {
             "additionalProperties": true,
             "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
@@ -27740,6 +28474,12 @@
           },
           "question_block_id": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "question_tree": {
             "additionalProperties": true,
@@ -27974,6 +28714,12 @@
           },
           "question_block_id": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "question_tree": {
             "additionalProperties": true,
@@ -28637,6 +29383,65 @@
         "required": [
           "code",
           "error"
+        ],
+        "type": "object"
+      },
+      "Candidate": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "document": {
+            "type": "string"
+          },
+          "edited_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "first_line": {
+            "type": "string"
+          },
+          "first_line_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "ref"
         ],
         "type": "object"
       },
@@ -29802,6 +30607,12 @@
               "null"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "replies": {
             "items": {
               "$ref": "#/components/schemas/CommentWithTrees"
@@ -30064,6 +30875,12 @@
               "null"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reply_block": {
             "anyOf": [
               {
@@ -30251,6 +31068,12 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "question_document": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -30444,6 +31267,12 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "question_document": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -31434,6 +32263,12 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "question_document": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -34624,6 +35459,12 @@
           "project": {
             "type": "string"
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ref": {
             "type": "string"
           },
@@ -34668,6 +35509,12 @@
           },
           "kind": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ref": {
             "type": "string"
@@ -34792,6 +35639,12 @@
           },
           "project": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ref": {
             "type": "string"
@@ -38726,6 +39579,12 @@
               "string"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "replies": {
             "items": {
               "$ref": "#/components/schemas/MessageWithTrees"
@@ -38904,6 +39763,12 @@
               "string"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reply_block": {
             "anyOf": [
               {
@@ -39016,6 +39881,12 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "replies": {
@@ -39142,6 +40013,12 @@
               "string"
             ]
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reply_block": {
             "anyOf": [
               {
@@ -39257,6 +40134,12 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "reply_block": {
@@ -39384,6 +40267,12 @@
           },
           "id": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -39428,6 +40317,12 @@
           },
           "question": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "question_tree": {
             "additionalProperties": true,
@@ -39488,6 +40383,12 @@
           },
           "kind": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -39546,6 +40447,12 @@
           },
           "project": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "read_through": {
             "format": "date-time",
@@ -40291,36 +41198,6 @@
         ],
         "type": "object"
       },
-      "PageOfEvent": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/Event"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "limit": {
-            "type": "integer"
-          },
-          "offset": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "items",
-          "total",
-          "limit",
-          "offset"
-        ],
-        "type": "object"
-      },
       "PageOfFinishedIssue": {
         "additionalProperties": false,
         "properties": {
@@ -40837,6 +41714,36 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/ReferenceTarget"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "PageOfScopedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ScopedEvent"
             },
             "type": [
               "array",
@@ -41582,6 +42489,12 @@
           },
           "kind": {
             "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "relations": {
             "items": {
@@ -42924,6 +43837,12 @@
           "name": {
             "type": "string"
           },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ref": {
             "type": "string"
           },
@@ -43294,6 +44213,12 @@
           },
           "occurrence": {
             "type": "integer"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "quote": {
             "type": "string"
@@ -43732,6 +44657,76 @@
           "position",
           "list",
           "cross_project"
+        ],
+        "type": "object"
+      },
+      "ScopedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ask_question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "notify": {
+            "type": "boolean"
+          },
+          "payload": {},
+          "project": {
+            "type": "string"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "trees": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "issue_key",
+          "artifact_id",
+          "project",
+          "seq",
+          "type",
+          "actor",
+          "notify",
+          "created_at",
+          "payload"
         ],
         "type": "object"
       },
@@ -44374,6 +45369,12 @@
           },
           "owner": {
             "$ref": "#/components/schemas/SearchOwner"
+          },
+          "question_document": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "rank": {
             "format": "double",

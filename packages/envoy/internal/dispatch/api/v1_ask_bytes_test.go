@@ -2,8 +2,10 @@ package api
 
 // v1_ask_bytes_test.go verifies that every /api/v1 ask read, every /api/v1 ask write answer and
 // GET /api/v1/references/questions with no tag keep their wire bytes. The goldens under
-// testdata/v1-ask-bytes/ were written by this test at the base commit of the change with -update;
-// putting scope_artifact_id on model.Ask fails it, naming each route whose bytes moved.
+// testdata/v1-ask-bytes/ were written by this test with -update; putting scope_artifact_id on
+// model.Ask fails it, naming each route whose bytes moved. Each ask read's golden carries
+// question_document, the document the reader's read names for the ask's text, which no write
+// answer carries.
 
 import (
 	"bytes"

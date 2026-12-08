@@ -45,12 +45,14 @@ type SwitchPhase = "posting" | "waiting" | "unanswered" | "ended";
 
 /** The line the header shows about a switch: the page's own words, and after them the session's
  *  reply where the line quotes one. The reply is a stored message, so the line carries it as a
- *  part the one reader draws (`SessionSwitchLines`) rather than as the text it stores. */
+ *  part the one reader draws (`SessionSwitchLines`) rather than as the text it stores, with the
+ *  document its read named for a `#id` in it (`question_document`, `TextSource.document`). */
 export interface SwitchStatus {
   readonly words: string;
   readonly reply?: {
     readonly body: string;
     readonly id: string;
+    readonly questionDocument: string | null | undefined;
     readonly tree: DisplayTree | undefined;
   };
 }
@@ -111,7 +113,12 @@ function storedAnswer(
   );
   if (reply !== undefined) {
     return {
-      reply: { body: reply.body, id: reply.id, tree: reply.body_tree },
+      reply: {
+        body: reply.body,
+        id: reply.id,
+        questionDocument: reply.question_document,
+        tree: reply.body_tree,
+      },
       words: "The session answered: ",
     };
   }

@@ -21,6 +21,19 @@ export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.github === true;
 }
 
+/** Whether a query is a question-map read of a source that is no document (`meta.sourceBinding`,
+ *  `questionsQuery` in `features/refs/reference-target.ts`): it says only which document that
+ *  source's text belongs to, for a text whose document no read named, and is read once per such
+ *  source the page shows. The whole-cache refresh passes it by, as it passes GitHub's, so a page
+ *  of many `#id` texts held that way reads each shown document's map once rather than one binding
+ *  per text: the reads that answered the page's texts are refreshed and name each text's document
+ *  again, every document's own map is refreshed, and a text held from a live frame or an older
+ *  Dispatch's answer keeps the binding it has. An explicit target - a change of project access
+ *  (`questionMapTargets`) - still reaches it. */
+export function isSourceBindingQuery(query: Pick<Query, "meta">): boolean {
+  return query.meta?.sourceBinding === true;
+}
+
 /** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
  *  only the event creating that record could change asks it no further (`RefreshTarget.when`). */
 export function answeredNotFound(query: Pick<Query, "state">): boolean {
@@ -344,8 +357,8 @@ function driveAfter(
 
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
- * the rules above.
+ * live-owned ones, GitHub reads and the question-map reads of a source's binding (the whole-cache
+ * refresh after an incomplete replay), through the rules above.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
@@ -360,6 +373,10 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       // GitHub query's own interval while the page is shown read it, rather than every incomplete
       // replay.
       if (isGitHubQuery(query)) {
+        continue;
+      }
+      // A source's binding: `isSourceBindingQuery` says why the refresh passes it by.
+      if (isSourceBindingQuery(query)) {
         continue;
       }
       reached.set(query, true);

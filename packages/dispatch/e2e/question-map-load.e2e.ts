@@ -4,15 +4,14 @@
  *
  * The page is the Conversation of issue A (`/issues/<A>/conversation`), on the issue page a
  * reader has unless they chose the new one: it draws every comment, asks and messages list whole,
- * and each comment that writes a `#` candidate reads the question map of its source there
- * (`useTextReferences`). The new page's rows read none (`node-row-words`), so a reader there
- * makes no such request to count.
+ * and resolves each text's `#` candidates against its document's question map. The new page's
+ * rows read none (`node-row-words`), so a reader there makes no such request to count.
  *
  * The data has a shape, named by `DISPATCH_E2E_QUESTION_MAP_SHAPE` (`SHAPES` below): `ci`, the
  * default, which the browser lane runs; `production`, the shape of a large issue in production,
  * which a measurement runs on the build before a change and the build after it; and `empty`, whose
- * comments write no `#` candidate, so the load reads no question map of a source and the row says
- * UNKNOWN rather than passing on a page that made no request it could count.
+ * comments write no document question link, so the event row says UNKNOWN rather than passing
+ * without a shown link and a successful map read to guard its load.
  *
  * Each class window opens and closes the same way, and no wait in it is a fixed time. It opens
  * with the page clock moved `SETTLE_MS` on, so no fetch of the window before holds a query inside
@@ -41,19 +40,26 @@
  * there the two land in two batches, and a page that reads once for each event reads twice,
  * which the per-event bound allows.
  *
- * The row prints one line, `question-map-load {json}`, before it asserts anything, so a build
- * that breaks a bound prints its counts too. The bounds are the one above for each event; for a
- * hidden page, no request while it is hidden and one read of A's spec once it shows; and for the
- * entry chunk, `br`, with a `Vary` that names `Accept-Encoding`.
+ * The row prints one line, `question-map-load {json}`, before it asserts any bound, so a build
+ * that breaks a bound prints its counts too; only the load's own checks, that the shown spec's map
+ * was read and that each comment draws its `#` link, come before it. The bounds are the one above
+ * for each event; for a hidden page, no request while it is hidden and one read of A's spec once
+ * it shows; and for the entry chunk, `br`, with a `Vary` that names `Accept-Encoding`.
  *
  * The separate compatibility row keeps real clocks running for eight future-type events at a
  * 7.5-second cadence. It counts every GET in each event's refresh window, synchronizing with the
  * app's own credential-poll interval so independent polling stays between those windows. It
  * prints the real event ids and each window's reads before checking their exact scope.
+ *
+ * The page-load row counts uncached map reads for all three source kinds and an anchored comment
+ * on a second document. The resume rows keep the page clock paused through real socket replay,
+ * count full and incomplete recovery separately, and repeat incomplete recovery with old answers.
  */
 
+import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import { BATCH_WINDOW_MS, WHOLE_CACHE_REFRESH_MS } from "../web/src/api/event-feed";
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import {
@@ -61,18 +67,32 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createPriority,
   createProject,
+  disconnectLiveSockets,
   editArtifact,
   getAsk,
+  getDocumentQuestions,
   getIssue,
+  getIssueEvents,
   patchIssue,
   putIssueState,
   rotateLiveSockets,
 } from "./api";
+import { isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
 import { issueReferenceName } from "./reference-surfaces";
-import { expect, type Page, type Request, type Response, test } from "./test";
+import { navigateInApp } from "./sends";
+import {
+  type Browser,
+  expect,
+  type Page,
+  type Request,
+  type Response,
+  test,
+  type WebSocket,
+} from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
@@ -372,7 +392,8 @@ test("question-map requests for each event, by event class, and the entry chunk 
   await expect
     .poll(async () => (await blockAsks(b.key)).length, { message: "B's question block settles" })
     .toBe(1);
-  const answered = (await blockAsks(a.key)).find((ask) => ask.block_id === A_BLOCKS[0]);
+  const settledAsks = await blockAsks(a.key);
+  const answered = settledAsks.find((ask) => ask.block_id === A_BLOCKS[0]);
   if (answered === undefined) throw new Error(`A holds no ask of block ${A_BLOCKS[0]}`);
   for (let index = 0; index < shape.asks; index += 1) {
     await createAsk(a.key, { question: `Open question ${index}: which reader goes first?` });
@@ -432,10 +453,32 @@ test("question-map requests for each event, by event class, and the entry chunk 
     await everyMapAnswered(requests, "the load");
     const load = [...requests];
     const sourceReads = load.filter((request) => request.kind !== "artifact").length;
-    if (sourceReads === 0) {
-      const unknown = `UNKNOWN: the page read no question map of a source (shape ${shapeName}, ${shape.candidates} of ${shape.comments} comments write a # candidate)`;
-      console.log(unknown);
-      throw new Error(unknown);
+    const linkedComments = comments.flatMap((id, index) => {
+      const block = /#(q[123])\b/.exec(commentBody(shape, index))?.[1];
+      return block === undefined ? [] : [{ block, id }];
+    });
+    if (linkedComments.length === 0) {
+      throw new Error(`UNKNOWN: shape ${shapeName} writes no document question link to check`);
+    }
+    expect(
+      load.some(
+        (request) =>
+          request.kind === "artifact" &&
+          request.id === a.primary_artifact_id &&
+          request.document === request.id &&
+          request.answered
+      ),
+      "the load successfully reads the shown spec's question map"
+    ).toBe(true);
+    for (const { block, id } of linkedComments) {
+      const ask = settledAsks.find((one) => one.block_id === block);
+      if (ask === undefined) throw new Error(`no settled ask for ${block}`);
+      await expect(
+        page.locator(
+          `[data-turn="comment:${id}"] a[data-dispatch-ref="dispatch://${a.key}/ask/${ask.id}"]`
+        ),
+        `the load draws comment ${id}'s #${block} link`
+      ).toHaveAttribute("href", `/issues/${a.key}/asks/${ask.id}`);
     }
 
     // The class windows, `repeats` rounds of the six classes in their order.
@@ -862,5 +905,625 @@ test("unknown event types refresh only their issue over eight events per minute"
     await expect(changedReference("Known correction after resume")).toBeVisible();
   } finally {
     await alice.close();
+  }
+});
+
+type SourceKind = "comment" | "ask" | "message";
+const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask", "message"];
+const RESUME_BLOCKS = ["c1", "c2", "c3a", "c3b"] as const;
+
+/** The page address of the ask a question map's `reference` names, on issue `key`. */
+function askHref(key: string, reference: string): string {
+  return `/issues/${key}/asks/${reference.slice(reference.lastIndexOf("/") + 1)}`;
+}
+
+function questionBlock(id: string): string {
+  return `:::ask{#${id} urgency="med" multiple="false"}\nWhich way does ${id} settle?\n\n- Yes\n- No\n:::`;
+}
+
+/** Wait on the real server, not the page clock: a version can precede its settled block asks. */
+async function settledQuestions(document: string, blocks: readonly string[]) {
+  const read = async () => (await getDocumentQuestions(document)).questions ?? [];
+  await expect
+    .poll(
+      async () => {
+        const questions = await read();
+        return blocks.every((block) =>
+          questions.some((one) => one.block_id === block && one.reference !== "")
+        );
+      },
+      { message: `all question blocks of ${document} settle`, timeout: 60_000 }
+    )
+    .toBe(true);
+  return Object.fromEntries((await read()).map((one) => [one.block_id, one.reference]));
+}
+
+interface ShownText {
+  readonly kind: SourceKind;
+  readonly id: string;
+  readonly block: string;
+  readonly lead: string;
+  readonly reference: string;
+  readonly href: string;
+}
+
+async function seedQuestionPage(ciShape: boolean) {
+  const shape = SHAPES.ci;
+  await createProject({ key: "CORE", name: "Core" });
+  const a = await createIssue({
+    project: "CORE",
+    spec: specOf("Issue A", shape.specBytes, A_BLOCKS),
+    title: "Issue A",
+  });
+  if (ciShape) {
+    for (let index = 0; index < shape.comments; index += 1) {
+      await createComment(a.key, { body: commentBody(shape, index) });
+    }
+    for (let index = 0; index < shape.asks; index += 1) {
+      await createAsk(a.key, { question: `Open question ${index}: which reader goes first?` });
+    }
+  }
+  const { artifact: second } = await createIssueArtifact(a.key, {
+    content: `# Review notes\n\nThe second document keeps its own ledger.\n\n${questionBlock("n1")}\n`,
+    name: "review-notes.md",
+  });
+  const comment = await createComment(a.key, { body: "Comment reference: see #q1." });
+  const ask = await createAsk(a.key, { question: "Ask reference: what follows #q2?" });
+  const message = await createMessage(a.key, { body: "Message reference: see #q3." });
+  // An artifact-comment write can select a different owner. This must be an issue comment.
+  const anchored = await createComment(a.key, {
+    anchor: { artifact: second.slug, quote: "The second document keeps its own ledger." },
+    body: "Second document reference: see #n1.",
+  });
+  expect(anchored.anchor?.artifact_id, "the issue comment is anchored to the second document").toBe(
+    second.id
+  );
+  const links = await settledQuestions(a.primary_artifact_id, A_BLOCKS);
+  const secondLinks = await settledQuestions(second.id, ["n1"]);
+  const text = (kind: SourceKind, id: string, block: string, lead: string): ShownText => {
+    const reference = (block === "n1" ? secondLinks : links)[block];
+    return { block, href: askHref(a.key, reference), id, kind, lead, reference };
+  };
+  const texts = [
+    text("comment", comment.id, "q1", "Comment reference:"),
+    text("ask", ask.id, "q2", "Ask reference:"),
+    text("message", message.id, "q3", "Message reference:"),
+    text("comment", anchored.id, "n1", "Second document reference:"),
+  ];
+  return { a, second, texts };
+}
+
+function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<string, string>>) {
+  const byDocument: Record<string, number> = Object.fromEntries(
+    Object.keys(documents).map((key) => [key, 0])
+  );
+  const byKind: Record<string, number> = { artifact: 0, ask: 0, comment: 0, message: 0 };
+  for (const request of requests) {
+    const document =
+      Object.entries(documents).find(([, id]) => id === request.document)?.[0] ??
+      request.document ??
+      "no_document";
+    byDocument[document] = (byDocument[document] ?? 0) + 1;
+    byKind[request.kind] = (byKind[request.kind] ?? 0) + 1;
+  }
+  return { documents: byDocument, kinds: byKind, requests: requests.length };
+}
+
+/** Routing and continuing these reads disables Playwright's HTTP cache, including the server's
+ *  60-second source-map cache headers. Counts therefore cover every query fetch on either build. */
+async function uncachedQuestionMaps(page: Page): Promise<void> {
+  await page.route("**/api/v1/references/questions?*", (route) => route.continue());
+}
+
+/** A mixed-build control. Set DISPATCH_E2E_STRIP_QUESTION_DOCUMENT=comment,ask,message (or one
+ *  kind) for the page-load row and the first resume row; the older-answers resume row strips
+ *  every kind (`openResumePage(browser, true)`). */
+async function stripQuestionDocuments(page: Page, kinds: readonly SourceKind[]) {
+  const removed = { fields: 0 };
+  if (kinds.length === 0) return removed;
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const selected =
+      kinds.length === SOURCE_KINDS.length ||
+      kinds.some((kind) => path.split("/").includes(`${kind}s`));
+    if (request.method() !== "GET" || path === "/api/v1/references/questions" || !selected) {
+      await route.fallback();
+      return;
+    }
+    const response = await route.fetch();
+    if (!response.ok() || !response.headers()["content-type"]?.includes("application/json")) {
+      await route.fulfill({ response });
+      return;
+    }
+    const strip = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(strip);
+      if (value === null || typeof value !== "object") return value;
+      return Object.fromEntries(
+        Object.entries(value).flatMap(([key, child]) => {
+          if (key === "question_document") {
+            removed.fields += 1;
+            return [];
+          }
+          return [[key, strip(child)]];
+        })
+      );
+    };
+    const headers = Object.fromEntries(
+      Object.entries(response.headers()).filter(
+        ([key]) => key !== "content-encoding" && key !== "content-length"
+      )
+    );
+    await route.fulfill({ headers, json: strip(await response.json()), response });
+  });
+  return removed;
+}
+
+function strippedKinds(): SourceKind[] {
+  const value = process.env.DISPATCH_E2E_STRIP_QUESTION_DOCUMENT;
+  if (!value) return [];
+  const kinds = value.split(",");
+  for (const kind of kinds) {
+    if (!SOURCE_KINDS.includes(kind as SourceKind)) throw new Error(`unknown source kind ${kind}`);
+  }
+  return kinds as SourceKind[];
+}
+
+/** The page clock stays paused between steps. Drain answers between advances so dependent reads
+ *  and a second refresh delayed by the five-second throttle cannot escape the count window. */
+async function drainMaps(
+  page: Page,
+  requests: readonly MapRequest[],
+  quietFor: (ms: number) => boolean
+) {
+  let elapsed = 0;
+  let stable = 0;
+  while (elapsed < WHOLE_CACHE_REFRESH_MS + SETTLE_MS || stable < 2) {
+    const before = requests.length;
+    const step = elapsed < WHOLE_CACHE_REFRESH_MS + SETTLE_MS ? SETTLE_MS : 1;
+    await page.clock.runFor(step);
+    elapsed += step;
+    await expect.poll(() => quietFor(0), { message: "all issued page reads answer" }).toBe(true);
+    await everyMapAnswered(requests, "the count window");
+    stable = before === requests.length ? stable + 1 : 0;
+  }
+  return elapsed;
+}
+
+async function drawnHref(page: Page, turn: string, reference: string) {
+  return page.evaluate(
+    ({ turnId, ref }) => {
+      const links = document.querySelectorAll(
+        `[data-turn="${turnId}"] a[data-dispatch-ref="${ref}"]`
+      );
+      return links.length === 1 ? (links[0]?.getAttribute("href") ?? null) : null;
+    },
+    { ref: reference, turnId: turn }
+  );
+}
+
+async function shownTexts(page: Page, texts: readonly ShownText[]) {
+  for (const text of texts) {
+    await expect(page.locator(`[data-turn="${text.kind}:${text.id}"]`)).toContainText(text.lead);
+  }
+}
+
+// SLOW(>=2s): writes and settles four real block asks, then drains the uncached browser's reads
+// through the whole refresh window before counting and checking each kind's rendered question.
+test("a page load reads one question map for each shown document", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const world = await seedQuestionPage(false);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.clock.install();
+    const requests = recordMapRequests(page);
+    const traffic = watchTraffic(page);
+    await uncachedQuestionMaps(page);
+    const stripped = await stripQuestionDocuments(page, strippedKinds());
+    await page.goto(`/issues/${world.a.key}/conversation`);
+    await shownTexts(page, world.texts);
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + SETTLE_MS);
+    await drainMaps(page, requests, traffic.quietFor);
+    const documents = { A_spec: world.a.primary_artifact_id, A_second: world.second.id };
+    const links = await Promise.all(
+      world.texts.map(async (text) => ({
+        ...text,
+        drawn_href: await drawnHref(page, `${text.kind}:${text.id}`, text.reference),
+        source_reads: requests.filter(
+          (request) => request.kind === text.kind && request.id === text.id
+        ).length,
+      }))
+    );
+    const line = {
+      ...mapCounts(requests, documents),
+      ids: documents,
+      links,
+      stripped_fields: stripped.fields,
+    };
+    console.log(`question-map-load-page ${JSON.stringify(line)}`);
+    await writeFile(
+      test.info().outputPath("question-map-load-page.json"),
+      JSON.stringify(line, null, 2)
+    );
+    await page.screenshot({ path: test.info().outputPath("question-map-load-page.png") });
+    for (const kind of SOURCE_KINDS) {
+      expect.soft(line.kinds[kind], `${kind} texts read documents, not source maps`).toBe(0);
+    }
+    expect
+      .soft(
+        requests.every((request) => request.kind === "artifact"),
+        "each request reads kind=artifact"
+      )
+      .toBe(true);
+    expect
+      .soft(
+        Object.entries(line.documents)
+          .filter(([document, count]) => count > 0 && !Object.hasOwn(documents, document))
+          .map(([document]) => document),
+        "question-map requests count only against shown documents"
+      )
+      .toEqual([]);
+    for (const [document, count] of Object.entries(line.documents)) {
+      expect.soft(count, `${document} is read at most once`).toBeLessThanOrEqual(1);
+    }
+    for (const link of links) {
+      expect
+        .soft(link.drawn_href, `${link.kind} #${link.block} draws its settled ask link`)
+        .toBe(link.href);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+interface ResumeSocket {
+  readonly socket: WebSocket;
+  readonly events: string[];
+  readonly starts: (boolean | null)[];
+}
+
+function recordResumeSockets(page: Page): ResumeSocket[] {
+  const sockets: ResumeSocket[] = [];
+  page.on("websocket", (socket) => {
+    if (!isLiveSocket(socket)) return;
+    const seen: ResumeSocket = { events: [], socket, starts: [] };
+    sockets.push(seen);
+    socket.on("framereceived", ({ payload }) => {
+      const frame: unknown = JSON.parse(String(payload));
+      if (field(frame, "type") === "event") seen.events.push(String(field(frame, "id")));
+      if (field(frame, "type") === "events_start") {
+        const complete = field(frame, "replay_complete");
+        seen.starts.push(typeof complete === "boolean" ? complete : null);
+      }
+    });
+  });
+  return sockets;
+}
+
+async function openResumePage(browser: Browser, olderAnswers: boolean) {
+  const world = await seedQuestionPage(true);
+  const pending = await createComment(world.a.key, {
+    body: `Future decisions: ${RESUME_BLOCKS.map((block) => `#${block}`).join(" ")}.`,
+  });
+  const b = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: specOf("Issue B", 1_024, [B_BLOCK]),
+    title: "Issue B",
+  });
+  const bComment = await createComment(b.key, { body: "B's decisions: #qb and #qb2." });
+  const bLinks = await settledQuestions(b.primary_artifact_id, [B_BLOCK]);
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  await page.clock.install();
+  const requests = recordMapRequests(page);
+  const events = recordFeedEvents(page);
+  const sockets = recordResumeSockets(page);
+  const traffic = watchTraffic(page);
+  await uncachedQuestionMaps(page);
+  const stripped = await stripQuestionDocuments(
+    page,
+    olderAnswers ? SOURCE_KINDS : strippedKinds()
+  );
+  const control = { aboveHead: false, rewrites: 0 };
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
+    const rewrite = control.aboveHead;
+    const server = route.connectToServer();
+    // Preserve 1012: a 4001 rotation marks no gap and cannot exercise recovery.
+    server.onClose((code, reason) => route.close({ code, reason }));
+    route.onMessage((message) => {
+      const frame = JSON.parse(String(message));
+      if (
+        rewrite &&
+        frame.type === "subscribe" &&
+        frame.view?.kind === "events" &&
+        frame.resume?.since !== undefined
+      ) {
+        control.rewrites += 1;
+        server.send(JSON.stringify({ ...frame, resume: { since: "999999999999" } }));
+      } else server.send(message);
+    });
+  });
+  await page.goto(`/issues/${b.key}/conversation`);
+  await expect(
+    page.locator(`[data-turn="comment:${bComment.id}"] a[data-dispatch-ref="${bLinks.qb}"]`)
+  ).toHaveAttribute("href", askHref(b.key, bLinks.qb));
+  await expect
+    .poll(
+      () =>
+        requests.some(
+          (request) =>
+            request.kind === "artifact" && request.id === b.primary_artifact_id && request.answered
+        ),
+      { message: "B's document map is cached before navigating away" }
+    )
+    .toBe(true);
+  await everyMapAnswered(requests, "B's preload");
+  const bLoad = [...requests];
+  await navigateInApp(page, `/issues/${world.a.key}/conversation`);
+  await shownTexts(page, world.texts);
+  await expect(page.locator(`[data-turn="comment:${pending.id}"]`)).toContainText(
+    "#c1 #c2 #c3a #c3b"
+  );
+  for (const text of world.texts) {
+    await expect(
+      page.locator(`[data-turn="${text.kind}:${text.id}"] a[data-dispatch-ref="${text.reference}"]`)
+    ).toHaveAttribute("href", text.href);
+  }
+  await expect
+    .poll(() => traffic.quietFor(0), { message: "startup reads settle before pausing" })
+    .toBe(true);
+  await everyMapAnswered(requests, "A's startup");
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + SETTLE_MS);
+  await drainMaps(page, requests, traffic.quietFor);
+  await expect.poll(() => sockets[0]?.starts.length).toBe(1);
+  const documents = {
+    A_spec: world.a.primary_artifact_id,
+    A_second: world.second.id,
+    B_spec: b.primary_artifact_id,
+  };
+  expect(
+    bLoad.some((request) => request.document === b.primary_artifact_id),
+    "B's map was preloaded"
+  ).toBe(true);
+  await expect(page.locator(`[data-turn="comment:${bComment.id}"]`)).toHaveCount(0);
+  return {
+    ...world,
+    alice,
+    b,
+    bComment,
+    bLoad,
+    control,
+    documents,
+    events,
+    load: [...requests],
+    page,
+    pending,
+    requests,
+    sockets,
+    stripped,
+    traffic,
+  };
+}
+
+interface ResumePage {
+  readonly a: { readonly key: string; readonly primary_artifact_id: string };
+  readonly b: { readonly key: string; readonly primary_artifact_id: string };
+  readonly bComment: { readonly id: string };
+  readonly pending: { readonly id: string };
+  readonly alice: { close(): Promise<void> };
+  readonly page: Page;
+  readonly requests: MapRequest[];
+  readonly events: FeedEvent[];
+  readonly sockets: ResumeSocket[];
+  readonly documents: Readonly<Record<string, string>>;
+  readonly bLoad: MapRequest[];
+  readonly load: MapRequest[];
+  readonly control: { aboveHead: boolean; rewrites: number };
+  readonly stripped: { fields: number };
+  readonly traffic: { quietFor(ms: number): boolean };
+}
+
+interface ResumeWindow {
+  readonly name: string;
+  readonly block: string;
+  readonly complete: boolean;
+  readonly started_at: number;
+  readonly drained_ms: number;
+  readonly starts: (boolean | null)[];
+  readonly socket_count: number;
+  readonly gap_events: string[];
+  readonly replayed_gap_events: string[];
+  readonly documents: Record<string, number>;
+  readonly kinds: Record<string, number>;
+  readonly requests: number;
+  readonly href: string;
+  readonly drawn_href: string | null;
+}
+
+async function resumeWindow(
+  world: ResumePage,
+  name: string,
+  block: string,
+  complete: boolean,
+  changeB = false
+) {
+  const { page, requests, sockets, a, b, control } = world;
+  const first = sockets.at(-1);
+  if (!first) throw new Error("no page live socket");
+  const keys = changeB ? [a.key, b.key] : [a.key];
+  const beforeEvents = (
+    await Promise.all(keys.map((key) => getIssueEvents(key, { limit: 1, order: "desc" })))
+  ).flat();
+  const head = Math.max(0, ...beforeEvents.map((event) => event.id));
+  const from = requests.length;
+  const socketIndex = sockets.length;
+  const fromEvent = world.events.length;
+  control.aboveHead = !complete;
+  const closed = first.socket.waitForEvent("close");
+  await disconnectLiveSockets();
+  await closed;
+  await writeVersion(a.primary_artifact_id, questionBlock(block));
+  if (changeB) await writeVersion(b.primary_artifact_id, questionBlock("qb2"));
+  const links = await settledQuestions(a.primary_artifact_id, [block]);
+  if (changeB) await settledQuestions(b.primary_artifact_id, ["qb2"]);
+  const gap = (
+    await Promise.all(keys.map((key) => getIssueEvents(key, { limit: 100, order: "desc" })))
+  )
+    .flat()
+    .filter((event) => event.id > head)
+    .map((event) => String(event.id));
+  // Exactly one advance spends the reconnect draw. Replay/horizon waits below use real time
+  // while the page clock stays paused, so a 45-second silence check cannot create another resume.
+  await page.clock.fastForward(RECONNECT_SPREAD_MS);
+  await expect.poll(() => sockets[socketIndex]?.starts.length, { timeout: 60_000 }).toBe(1);
+  const resumed = sockets[socketIndex];
+  if (!resumed) throw new Error("no resumed socket");
+  const startedAt = await page.evaluate(() => performance.now());
+  if (complete) {
+    await expect
+      .poll(() => gap.every((id) => resumed.events.includes(id)), {
+        message: "the complete replay delivers every gap event before the page clock advances",
+        timeout: 60_000,
+      })
+      .toBe(true);
+  }
+  const drainedMs = await drainMaps(page, requests, world.traffic.quietFor);
+  const reference = links[block] ?? "";
+  const href = askHref(a.key, reference);
+  return {
+    name,
+    block,
+    complete,
+    started_at: startedAt,
+    drained_ms: drainedMs,
+    starts: [...resumed.starts],
+    socket_count: sockets.length - socketIndex,
+    gap_events: gap,
+    replayed_gap_events: gap.filter((id) => resumed.events.includes(id)),
+    events: world.events
+      .slice(fromEvent)
+      .map((event) => ({ type: event.type, document: event.document ?? null })),
+    ...mapCounts(requests.slice(from), world.documents),
+    href,
+    drawn_href: await drawnHref(page, `comment:${world.pending.id}`, reference),
+  };
+}
+
+function expectResumeWindow(window: ResumeWindow) {
+  expect.soft(window.starts, `${window.name}: replay_complete`).toEqual([window.complete]);
+  expect.soft(window.socket_count, `${window.name}: exactly one resumed socket`).toBe(1);
+  expect
+    .soft(window.gap_events.length, `${window.name}: the gap contains committed events`)
+    .toBeGreaterThan(0);
+  // A complete window has already waited for every gap event (`resumeWindow`'s poll), so only an
+  // incomplete one checks that none was replayed.
+  if (!window.complete) {
+    expect.soft(window.replayed_gap_events, `${window.name}: gap-event replay`).toEqual([]);
+  }
+  expect.soft(window.documents.A_spec, `${window.name}: requests counted against A's spec`).toBe(1);
+  for (const [document, count] of Object.entries(window.documents)) {
+    const bound = document === "A_spec" || (!window.complete && document === "A_second") ? 1 : 0;
+    expect
+      .soft(count, `${window.name}: ${document} question-map requests`)
+      .toBeLessThanOrEqual(bound);
+  }
+  if (window.complete) {
+    for (const kind of SOURCE_KINDS) {
+      expect.soft(window.kinds[kind], `${window.name}: ${kind} source reads`).toBe(0);
+    }
+  }
+  expect
+    .soft(window.drawn_href, `${window.name}: #${window.block} draws its changed ask link`)
+    .toBe(window.href);
+}
+
+// SLOW(>=2s): seeds the ci issue, caches B in-app, then measures four real 1012 reconnects with
+// server settlement and a full five-second recovery/throttle observation after every start.
+test("a resumed live socket reads each shown question map at most once", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const world = await openResumePage(browser, false);
+  try {
+    const windows = [];
+    windows.push(await resumeWindow(world, "case1", "c1", true, true));
+    windows.push(await resumeWindow(world, "case2", "c2", false));
+    windows.push(await resumeWindow(world, "case3a", "c3a", false));
+    windows.push(await resumeWindow(world, "case3b", "c3b", false));
+    const bLinks = await settledQuestions(world.b.primary_artifact_id, ["qb2"]);
+    const remountFrom = world.requests.length;
+    await navigateInApp(world.page, `/issues/${world.b.key}/conversation`);
+    await expect(world.page.locator(`[data-turn="comment:${world.bComment.id}"]`)).toContainText(
+      "B's decisions:"
+    );
+    await drainMaps(world.page, world.requests, world.traffic.quietFor);
+    const remount = {
+      ...mapCounts(world.requests.slice(remountFrom), world.documents),
+      drawn_href: await drawnHref(world.page, `comment:${world.bComment.id}`, bLinks.qb2 ?? ""),
+      href: askHref(world.b.key, bLinks.qb2),
+    };
+    const line = {
+      shape: "ci",
+      older_answers: false,
+      ids: world.documents,
+      initial_start: world.sockets[0]?.starts,
+      b_preload: mapCounts(world.bLoad, world.documents),
+      load: mapCounts(world.load, world.documents),
+      rewrites: world.control.rewrites,
+      windows,
+      remount,
+    };
+    console.log(`question-map-load-resume ${JSON.stringify(line)}`);
+    await writeFile(
+      test.info().outputPath("question-map-load-resume.json"),
+      JSON.stringify(line, null, 2)
+    );
+    await world.page.screenshot({ path: test.info().outputPath("question-map-load-resume.png") });
+    expect.soft(line.initial_start, "the initial start replays completely").toEqual([true]);
+    for (const window of windows) expectResumeWindow(window);
+    expect
+      .soft(remount.drawn_href, "B's invalidated cached map is fresh when remounted")
+      .toBe(remount.href);
+  } finally {
+    await world.alice.close();
+  }
+});
+
+// SLOW(>=2s): repeats the real incomplete replay with all source-bearing answers stripped, then
+// drains the whole recovery interval to measure the old-server fallback during a mixed-build roll.
+test("a resumed live socket keeps document bounds with older source answers", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const world = await openResumePage(browser, true);
+  try {
+    const window = await resumeWindow(world, "older-case2", "c2", false);
+    const line = {
+      shape: "ci",
+      older_answers: true,
+      ids: world.documents,
+      initial_start: world.sockets[0]?.starts,
+      load: mapCounts(world.load, world.documents),
+      stripped_fields: world.stripped.fields,
+      rewrites: world.control.rewrites,
+      windows: [window],
+    };
+    console.log(`question-map-load-resume ${JSON.stringify(line)}`);
+    await writeFile(
+      test.info().outputPath("question-map-load-resume-older.json"),
+      JSON.stringify(line, null, 2)
+    );
+    await world.page.screenshot({
+      path: test.info().outputPath("question-map-load-resume-older.png"),
+    });
+    expect.soft(line.initial_start, "the initial start replays completely").toEqual([true]);
+    for (const kind of SOURCE_KINDS) {
+      expect
+        .soft(line.load.kinds[kind], `older answers load the ${kind} source fallback`)
+        .toBeGreaterThan(0);
+    }
+    expectResumeWindow(window);
+  } finally {
+    await world.alice.close();
   }
 });

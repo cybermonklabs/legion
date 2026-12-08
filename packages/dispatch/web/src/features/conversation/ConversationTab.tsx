@@ -213,6 +213,7 @@ function replyTargetFor(
     excerptTree: message.body_tree,
     id: message.id,
     parentKind: "message",
+    questionDocument: message.question_document,
     to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
     ...(thread === undefined ? {} : { thread }),
   };
@@ -266,7 +267,7 @@ function ConversationReply({
         <PostBody
           deleted={postDeletion(reply)}
           markdown={reply.body}
-          source={textSourceOf("message", reply.id, issueKey)}
+          source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
           surface="conversation-reply"
           tree={reply.body_tree}
         />
@@ -299,7 +300,7 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
+        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
         to:
           reply.in_reply_to === null
             ? undefined
@@ -410,7 +411,7 @@ function MessageTurn({
           <PostBody
             deleted={postDeletion(item.root)}
             markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
+            source={textSourceOf("message", item.root.id, issueKey, item.root.question_document)}
             surface="conversation-message"
             tree={item.root.body_tree}
           />
@@ -605,6 +606,7 @@ function commentReplyTarget(
     id: comment.id,
     mentions,
     parentKind: "comment",
+    questionDocument: comment.question_document,
     to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
   };
 }
@@ -965,6 +967,7 @@ function TargetedMessageTurn({
       answeredBy={item.answer?.author}
       body={
         <>
+          {/* jscpd:ignore-start: kept on purpose: this head and body repeat MessageTurn's on a reading surface of their own, and surface-lists.test.ts needs each PostBody mount to name its surface itself, so no shared component may draw both */}
           <p className={`flex flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnSurface}`}>
             <AgentName actor={asker} className="font-semibold" inline />
             <span>
@@ -977,10 +980,11 @@ function TargetedMessageTurn({
           <PostBody
             deleted={postDeletion(item.root)}
             markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
+            source={textSourceOf("message", item.root.id, issueKey, item.root.question_document)}
             surface="conversation-targeted-message"
             tree={item.root.body_tree}
           />
+          {/* jscpd:ignore-end */}
         </>
       }
       canAside={capabilities?.includes("aside") !== false}
