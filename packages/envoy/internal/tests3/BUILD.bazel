@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tests3",
+    srcs = ["seaweedfs.go"],
+    embedsrcs = ["one-collection.sh"],
+    importpath = "github.com/sjawhar/envoy/internal/tests3",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
+
+go_test(
+    name = "tests3_test",
+    srcs = [
+        "one_collection_test.go",
+        "request_test.go",
+        "storesteps_test.go",
+    ],
+    data = [
+        "//:.github/workflows/dispatch-browser.yaml",  # keep
+        "//.github/scripts:dispatch-browser-wait-for-store.sh",  # keep
+    ],
+    embed = [":tests3"],
+    # Its tests start SeaweedFS containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
