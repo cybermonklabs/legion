@@ -312,13 +312,18 @@ func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 // rereadMessageReply is the keyedReread of POST /api/v1/messages/{id}/reply and POST
 // /api/v2/messages/{id}/replies, whose answer is the reply, not the message the path names: the
 // reply as it stands now, read for the caller the repeat answers (freshMessage), shaped as
-// answerMessageDelivery answers it (replyRead), its duplicate mark kept from the first answer.
+// answerMessageDelivery answers it (replyRead), its duplicate mark kept from the first answer. A
+// reply to a definition's side question is kept with the definition and no message row: its kept
+// answer names the definition, and is replayed as the key kept it (replayDefinitionAnswer).
 func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	reply, err := s.freshMessage(r.Context(), who, id)
+	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -395,9 +400,9 @@ func (s *server) owedMessageAttempts(ctx context.Context, messageIDs []string) (
 type messageStoreWrite struct {
 	// node is the message's own node, written before its row.
 	node graphstore.Node
-	// written is the node write, with every fact of the message held for the event that stores
-	// it (graphstore.QueueCaused).
-	written graphstore.Uncaused
+	// nodes and facts are raw until combined with this message's blocks and opening attempt.
+	nodes []graphstore.Node
+	facts []graphstore.Tuple
 	// projected is false for a message whose replies_to end the store cannot key
 	// (graphstore.MessageFacts): its row names no node and who wrote it is not recorded, so the
 	// old arms over messages answer its edges.
@@ -514,7 +519,7 @@ func planMessageNode(
 		// not written a second time.
 		nodes = slices.DeleteFunc(nodes, func(node graphstore.Node) bool { return node.Kind == graphstore.KindPage })
 	}
-	write.written, write.projected = graphstore.PlanUncaused(nodes, tuples), projected
+	write.nodes, write.facts, write.projected = nodes, tuples, projected
 	return write, nil
 }
 
@@ -674,32 +679,27 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
-	// An issue message's blocks, the mentions each holds and its own references are indexed as
-	// one write (planPendingItem); a direct message, which writes no mention, has its blocks
-	// indexed alone and moves nothing. The issue the queued row will name gives #ids their scope;
-	// the message's node gives its blocks and citations their scope (refs.WrittenItem).
+	// Index the blocks and, for an issue message, their mentions and the item's citations.
+	// A top-level caller-drawn id starts empty; a supplied id or a reply retains its stored
+	// state read. The queued row supplies the document and node scope in either case.
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
 	var indexWrite docs.WriteStep
 	var indexed graphstore.Uncaused
 	scope := refs.WrittenItem(stored.node)
-	if !cites && input.InReplyTo == nil && chosenID == "" {
-		// This direct message has a fresh id and no mentions, so there is no index to read.
-		// Its blocks still name their nodes and state their part_of under the message's node.
-		index := refs.NewItemIndex(refs.ItemMessage, messageID).Scoped(scope)
-		plan, err := refs.PlanItemIndex(index, refs.ItemMessage, messageID, input.Body, s.deps.Origins, createdAt, nil, nil)
-		if err != nil {
-			return model.Message{}, nil, err
-		}
-		indexWrite, indexed = plan.Queue, plan.Stated()
+	if input.InReplyTo == nil && chosenID == "" {
+		referenceChanges, indexWrite, indexed, err = s.planNewInboxItem(
+			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey},
+			scope, createdAt, cites,
+		)
 	} else {
 		referenceChanges, indexWrite, indexed, err = s.planPendingItem(
 			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey},
 			scope, createdAt, cites,
 		)
-		if err != nil {
-			return model.Message{}, nil, err
-		}
+	}
+	if err != nil {
+		return model.Message{}, nil, err
 	}
 	// A person's own reply takes its thread out of their Inbox: on an issue its Reply thread, on
 	// none the Agent thread whose root they wrote, where that thread names them (own_dismiss.go). A
@@ -752,15 +752,20 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	// A targeted message's first attempt's node, planned here: written before the row that names
-	// it, and it and what the row holds caused by this message's event, as the message's own node
-	// is (graphstore.AttemptOpened, graphstore.QueueAttempted).
+	// The opening attempt, message/page and body blocks share one sorted node stage and one
+	// caused append. Attempt values follow their inserted projection in QueueAttempted.
 	attemptKey := graphstore.MessageAttempt(messageID, 1)
 	var attemptKind, attemptAddress *string
-	var attemptOpened graphstore.Uncaused
+	nodes := stored.nodes
 	if message.Target != nil {
-		attemptKind, attemptAddress, attemptOpened = graphstore.AttemptOpened(attemptKey, actor, createdAt)
+		node := graphstore.AttemptNode(attemptKey, actor, createdAt, graphstore.NoEvent)
+		if graphstore.AddressFits(node.ID) {
+			kind, address := node.Kind, node.ID
+			attemptKind, attemptAddress = &kind, &address
+			nodes = append(nodes, node)
+		}
 	}
+	indexed = graphstore.PlanInboxItem(indexed, nodes, stored.facts)
 	// The failure point between the message's node and its row (failpoint.Message), decided
 	// before the batch is sent and queued where it fails.
 	fails := failpoint.Planned(ctx, failpoint.Message)
@@ -787,7 +792,7 @@ func (s *server) createStoredMessage(
 				return err
 			}
 		}
-		graphstore.QueueNodes(b, stored.written)
+		graphstore.QueueNodes(b, indexed)
 		failpoint.Queue(b, fails)
 		nodeKind, nodeAddress := stored.rowNode()
 		// kept for one release: user-threads-triggers
@@ -813,48 +818,6 @@ func (s *server) createStoredMessage(
 		}); err != nil {
 			return err
 		}
-		if err := indexWrite(b); err != nil {
-			return err
-		}
-		payload := thread.payload(message, referenceChanges)
-		payload.ThreadLogins = directLogins
-		// Only an issue message's references are stamped: a direct message writes none.
-		stamped := ""
-		if issueKey != nil {
-			stamped = "message"
-		}
-		if err := s.queueLoggedEventOn(b, messageEvent(message, eventType, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
-			event = appended
-		}); err != nil {
-			return err
-		}
-		graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
-		// What the message's body is in the store, under the same event (planPendingItem).
-		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
-		// Who wrote it, under the same event, as a comment's author is recorded
-		// (graphstore.QueueAuthored), and then its record in its thread. A message whose row
-		// names no node records no author, as a comment left out of the store records none: the
-		// census holds the author of a row that names its node alone to a node; and its record
-		// states nothing but its thread's rows.
-		if stored.projected {
-			if err := graphstore.QueueAuthored(b, graphstore.KindMessage, message.ID, actor, createdAt, graphstore.LatestEvent); err != nil {
-				return err
-			}
-		}
-		if err := recording.Queue(b, graphstore.LatestEvent); err != nil {
-			return err
-		}
-		// The writer's own dismissal, once its record moved their read mark.
-		switch dismissal {
-		case dismissAgent:
-			if err := queueOwnAgentDismissal(b, login, actor, root, createdAt); err != nil {
-				return err
-			}
-		case dismissReply:
-			if err := queueOwnReplyDismissal(b, login, graphstore.KindMessage, root, createdAt, actor); err != nil {
-				return err
-			}
-		}
 		// A targeted message's attempt 1 is queued here, with the writes of the transaction that
 		// stores the message, unclaimed and naming no session yet, as writeBroadcast opens each
 		// recipient's: a process that dies, or a request whose connection is cut, between this
@@ -870,14 +833,58 @@ func (s *server) createStoredMessage(
 		// for a running session while a later Use BTW instead, which changes no model, inherits
 		// nothing of it. The target is read here and not at validation, since a person's reply
 		// that names none takes its thread root's above.
+		// Opening is durable before any listener I/O: its unclaimed row and its node share the
+		// message's create event. Claiming later needs the listener's resolution and commits
+		// before sending; settlement needs that send's result and commits after it.
 		if message.Target != nil {
-			graphstore.QueueNodes(b, attemptOpened)
 			b.Queue("", `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by,
 				                                urgency, connected_only, node_kind, node_address)
 				values ($1, 1, $2, '', 'pending', $3, $4, $5, $6, $7)
 			`, messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly), attemptKind, attemptAddress)
-			graphstore.QueueCaused(b, attemptOpened, graphstore.LatestEvent)
+		}
+		if err := indexWrite(b); err != nil {
+			return err
+		}
+		payload := thread.payload(message, referenceChanges)
+		payload.ThreadLogins = directLogins
+		// Only an issue message's references are stamped: a direct message writes none.
+		stamped := ""
+		if issueKey != nil {
+			stamped = "message"
+		}
+		if err := s.queueLoggedEventOn(b, messageEvent(message, eventType, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
+			event = appended
+		}); err != nil {
+			return err
+		}
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
+		// Who wrote it, under the same event, as a comment's author is recorded
+		// (graphstore.QueueAuthored), and then its record in its thread. A message whose row
+		// names no node records no author, as a comment left out of the store records none: the
+		// census holds the author of a row that names its node alone to a node; and its record
+		// states nothing but its thread's rows.
+		var recordErr error
+		if stored.projected {
+			recordErr = recording.QueueAuthored(b, graphstore.LatestEvent, nil)
+		} else {
+			recordErr = recording.Queue(b, graphstore.LatestEvent)
+		}
+		if recordErr != nil {
+			return recordErr
+		}
+		// The writer's own dismissal, once its record moved their read mark.
+		switch dismissal {
+		case dismissAgent:
+			if err := queueOwnAgentDismissal(b, login, actor, root, createdAt); err != nil {
+				return err
+			}
+		case dismissReply:
+			if err := queueOwnReplyDismissal(b, login, graphstore.KindMessage, root, createdAt, actor); err != nil {
+				return err
+			}
+		}
+		if message.Target != nil {
 			graphstore.QueueAttempted(b, actor, graphstore.LatestEvent, attemptKey)
 		}
 		return nil

@@ -50,6 +50,8 @@ type askTransition struct {
 	// after its event (inboxwrite.PlanRecord): an answer replies, a decline takes part and delivers
 	// nothing, and a resolution, which is no write of a person's in the thread, is neither (zero).
 	Inbox inboxwrite.Arm
+	// answer is the unqueued settlement an Inbox answer shares with its parts' node write.
+	answer *asks.Settled
 }
 
 // answerRevision is the question revision a human reviewed before choosing an answer.
@@ -87,10 +89,12 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 		text = &lined
 	}
 	var previousAnswer *model.AskAnswer
+	plannedAnswer := new(asks.Settled)
 	return askTransition{
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
 		Inbox:          inboxwrite.Replies,
+		answer:         plannedAnswer,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
 				return model.Ask{}, errorf(
@@ -160,7 +164,8 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			if err != nil {
 				return model.Ask{}, err
 			}
-			if err := ledger.Queue(settled.Queue); err != nil {
+			*plannedAnswer = settled
+			if err := ledger.Queue(func(b *store.WriteBatch) error { return plannedAnswer.Queue(b) }); err != nil {
 				return model.Ask{}, err
 			}
 			ask.State, ask.Answer, ask.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
@@ -648,7 +653,13 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	// answer a transition wrote is queued before the event, so the ask's Replies rows are read by
 	// the event's insert, after it.
 	at := refs.AskPartsAt(ask)
-	changes, indexed, err := s.queueAskParts(ctx, ledger, ask, nil, nil, at, false, model.ReferenceChanges{})
+	var changes model.ReferenceChanges
+	var indexed graphstore.Uncaused
+	if transition.answer != nil {
+		changes, indexed, err = ledger.QueueInboxAnswerParts(ctx, ask, s.deps.Origins, at, transition.answer)
+	} else {
+		changes, indexed, err = s.queueAskParts(ctx, ledger, ask, nil, nil, at, false, model.ReferenceChanges{})
+	}
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -696,7 +707,9 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, held, graphstore.LatestEvent)
+		if transition.answer == nil {
+			graphstore.QueueCaused(b, held, graphstore.LatestEvent)
+		}
 		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
 		if recording != nil {
 			if err := recording.Queue(b, graphstore.LatestEvent); err != nil {

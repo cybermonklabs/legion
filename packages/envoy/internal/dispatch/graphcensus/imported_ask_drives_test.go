@@ -70,7 +70,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	return []graphcensus.StoreDrive{{
 		// alice answers the ask ses_asker opened (closeAskTx), through the one writer of an ask's
 		// answer state (asks.Settled.Queue), at the edited_at the asker's edit of it left
-		// (api/asks.go#rewordAsk), which she reviewed.
+		// (api/asks.go#writeAskEdit), which she reviewed.
 		Name: "api/ask_transitions.go#closeAskTx, answering", Database: r.database,
 		Sites: []string{"api/ask_transitions.go#closeAskTx", "asks/settle.go#Queue"},
 		Drive: func(t *testing.T) {

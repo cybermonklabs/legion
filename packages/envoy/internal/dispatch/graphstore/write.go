@@ -328,6 +328,35 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 	return write
 }
 
+// PlanInboxItem adds an Inbox item's raw node and fact plans to its block index's unqueued
+// write. The item, its blocks and any opening attempts have disjoint addresses and one event.
+// None of their nodes may have been queued yet: they share the index's mark, or a new mark when
+// the index has none. The index keeps its private changes, count, sentinel and base-attribute
+// position; prepending the item's facts moves that position by the same number of facts.
+// This is not a composition of independently queued Uncaused writes, whose marks must stay apart.
+func PlanInboxItem(indexed Uncaused, nodes []Node, stated []Tuple) Uncaused {
+	if len(nodes) > 0 {
+		for index := range nodes {
+			nodes[index].SourceEvent = NoEvent
+		}
+		indexed.Nodes = append(nodes, indexed.Nodes...)
+		if indexed.mark == 0 {
+			indexed.mark = nextNodeMark()
+		}
+		indexed.sentinel = true
+	}
+	if len(stated) > 0 {
+		tuples := make([]UncausedTuple, len(stated)+len(indexed.Tuples))
+		for index, tuple := range stated {
+			tuples[index] = UncausedTuple{Tuple: tuple}
+		}
+		copy(tuples[len(stated):], indexed.Tuples)
+		indexed.Tuples = tuples
+		indexed.baseAt += len(stated)
+	}
+	return indexed
+}
+
 // QueueNodes queues the node write of write (PlanUncaused) on b: every node now, at the sentinel,
 // each it makes or moves left marked for the append QueueCaused queues. It appends nothing. The
 // nodes, and the tuples read for a base attribute the writer states itself, are read when the

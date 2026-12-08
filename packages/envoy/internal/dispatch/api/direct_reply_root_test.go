@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,64 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestAFreshDirectRootSkipsThreadRowsButAStoredThreadReplyLocksThem(t *testing.T) {
+	t.Parallel()
+	rig := newAttemptRig(t)
+	call, backend := oneConnectionHandler(t, rig.deps)
+	ctx := context.Background()
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the thread-row holder: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `lock table user_threads in exclusive mode`); err != nil {
+		t.Fatalf("hold thread-row locks: %v", err)
+	}
+	opened := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		opened <- postAgentMessage(t, call, "s1", map[string]any{"body": "Start a fresh conversation.", "delivery": "steer"}, "alice")
+	}()
+	response, early := storetest.WaitForQueuedBehind(t, holder, backend, opened)
+	if !early {
+		_ = holder.Rollback(ctx)
+		t.Fatal("the fresh direct root queued behind user_threads, although it has no stored thread row")
+	}
+	if response.Code != http.StatusCreated {
+		t.Fatalf("open the root while thread rows are held: %d %s", response.Code, response.Body.String())
+	}
+	root := decodeBody[model.Message](t, response)
+	replied := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		replied <- postAgentMessage(t, call, "s1", map[string]any{
+			"body": "Reply to the stored conversation.", "delivery": "steer", "in_reply_to": root.ID,
+		}, "bob")
+	}()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, backend, replied); early {
+		t.Fatalf("the stored-thread reply answered before taking its thread rows: %d %s", answer.Code, answer.Body.String())
+	}
+	var waiting string
+	if err := rig.database.Pool.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`, backend).Scan(&waiting); err != nil {
+		t.Fatalf("read the stored reply's lock wait: %v", err)
+	}
+	if !strings.HasPrefix(normalizedStatement(waiting), normalizedStatement(threadRowsStatement)) {
+		t.Errorf("the stored reply waits at %q, want its ordered thread-row lock", normalizedStatement(waiting))
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the thread rows: %v", err)
+	}
+	response = testwait.Receive(t, "the stored-thread reply to commit", replied)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("reply after the thread-row lock is released: %d %s", response.Code, response.Body.String())
+	}
+	reply := decodeBody[model.Message](t, response)
+	delivered, err := graphstore.CurrentOut(ctx, rig.database.Pool, graphstore.KindMessage, reply.ID, []string{graphstore.TupleDeliveredTo})
+	if err != nil || len(delivered) != 1 || delivered[0].ToKind != graphstore.KindPerson || delivered[0].ToID != "alice" {
+		t.Fatalf("the stored-thread reply delivered to %+v, err=%v; want alice alone", delivered, err)
+	}
+}
 
 // A reply in a direct conversation, on no issue, reads who takes part in its thread under the
 // thread's root (inboxwrite.PlanRecord, inboxwrite.RootWalkLockStatement): no owner lock orders

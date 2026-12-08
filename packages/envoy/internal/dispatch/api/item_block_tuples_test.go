@@ -193,6 +193,85 @@ func TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations(t *testing.T) {
 	requireEdgeOnce(t, database, "the spec's citation", "artifact", issue.PrimaryArtifactID, "mentions", "issue", cited.Key)
 }
 
+func TestFreshInboxItemsKeepCitationsWhenStoredBodiesChange(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	first := createInteractionIssue(t, handler, "FRESHONE", "The first citation", "First.")
+	next := createInteractionIssue(t, handler, "FRESHTWO", "The replacement citation", "Next.")
+	owner := createInteractionIssue(t, handler, "FRESHBODY", "Fresh and stored bodies", "Owner.")
+	body := "Alpha.\n\nSee dispatch://" + first.Key + "."
+	comment := createThreadComment(t, handler, owner.Key, map[string]any{"body": body}, "alice")
+	message := createIssueMessage(t, handler, owner.Key, map[string]any{"body": body}, "alice")
+	for _, item := range []struct {
+		sort itemBlockSort
+		id   string
+		path string
+	}{
+		{commentBlocks, comment.ID, "/api/v1/comments/"},
+		{messageBlocks, message.ID, "/api/v1/messages/"},
+	} {
+		kind := string(item.sort.kind)
+		requireItemBlockNodes(t, database, "the fresh "+kind, item.sort, item.id, 2)
+		requireItemLinkAndCitation(t, database, "the fresh "+kind, item.sort, item.id, first.Key)
+		block := blockHoldingLink(t, database, item.sort, item.id, first.Key)
+		created := writeEventOf(t, database, kind+".created", item.id)
+		root, found, err := graphstore.ReadNode(context.Background(), database.Pool, kind, item.id)
+		if err != nil || !found || root.SourceEvent != created {
+			t.Fatalf("the fresh %s's node=%+v found=%v err=%v, want its create cause %d", kind, root, found, err, created)
+		}
+		part, found, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, block)
+		if err != nil || !found || part.SourceEvent != created || part.Project != root.Project || !part.MadeBy.SameAs(root.MadeBy) {
+			t.Fatalf("the fresh %s's block=%+v found=%v err=%v, want the item's scope, maker and create cause", kind, part, found, err)
+		}
+		// The second plan must read the stored index and held citations, not the empty state
+		// the first plan knew before its insert.
+		edited := dispatchRequest(t, handler, http.MethodPatch, item.path+item.id, map[string]any{
+			"body": "Alpha.\n\nSee dispatch://" + next.Key + ".",
+		}, "alice")
+		if edited.Code != http.StatusOK {
+			t.Fatalf("rewrite the stored %s: %d %s", kind, edited.Code, edited.Body.String())
+		}
+		requireItemBlockNodes(t, database, "the edited "+kind, item.sort, item.id, 2)
+		requireRetracted(t, database, "the stored "+kind+"'s old citation", kind, item.id, first.Key)
+		requireRetracted(t, database, "the stored "+kind+"'s old block link", refs.BlockNodeKind, block, first.Key)
+		requireEdgeAbsent(t, database, "the stored "+kind+"'s old citation", kind, item.id, first.Key)
+		requireItemLinkAndCitation(t, database, "the edited "+kind, item.sort, item.id, next.Key)
+		var owed int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from refs_forms_owed where kind = $1 and id = $2::uuid)
+			     + (select count(*) from refs_store_forms_owed where kind = $1 and id = $2::uuid)
+			     + (select count(*) from refs_decisions_forms_owed where kind = $1 and id = $2::uuid)
+		`, kind, item.id).Scan(&owed); err != nil || owed != 0 {
+			t.Errorf("the stored %s owes %d forms rows after its full index, err=%v; want none", kind, owed, err)
+		}
+	}
+}
+
+func TestAnInboxAnswerCausesItsAnswerAndPartNodesTogether(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	cited := createInteractionIssue(t, handler, "ANSWERLINK", "An answer's citation", "Cited.")
+	issue := createInteractionIssue(t, handler, "ANSBATCH", "An indexed answer", "Owner.")
+	ask := createPartAsk(t, handler, issue.Key, "What did the review find?")
+	answerPartAsk(t, handler, ask, "batch-answerer", nil, "See dispatch://"+cited.Key+".")
+	cause := writeEventOf(t, database, "ask.answered", ask.ID)
+	requireItemBlockNodes(t, database, "the answered ask", askBlocks, ask.ID, 2)
+	block := blockHoldingLink(t, database, askBlocks, ask.ID, cited.Key)
+	requireEdgeOnce(t, database, "the answer block's citation", askBlocks.addressForm, block, graphstore.TupleMentions, graphstore.KindIssue, cited.Key)
+	node, found, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, block)
+	if err != nil || !found || node.SourceEvent != cause {
+		t.Fatalf("the answer block=%+v found=%v err=%v, want ask.answered cause %d", node, found, err, cause)
+	}
+	answered, err := graphstore.CurrentOut(context.Background(), database.Pool, graphstore.KindAsk, ask.ID, []string{graphstore.TupleAnsweredBy})
+	if err != nil || len(answered) != 1 || answered[0].ToID != "batch-answerer" || answered[0].SourceEvent != cause {
+		t.Fatalf("the ask's answered_by=%+v err=%v, want its answerer under the same event", answered, err)
+	}
+	person, found, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindPerson, "batch-answerer")
+	if err != nil || !found || person.SourceEvent != cause {
+		t.Fatalf("the answerer's node=%+v found=%v err=%v, want the same answer cause", person, found, err)
+	}
+}
+
 // requireItemBlockNodes fails unless item id of sort holds parts current blocks, each row naming
 // its `block` node, each node live with one current part_of to the item and nothing else of it.
 func requireItemBlockNodes(t *testing.T, database *store.Store, what string, sort itemBlockSort, id string, parts int) {

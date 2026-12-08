@@ -568,7 +568,6 @@ type broadcastCopy struct {
 	attemptKey      graphstore.AttemptKey
 	attemptKind     *string
 	attemptAddress  *string
-	attemptOpened   graphstore.Uncaused
 }
 
 // planBroadcastCopy plans recipient's copy of the broadcast sent, by its author with its body,
@@ -594,7 +593,7 @@ func (s *server) planBroadcastCopy(
 	if planned.stored, err = planMessageNode(ctx, tx, graphstore.MessageRow{ID: messageID, Target: target, BroadcastID: sent.ID}, sent.Author, sent.CreatedAt, pages); err != nil {
 		return broadcastCopy{}, err
 	}
-	if _, planned.index, planned.indexed, err = s.planPendingItem(ctx, tx, sent.Author, refs.ItemMessage, messageID, sent.Body, refs.PendingSource{},
+	if _, planned.index, planned.indexed, err = s.planNewInboxItem(ctx, tx, sent.Author, refs.ItemMessage, messageID, sent.Body, refs.PendingSource{},
 		refs.WrittenItem(planned.stored.node), sent.CreatedAt, false); err != nil {
 		return broadcastCopy{}, err
 	}
@@ -614,7 +613,11 @@ func (s *server) planBroadcastCopy(
 		return broadcastCopy{}, err
 	}
 	planned.attemptKey = graphstore.MessageAttempt(messageID, 1)
-	planned.attemptKind, planned.attemptAddress, planned.attemptOpened = graphstore.AttemptOpened(planned.attemptKey, sent.Author, sent.CreatedAt)
+	node := graphstore.AttemptNode(planned.attemptKey, sent.Author, sent.CreatedAt, graphstore.NoEvent)
+	kind, address := node.Kind, node.ID
+	planned.attemptKind, planned.attemptAddress = &kind, &address
+	nodes := append(planned.stored.nodes, node)
+	planned.indexed = graphstore.PlanInboxItem(planned.indexed, nodes, planned.stored.facts)
 	return planned, nil
 }
 
@@ -639,7 +642,7 @@ func (s *server) queueBroadcastCopy(
 	b *store.WriteBatch, copied broadcastCopy, position int, sent broadcastRead, author []byte,
 	pages broadcastPages, event *model.Event, attempt *model.MessageDelivery,
 ) error {
-	graphstore.QueueNodes(b, copied.stored.written)
+	graphstore.QueueNodes(b, copied.indexed)
 	nodeKind, nodeAddress := copied.stored.rowNode()
 	// kept for one release: user-threads-triggers
 	b.Queue("", `
@@ -653,26 +656,6 @@ func (s *server) queueBroadcastCopy(
 	if err := copied.index(b); err != nil {
 		return err
 	}
-	// A broadcast message is a thread root that answers nothing, so its event says what every
-	// other root's does; the broadcast it belongs to is read from the message row.
-	payload := messageReplyThread{}.payload(copied.message, model.ReferenceChanges{})
-	payload.ThreadLogins = copied.logins
-	if err := s.deps.Events.QueueAppend(b, messageEvent(copied.message, "message.created", sent.Author, payload), func(appended model.Event) {
-		*event = appended
-	}); err != nil {
-		return err
-	}
-	graphstore.QueueCaused(b, copied.stored.written, graphstore.LatestEvent)
-	pages.queueCause(b, copied.page)
-	// What the copy's body is in the store, under the same event (planPendingItem).
-	graphstore.QueueCaused(b, copied.indexed, graphstore.LatestEvent)
-	if err := graphstore.QueueAuthored(b, graphstore.KindMessage, copied.message.ID, sent.Author, sent.CreatedAt, graphstore.LatestEvent); err != nil {
-		return err
-	}
-	if err := copied.recording.Queue(b, graphstore.LatestEvent); err != nil {
-		return err
-	}
-	graphstore.QueueNodes(b, copied.attemptOpened)
 	b.Queue("", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, node_kind, node_address)
 		values ($1, 1, $2, $3, 'pending', $4, $5, $6)
@@ -682,17 +665,29 @@ func (s *server) queueBroadcastCopy(
 		*attempt = written
 		return err
 	})
-	graphstore.QueueCaused(b, copied.attemptOpened, graphstore.LatestEvent)
+	// A broadcast message is a thread root that answers nothing, so its event says what every
+	// other root's does; the broadcast it belongs to is read from the message row.
+	payload := messageReplyThread{}.payload(copied.message, model.ReferenceChanges{})
+	payload.ThreadLogins = copied.logins
+	if err := s.deps.Events.QueueAppend(b, messageEvent(copied.message, "message.created", sent.Author, payload), func(appended model.Event) {
+		*event = appended
+	}); err != nil {
+		return err
+	}
+	pages.queueCause(b, copied.page)
+	graphstore.QueueCaused(b, copied.indexed, graphstore.LatestEvent)
+	if err := copied.recording.QueueAuthored(b, graphstore.LatestEvent, nil); err != nil {
+		return err
+	}
 	graphstore.QueueAttempted(b, sent.Author, graphstore.LatestEvent, copied.attemptKey)
 	return nil
 }
 
-// broadcastPages is the pages of a broadcast's recipients as its read phase planned them: each
-// page's own node write (graphstore.PlanUncaused), made by the sender at the broadcast's own time,
-// queued in ascending id before any copy's node (queue), and caused by the event of the first copy
-// that hangs from it (queueCause).
+// broadcastPages holds one sorted node write for every shared recipient page. Each page keeps a
+// view of that same complete plan restricted to its own address, so queueCause retains the
+// common private mark while assigning the first copy's event to that page alone.
 type broadcastPages struct {
-	order   []string
+	nodes   graphstore.Uncaused
 	written map[string]graphstore.Uncaused
 }
 
@@ -717,6 +712,7 @@ func planBroadcastPages(ctx context.Context, tx pgx.Tx, recipients []broadcastTa
 	}
 	byTarget := make(map[string]string, len(targets))
 	pages := broadcastPages{written: make(map[string]graphstore.Uncaused, len(targets))}
+	var order []string
 	for _, target := range targets {
 		page := resolved[target]
 		byTarget[target] = page
@@ -724,24 +720,34 @@ func planBroadcastPages(ctx context.Context, tx pgx.Tx, recipients []broadcastTa
 			continue
 		}
 		if _, held := pages.written[page]; !held {
-			pages.order = append(pages.order, page)
-			pages.written[page] = graphstore.PlanUncaused([]graphstore.Node{graphstore.PageNode(page, actor, at, graphstore.NoEvent)}, nil)
+			order = append(order, page)
+			pages.written[page] = graphstore.Uncaused{}
 		}
 	}
-	slices.Sort(pages.order)
+	slices.Sort(order)
+	nodes := make([]graphstore.Node, len(order))
+	for index, page := range order {
+		nodes[index] = graphstore.PageNode(page, actor, at, graphstore.NoEvent)
+	}
+	pages.nodes = graphstore.PlanUncaused(nodes, nil)
+	for index, page := range order {
+		held := pages.nodes
+		held.Nodes = held.Nodes[index : index+1]
+		pages.written[page] = held
+	}
 	return byTarget, pages, nil
 }
 
 // queue queues the write of every page's node, in ascending id.
 func (p broadcastPages) queue(b *store.WriteBatch) {
-	for _, page := range p.order {
-		graphstore.QueueNodes(b, p.written[page])
-	}
+	graphstore.QueueNodes(b, p.nodes)
 }
 
 // queueCause queues the cause of page's write under the event the batch appended last, the
 // event of the first copy that hangs from it, and nothing for a page an earlier copy caused
 // already or for no page.
+// The pages were locked before any copy, to order shared page locks across broadcasts. Their
+// marks therefore predate each copy's node write and cannot be recomposed as raw copy nodes.
 func (p broadcastPages) queueCause(b *store.WriteBatch, page string) {
 	held, owed := p.written[page]
 	if !owed {

@@ -329,8 +329,9 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 // revision - and returns the apply that stamps them onto the asks once the batch is closed. The
 // three statements are queued in that order wherever an ask is read: the issue read queues them
 // beside its other reads (readIssueDetails), the open-ask rows beside their approval gates
-// (finishOpenAskRows), and a read of its own sends them as a batch of its own (loadAskDetails).
-// No ask queues nothing and its apply stamps nothing. A node kind refs
+// (finishOpenAskRows), and a read of its own sends them as a batch of its own (loadAskDetails). A
+// read a person is shown queues the asks' rewrites after them (queueAskReadDetails). No ask queues
+// nothing and its apply stamps nothing. A node kind refs
 // declares no counting arms for is refused as the count is queued, which queues nothing and
 // answers nothing itself, so the apply reports that refusal. A read at a cut, which ctx carries,
 // queues its identity event alone and stamps nothing else: the reference graph keeps no history,
@@ -360,12 +361,49 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 	}
 }
 
+// queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the open-ask rows
+// of the Inbox and of the full-card open asks (finishOpenAskRows), an owner's asks, the issue
+// read's open asks, the /api/v2 ask reads - which carries each ask's rewrite too
+// (text_rewrites.go); the one read's Ask rows read the same rewrites in its own statement
+// (meInboxPageReads). An event payload's asks carry no rewrite, so their read queues none. A read
+// at a cut queues no rewrite either: ask_rewrites keeps only each ask's newest run and whether it
+// still runs is a read of now, so a past-time answer leaves the rewrite out (askFieldsAtTheCut).
+func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
+	apply := queueAskDetails(ctx, b, who, asks)
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return apply
+	}
+	rewrites := map[string]model.TextRewrite{}
+	queueAskRewrites(b, distinctAskIDs(asks), rewrites)
+	return func() error {
+		if err := apply(); err != nil {
+			return err
+		}
+		applyAskRewrites(asks, rewrites)
+		return nil
+	}
+}
+
 // loadAskDetails sends queueAskDetails's statements as a batch of their own on q, for an ask read
-// that queues nothing else: an owner's asks, an event payload's asks. The batch
-// holds q's connection until its results close, so nothing else reads the database in between.
+// that queues nothing else: an event payload's asks, and the ask a /api/v2 write answers. The
+// batch holds q's connection until its results close, so nothing else reads the database in
+// between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
+	return sendAskDetails(ctx, q, who, asks, queueAskDetails)
+}
+
+// loadAskReadDetails is loadAskDetails for a read a person is shown (queueAskReadDetails): an
+// owner's asks and the /api/v2 ask reads.
+func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
+	return sendAskDetails(ctx, q, who, asks, queueAskReadDetails)
+}
+
+// sendAskDetails sends what queue queues for asks, read for who, as a batch of its own on q, and
+// applies it.
+func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask,
+	queue func(context.Context, *pgx.Batch, model.Actor, []*model.Ask) func() error) error {
 	batch := &pgx.Batch{}
-	apply := queueAskDetails(ctx, batch, who, asks)
+	apply := queue(ctx, batch, who, asks)
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -414,10 +452,12 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 }
 
 // attachAskReadFields is what the read of one ask (getAsk) attaches beyond its row: its inbound
-// graph-edge count (attachAskBacklinkCounts), then the part ids of its options and of its answer
-// with its part revision (attachAskPartIDs). A write attaches neither. A list of asks reads the
-// same fields, with their identity events, in one batch instead (queueAskDetails, loadAskDetails).
-// A read at a cut reads neither, as queueAskDetails reads neither.
+// graph-edge count (attachAskBacklinkCounts) and the part ids of its options and of its answer
+// with its part revision (attachAskPartIDs). A write attaches none. That read takes the ask's
+// rewrite from the statement that reads its edits (loadAskEditsAndRewrite). A list of asks reads
+// the same fields and the rewrite, with their identity events, in one batch instead
+// (queueAskReadDetails, loadAskReadDetails). A read at a cut reads none of them, as
+// queueAskReadDetails reads none.
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return nil
@@ -610,13 +650,13 @@ func scanOpenAskRow(row pgx.Row, extra ...any) (openAskRow, error) {
 	return listed, nil
 }
 
-// finishOpenAskRows adds to rows, read for who, what each carries beside its row: the details
-// every list of asks carries (queueAskDetails) and the approval gate of each row's issue
-// (queueApprovalGates), read in one batch, then the thread a card renders (loadAskThreads), and
-// last each row's shape. The rows and the threads under them are one read of the stored trees:
-// each registers its texts with reader, which the caller resolves once its answer is whole and its
-// rows will not move again. It reads on the pool, never inside a transaction, because the reach
-// read ends with a listener call.
+// finishOpenAskRows adds to rows, read for who, what each carries beside its row: the details a
+// read of asks a person is shown carries (queueAskReadDetails, the rewrite among them) and the
+// approval gate of each row's issue (queueApprovalGates), read in one batch, then the thread a card
+// renders (loadAskThreads), and last each row's shape. The rows and the threads under them are one
+// read of the stored trees: each registers its texts with reader, which the caller resolves once
+// its answer is whole and its rows will not move again. It reads on the pool, never inside a
+// transaction, because the reach read ends with a listener call.
 func (s *server) finishOpenAskRows(ctx context.Context, who model.Actor, rows []*openAskRow, reader *displayTreeReader) error {
 	asks := make([]*model.Ask, len(rows))
 	askIDs := make([]string, len(rows))
@@ -629,7 +669,7 @@ func (s *server) finishOpenAskRows(ctx context.Context, who model.Actor, rows []
 		}
 	}
 	batch := &pgx.Batch{}
-	applyDetails := queueAskDetails(ctx, batch, who, asks)
+	applyDetails := queueAskReadDetails(ctx, batch, who, asks)
 	gates := queueApprovalGates(ctx, batch, issueKeys)
 	if batch.Len() != 0 {
 		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
@@ -648,8 +688,8 @@ func (s *server) finishOpenAskRows(ctx context.Context, who model.Actor, rows []
 			row.ApprovalGate = gates[row.Issue.Key]
 		}
 		row.Thread = threads[row.ID]
-		// The row's shape is taken once the ask is final: queueAskDetails has just written the part
-		// ids of its options and of its answer into the row these fields stand in front of.
+		// The row's shape is taken once the ask is final: queueAskReadDetails has just written the
+		// part ids of its options and of its answer into the row these fields stand in front of.
 		row.shape(reader)
 	}
 	return nil

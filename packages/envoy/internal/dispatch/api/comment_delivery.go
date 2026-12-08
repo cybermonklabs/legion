@@ -1577,6 +1577,9 @@ func (s *server) planCommentReply(
 	if err != nil {
 		return plan, err
 	}
+	if !plan.stored.unprojected {
+		plan.indexed = graphstore.PlanInboxItem(plan.indexed, []graphstore.Node{plan.stored.node}, plan.stored.facts)
+	}
 	// The reply's thread in the Inbox, recorded once its event is in, as a comment's is
 	// (createCommentFor, commentStoreWrite.inbox), with the members read above.
 	plan.inbox = plan.stored.inbox(inboxwrite.Comment(plan.id, who, plan.createdAt, comment.IssueKey, comment.ArtifactID, replyProject), plan.thread, plan.indexed)
@@ -1876,9 +1879,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	nodeKind, nodeAddress := plan.stored.rowNode()
 	quote, occurrence := replyQuote(plan.replyBlock)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
-		if !plan.stored.unprojected {
-			graphstore.QueueNodes(b, plan.stored.written)
-		}
+		graphstore.QueueNodes(b, plan.indexed)
 		// The reply's row of comment_tuples_stored goes in right before the comments row (its
 		// foreign key is deferrable and initially deferred, migration 20261116124447), so
 		// user_threads_comment sees the marker when the insert below fires it.
@@ -1974,9 +1975,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
-		if !plan.stored.unprojected {
-			graphstore.QueueCaused(b, plan.stored.written, event.ID)
-		}
 		graphstore.QueueCaused(b, plan.indexed, event.ID)
 		if !plan.stored.unprojected {
 			if err := graphstore.QueueAuthored(b, graphstore.KindComment, reply.ID, actor, reply.CreatedAt, event.ID); err != nil {

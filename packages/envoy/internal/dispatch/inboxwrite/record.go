@@ -587,6 +587,44 @@ func withOwedParticipants(members []member, owed []graphstore.Tuple) []member {
 	return members
 }
 
+// QueueAuthored records a projected comment's or message's author and its Inbox record. A person's
+// participation already writes their canonical node through ToPerson, including its privacy
+// check, so the authorship statement needs only AuthorFacts' distinct authored_by and alias
+// facts. A session still needs QueueAuthored's insert-only session and proved-owner nodes.
+// Comment and Message give Author and Who the same raw actor, so participation makes a new
+// person node with exactly AuthorFacts' maker, time and cause.
+// afterAuthor queues work that must follow authorship and precede the rest of the record,
+// notably an ask follow, which must not take a session before its proved owner's node.
+func (r Recording) QueueAuthored(b *store.WriteBatch, event int64, afterAuthor func(*store.WriteBatch) error) error {
+	w := r.w
+	after := func(b *store.WriteBatch) error {
+		if afterAuthor != nil {
+			return afterAuthor(b)
+		}
+		return nil
+	}
+	if r.person == "" || w.unstored {
+		if err := graphstore.QueueAuthored(b, w.NodeKind, w.NodeID, w.Author, w.At, event); err != nil {
+			return err
+		}
+		if err := after(b); err != nil {
+			return err
+		}
+		return r.Queue(b, event)
+	}
+	_, tuples, _ := graphstore.AuthorFacts(w.NodeKind, w.NodeID, w.Author, w.At, event)
+	return r.queue(b, event, func(b *store.WriteBatch) error {
+		// Step 1 has inserted this person's node. These are authorship/alias facts, never
+		// ToPerson's delivered_to, mentions or participates_in relations.
+		arms, params, err := graphstore.WriteArms(1, nil, tuples, nil)
+		if err != nil {
+			return err
+		}
+		b.Queue("write who wrote "+w.NodeKind+" "+w.NodeID, "with "+arms+"\nselect 1", params...)
+		return after(b)
+	})
+}
+
 // Queue queues the record on a write phase's batch, right after the write's event, whose id the
 // tuples carry as event (graphstore.LatestEvent for an event the batch appends right before, which
 // nothing between them may follow with another), in Record's steps and order. Each tuple an
@@ -596,6 +634,10 @@ func withOwedParticipants(members []member, owed []graphstore.Tuple) []member {
 // dismissal of the thread right after this, so it reads the writer's read mark as step 5 left it
 // (api's own_dismiss.go).
 func (r Recording) Queue(b *store.WriteBatch, event int64) error {
+	return r.queue(b, event, nil)
+}
+
+func (r Recording) queue(b *store.WriteBatch, event int64, afterParticipation func(*store.WriteBatch) error) error {
 	w, thread := r.w, r.thread
 	if w.unstored {
 		r.queueUnstored(b, event)
@@ -630,9 +672,17 @@ func (r Recording) Queue(b *store.WriteBatch, event int64) error {
 	if w.Arm == Opens {
 		people = append(people, waitingOnTuples(w.NodeID, r.waiting, r.person, w.At, w.Who, event)...)
 	}
+	// An answer may already have written its answerer's node before answered_by. ToPerson
+	// still owns this thread-root privacy check and always supplies the canonical person node;
+	// its API cannot omit that probe without also bypassing the reserved-for-author rule.
 	graphstore.QueueToPerson(b, people)
 	if w.Arm == TakesPart {
 		return nil
+	}
+	if afterParticipation != nil {
+		if err := afterParticipation(b); err != nil {
+			return err
+		}
 	}
 
 	if w.Arm == Replies {
@@ -641,11 +691,14 @@ func (r Recording) Queue(b *store.WriteBatch, event int64) error {
 			queueAgentDismissalsClear(b, thread.id, r.failClear, w, event)
 		}
 
-		// 2. Every row of T, locked in one pass.
-		queueThreadLock(b, thread)
+		// 2. Every stored row of T, locked in one pass. A caller-drawn root has no row
+		// before this transaction; step 5 writes its first one.
+		if !w.root {
+			queueThreadLock(b, thread)
+		}
 
-		// 3. The write reaches every other participant, each person its text newly mentions, and a
-		// session's reply the person who started its direct conversation.
+		// 3. Deliver after the ordered pass: a census may mark a row under that same lock.
+		// These facts must precede the dismissal/row moves that project the delivered version.
 		deliveries := r.owed.deliveries
 		delivered := func(login string) {
 			deliveries = append(deliveries, deliveredTo(w.NodeKind, w.NodeID, login, w.At, w.Who, event))
@@ -676,8 +729,8 @@ func (r Recording) Queue(b *store.WriteBatch, event int64) error {
 		}
 	}
 
-	// 6. Each person the text newly mentions takes part in T, once every row of T this write
-	// takes is held.
+	// 6. Mention participation follows the writer's own row lock in step 5, so it cannot share
+	// step 3's earlier delivery append. ToPerson checks the thread root, not the mentioning item.
 	if w.Arm == Replies {
 		graphstore.QueueToPerson(b, mentionParticipation(thread.kind, thread.id, w.mentioned, w.Who, w.At, event))
 	}
@@ -713,7 +766,10 @@ func (r Recording) queueUnstored(b *store.WriteBatch, event int64) {
 	if w.Project == "" {
 		return
 	}
-	queueThreadLock(b, thread)
+	if !w.root {
+		// Stored roots still need the ordered pass, including an older build's unmarked rows.
+		queueThreadLock(b, thread)
+	}
 	// The trigger body leaves out of its move the row of a person writer, by their canonical login
 	// (user_threads_record's v_writer), and keeps them a row; r.person is that login where it fits
 	// the store's bound, which keptLogin holds a row to as well.

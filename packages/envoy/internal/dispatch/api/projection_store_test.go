@@ -1058,7 +1058,7 @@ func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources)
 // of the pointers of a comment an older build wrote writes the comment's row of
 // comment_tuples_stored and no column of comments (graphcensus's writeCommentPointers).
 var commentsRowWriters = []string{
-	"packages/envoy/internal/dispatch/api/comment_create.go#api.queueCommentRow",
+	"packages/envoy/internal/dispatch/api/comment_create.go#api.*server.queueCommentRow",
 	"packages/envoy/internal/dispatch/api/comment_delivery.go#api.*server.answerCommentDelivery",
 	"packages/envoy/cmd/dispatch-seed/write_items.go#main.*seedRun.writeComments",
 	"packages/envoy/internal/dispatch/refs/comment_nodes.go#refs.CommentWrite.Queue",
@@ -1843,8 +1843,9 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 			if err != nil {
 				return err
 			}
+			written := graphstore.PlanUncaused([]graphstore.Node{stored.node}, stored.facts)
 			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueNodes(b, stored.written)
+				graphstore.QueueNodes(b, written)
 				return nil
 			}); err != nil {
 				return err
@@ -1858,7 +1859,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 			`, commentID, run.issue, graphstore.KindComment); err != nil {
 				return err
 			}
-			return graphstore.Caused(ctx, tx, stored.written, graphstore.NoEvent)
+			return graphstore.Caused(ctx, tx, written, graphstore.NoEvent)
 		},
 		left: func(ctx context.Context) ([]string, error) {
 			return readStrings(ctx, run.database.Pool, `
@@ -1909,9 +1910,10 @@ func messageProjectionWriter(t *testing.T, run *projectionRun) projectionWriter 
 			if err != nil {
 				return err
 			}
+			written := graphstore.PlanUncaused(stored.nodes, stored.facts)
 			nodeKind, nodeAddress := stored.rowNode()
 			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueNodes(b, stored.written)
+				graphstore.QueueNodes(b, written)
 				b.Queue("", `
 					insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
 					values ($1::uuid, $2, $3, true)
@@ -1920,7 +1922,7 @@ func messageProjectionWriter(t *testing.T, run *projectionRun) projectionWriter 
 					insert into messages (id, issue_key, author, body, created_at)
 					values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched message.', $3)
 				`, messageID, run.issue, at)
-				graphstore.QueueCaused(b, stored.written, graphstore.NoEvent)
+				graphstore.QueueCaused(b, written, graphstore.NoEvent)
 				return nil
 			})
 		},

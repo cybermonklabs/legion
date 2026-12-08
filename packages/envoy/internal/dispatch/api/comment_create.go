@@ -1075,13 +1075,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
 	}
-	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, threadTarget)
+	stored, err := s.queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, threadTarget, resolvedMentions)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The recovery point in the comment's own transaction, queued right after its insert: a repeat
-	// under the key is answered with this comment, its owed mentions queued behind the answer
+	// The recovery point in the comment's own transaction, queued right after its insert and its
+	// mentions' rows: a repeat under the key is answered with this comment, its owed mentions
+	// queued behind the answer
 	// (replayComment), however this request ends; a repeat that took the key over meanwhile
 	// refuses it, and the comment rolls back.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -1152,62 +1153,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			}
 		}
 	}
-	attempts := make([]model.CommentDelivery, len(resolvedMentions))
-	claims := make([]time.Time, len(resolvedMentions))
-	attemptKeys := make([]graphstore.AttemptKey, len(resolvedMentions))
-	// The attempts' nodes, held for the comment.created event appended below (commentAttempts).
-	attemptsOpened := make([]graphstore.Uncaused, len(resolvedMentions))
-	for index, mention := range resolvedMentions {
-		// The row is the projection of the mention's tuples (commentMentionFacts), and says whether
-		// the store holds them (tuples_stored) in the insert that writes it.
-		if err := queueExec(ledger, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, tuples_stored)
-			values ($1, $2, $3, $4, $5)
-		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID, !stored.unprojected && mentionStored(mention)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		resolveError := (*string)(nil)
-		if mention.ResolveError != "" {
-			resolveError = &mention.ResolveError
-		}
-		// The attempt's node goes in before the row that names it (graphstore.AttemptOpened).
-		attemptKeys[index] = graphstore.CommentAttempt(comment.ID, mention.Target, 1)
-		nodeKind, nodeAddress, opened := graphstore.AttemptOpened(attemptKeys[index], actor, stored.attemptsAt)
-		attemptsOpened[index] = opened
-		// The attempt commits with its comment, pending and claimed by this process: the mention
-		// sender holds that claim while the send waits on its recipient's lane and writes it again
-		// while it waits (refreshHeldClaims), so the delivery sweep never takes a queued send's
-		// attempt and sends it past the comments before it. An attempt no sender reaches - one
-		// refused once the sender stopped, past the queue's bound, or still queued when the drain
-		// ends - has its claim given back and is pending and unclaimed (mentionSender.enqueue,
-		// mentionSender.wait); one a kill leaves queued keeps a claim nothing writes again, which
-		// lapses a lease later. Either way the delivery sweep has it then (resumeOwedDeliveries).
-		//
-		// The insert is queued with the transaction's other writes, so the row it returns - the
-		// attempt the answer carries and the claim the sender holds - is read by the statement's
-		// own callback as the batch runs, into this mention's slot.
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, opened)
-			b.Queue("", `
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
-				                                node_kind, node_address)
-				values ($1, $2, 1, $3, $4, $5, 'pending', now(), $6, $7)
-				returning `+commentDeliveryColumns+`, claimed_at`,
-				comment.ID, mention.Target, mention.Delivery, mention.SessionID, resolveError, nodeKind, nodeAddress,
-			).QueryRow(func(row pgx.Row) error {
-				attempt, err := scanCommentDelivery(row, &claims[index])
-				attempts[index] = attempt
-				return err
-			})
-			return nil
-		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	referenceChanges, indexed, err := s.queueCommentReferences(r.Context(), tx, ledger, comment, stored.scope())
-	if err != nil {
+	if err := ledger.Queue(stored.index); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1238,8 +1184,8 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		events = append(events, event)
 	}
 	event, err := s.queueCommentCreated(
-		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, indexed,
-		start.commentResolution, stored, commentAttempts{keys: attemptKeys, opened: attemptsOpened},
+		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, stored.references, stored.indexed,
+		start.commentResolution, stored,
 	)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1294,12 +1240,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	for i, mention := range resolvedMentions {
 		s.mentions.enqueue(sending, mentionSend{
 			comment: comment, created: *event, mention: mention, actor: actor, attempt: 1,
-			claimed: claims[i], takeover: start.takeovers[i],
+			claimed: stored.claims[i], takeover: start.takeovers[i],
 		})
 	}
 	// The answer carries each attempt as it committed, pending: the mention sender settles it
 	// after this response, and its comment.delivery receipt says how it ended.
-	comment.Deliveries = attempts
+	comment.Deliveries = stored.attempts
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 
@@ -1417,16 +1363,15 @@ func (s *server) queueIssueComment(
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", commentThreadTarget{})
+	stored, err := s.queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", commentThreadTarget{}, nil)
 	if err != nil {
 		return nil, "", err
 	}
-	references, indexed, err := s.queueCommentReferences(ctx, tx, ledger, comment, stored.scope())
-	if err != nil {
+	if err := ledger.Queue(stored.index); err != nil {
 		return nil, "", err
 	}
 	created, err := s.queueCommentCreated(
-		ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, indexed, commentResolution{}, stored, commentAttempts{},
+		ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", stored.references, stored.indexed, commentResolution{}, stored,
 	)
 	return created, body, err
 }
@@ -1442,22 +1387,33 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 // the rest of the comment's write: what the comment is in the node and tuple store, with what it
 // answers (commentStoreWrite); the project it is in (graphstore.ScopeOf), which its record in its
 // thread names (inboxwrite.Comment); the transaction's now(), which its mentions' attempt rows'
-// created_at defaults to and their nodes are made at (graphstore.AttemptOpened); and, for a reply,
+// created_at defaults to and their nodes are made at (graphstore.AttemptNode); and, for a reply,
 // the members of the thread its head is the root of (inboxwrite.MembersColumn), which its record
 // then reads no second time (inboxwrite.Write.Members), nil for a comment that starts its own
 // thread.
+// indexed is the combined node/fact plan for the comment, its blocks and opening attempts.
+// index writes only the block/citation projections, which the caller queues after the row.
+// attemptKeys, attempts and claims are each mention's opening attempt, by the mention's place:
+// the attempt rows' insert fills attempts and claims as the write phase runs it.
 type commentRowWrite struct {
 	commentStoreWrite
-	project    string
-	attemptsAt time.Time
-	members    []byte
+	project     string
+	attemptsAt  time.Time
+	members     []byte
+	references  model.ReferenceChanges
+	index       docs.WriteStep
+	indexed     graphstore.Uncaused
+	attemptKeys []graphstore.AttemptKey
+	attempts    []model.CommentDelivery
+	claims      []time.Time
 }
 
-// queueCommentRow queues on ledger the comment's node, at visibility, and then the insert of
-// comment's row, which names that node, and writes the row's created_at into comment. It answers
-// what the comment is in the node and tuple store (commentStored), with what it answers in thread,
-// the target it is written to (statePointers), whose facts wait for the comment's event
-// (queueCommentCreated), and what the write read beside the row's clock (commentRowWrite). Its
+// queueCommentRow plans the fresh comment's blocks and citations, queues their nodes with the
+// comment and its mentions' opening attempts in one sorted write, then inserts the comment row
+// and its mentions' rows (queueOpenedMentions). The caller queues the returned index step
+// afterwards, before the event that causes this whole plan (queueCommentCreated). It writes the
+// row's created_at into comment and answers its thread pointers, scope and members
+// (commentRowWrite). Its
 // caller holds the owner lock that every comment insert takes first: the comment route's
 // (lockCommentOwner), or that of the issue write that leaves the comment (writeIssue,
 // lockIssueOwners). visibility is what graphstore.VisibilityFor answered the comment route's
@@ -1486,9 +1442,9 @@ type commentRowWrite struct {
 // rows and tuples waits at a lock this write holds: the owner lock, and, for a reply in the thread
 // of an ask that falls through to its project's default assignee, that project's owner lock,
 // which describeAsk took shared and a move of the default takes exclusive.
-func queueCommentRow(
+func (s *server) queueCommentRow(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, visibility, suggestionKind string,
-	thread commentThreadTarget,
+	thread commentThreadTarget, mentions []ResolvedMention,
 ) (commentRowWrite, error) {
 	author, err := encodeJSON(comment.Author)
 	if err != nil {
@@ -1533,13 +1489,37 @@ func queueCommentRow(
 		return commentRowWrite{}, err
 	}
 	row.statePointers(thread.pointers())
+	pending := refs.PendingSource{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, ReplyTo: comment.ReplyTo, AskID: comment.AskID}
+	if comment.Anchor != nil {
+		pending.AnchorArtifactID = &comment.Anchor.ArtifactID
+	}
+	row.references, row.index, row.indexed, err = s.planNewInboxItem(
+		ledger.ReadContext(ctx), tx, comment.Author, refs.ItemComment, comment.ID, comment.Body,
+		pending, row.scope(), comment.CreatedAt, true,
+	)
+	if err != nil {
+		return commentRowWrite{}, err
+	}
+	row.attemptKeys = make([]graphstore.AttemptKey, len(mentions))
+	for index, mention := range mentions {
+		row.attemptKeys[index] = graphstore.CommentAttempt(comment.ID, mention.Target, 1)
+	}
+	nodes := make([]graphstore.Node, 0, 1+len(mentions))
 	if !row.unprojected {
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, row.written)
-			return nil
-		}); err != nil {
-			return commentRowWrite{}, err
+		nodes = append(nodes, row.node)
+	}
+	for _, key := range row.attemptKeys {
+		node := graphstore.AttemptNode(key, comment.Author, row.attemptsAt, graphstore.NoEvent)
+		if graphstore.AddressFits(node.ID) {
+			nodes = append(nodes, node)
 		}
+	}
+	row.indexed = graphstore.PlanInboxItem(row.indexed, nodes, row.facts)
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, row.indexed)
+		return nil
+	}); err != nil {
+		return commentRowWrite{}, err
 	}
 	// The failure point between the comment's node and its row (failpoint.Comment), decided here
 	// and queued between the two.
@@ -1570,40 +1550,91 @@ func queueCommentRow(
 		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
 		return commentRowWrite{}, err
 	}
+	if err := row.queueOpenedMentions(ledger, comment.ID, mentions); err != nil {
+		return commentRowWrite{}, err
+	}
 	return row, nil
 }
 
-// queueCommentReferences queues the index of comment's blocks and the reconciliation of its
-// references (queueItemReferences), after its row (queueCommentRow), and answers what they move
-// and what the index and the citations state, which wait for the comment's event
-// (queueCommentCreated). The row is queued, so what it will hold is handed over: the fields that
-// name the document its `#id`s resolve against, which no read of the row can answer yet, and its
-// node, as scope (commentStoreWrite.scope), out of which its blocks and its citations are stated.
-// Its short ids resolve for the comment's author, who writes it.
-func (s *server) queueCommentReferences(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, scope refs.ItemScope,
-) (model.ReferenceChanges, graphstore.Uncaused, error) {
-	pending := refs.PendingSource{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, ReplyTo: comment.ReplyTo, AskID: comment.AskID}
-	if comment.Anchor != nil {
-		pending.AnchorArtifactID = &comment.Anchor.ArtifactID
+// queueOpenedMentions queues, right after the comment's row, one comment_mentions row and one
+// pending attempt 1 for each mention, two statements however many mentions the comment carries.
+// Each attempt row names the node queueCommentRow queued before the comment row, and every row
+// belongs to the one comment.created that causes those nodes; no row reads another's result.
+// The attempts commit claimed by this process: the mention sender holds that claim while the
+// send waits on its recipient's lane and writes it again while it waits (refreshHeldClaims), so
+// the delivery sweep never takes a queued send's attempt and sends it past the comments before
+// it. An attempt no sender reaches - one refused once the sender stopped, past the queue's bound,
+// or still queued when the drain ends - has its claim given back and is pending and unclaimed
+// (mentionSender.enqueue, mentionSender.wait); one a kill leaves queued keeps a claim nothing
+// writes again, which lapses a lease later. Either way the delivery sweep has it then
+// (resumeOwedDeliveries). The insert returns each attempt and its claim, which its callback reads
+// into the mention's place as the batch runs, matched by target: a comment repeats no target.
+func (row *commentRowWrite) queueOpenedMentions(ledger *docs.Ledger, commentID string, mentions []ResolvedMention) error {
+	row.attempts = make([]model.CommentDelivery, len(mentions))
+	row.claims = make([]time.Time, len(mentions))
+	if len(mentions) == 0 {
+		return nil
 	}
-	return s.queueItemReferences(ctx, tx, ledger, comment.Author, refs.ItemComment, comment.ID, comment.Body, pending, scope, comment.CreatedAt, true)
-}
-
-// commentAttempts are the delivery attempts a comment's mentions open in its write, one for each
-// mention (createCommentFor): each attempt's key, and its node, held for the comment.created event,
-// which causes them as it causes the comment's own node; what their rows hold is stated under the
-// same event once every attempt of the comment is written (graphstore.QueueAttempted). A comment
-// that mentions nobody opens none.
-type commentAttempts struct {
-	keys   []graphstore.AttemptKey
-	opened []graphstore.Uncaused
+	targets := make([]string, len(mentions))
+	deliveries := make([]string, len(mentions))
+	sessions := make([]*string, len(mentions))
+	resolveErrors := make([]*string, len(mentions))
+	nodeKinds := make([]*string, len(mentions))
+	nodeAddresses := make([]*string, len(mentions))
+	projected := make([]bool, len(mentions))
+	positions := make(map[string]int, len(mentions))
+	for index, mention := range mentions {
+		targets[index], deliveries[index], sessions[index] = mention.Target, mention.Delivery, mention.SessionID
+		// The mention's row is the projection of its tuples (commentMentionFacts), and says
+		// whether the store holds them (tuples_stored).
+		projected[index] = !row.unprojected && mentionStored(mention)
+		positions[mention.Target] = index
+		if mention.ResolveError != "" {
+			resolveError := mention.ResolveError
+			resolveErrors[index] = &resolveError
+		}
+		address := row.attemptKeys[index].ID()
+		if graphstore.AddressFits(address) {
+			kind := graphstore.KindDeliveryAttempt
+			nodeKinds[index], nodeAddresses[index] = &kind, &address
+		}
+	}
+	attempts, claims := row.attempts, row.claims
+	return ledger.Queue(func(b *store.WriteBatch) error {
+		b.Queue("", `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, tuples_stored)
+			select $1::uuid, target, delivery, session_id, projected
+			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[])
+				as mention(target, delivery, session_id, projected)
+		`, commentID, targets, deliveries, sessions, projected)
+		b.Queue("", `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
+			                                node_kind, node_address)
+			select $1::uuid, target, 1, delivery, session_id, resolve_error, 'pending', now(), node_kind, node_address
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+				as mention(target, delivery, session_id, resolve_error, node_kind, node_address)
+			returning `+commentDeliveryColumns+`, claimed_at`,
+			commentID, targets, deliveries, sessions, resolveErrors, nodeKinds, nodeAddresses,
+		).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var claimed time.Time
+				attempt, err := scanCommentDelivery(rows, &claimed)
+				if err != nil {
+					return err
+				}
+				index := positions[attempt.Target]
+				attempts[index], claims[index] = attempt, claimed
+			}
+			return rows.Err()
+		})
+		return nil
+	})
 }
 
 // queueCommentCreated queues the comment.created event of comment on owner, after the comment's
 // row and its references, and right after that event what the comment states under it (stored,
-// which queueCommentRow answered, indexed, what its index states, which queueCommentReferences
-// answered, and attempts, the delivery attempts its mentions opened) and its record in its thread
+// which queueCommentRow answered with its mentions' attempt keys, and indexed, its combined
+// node/fact plan) and its record in its thread
 // in the Inbox (inboxwrite.PlanRecord): the comment as its write leaves it, in thread, with
 // waitingOn (commentThreadTarget.waitingOnAfter), the references it moved, and what the listener's
 // answers (resolved) decide about the comment's other routes (routeSuppression,
@@ -1611,7 +1642,7 @@ type commentAttempts struct {
 func (s *server) queueCommentCreated(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, comment *model.Comment, artifactName string,
 	thread commentThreadTarget, waitingOn string, references model.ReferenceChanges, indexed graphstore.Uncaused,
-	resolved commentResolution, stored commentRowWrite, attempts commentAttempts,
+	resolved commentResolution, stored commentRowWrite,
 ) (*model.Event, error) {
 	// Beside the identities its body names, which its index states, what the store holds of each
 	// target the comment names as a delivery route and of its urgency, under the same event.
@@ -1658,10 +1689,10 @@ func (s *server) queueCommentCreated(
 	// anchored to and owned by, and what it answers, with the move of its node row onto that event
 	// (graphstore.QueueCaused); its attempts' nodes and what their rows hold; and what its body is
 	// in the store - its blocks' nodes, their part_of and the links they hold, and its citations.
-	// Then who wrote it, as the node and tuple store holds it: the
-	// author's node and the comment's authored_by tuple, under the same event. A comment left out
-	// of the store has no node to author, so this is skipped with the rest of its write. Then a
-	// session writing in an ask's thread follows the ask, and is a node of the store from this
+	// The Inbox record also writes authorship. For a person it writes the canonical node with
+	// participation once, then the separate authored_by and alias facts. A session's author
+	// nodes are still recorded before any follow; an unprojected comment records no author.
+	// A session writing in an ask's thread follows the ask, and is a node of the store from this
 	// write on, caused by the same comment.created. It comes after the author's own write, which
 	// takes the author's person node and their session node in one statement in ascending (kind,
 	// id): a follow before it would take the session first and leave the person to that
@@ -1679,23 +1710,22 @@ func (s *server) queueCommentCreated(
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		if !stored.unprojected {
-			graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
-		}
-		for _, opened := range attempts.opened {
-			graphstore.QueueCaused(b, opened, graphstore.LatestEvent)
-		}
-		graphstore.QueueAttempted(b, comment.Author, graphstore.LatestEvent, attempts.keys...)
 		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
-		if !stored.unprojected {
-			if err := graphstore.QueueAuthored(b, graphstore.KindComment, comment.ID, comment.Author, comment.CreatedAt, graphstore.LatestEvent); err != nil {
+		// Attempt values depend on the inserted projection rows, including their claimed_at.
+		// The node/base facts above share this event but cannot supply those returned values.
+		graphstore.QueueAttempted(b, comment.Author, graphstore.LatestEvent, stored.attemptKeys...)
+		afterAuthor := func(b *store.WriteBatch) error {
+			if comment.AskID != nil {
+				_, err := follow.Queue(b, graphstore.LatestEvent)
 				return err
 			}
+			return nil
 		}
-		if comment.AskID != nil {
-			if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
-				return err
-			}
+		if !stored.unprojected {
+			return recording.QueueAuthored(b, graphstore.LatestEvent, afterAuthor)
+		}
+		if err := afterAuthor(b); err != nil {
+			return err
 		}
 		return recording.Queue(b, graphstore.LatestEvent)
 	}); err != nil {
@@ -1719,9 +1749,10 @@ func (s *server) queueCommentCreated(
 // way (graphstore.Uncaused). Each writer of a comment skips both for a comment left out of the
 // store (unprojected).
 type commentStoreWrite struct {
-	// written is the node with every fact of this write held for the event that stores the
-	// comment (graphstore.PlanUncaused).
-	written graphstore.Uncaused
+	// The raw node and facts are combined with the body's blocks and opening attempts before
+	// graphstore plans or queues their shared write.
+	node  graphstore.Node
+	facts []graphstore.Tuple
 	// unprojected is a comment any of whose relation ends is past the store's address bound: it
 	// has no node and no tuples, and its row's node columns stay null, so the old comments arm of
 	// graph_edges answers every one of its edges rather than the tuple arm answering it without
@@ -1793,7 +1824,7 @@ func commentStored(
 	// The comment is the node this write creates (graphstore.Created), named changed by a run
 	// where its cause is appended (caused); its author's node, which graphstore.QueueAuthored
 	// writes, is never marked.
-	return commentStoreWrite{written: graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, tuples)}, nil
+	return commentStoreWrite{node: graphstore.Created(node), facts: tuples}, nil
 }
 
 // rowNode is the node columns a comment's row names: the comment kind and the comment's own id,
@@ -1803,28 +1834,21 @@ func (w commentStoreWrite) rowNode() (nodeKind, nodeAddress *string) {
 	if w.unprojected {
 		return nil, nil
 	}
-	node := w.written.Nodes[0]
-	return &node.Kind, &node.ID
+	return &w.node.Kind, &w.node.ID
 }
 
 // statePointers adds what the comment's row holds of what it answers, pointers, to the facts this
 // write holds for its event (graphstore.CommentPointerFacts), dated and made as the node is, and
 // records whether they are stated (pointersStored). It runs before the node write is queued
-// (graphstore.QueueNodes), which holds those facts for the event, and plans the write again with
-// them (graphstore.PlanUncaused). A comment left out of the store states none, and nor does one
+// (graphstore.QueueNodes), while these are still raw plans for graphstore.PlanInboxItem.
+// A comment left out of the store states none, and nor does one
 // whose pointer the store's address bound cannot key, so its row of comment_tuples_stored holds
 // tuples_stored false and the old arms of graph_edges answer its pointers.
 func (w *commentStoreWrite) statePointers(pointers graphstore.CommentPointers) {
 	if w.unprojected {
 		return
 	}
-	node := w.written.Nodes[0]
-	tuples := make([]graphstore.Tuple, 0, len(w.written.Tuples)+4)
-	for _, held := range w.written.Tuples {
-		tuples = append(tuples, held.Tuple)
-	}
-	tuples, w.pointersStored = graphstore.CommentPointerFacts(tuples, node.ID, pointers, node.MadeBy, node.MadeAt, graphstore.NoEvent)
-	w.written = graphstore.PlanUncaused(w.written.Nodes, tuples)
+	w.facts, w.pointersStored = graphstore.CommentPointerFacts(w.facts, w.node.ID, pointers, w.node.MadeBy, w.node.MadeAt, graphstore.NoEvent)
 }
 
 // scope is the comment's node as this write queues it, out of which its body's blocks and its
@@ -1834,7 +1858,7 @@ func (w commentStoreWrite) scope() refs.ItemScope {
 	if w.unprojected {
 		return refs.ItemScope{}
 	}
-	return refs.WrittenItem(w.written.Nodes[0])
+	return refs.WrittenItem(w.node)
 }
 
 // inbox is written, a comment's write in its thread (inboxwrite.Comment), as inboxwrite.PlanRecord

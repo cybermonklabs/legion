@@ -133,8 +133,16 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 			at: ownAgentDismissalLockRoot, takes: []tableLock{{"messages", rowShareMode}},
 		},
 	}
-	steps = append(steps, objectNodeSteps("the reply", "messages", "insert into messages (",
-		r.bodyBlockSteps("the reply", refs.ItemMessage, "insert into messages ("))...)
+	replySteps := objectNodeSteps("the reply", "messages", "insert into messages (",
+		r.bodyBlockSteps("the reply", refs.ItemMessage, "insert into messages ("))
+	// The initial pending attempt now commits with the projections before the event.
+	steps = append(steps, replySteps[:len(replySteps)-3]...)
+	steps = append(steps, storeStep{
+		name: "the reply's first delivery attempt", order: projectionStep,
+		hold: holdTableWrites("message_deliveries"), at: "insert into message_deliveries (",
+		takes: []tableLock{{"message_deliveries", rowExclusiveMode}},
+	})
+	steps = append(steps, replySteps[len(replySteps)-3:]...)
 	steps = append(steps, threadRowsStep())
 	// Both tables are written by the same statement. Separate holds exercise each table, not
 	// an execution order between that statement's data-modifying CTEs. Its short head fits in
@@ -146,11 +154,6 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 			takes: []tableLock{{table, rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
 		})
 	}
-	steps = append(steps, storeStep{
-		name: "the reply's first delivery attempt", order: projectionStep,
-		hold: holdTableWrites("message_deliveries"), at: "insert into message_deliveries (",
-		takes: []tableLock{{"message_deliveries", rowExclusiveMode}},
-	})
 	return storeWriter{
 		name: "queueOwnAgentDismissal after a person's block reply", steps: steps,
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {

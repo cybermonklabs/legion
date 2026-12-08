@@ -38,8 +38,8 @@ import (
 // with the block index's.
 //
 // What each create is held to is the store's lock order for its object's node: its owner lock
-// first, then the object's node, written before the row that holds the object, an ask's or a
-// message's body blocks, written as nodes after its block state row and before the block rows that
+// first, then every object's node before the row that holds it. A message's body nodes share
+// that first node stage; an ask's follow its block-state row. Both precede the block rows that
 // name them (bodyBlockSteps), the event, appended after those rows, and the facts the node write
 // stated, appended after the event that causes them. An ask's create, a message and a broadcast
 // then run the one writer of a thread (inboxwrite.Recording.Queue), whose user_threads steps each
@@ -75,7 +75,7 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 			"/api/v1/artifacts/"+rig.document+"/asks", map[string]any{"question": "Does the default's lock order hold?"}),
 		rig.objectCreate("createStoredMessage on an issue", "the message", "messages", "insert into messages (",
 			[]storeStep{ownerLockStep(store.IssueOwner(rig.issue))}, rig.bodyBlockSteps("the message", refs.ItemMessage, "insert into messages ("),
-			[]storeStep{threadRowsStep(), ownRowStep()},
+			[]storeStep{ownRowStep()},
 			"/api/v1/issues/"+rig.issue+"/messages", map[string]any{"body": "A message the lock steps hold."}),
 		rig.approvalRequest(),
 		rig.askBlockSettle(t),
@@ -109,13 +109,30 @@ func objectNodeSteps(object, table, insert string, parts []storeStep) []storeSte
 			takes: []tableLock{{table, rowExclusiveMode}},
 		},
 	}
+	if table == "comments" || table == "messages" {
+		// An Inbox item and its body nodes share one sorted write. Hold every node step
+		// before either projection, even though both node holds wait at that statement.
+		nodes := steps[:1:1]
+		for _, part := range parts {
+			if part.order == nodeStep {
+				nodes = append(nodes, part)
+			}
+		}
+		nodes = append(nodes, steps[1])
+		for _, part := range parts {
+			if part.order != nodeStep {
+				nodes = append(nodes, part)
+			}
+		}
+		return append(nodes, eventAppendStep(), tupleAppendStep())
+	}
 	return append(append(steps, parts...), eventAppendStep(), tupleAppendStep())
 }
 
 // objectCreate is a create through route, which takes the owner steps it lists, then
 // objectNodeSteps, then the steps of the one writer of a thread it lists (recorded): an ask's
-// create keeps its asker's own user_threads row, and a message's write takes every row of its
-// thread in one pass and then keeps its writer's (inboxwrite.Recording.Queue).
+// create keeps its asker's own user_threads row. A message opens a fresh thread, skips the empty
+// thread-row lock pass and keeps its writer's row (inboxwrite.Recording.Queue).
 func (r *storeWriterRig) objectCreate(name, object, table, insert string, owner, parts, recorded []storeStep, route string, body map[string]any) storeWriter {
 	steps := append(append([]storeStep(nil), owner...), objectNodeSteps(object, table, insert, parts)...)
 	return storeWriter{
@@ -342,7 +359,6 @@ func (r *storeWriterRig) broadcastCreate() storeWriter {
 			},
 			eventAppendStep(),
 			tupleAppendStep(),
-			threadRowsStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			if !pages {

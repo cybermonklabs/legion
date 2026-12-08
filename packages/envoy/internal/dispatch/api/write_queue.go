@@ -151,45 +151,39 @@ func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *d
 	return changes, replacement.Cited(), queueReplacement(ledger, replacement)
 }
 
-// queueItemReferences plans the index of the blocks of a comment or an issue message this
-// transaction writes at `at`, as writer, and the mentions each holds, with the reconciliation of
-// the item's own references (planPendingItem), and queues the index's statements and the
-// reconciliation's, in that order, in tx's write phase. A direct message (cites false) writes no
-// mention, so its blocks hold none either: its blocks alone are indexed, and it moves nothing.
-// Every read below runs under the ledger the write queues on, whatever context the route passed
-// (docs.Ledger.ReadContext). scope is the item's node as the route queued it (refs.WrittenItem),
-// and what the index and the citations state is answered for the route to queue under its event.
-func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, scope refs.ItemScope, at time.Time, cites bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
-	ctx = ledger.ReadContext(ctx)
-	changes, write, stated, err := s.planPendingItem(ctx, tx, writer, kind, itemID, body, source, scope, at, cites)
-	if err != nil {
-		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-	}
-	return changes, stated, ledger.Queue(write)
-}
-
-// planPendingItem is planItemWrite for an item of kind kind whose row this transaction has not
-// written: it plans the item's index and its references over the fields source says the row
-// will hold. The document the item's `#id`s resolve against is handed over unread, read from
-// those fields and only for a body that names a question block (refs.NewPendingDocument,
-// refs.PendingDocument), since no read of that row can answer it yet.
-//
-// Every route that creates a comment or a message plans through this call, in one of three
-// shapes: the one whose insert is queued on a ledger and whose index is queued beside it
-// (queueItemReferences), the one whose insert is queued on a batch it runs itself
-// (createStoredMessage, and each copy of a broadcast, planBroadcastCopy), and the two delivery
-// replies, which have not made the insert at all when they plan and run the planned step where
-// they make their write (planCommentReply, planMessageReply).
+// planPendingItem plans an unwritten item's index and citations without assuming its id is
+// fresh. It reads stored state, as a caller-supplied id or a delivery reply's planning path
+// requires. source and scope supply the queued row's document and node, which those reads
+// cannot see yet. The returned step writes projection rows only; the caller queues stated's
+// nodes with its raw item plan before the row, then appends the combined facts after its event.
 func (s *server) planPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
 	source refs.PendingSource, scope refs.ItemScope, at time.Time, cites bool,
 ) (model.ReferenceChanges, docs.WriteStep, graphstore.Uncaused, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), &scope, at, cites, nil, nil)
+	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, graphstore.Uncaused{}, err
+	}
+	changes, write, stated, err := s.planItemWrite(ctx, tx, writer, kind, itemID, body, index, refs.NewPendingDocument(string(kind), source), &scope, at, cites, nil, nil)
+	return changes, write.queueRows, stated, err
 }
 
-// queueEditedItemReferences is queueItemReferences for an edit of a comment from previous to
-// body, written at `at`, with the block ids the editor carried (carried; nil: the ids follow the
-// text); writer is the author the comment's row records. It reads planEditedItem under the
+// planNewInboxItem plans a caller-drawn, absent item's blocks and citations without reading the
+// empty item. Its step writes projection rows only: the caller combines stated with its raw
+// item and opening-attempt plans, queues those nodes before the item row, and causes them once
+// after the event. Stored ids, edits and delivery retries use the reading planners instead.
+func (s *server) planNewInboxItem(
+	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
+	source refs.PendingSource, scope refs.ItemScope, at time.Time, cites bool,
+) (model.ReferenceChanges, docs.WriteStep, graphstore.Uncaused, error) {
+	index := refs.NewItemIndex(kind, itemID)
+	changes, write, stated, err := s.planItemWrite(ctx, tx, writer, kind, itemID, body, index, refs.NewPendingDocument(string(kind), source), &scope, at, cites, nil, nil)
+	return changes, write.queueRows, stated, err
+}
+
+// queueEditedItemReferences indexes an edit of a comment from previous to body at `at`, with
+// the block ids the editor carried (nil: the ids follow the text); writer is the author the
+// comment's row records. It reads planEditedItem under the
 // ledger's read context, queues its write there, and returns the stated tuples for the route to
 // queue under its event. A carried id the index refuses returns its *itemblocks.CarriedError.
 func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit) (model.ReferenceChanges, graphstore.Uncaused, error) {
@@ -216,55 +210,66 @@ func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledge
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, docs.WriteStep, graphstore.Uncaused, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, nil, at, true, carried, func(found []text.Ref) []refs.Target {
+	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, graphstore.Uncaused{}, err
+	}
+	changes, write, stated, err := s.planItemWrite(ctx, tx, writer, kind, itemID, body, index, nil, nil, at, true, carried, func(found []text.Ref) []refs.Target {
 		return refs.EditedTargets(previous, body, s.deps.Origins, found)
 	})
+	return changes, write.queue, stated, err
 }
 
-// planItemWrite plans the item's index and, when the item cites its mentions, the reconciliation
-// of its own references, counts what they and edited (the targets an edit moves although its
-// edges stay; nil for a first write) move, and returns those counts with the step that writes
-// both, for the route to run where it makes the write: queued on its ledger
-// (queueItemReferences), on the batch of a transaction that runs its write phase itself
-// (createStoredMessage, writeBroadcast's copies), in the batch that inserts the row of a route
-// that writes as it goes (store.RunWrite, a session's reply to a message, insertSessionReply), or
-// as a batch of its own beside such a route's statements (the comment reply, replyComment). The
-// reconciliation is queued after the index, so it settles the item's row of the forms queue after
-// both deletes (refs.Replacement.SettlingForms), and the excerpt of each block is cut in the plan,
-// against this server's deployment (refs.PlanItemIndex). It answers what the index and the
-// citations state in the node and tuple store - the block nodes, their part_of and links, and the
-// item's mentions - which the route queues under the event it appends (graphstore.QueueCaused).
-//
-// Every read it makes runs under the context it is given, which its caller derives from the
-// ledger the write queues on (queueItemReferences, docs.Ledger.ReadContext), so a mention of a
-// row this transaction has queued resolves to that row (refs.Pending). A transaction that runs
-// its own write phase has queued no row and reads under the context it holds
-// (createStoredMessage, planBroadcastCopy, planCommentReply, planMessageReply).
-//
-// document is what the route hands over for an item whose row this transaction has not written,
-// so that no read of it can answer: the document its `#id`s resolve against
-// (refs.NewReaderInScope, planPendingItem). It is nil for a write of an item already stored,
-// which ScopeOf answers for itself. scope is likewise the item's node as the route queued it
-// (refs.WrittenItem), and nil for an item whose node the store holds, which the plan reads.
-// writer is the author the item's row records, or will record for a row only queued, whom its
-// short ids resolve for (refs.NewReader).
+// itemWrite is an item's planned block and citation projection. An edit queues the index's
+// own nodes with it (queue); a create combines those nodes with its raw item plan first and
+// queues only the projections here (queueRows). Citations follow the block index, so their
+// forms settlement sees both deletes.
+type itemWrite struct {
+	index       refs.ItemIndexing
+	replacement refs.Replacement
+	cites       bool
+}
+
+func (w itemWrite) queue(b *store.WriteBatch) error {
+	if err := w.index.Queue(b); err != nil {
+		return err
+	}
+	if w.cites {
+		w.replacement.Queue(b)
+	}
+	return nil
+}
+
+func (w itemWrite) queueRows(b *store.WriteBatch) error {
+	if err := w.index.QueueRows(b); err != nil {
+		return err
+	}
+	if w.cites {
+		w.replacement.Queue(b)
+	}
+	return nil
+}
+
+// planItemWrite plans a body's blocks and citations against index, including the targets an
+// edit moves without changing its links. Its caller supplies either a read index or the known
+// empty index of its freshly drawn id, plus the document and node a queued row will hold.
+// Edits read both from storage instead. Every read uses the caller's ledger-aware context,
+// and citations retain their markers, maker, cause and forms settlement in either plan.
 func (s *server) planItemWrite(
 	ctx context.Context,
 	tx pgx.Tx,
 	writer model.Actor,
 	kind refs.ItemKind,
 	itemID, body string,
+	index refs.ItemIndex,
 	document *refs.PendingDocument,
 	scope *refs.ItemScope,
 	at time.Time,
 	cites bool,
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
-) (model.ReferenceChanges, docs.WriteStep, graphstore.Uncaused, error) {
-	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
-	if err != nil {
-		return model.ReferenceChanges{}, nil, graphstore.Uncaused{}, err
-	}
+) (model.ReferenceChanges, itemWrite, graphstore.Uncaused, error) {
+	var err error
 	if scope != nil {
 		index = index.Scoped(*scope)
 	}
@@ -278,7 +283,7 @@ func (s *server) planItemWrite(
 	}
 	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.Origins, at, located, carried)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, graphstore.Uncaused{}, err
+		return model.ReferenceChanges{}, itemWrite{}, graphstore.Uncaused{}, err
 	}
 	stated := indexing.Stated()
 	var replacement refs.Replacement
@@ -289,21 +294,19 @@ func (s *server) planItemWrite(
 		if edited != nil {
 			moved = slices.Concat(moved, edited(found))
 		}
-		if replacement, changes, err = planFoundReferences(ctx, tx, string(kind), itemID, found, moved, scope, at); err != nil {
-			return model.ReferenceChanges{}, nil, graphstore.Uncaused{}, err
+		if planned, known := index.PlanOwnRefs(found, at); known {
+			replacement = planned
+			changes, err = refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
+		} else {
+			replacement, changes, err = planFoundReferences(ctx, tx, string(kind), itemID, found, moved, scope, at)
+		}
+		if err != nil {
+			return model.ReferenceChanges{}, itemWrite{}, graphstore.Uncaused{}, err
 		}
 		replacement = replacement.SettlingForms()
 		stated.Tuples = append(stated.Tuples, replacement.Cited().Tuples...)
 	}
-	return changes, func(b *store.WriteBatch) error {
-		if err := indexing.Queue(b); err != nil {
-			return err
-		}
-		if cites {
-			replacement.Queue(b)
-		}
-		return nil
-	}, stated, nil
+	return changes, itemWrite{index: indexing, replacement: replacement, cites: cites}, stated, nil
 }
 
 // queueReplacement queues replacement's delete and insert in the transaction's write phase.

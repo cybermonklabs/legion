@@ -344,37 +344,22 @@ const (
 
 // --- the paths ----------------------------------------------------------------------------
 
-// commentCreate is the comment path, through route. It takes its owner's lock, the issue's or the
-// project document's (lockCommentOwner), and in its write phase writes the comment's node
-// (graphstore.QueueNodes) before the comments row that names it, takes the comment's block state
-// row, writes the block nodes of its body before the block rows that name them (bodyBlockSteps),
-// appends comment.created, then appends the tuples that event caused (graphstore.QueueCaused)
-// and, in one statement, the author's node and the authored_by tuple under that event
-// (graphstore.QueueAuthored). Last it records the comment in its thread: every user_threads row
-// of the thread in one pass, then its writer's own row, a comment that opens its own thread
-// reaching nobody else. The comment's id is drawn inside its own transaction, so no other
+// commentCreate takes the owner lock, then writes the comment and body nodes together, before
+// the comment row, its block state row and its block rows (bodyBlockSteps). After comment.created
+// it appends their combined facts. The person's canonical node is written by the participation
+// statement, and their separate authorship facts use it without a second node probe. A fresh
+// root skips the empty thread-row lock pass and keeps its writer's own row.
+// The comment's id is drawn inside its own transaction, so no other
 // transaction can hold its node, its row or its tuples before they exist: those steps are held as
 // the tables they are written to, and its block's node by the key its row's insert names
 // (holdFirstBlockNode). Each run's author is a person no write has recorded, so the author's node
 // is new and is held as its row.
 func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) storeWriter {
-	steps := []storeStep{
-		owner,
-		{
-			name: "the comment's node", order: nodeStep,
-			hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
-			takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
-		},
-		{
-			name: "the comment's row", order: projectionStep, names: "the comment's node",
-			hold: holdTableWrites("comments"), at: commentInsertStatement,
-			takes: []tableLock{{"comments", rowExclusiveMode}},
-		},
-	}
-	steps = append(steps, r.bodyBlockSteps("the comment", refs.ItemComment, commentInsertStatement)...)
+	steps := append([]storeStep{owner}, objectNodeSteps("the comment", "comments", commentInsertStatement,
+		r.bodyBlockSteps("the comment", refs.ItemComment, commentInsertStatement))...)
 	return storeWriter{
 		name:  name,
-		steps: append(steps, eventAppendStep(), tupleAppendStep(), authorNodeStep(), threadRowsStep(), ownRowStep()),
+		steps: append(steps, authorNodeStep(), ownRowStep()),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockwriter")
 			author := model.Actor{Kind: "user", ID: login}
@@ -391,29 +376,18 @@ func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) stor
 
 // mentionReply is a session's reply to a mention, through its route. It takes its owner's lock
 // (lockedCommentForDelivery), and from there takes the comment path's steps for the reply: its
-// node, its row, its block state row, its block nodes and rows, the event, the tuples and its
+// node and body nodes, its row, its block state and block rows, the event, the tuples and its
 // author. The comment it answers is read under that lock and locked by nothing but the foreign key
 // of the reply's row. Last it records the reply in its thread: every user_threads row of the
 // thread in one pass, which holds the row of alice, who wrote the comment it answers, before her
 // delivered_to is appended, then the move of her row; a session keeps no row of its own.
 func (r *storeWriterRig) mentionReply() storeWriter {
-	steps := []storeStep{
-		ownerLockStep(store.IssueOwner(r.issue)),
-		{
-			name: "the reply's node", order: nodeStep,
-			hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
-			takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
-		},
-		{
-			name: "the reply's row", order: projectionStep, names: "the reply's node",
-			hold: holdTableWrites("comments"), at: commentInsertStatement,
-			takes: []tableLock{{"comments", rowExclusiveMode}},
-		},
-	}
-	steps = append(steps, r.bodyBlockSteps("the reply", refs.ItemComment, commentInsertStatement)...)
+	steps := append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
+		objectNodeSteps("the reply", "comments", commentInsertStatement,
+			r.bodyBlockSteps("the reply", refs.ItemComment, commentInsertStatement))...)
 	return storeWriter{
 		name:  "replyComment",
-		steps: append(steps, eventAppendStep(), tupleAppendStep(), authorNodeStep(), threadRowsStep(), reachedRowsStep()),
+		steps: append(steps, authorNodeStep(), threadRowsStep(), reachedRowsStep()),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			answered := decodeMentionedComment(t, postMentionedComment(t, r.handler, r.issue, map[string]any{
 				"body": "Does this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -1623,8 +1597,8 @@ func tupleAppendStep() storeStep {
 	}
 }
 
-// authorNodeStep is graphstore.QueueAuthored: the author's node and the authored_by tuple under
-// the event, in one statement.
+// authorNodeStep holds the author's insert-only canonical node under the event: participation
+// through ToPerson for a person, QueueAuthored for a session, both through the same node arms.
 func authorNodeStep() storeStep {
 	return storeStep{
 		name: "the author's node", order: nodeStep, caused: true,
@@ -1635,8 +1609,8 @@ func authorNodeStep() storeStep {
 
 // threadRowsStep is the one writer of a thread's pass over every user_threads row of the write's
 // thread, `for no key update` in ascending login order (inboxwrite's queueThreadLock), after the
-// write's event and before the delivered_to of anybody holding one of those rows. A row of the
-// thread may not exist yet - a write that opens its own thread finds none - so the table is held
+// write's event and before the delivered_to of anybody holding one of those rows. Even a stored
+// thread can have no rows; fresh roots skip this pass. The table is held
 // against row locks (holdTableRowLocks), which stops the write at its locking read whatever rows
 // it reaches.
 func threadRowsStep() storeStep {

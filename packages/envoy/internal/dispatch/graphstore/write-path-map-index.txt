@@ -17,8 +17,9 @@ call	api/asks.go	server.openAsk	graphstore.QueueCaused#1	W15	`openAsk` (`api/ask
 call	api/asks.go	server.openAsk	graphstore.QueueCaused#2	W15	`openAsk` (`api/asks.go:149`, `:204`)
 call	api/asks.go	server.openAsk	graphstore.QueueNodes#1	W15	`openAsk` (`api/asks.go:149`, `:204`)
 sql	api/asks.go	server.openAsk	insert into asks#1	W15	`openAsk` (`api/asks.go:149`, `:204`)
-call	api/asks.go	server.rewordAsk	graphstore.QueueCaused#1	W12	`rewordAsk` (`api/asks.go:479-500`)
-call	api/asks.go	server.rewordAsk	graphstore.QueueNodes#1	W12	`rewordAsk` (`api/asks.go:479-500`)
+call	api/asks.go	server.writeAskEdit	graphstore.QueueCaused#1	W12	`writeAskEdit` (`api/asks.go`)
+call	api/asks.go	server.writeAskEdit	graphstore.QueueCaused#2	W12	`writeAskEdit` (`api/asks.go`)
+call	api/asks.go	server.writeAskEdit	graphstore.QueueNodes#1	W12	`writeAskEdit` (`api/asks.go`)
 call	api/broadcasts.go	server.writeBroadcast	graphstore.QueueNodes#1	W31	`sendBroadcast` (`api/broadcasts.go:163-185`) → `writeBroadcast :468`
 sql	api/broadcasts.go	server.writeBroadcast	insert into message_deliveries#1	W31	`sendBroadcast` (`api/broadcasts.go:163-185`) → `writeBroadcast :468`
 sql	api/broadcasts.go	server.writeBroadcast	insert into messages#1	W31	`sendBroadcast` (`api/broadcasts.go:163-185`) → `writeBroadcast :468`

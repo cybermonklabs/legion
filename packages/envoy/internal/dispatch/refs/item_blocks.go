@@ -519,7 +519,9 @@ func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string)
 		return ItemIndex{}, err
 	}
 	if !exists {
-		return NewItemIndex(kind, itemID), nil
+		index := NewItemIndex(kind, itemID)
+		index.ownRead = false
+		return index, nil
 	}
 	index := ItemIndex{kind: kind, itemID: itemID, state: state, scope: scope, stored: []itemblocks.Stored{}}
 	if !state.indexed {
@@ -550,11 +552,11 @@ func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string)
 }
 
 // NewItemIndex is the empty index of an item whose fresh id the calling write drew and whose
-// insert it has not run: no block, link, state or node can be read for it. A caller that queues the
-// item's node applies Scoped(WrittenItem(node)) before planning its blocks (PlanItemIndex), so
-// they are stated under that node without reading the absent item.
+// insert it has not run: no block, link, state, citation or node can be read for it. A caller
+// that queues the item's node applies Scoped(WrittenItem(node)) before planning its blocks
+// (PlanItemIndex) and citations (PlanOwnRefs), so both are stated under that node.
 func NewItemIndex(kind ItemKind, itemID string) ItemIndex {
-	return ItemIndex{kind: kind, itemID: itemID, state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+	return ItemIndex{kind: kind, itemID: itemID, state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}, ownRead: true}
 }
 
 // Scoped is the index with the item's scope set to scope: the node the calling write states of an
@@ -571,9 +573,8 @@ func (i ItemIndex) Scoped(scope ItemScope) ItemIndex {
 // whether it has a row of ref_tuples_stored, in the statement that reads its parts' links
 // (heldItemBlockLinks), so a write of the ask's parts alone plans its question's reconciliation
 // after them with no read of its own.
-// An index that did not read them - another kind's, an ask's no block-aware build indexed, one
-// planned rather than read (ItemIndexing.Held) - answers false, and its caller plans with
-// PlanItemReplace, which reads them.
+// An index whose caller drew a fresh id (NewItemIndex) likewise knows it holds no citation.
+// Every other index that did not read them answers false, and its caller uses PlanItemReplace.
 func (i ItemIndex) PlanOwnRefs(found []text.Ref, at time.Time) (Replacement, bool) {
 	if !i.ownRead {
 		return Replacement{}, false
@@ -1055,6 +1056,21 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) error {
 	i.queueStateLock(b)
 	if i.changed {
 		graphstore.QueueNodes(b, i.stated)
+	}
+	return i.queueRows(b)
+}
+
+// QueueRows writes the projection of an Inbox item's index after its caller queued the index's
+// nodes with the item's own nodes (graphstore.PlanInboxItem). The item row must exist first:
+// the state row and the block rows name it. The combined node write must precede every row that
+// names one of those nodes; this method queues no node or fact.
+func (i ItemIndexing) QueueRows(b *store.WriteBatch) error {
+	i.queueStateLock(b)
+	return i.queueRows(b)
+}
+
+func (i ItemIndexing) queueRows(b *store.WriteBatch) error {
+	if i.changed {
 		if err := i.queueBlocks(b); err != nil {
 			return err
 		}

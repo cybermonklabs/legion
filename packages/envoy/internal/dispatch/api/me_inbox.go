@@ -598,11 +598,11 @@ func writeMeInboxEntries(out *bufio.Writer, entries []meInboxEntry, workers int)
 	return nil
 }
 
-// meInboxAsks finishes the ask rows of the page: the details every list of asks carries beside its
-// row (queueAskDetails: the identity event, the inbound edge count and the part ids), each thread's
-// replies with the targets each names, its attempts and its block, its rewordings, followers and
-// reach (loadAskThreads, the route's reach read off the roster), then each row's shape, in the
-// order listInbox takes them.
+// meInboxAsks finishes the ask rows of the page: the details a read of asks a person is shown
+// carries beside its rows (queueAskReadDetails: the identity event, the inbound edge count, the
+// part ids and the rewrite), each thread's replies with the targets each names, its attempts and
+// its block, its rewordings, followers and reach (loadAskThreads, the route's reach read off the
+// roster), then each row's shape, in the order listInbox takes them.
 func (s *server) meInboxAsks(ctx context.Context, read *meInboxRead, built routeRoster, reader *displayTreeReader) error {
 	var asks []*model.Ask
 	for index := range read.entries {
@@ -618,6 +618,7 @@ func (s *server) meInboxAsks(ctx context.Context, read *meInboxRead, built route
 	}
 	applyAskBacklinkCounts(asks, read.backlinkCounts)
 	applyAskPartIDs(asks, read.askParts.IDs(asks))
+	applyAskRewrites(asks, read.rewrites)
 	routed := false
 	for index := range read.entries {
 		if thread := read.entries[index].askThread; thread != nil && thread.Route != nil {
@@ -679,10 +680,14 @@ type meInboxRead struct {
 	openedEvents     map[string]int64
 	backlinkCounts   map[string]int
 	askParts         refs.AskPartRows
-	trees            map[texttrees.Key]json.RawMessage
-	roster           meInboxRecord
-	page             meInboxPage
-	origins          text.Origins
+	// rewrites are the Ask rows' rewrites by ask id, read under rewriteBound, the bound the
+	// statement bound (meInboxRewriteBound).
+	rewrites     map[string]model.TextRewrite
+	rewriteBound time.Duration
+	trees        map[texttrees.Key]json.RawMessage
+	roster       meInboxRecord
+	page         meInboxPage
+	origins      text.Origins
 }
 
 // meInboxPage is what the page's rows draw, read once for the whole page (meInboxPageReads) and kept
@@ -691,7 +696,7 @@ type meInboxRead struct {
 // Reply row; each Agent row's root, the replies under it (each with its attempts and its block)
 // and its session's name; and the approval gate of each issue an Ask or a Reply row belongs to, by
 // issue key. The ask details every list of asks carries beside its rows are kept where
-// meInboxAsks reads them (openedEvents, backlinkCounts and askParts).
+// meInboxAsks reads them (openedEvents, backlinkCounts, askParts and rewrites).
 type meInboxPage struct {
 	asks      map[string]openAskRow
 	reaches   map[string]askReach
@@ -806,6 +811,7 @@ type meInboxOnceColumns struct {
 	asks, opened, backlinks, parts, reach            []pgtype.UndecodedBytes
 	replies, replyNamed, replyAttempts               []pgtype.UndecodedBytes
 	askBlocks, commentBlocks, edits, followers       []pgtype.UndecodedBytes
+	rewrites                                         []pgtype.UndecodedBytes
 	threads, threadAnswers                           []pgtype.UndecodedBytes
 	roots, messages, attempts, messageBlocks, titles []pgtype.UndecodedBytes
 	gateReviews, gateRequests, gateVersions          []pgtype.UndecodedBytes
@@ -816,6 +822,7 @@ func (once *meInboxOnceColumns) targets() []any {
 	return []any{
 		&once.asks, &once.opened, &once.backlinks, &once.parts, &once.reach,
 		&once.replies, &once.replyNamed, &once.replyAttempts, &once.askBlocks, &once.commentBlocks, &once.edits, &once.followers,
+		&once.rewrites,
 		&once.threads, &once.threadAnswers,
 		&once.roots, &once.messages, &once.attempts, &once.messageBlocks, &once.titles,
 		&once.gateReviews, &once.gateRequests, &once.gateVersions,
@@ -839,7 +846,8 @@ func readMeInboxRows(rows pgx.Rows, origins text.Origins) (*meInboxRead, error) 
 	defer rows.Close()
 	read := &meInboxRead{
 		openedEvents: map[string]int64{}, backlinkCounts: map[string]int{},
-		askParts: refs.AskPartRows{}, trees: map[texttrees.Key]json.RawMessage{}, origins: origins,
+		askParts: refs.AskPartRows{}, rewrites: map[string]model.TextRewrite{}, rewriteBound: askRewriteBound(),
+		trees: map[texttrees.Key]json.RawMessage{}, origins: origins,
 	}
 	types := rows.Conn().TypeMap()
 	var columns meInboxColumns
@@ -1031,7 +1039,7 @@ func (read *meInboxRead) readPage(types *pgtype.Map, columns *meInboxOnceColumns
 }
 
 // readAsks reads the page's Ask rows and what their threads hold into page, and the details every
-// list of asks carries beside its rows into read.
+// list of asks a person is shown carries beside its rows into read, the rewrites among them.
 func (read *meInboxRead) readAsks(types *pgtype.Map, columns *meInboxOnceColumns, page *meInboxPage) error {
 	for _, record := range records(types, columns.asks) {
 		ask, err := scanOpenAskRow(record)
@@ -1121,6 +1129,11 @@ func (read *meInboxRead) readAsks(types *pgtype.Map, columns *meInboxOnceColumns
 			return err
 		}
 		page.followers[askID] = append(page.followers[askID], follower)
+	}
+	for _, record := range records(types, columns.rewrites) {
+		if err := scanAskRewrite(record, read.rewriteBound, read.rewrites); err != nil {
+			return fmt.Errorf("scan inbox ask rewrite: %w", err)
+		}
 	}
 	return nil
 }
@@ -1287,8 +1300,13 @@ const (
 	meInboxCursorID     = "$12"
 	meInboxOffset       = "$13"
 	meInboxLimit        = "$14"
+	// meInboxRewriteBound is askRewriteBound as an interval, which the Ask rows' rewrites are read
+	// under (askRewritesStatement). It is a request's argument rather than a constant of the
+	// shape's text, which is built once a process, because it reads sideQuestionWait when the
+	// request is made.
+	meInboxRewriteBound = "$15"
 	// meInboxBound is how many arguments every request binds.
-	meInboxBound = 14
+	meInboxBound = 15
 )
 
 // meInboxSlots is where a shape names the arguments only some shapes bind - the display trees'
@@ -1335,7 +1353,7 @@ func meInboxRequestArgs(caller model.Actor, horizon int64, request meInboxReques
 		limit = *request.limit
 	}
 	args := append(unreadDirectRepliesArgs(caller.ID, nil), refs.VisibilityArg(caller), horizon, kinds,
-		request.issue, artifact, request.project, moment, kind, id, request.offset, limit)
+		request.issue, artifact, request.project, moment, kind, id, request.offset, limit, intervalOf(askRewriteBound()))
 	if shape.trees {
 		args = append(args, pmdoc.DisplayTreeVersionNow(), []int16{int16(pmdoc.DisplayLatest)}, []int16{int16(pmdoc.DisplayBody)})
 	}
@@ -1956,8 +1974,9 @@ type meInboxReads struct {
 // as those reads run them over theirs:
 //
 //   - the Ask rows as listInbox selects them (openAskRowColumns over openAskRowFrom: the ask, its
-//     issue, document and the caller's snooze), the details loadAskDetails reads
-//     (events.OpenedEventIDsStatement, refs.BacklinkCountRead, refs.AskPartRowsStatement) and their
+//     issue, document and the caller's snooze), the details loadAskReadDetails reads
+//     (events.OpenedEventIDsStatement, refs.BacklinkCountRead, refs.AskPartRowsStatement and
+//     askRewritesStatement, under the bound the request binds, meInboxRewriteBound) and their
 //     threads as loadAskThreads reads them (inboxAskReplyChainsQuery, then the targets each reply
 //     names, its attempts and its block, the rewordings, the followers and askReachesQuery);
 //   - the Reply rows as listMyReplies selects them over the rows its cut kept (myRepliesPageRest),
@@ -2102,6 +2121,7 @@ func meInboxPageReads(args *meInboxArgs, slots meInboxSlots) (meInboxReads, erro
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,
 		`array(select row(follower.*) from (` + bindFragment(inboxAskFollowersQuery, askIDs) + `) follower)`,
+		`array(select row(rewritten.*) from (` + bindFragment(askRewritesStatement, askIDs, meInboxRewriteBound) + `) rewritten)`,
 		`array(select row(listed.*) from (
 			with recursive page as (
 				select kept.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,

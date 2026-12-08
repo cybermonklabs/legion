@@ -173,6 +173,9 @@ type Settled struct {
 	// fails is whether the write is the one a test armed a failure for between the node write of
 	// the answer and the asks row (failpoint.AskAnswer), decided as it was planned.
 	fails bool
+	// Raw plans are kept until the Inbox answer joins its part index, before Queue runs.
+	nodes  []graphstore.Node
+	tuples []graphstore.Tuple
 }
 
 // storesAnswer is whether the change writes an answer this release's writer states in the store,
@@ -246,6 +249,7 @@ func planSettle(ctx context.Context, askID string, change Change, held heldAnswe
 			tuples[index].Changes = true
 		}
 		settled.Held = graphstore.PlanUncaused(nodes, tuples)
+		settled.nodes, settled.tuples = nodes, tuples
 	}
 	settled.leaves = leftBy(held, settled.Ask, tuples)
 	if change.Held != nil {
@@ -297,6 +301,14 @@ func leftBy(held heldAnswer, ask model.Ask, tuples []graphstore.Tuple) heldAnswe
 		left.relations[tuple.Kind] = ends
 	}
 	return left
+}
+
+// WithInboxParts joins the raw answer plan with its part index before either node write is
+// queued. The answer's caller queues Queue through a closure that reads this final plan, before
+// the asks update, and queues only the index's projection afterwards. Both hold one event.
+func (s *Settled) WithInboxParts(indexed graphstore.Uncaused) {
+	s.Held = graphstore.PlanInboxItem(indexed, s.nodes, s.tuples)
+	*s.change.Held = s.Held
 }
 
 // Queue puts the change's statements on b (store.WriteBatch), in Settle's order: the node write

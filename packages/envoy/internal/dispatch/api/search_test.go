@@ -608,7 +608,7 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 		if err != nil {
 			t.Fatalf("plan the node of message %s: %v", id, err)
 		}
-		nodes[index] = stored.written
+		nodes[index] = graphstore.PlanUncaused(stored.nodes, stored.facts)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {

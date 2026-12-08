@@ -738,6 +738,8 @@ func claimAttempt(ctx context.Context, tx pgx.Tx, messageID string, pending *pen
 		b.Queue("", claim, args...).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&pending.claimedAt, &pending.resolved.attemptSessionID)
 		})
+		// This repeat depends on the resolved session and claim time just written. The claim
+		// commits before listener I/O, so neither opening nor later settlement can replace it.
 		graphstore.QueueAttempted(b, graphstore.AttemptWriter, graphstore.NoEvent, graphstore.MessageAttempt(messageID, pending.attempt))
 		return nil
 	})
@@ -898,6 +900,8 @@ func (s *server) completeMessageDelivery(
 			if err := graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent); err != nil {
 				return err
 			}
+			// This repeat depends on the listener's outcome and the fenced settlement row,
+			// which did not exist when opening or claiming committed.
 			graphstore.QueueAttempted(b, actor, graphstore.LatestEvent, graphstore.MessageAttempt(message.ID, settled.Attempt))
 			return nil
 		},
@@ -1376,6 +1380,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, followUpErr)
 		return
 	}
+	// A reply to a definition's side question names the definition's id: it is the asking
+	// session's answer, kept with the definition, and no message (definitions.go). Only /api/v1's
+	// route reaches here with such an id: /api/v2's reads the message its path names first
+	// (requireMessageV2), and a definition's id names none.
+	if s.answerDefinitionFrame(w, r, actor, input) {
+		return
+	}
 	// The message's target and the session its attempt names are read before the transaction,
 	// so a reply from a session the attempt does not name asks the listener, with nothing held,
 	// whether that session holds the role now, for a message sent for a route to a role, or
@@ -1732,6 +1743,7 @@ func (s *server) insertSessionReply(
 			return model.Message{}, model.Event{}, err
 		}
 	}
+	indexed := graphstore.PlanInboxItem(plan.indexed, stored.nodes, stored.facts)
 	// The reply's node goes in before its row, in the parent's issue's project or between its
 	// thread's parties, under the message it answers, in one batch with the row, which names the
 	// node in its insert; what that write states waits for the message.answered event below. The
@@ -1744,7 +1756,7 @@ func (s *server) insertSessionReply(
 	quote, occurrence := replyQuote(plan.replyBlock)
 	var reply model.Message
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, stored.written)
+		graphstore.QueueNodes(b, indexed)
 		failpoint.Queue(b, fails)
 		// kept for one release: user-threads-triggers
 		b.Queue("", `
@@ -1796,9 +1808,7 @@ func (s *server) insertSessionReply(
 		if reply.IssueKey != nil {
 			refs.QueueStamp(b, graphstore.KindMessage, reply.ID)
 		}
-		graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
-		// What the reply's body is in the store, under the same event (planPendingItem).
-		graphstore.QueueCaused(b, plan.indexed, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
 		if stored.projected {
 			if err := graphstore.QueueAuthored(b, graphstore.KindMessage, reply.ID, actor, reply.CreatedAt, graphstore.LatestEvent); err != nil {
 				return err

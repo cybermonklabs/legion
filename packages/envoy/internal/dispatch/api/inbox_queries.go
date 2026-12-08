@@ -46,15 +46,25 @@ func scanInboxAskEdit(row pgx.Row) (string, model.AskEdit, error) {
 	if err := row.Scan(&askID, &previous, &editedBy, &at); err != nil {
 		return "", model.AskEdit{}, fmt.Errorf("scan ask edit: %w", err)
 	}
+	edit, err := askEditOf(previous, editedBy, at)
+	if err != nil {
+		return "", model.AskEdit{}, err
+	}
+	return askID, edit, nil
+}
+
+// askEditOf decodes one rewording of an ask from its ask.edited event: the wording the edit
+// replaced, who edited, and when.
+func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
 	var edit model.AskEdit
 	if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-		return "", model.AskEdit{}, fmt.Errorf("decode ask edit previous: %w", err)
+		return model.AskEdit{}, fmt.Errorf("decode ask edit previous: %w", err)
 	}
 	if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-		return "", model.AskEdit{}, fmt.Errorf("decode ask edit editor: %w", err)
+		return model.AskEdit{}, fmt.Errorf("decode ask edit editor: %w", err)
 	}
 	edit.At = timestampValue(at)
-	return askID, edit, nil
+	return edit, nil
 }
 
 // loadAskEditsByAsk reads every rewording of each listed ask back from its ask.edited events

@@ -58,11 +58,9 @@ var storeWriteCallSites = map[string]string{
 	// The comment path, which the comment route and the comment an issue write leaves share: the
 	// comment's node before the comments row that names it (queueCommentRow, through
 	// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
-	// and who wrote it (queueCommentCreated, through QueueCaused and QueueAuthored). The comment
-	// route writes the node of each delivery attempt its mentions open before the attempt's row
-	// itself (writeComment, through QueueNodes), which the comment's event causes
-	// (queueCommentCreated).
-	"api/comment_create.go#writeComment":        "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// and who wrote it (queueCommentCreated, through QueueCaused and Recording.QueueAuthored).
+	// The comment, its block nodes and every opening attempt share the sorted QueueNodes
+	// group in queueCommentRow and the comment.created cause in queueCommentCreated.
 	"api/comment_create.go#queueCommentCreated": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_create.go#queueCommentRow":     "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A delivery's reply and the settle of a delivery attempt, which records the session the
@@ -139,9 +137,10 @@ var storeWriteCallSites = map[string]string{
 	// ask or the comment, under which it reads the row, then, in its write phase, the row's update,
 	// then, on a context that carries a run alone, its node as PlanChangedForRun plans it
 	// (QueueNodes), its own event, and what the node states with its changed_by_run under that event
-	// (QueueCaused). api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds each, made for a run,
-	// to those steps.
-	"api/asks.go#rewordAsk":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// (QueueCaused). An ask's edit is written by writeAskEdit, which the edit route and a person's
+	// Rewrite (api/ask_rewrite.go) both take. api's TestEveryApiStoreWriterTakesTheStoreLockOrder
+	// holds each, made for a run, to those steps.
+	"api/asks.go#writeAskEdit":             "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_actions.go#editCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A run of the command bar (api/going.go), which takes no owner lock: its record writes the
 	// interaction node, its author's node and their tuples in one Write before the going_requests
@@ -376,7 +375,7 @@ var storeWriteCallSites = map[string]string{
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds the comment and reply paths and an author's
 	// corrections of a post (listed below) to the block steps, and
 	// TestEveryObjectNodeWriterTakesTheStoreLockOrder the ask and message paths. An edit of a comment
-	// or an ask is listed above (rewordAsk, editCommentAs), with the lock-step test that drives it
+	// or an ask is listed above (writeAskEdit, editCommentAs), with the lock-step test that drives it
 	// made for a run. No lock-step test drives the rebuild or a restored wording: the test beside
 	// each runs its real code.
 	"refs/item_blocks.go#Queue":                        "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
@@ -417,8 +416,9 @@ var storeWriteCallSites = map[string]string{
 	// person nodes QueueToPerson upserts `do nothing`. api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds the comment and reply paths to its
 	// user_threads steps.
-	"inboxwrite/record.go#Queue":        "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"inboxwrite/thread.go#queueKeepRow": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"inboxwrite/record.go#queue":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"inboxwrite/record.go#QueueAuthored": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"inboxwrite/thread.go#queueKeepRow":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A person's own eligible answer or reply dismisses its thread right after that record,
 	// under the same event. The Reply writer takes its owner's lock, the reply's node and row,
 	// its body blocks, event and tuples, then the thread's rows, the reached rows and its own

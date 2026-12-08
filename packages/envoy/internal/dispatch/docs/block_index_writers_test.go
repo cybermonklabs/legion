@@ -606,7 +606,7 @@ var indexPasses = map[string]string{
 	// the ask's. Each edit also appends what the index of its new words stated under its own event
 	// (graphstore.QueueCaused). Neither reads a row of either side to decide what the other says.
 	"api/comment_actions.go#editCommentAs":          "the edit request's own body, the comment's row it locked and the comment's own event",
-	"api/asks.go#rewordAsk":                         "the edit request's own body, the ask's row it locked and the ask's own event",
+	"api/asks.go#writeAskEdit":                      "the edit's wording (the edit request's own body, or a Rewrite's result), the ask's row its caller locked and the ask's own event",
 	"api/comment_delivery.go#answerCommentDelivery": "the reply a delivery recorded",
 	// The comment's row and its node, and what it states under its comment.created, which the
 	// comment route and the comment an issue write leaves both queue: each reads the comment its

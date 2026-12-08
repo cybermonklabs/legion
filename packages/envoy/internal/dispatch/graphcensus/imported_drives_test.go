@@ -501,7 +501,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}
 	const replayedKey = "sizing-replayed-comment"
 	comment := func(name string, sites ...string) []string {
-		return append([]string{name, "graphstore/people.go#QueueAuthored", "inboxwrite/record.go#Queue"}, sites...)
+		return append([]string{name, "graphstore/people.go#QueueAuthored", "inboxwrite/record.go#queue", "inboxwrite/record.go#QueueAuthored"}, sites...)
 	}
 	// What the drives of a run's writes and of the reasoning kinds leave for the drives after them:
 	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
@@ -571,7 +571,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// listener holds that send, so what the comment's create appends is read before its settle
 		// runs.
 		Name: "api/comment_create.go#queueCommentRow, anchored to a document, mentioning a session", Database: r.database,
-		Sites: comment("api/comment_create.go#writeComment", "api/comment_create.go#queueCommentRow",
+		Sites: comment("api/comment_create.go#queueCommentRow",
 			"api/comment_create.go#queueCommentCreated", "api/comment_delivery.go#take",
 			"api/comment_delivery.go#recordCommentDeliveryResolution", "api/comment_delivery.go#holdCommentDeliveryClaim"),
 		Drive: func(t *testing.T) {
@@ -852,7 +852,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// no issue, between alice and the session, whose node names those parties.
 		Name: "api/broadcasts.go#queueBroadcastCopy", Database: r.database,
 		Sites: []string{"api/broadcasts.go#queueBroadcastCopy", "api/broadcasts.go#queue", "api/broadcasts.go#queueCause",
-			"inboxwrite/record.go#Queue", "refs/item_blocks.go#Queue"},
+			"inboxwrite/record.go#queue", "inboxwrite/record.go#QueueAuthored"},
 		Drive: func(t *testing.T) {
 			broadcast := decoded[struct {
 				Recipients []struct {
@@ -1070,8 +1070,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: map[graphcensus.StoredKind][]string{},
 	}, {
 		// The asker's edit of the session's ask: its question's blocks indexed again.
-		Name: "api/asks.go#rewordAsk", Database: r.database,
-		Sites: []string{"api/asks.go#rewordAsk", "refs/item_blocks.go#Queue"},
+		Name: "api/asks.go#writeAskEdit, through the edit route", Database: r.database,
+		Sites: []string{"api/asks.go#writeAskEdit", "refs/item_blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPatch, "/api/v1/asks/"+r.ask, map[string]any{
 				"question": "Which store do the writers write to?", "actor": sessionActor("ses_asker"),
@@ -1122,9 +1122,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A person's own comment reply after another person replied: the record moves their
 		// read mark before queueOwnReplyDismissal updates that same eligible user_threads row.
 		Name: "api/own_dismiss.go#queueOwnReplyDismissal", Database: r.database,
-		Sites: comment("api/own_dismiss.go#queueOwnReplyDismissal", "api/comment_create.go#writeComment",
+		Sites: comment("api/own_dismiss.go#queueOwnReplyDismissal",
 			"api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated",
-			"inboxwrite/thread.go#queueKeepRow", "refs/item_blocks.go#Queue"),
+			"inboxwrite/thread.go#queueKeepRow"),
 		Ready: func(t *testing.T) {
 			ownReply = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "Are the checks green?"}, "alice", http.StatusCreated)).ID
@@ -1159,7 +1159,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A distinct person has no conversation-wide Clear or read mark from an earlier drive.
 		Name: "api/own_dismiss.go#queueOwnAgentDismissal", Database: r.database,
 		Sites: []string{"api/own_dismiss.go#queueOwnAgentDismissal", "api/messages.go#createStoredMessage",
-			"graphstore/people.go#QueueAuthored", "inboxwrite/record.go#Queue", "refs/item_blocks.go#Queue"},
+			"graphstore/people.go#QueueAuthored", "inboxwrite/record.go#queue", "inboxwrite/record.go#QueueAuthored"},
 		Ready: func(t *testing.T) {
 			ownAgentRoot = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/agents/"+messageSession+"/messages",
 				map[string]any{"body": "By the way, are the checks green?", "delivery": "btw"}, "own-agent-writer", http.StatusCreated)).ID
@@ -1433,8 +1433,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// An ask alice opens on the issue, its question reworded for a run she asked: the ask's node
 		// named changed by it. The ask is one of its own, so the ask ses_asker opened keeps the
 		// question alice's answer of it confirms (askDrives).
-		Name: "api/asks.go#rewordAsk, made for a run", Database: r.database,
-		Sites: []string{"api/asks.go#rewordAsk", "refs/item_blocks.go#Queue"},
+		Name: "api/asks.go#writeAskEdit, made for a run", Database: r.database,
+		Sites: []string{"api/asks.go#writeAskEdit", "refs/item_blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			reworded = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
 				map[string]any{"question": "Which store does a run reword?"}, "alice", http.StatusCreated)).ID

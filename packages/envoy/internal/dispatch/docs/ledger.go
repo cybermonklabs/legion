@@ -822,6 +822,48 @@ func (l *Ledger) QueueAskParts(
 	return changes, stated, nil
 }
 
+// QueueInboxAnswerParts plans an Inbox answer's parts and question citations and joins their
+// nodes with the answer's raw plan before the queued settlement runs. That settlement writes
+// every node before its asks update; this step writes only the part/index projections after
+// the update. The caller appends the one combined fact set after ask.answered.
+func (l *Ledger) QueueInboxAnswerParts(
+	ctx context.Context, ask model.Ask, origins text.Origins, at time.Time, settled *asks.Settled,
+) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	if l.writer == nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, errUnjoined
+	}
+	if l.sealed {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, ErrQueueSealed
+	}
+	ctx = l.ReadContext(ctx)
+	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, nil)
+	indexing, index, err := planAskPartIndex(ctx, l.writer, reader, ask, at, nil)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	question, err := planAskQuestionAfterParts(ctx, l.writer, reader, ask, at, nil, index)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	changes, err := refs.CountedChanges(ctx, l.writer, slices.Concat(indexing.Moved(), question.Changed()))
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	stated := indexing.Stated()
+	stated.Tuples = append(stated.Tuples, question.Cited().Tuples...)
+	settled.WithInboxParts(stated)
+	if err := l.Queue(func(b *store.WriteBatch) error {
+		if err := indexing.QueueRows(b); err != nil {
+			return err
+		}
+		question.Queue(b)
+		return nil
+	}); err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, settled.Held, nil
+}
+
 // pendingArtifact is the address registered for artifactID on ctx's ledger
 // (RegisterPendingArtifact), false when none is and the artifacts row is the only place to read
 // it.

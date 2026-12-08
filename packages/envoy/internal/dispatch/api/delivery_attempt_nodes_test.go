@@ -60,6 +60,133 @@ func TestMentionsAreTuplesAndEveryAttemptIsANode(t *testing.T) {
 	t.Run("published_destinations is the topics of the delivered_to tuples the outbox appended", publishedDestinationsProjectTheOutboxsTuples)
 }
 
+func TestBatchedMentionOpeningsPreserveTargetsAndFenceStaleClaims(t *testing.T) {
+	t.Parallel()
+	rig := newAttemptRig(t)
+	issue := createInteractionIssue(t, rig.handler, "BATCH", "Several mention attempts", "before")
+	rig.stop()
+	// A comment carries one delivery mode for all its mentions (commentInput.Delivery; a mention
+	// names its target alone), so the rows the batched insert writes differ by target, by the
+	// session each resolved to and by the resolve error of the one that resolved to none.
+	created := decodeMentionedComment(t, postMentionedComment(t, rig.handler, issue.Key, map[string]any{
+		"body":     "First paragraph.\n\nCheck dispatch://" + issue.Key + ".",
+		"delivery": "steer",
+		"mentions": []map[string]any{
+			{"target": "session:s3"}, {"target": "role:reviewer"}, {"target": "session:ghost"}, {"target": "session:s1"},
+		},
+	}))
+	wantSessions := map[string]string{"session:s3": "s3", "role:reviewer": "s1", "session:ghost": "", "session:s1": "s1"}
+	if len(created.Mentions) != len(wantSessions) || len(created.Deliveries) != len(wantSessions) {
+		t.Fatalf("the comment answered %d mentions and %d attempts, want %d of each", len(created.Mentions), len(created.Deliveries), len(wantSessions))
+	}
+	for _, attempt := range created.Deliveries {
+		want, named := wantSessions[attempt.Target]
+		session := ""
+		if attempt.SessionID != nil {
+			session = *attempt.SessionID
+		}
+		if !named || attempt.Attempt != 1 || attempt.Delivery != "steer" || session != want {
+			t.Fatalf("the opening returned the wrong target's attempt: %+v (session %q), want session %q", attempt, session, want)
+		}
+	}
+	ghost := graphstore.CommentAttempt(created.ID, "session:ghost", 1)
+	rig.requireOpened(ghost, "comment.created", graphstore.AttemptClaimedAt, graphstore.AttemptResolveError)
+	if row := rig.requireProjects(ghost, "the batched opening of a mention nobody holds"); row.values[graphstore.AttemptResolveError] == "" {
+		t.Fatalf("the attempt of the mention nobody holds carries no resolve error: %+v", row)
+	}
+	requireItemBlockNodes(t, rig.database, "the multi-mention comment", commentBlocks, created.ID, 2)
+	requireItemLinkAndCitation(t, rig.database, "the multi-mention comment", commentBlocks, created.ID, issue.Key)
+	ctx := context.Background()
+	var held []mentionClaim
+	keys := []graphstore.AttemptKey{
+		graphstore.CommentAttempt(created.ID, "session:s3", 1),
+		graphstore.CommentAttempt(created.ID, "role:reviewer", 1),
+		graphstore.CommentAttempt(created.ID, "session:s1", 1),
+	}
+	for _, key := range keys {
+		rig.requireOpened(key, "comment.created", graphstore.AttemptClaimedAt)
+		if row := rig.requireProjects(key, "the batched opening and the stopped sender's claim release"); row.values[graphstore.AttemptResolveError] != "" {
+			t.Fatalf("%s carries the resolve error %q, which belongs to another mention's row", key.ID(), row.values[graphstore.AttemptResolveError])
+		}
+		queued := mentionKey{comment: created.ID, target: key.Target, attempt: 1}
+		claimed, ok, err := rig.direct.claimQueuedMention(ctx, queued)
+		if err != nil || !ok {
+			t.Fatalf("claim %s: held=%v err=%v", key.ID(), ok, err)
+		}
+		held = append(held, mentionClaim{key: queued, claimedAt: claimed})
+	}
+	refreshed, err := rig.direct.refreshMentionClaims(ctx, held)
+	if err != nil || len(refreshed) != len(held) {
+		t.Fatalf("refresh all opening claims: got=%+v err=%v", refreshed, err)
+	}
+	before := make([]int, len(keys))
+	for index, key := range keys {
+		before[index] = rig.tupleCount(key)
+	}
+	if err := rig.direct.releaseMentionClaims(ctx, held); err != nil {
+		t.Fatalf("release the superseded claims: %v", err)
+	}
+	for index, key := range keys {
+		row := rig.requireProjects(key, "a stale release of the batched opening's claims")
+		var claim time.Time
+		for _, fresh := range refreshed {
+			if fresh.key.target == key.Target {
+				claim = fresh.claimedAt
+			}
+		}
+		if got := row.values[graphstore.AttemptClaimedAt]; claim.IsZero() || got != claim.UTC().Format(time.RFC3339Nano) {
+			t.Errorf("%s carries claimed_at %q, want the refreshed claim %v", key.ID(), got, claim)
+		}
+		if after := rig.tupleCount(key); after != before[index] {
+			t.Errorf("the stale release appended %d tuples to %s", after-before[index], key.ID())
+		}
+	}
+	if err := rig.direct.releaseMentionClaims(ctx, refreshed); err != nil {
+		t.Fatalf("release the current claims: %v", err)
+	}
+	rig.requireEveryAttemptRowIsANode()
+}
+
+func TestBatchedMentionFailureRollsBackTheWholeComment(t *testing.T) {
+	t.Parallel()
+	rig := newAttemptRig(t)
+	issue := createInteractionIssue(t, rig.handler, "ROLLBATCH", "An atomic mention opening", "before")
+	rig.stop()
+	// Refuse an attempt's base fact after the grouped node write and every projection insert.
+	// The sequence is a nontransactional witness that this trigger, not an earlier refusal, ran.
+	rig.exec(`create sequence batched_mention_refused`)
+	refuseTupleTrigger(t, rig.database,
+		`new.from_kind = 'delivery_attempt' and new.kind = 'state' and new.from_id like '%/session:s1/1'`,
+		`perform nextval('batched_mention_refused'); raise exception 'refuse this batched opening';`)
+	tables := []string{"comments", "comment_mentions", "comment_deliveries", "comment_blocks", "comment_block_nodes", "refs", "graph_nodes", "graph_tuples", "user_threads", "events"}
+	before := make([]int64, len(tables))
+	for index, table := range tables {
+		if err := rig.database.Pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&before[index]); err != nil {
+			t.Fatalf("count %s before the refused opening: %v", table, err)
+		}
+	}
+	response := postMentionedComment(t, rig.handler, issue.Key, map[string]any{
+		"body":     "First paragraph.\n\nCheck dispatch://" + issue.Key + ".",
+		"mentions": []map[string]any{{"target": "session:s3"}, {"target": "session:s1"}},
+	})
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("the refused opening answered %d %s, want 500", response.Code, response.Body.String())
+	}
+	var refused bool
+	if err := rig.database.Pool.QueryRow(context.Background(), `select is_called from batched_mention_refused`).Scan(&refused); err != nil || !refused {
+		t.Fatalf("the attempt-fact refusal ran=%v err=%v, want it to end the write", refused, err)
+	}
+	for index, table := range tables {
+		var after int64
+		if err := rig.database.Pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&after); err != nil {
+			t.Fatalf("count %s after the refused opening: %v", table, err)
+		}
+		if after != before[index] {
+			t.Errorf("the refused opening left %d extra rows in %s", after-before[index], table)
+		}
+	}
+}
+
 // A comment's mention, from the write that opens its attempt to the reply that answers it. The
 // process is stopping when the comment commits, so the mention sender refuses the send and gives
 // the attempt's claim back, and every step after that is one this case takes itself: the send the
@@ -513,6 +640,26 @@ func attemptsOfABroadcast(t *testing.T) {
 	for _, recipient := range created.Recipients {
 		key := graphstore.MessageAttempt(recipient.Message.ID, 1)
 		rig.requireOpened(key, "message.created")
+		// The shared page node stage ran before either copy, but each page belongs to its
+		// own first copy's event, not whichever event happened to be appended last.
+		cause := writeEventOf(t, rig.database, "message.created", recipient.Message.ID)
+		pageID := graphstore.SessionPageID(recipient.SessionID)
+		page, found, err := graphstore.ReadNode(context.Background(), rig.database.Pool, graphstore.KindPage, pageID)
+		if err != nil || !found || page.SourceEvent != cause {
+			t.Fatalf("the page %s has cause %d, found=%v err=%v, want its own copy's cause %d", pageID, page.SourceEvent, found, err, cause)
+		}
+		// A base attribute is a value tuple, which CurrentOut leaves out with every value, so each
+		// is read as its history: the first is the one the page's making stated.
+		for _, kind := range []string{graphstore.AttributeVisibility, graphstore.AttributeState} {
+			history, err := graphstore.History(context.Background(), rig.database.Pool, graphstore.KindPage, pageID, kind)
+			if err != nil || len(history) == 0 {
+				t.Fatalf("the page %s states no %s (err %v), want the one its making stated", pageID, kind, err)
+			}
+			if first := history[0]; !first.Asserted || first.ToKind != graphstore.KindValue || first.SourceEvent != cause {
+				t.Errorf("the page %s's first %s is %+v, want it asserted under its own copy's cause %d", pageID, kind, first, cause)
+			}
+		}
+		requireItemBlockNodes(t, rig.database, "the broadcast copy", messageBlocks, recipient.Message.ID, 1)
 		rig.awaitAttempt(key, "settled by its worker", func(row attemptRowFacts) bool {
 			return row.state != model.DeliveryStatePending
 		})
