@@ -1,6 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# Only the live test file consumes an image. In particular the ordinary ARM race route must
+# neither build nor load this x86-64 image.
+# keep
+config_setting(
+    name = "pulumilive",
+    flag_values = {"@rules_go//go/config:tags": "pulumilive"},
+)
+
 go_library(
     name = "host",
     srcs = [
@@ -31,12 +39,12 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:go_work",  # keep
-        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which the envoy-smoke job
-        # builds before them (heldport_image): a change to an input of the image reaches these
-        # tests too.
-        "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
-    ],
+    ] + select({  # keep
+        ":pulumilive": ["//packages/envoy/infra/host/heldportwrapper:heldport_image"],
+        "//conditions:default": [],
+    }),
     embed = [":host"],
+    env = {"ENVOY_SMOKE_HELD_PORT_IMAGE_OUTPUT": "packages/envoy/infra/host/heldportwrapper/heldport_image"},  # keep
     # Its live tests run go, Docker and Pulumi, with the runner's module cache.
     tags = [
         "no-sandbox",

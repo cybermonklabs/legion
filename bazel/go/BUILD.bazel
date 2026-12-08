@@ -29,3 +29,13 @@ exports_files(
     ["test-report.sh"],
     visibility = ["//visibility:public"],
 )
+
+# Patches applied to the existing go_deps repositories after their BUILD files are generated.
+# keep
+exports_files(
+    [
+        "auth-source-inputs.patch",
+        "storage-conformance-inputs.patch",
+    ],
+    visibility = ["//visibility:public"],
+)

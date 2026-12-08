@@ -75,6 +75,40 @@ The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per qu
 The step keeps its 15-minute bound.
 The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
 
+### Native smoke and held-port image outputs
+
+The `smoke_image` and `heldport_image` labels remain required image tests and members of the same eight fetch exceptions.
+Each now owns a `NativeImageArchive` build action with two declared files, `<name>.tar` and `<name>.identity.json`.
+The Docker exporter writes a loadable `manifest.json` beside an OCI layout, and the identity file records its single manifest digest and config digest.
+The test checks that these describe the same untagged image.
+The action uses a private docker-container builder with the existing BuildKit pin from `.github/workflows/browser-image.yaml`, then removes that builder and its private files.
+It needs this driver because the Docker driver does not support exporting the OCI-layout archive consumed by the held-port build.
+The image rule normalizes host-Go tags to one private fixed value and disables the race flag: the recipes compile their own Go, and an image shared by smoke and Pulumi must use the same action/output paths in each consumer's configuration.
+All four configured targets keep their x86-64 runner placement and their existing recipe and runtime checks.
+The image actions retain the original 1,200-second smoke and 900-second held-port bounds.
+All four configurations pass `--action_env=LEGION_RUNNER_TOOLS`, so the moved Docker build action, like each test, is keyed on the runner tools' recorded versions.
+
+| Producer | Declared outputs | Actual consumers |
+| --- | --- | --- |
+| `//packages/envoy:smoke_image` | `smoke_image.tar`, `smoke_image.identity.json` | `smoke_test` loads the archive once on its runner; `heldport_image` extracts it and gives BuildKit an OCI-layout context pinned by its manifest digest. |
+| `//packages/envoy/infra/host/heldportwrapper:heldport_image` | `heldport_image.tar`, `heldport_image.identity.json` | `host_test` under `pulumilive` loads it once on its runner before the healthy-listener/restart, adoption and seed tests. |
+
+The test references use `legion-native-image:sha256-<complete config digest>`, tagged only from that loaded config ID, never a shared mutable `:ci` tag.
+The release and manual callers retain their explicitly supplied prebuilt-image variables.
+The ordinary `arm64-race-1800` host tests neither depend on nor load an x86-64 image.
+The browser, merge-window and worker image targets are unchanged.
+
+These archives are build-action outputs, not test logs.
+They therefore follow the existing full-scope collector/uploader contract: a merge-group run or the registered scratch-branch dispatch can publish their action entries and CAS blobs, while a pull-request run's test-only scope cannot seed them.
+`--remote_download_minimal` still materializes an archive when a local consumer action or test needs it.
+CI must retain the producer entries and their complete blob closure and check the existing uploader bounds, including 2 GiB per blob and 20 GiB per run; source inspection establishes neither actual archive sizes nor successful publication.
+
+A clean-runner proof must execute all three smoke tests and the three image-consuming Pulumi tests, not merely serve their test results.
+The two proof arms retain the native execution logs showing executed and cache-served `NativeImageArchive` actions, respectively.
+Change `--repo_env=LEGION_FETCH_FORCE_ID=<proof arm>` to force the consumers through their existing fetch markers while leaving the two exception producers' action keys and cache reads unchanged.
+Use a fresh runner and empty Docker daemon for each actual consumer, including the held-port build; retain the downloaded archive/identity bytes, their digests, Docker load output and the Pulumi/container results.
+The registered CI round owns those Docker and Pulumi executions.
+
 ## The plan places each shard label by its cold seconds
 
 `plan --cold-seconds .github/ci/cold-seconds.tsv` reads the cold Bazel seconds of each (configuration, label): the seconds the label adds to its entry's Bazel commands in a run that reads no cache.

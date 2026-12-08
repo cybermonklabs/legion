@@ -13,6 +13,19 @@ go_sdk.from_file(go_work = "//:go.work")
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
+# The tests read these modules' published fixtures and source files as data. Export just those
+# files after Gazelle generates their BUILD files, keeping go.work's resolved versions and sums.
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/go:auth-source-inputs.patch"],
+    path = "cloud.google.com/go/auth",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/go:storage-conformance-inputs.patch"],
+    path = "cloud.google.com/go/storage",
+)
+
 # The Go modules the tests reach that ship .proto files next to their generated .pb.go files.
 # Gazelle would write proto_library and go_proto_library rules for them, which build protoc and
 # its C++ from source, so a machine without a C++ compiler (the worker image) could not build a

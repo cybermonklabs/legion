@@ -34,6 +34,11 @@ Keep a plain-only reader's data conditional on `//bazel/go:race`, and give a par
 A configured prebuilt-binary branch needs no host-build inputs for its unexecuted fallback.
 Fixture-only builds and `GOWORK=off` commands keep their own module boundaries; a workspace module-directory query needs the workspace files but no checkout package closure.
 External module files that the query then opens need declared pinned-source inputs too: neither `//:go_work` nor checkout `go_srcs` supplies them.
+Declare such files from the same `go_deps` repository that supplies the compiled module, not a second download or a copied fixture.
+If Gazelle does not export them, `go_deps.module_override` can apply an `exports_files` patch after BUILD generation without another version or checksum.
+Pass each file's `$(rlocationpath <label>)` in a target environment variable and list those variable names in `LEGION_TOOL_FILES`, so `with_tools` resolves them to absolute paths.
+A target whose tools set `LEGION_TOOL_FILES` (including module-default tools when `tools` is omitted) replaces `env`'s `LEGION_TOOL_FILES`; a target with no configured host-tool reader sets `tools = []`.
+Under Bazel, a missing declared path fails rather than running `go list -m` or reading the host module cache; an ordinary `go test` may keep its module-query route when the variables are absent.
 A checkout target that holds `bun_checkout` keeps an existing developer `node_modules`.
 Where none exists, `with-tools.sh` stages the root and every missing workspace install beside the checkout, outside both repository walks.
 Under the checkout-install lock it publishes each complete workspace before the root using the compiled `//tools/cmd/rename-only` executable that `bun_checkout` declares as `LEGION_RENAME_ONLY`.
@@ -89,6 +94,14 @@ A file that only another platform builds gets a cross `go vet` target, as `//pac
 `go run ./tools/bazelci/cmd/bazel-goversions` prints each module that a shipped binary's recipe links at another version than the one Bazel builds and tests with.
 A target that fetches at its own run time (one that runs the host `go`, starts a container image or downloads anything as it runs) is listed in `bazel/fetch/targets.json`, which gives it a marker of `@cache_fetch_drill` through its macro, so the upstream outage drill can force it to run (`bazel/fetch/repositories.bzl`);
 `//tools/bazelci/fetch:fetch_test` holds the list's exceptions to the eight R13 names, and `.github/ci-notes/ci-caches.md#the-bazel-input-fills` says which cache serves what it fetches.
+The native `//packages/envoy:smoke_image` and `//packages/envoy/infra/host/heldportwrapper:heldport_image` targets declare an untagged image archive and an identity JSON file containing its manifest and config digests.
+Their build actions run the original Dockerfiles; their required tests check that Docker's manifest and the OCI layout describe the same image.
+Each image-consuming test loads its declared archive on its own runner, once per test binary, and uses a local reference derived from the complete config digest.
+The held-port build extracts the smoke archive and passes BuildKit `--build-context smoke_base=oci-layout:///<layout>@sha256:<manifest>` and `BASE=smoke_base`, so both `FROM` instructions and `COPY --from=base` consume the pinned output.
+No consumer builds the smoke image or relies on a previous job's Docker daemon.
+Only the `pulumilive` configuration adds the held-port archive to `host_test`; its ordinary ARM race tests retain their non-image path.
+Outside Bazel, the smoke and live tests still accept the caller's explicitly built `ENVOY_SMOKE_IMAGE` and `ENVOY_SMOKE_HELD_PORT_IMAGE`.
+
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:

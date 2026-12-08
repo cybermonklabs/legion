@@ -5825,9 +5825,17 @@ The `natslive` tests run a real nats-server: those of `core` and `seed` from the
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
 takes minutes on a cold cache.
 
-The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
-`ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
-Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
+Outside Bazel, the `pulumilive` tests need the `pulumi` CLI, an explicitly built
+`ENVOY_SMOKE_HELD_PORT_IMAGE` and `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints
+the build commands.
+Keep `-count=1` when supplying a mutable local tag: Go's test cache cannot see a rebuilt image
+behind it.
+The configured Bazel route instead holds `heldport_image.tar` and `heldport_image.identity.json`,
+loads the archive on the live test's own runner, and uses the reference derived from its complete
+config digest.
+Its held-port producer consumes the declared smoke archive as an extracted, manifest-pinned
+BuildKit OCI layout, not another runner's image tag.
+The ordinary ARM unit/race route holds no image archive and performs no image load.
 
 CI runs the unit tests in the configuration arm64-race-1800, the `natslive` tests in
 arm64-natslive-infra and the `pulumilive` tests in x86-64-pulumilive, each a configuration of

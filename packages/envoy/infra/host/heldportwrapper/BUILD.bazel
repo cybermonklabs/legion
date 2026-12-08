@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/image:defs.bzl", "image_archive_test")  # keep
 
 go_library(
     name = "heldportwrapper_lib",
@@ -61,35 +61,18 @@ go_srcs(
     deps = [":heldportwrapper"],
 )
 
-# Job envoy-smoke: the build of the held-port listener image the envoy-infra live tests run, its
-# image target: the root context through this Dockerfile's own Dockerfile.dockerignore, on the
-# smoke image (BASE), loaded into the runner's Docker under the job's tag
-# (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE), which the live tests that read it hold in their data
-# (//packages/envoy/infra/host:host_test). Its
-# data are the Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree)
-# and the smoke image it builds on.
+# BuildKit reads the smoke archive as a digest-pinned OCI layout, not another runner's tag.
+# The archive and identity are declared build outputs; the required test checks their contract.
 # keep
-step_test(
+image_archive_test(
     name = "heldport_image",
     timeout = "long",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--build-arg",
-        "BASE=$${ENVOY_SMOKE_IMAGE}",
-        "--tag",
-        "$${ENVOY_SMOKE_HELD_PORT_IMAGE}",
-        "--file",
-        "packages/envoy/infra/host/heldportwrapper/Dockerfile",
-        ".",
-    ],
+    base = "//packages/envoy:smoke_image",
+    build_timeout = 900,
+    dockerfile = "Dockerfile",
     data = [
         "Dockerfile",
         "Dockerfile.dockerignore",
-        "//packages/envoy:smoke_image",
         "//packages/envoy:tree",
     ],
     tags = [

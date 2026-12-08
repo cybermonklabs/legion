@@ -12,11 +12,9 @@ go_test(
         ":commands_go_srcs",  # keep
         "//:go_work",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # The image the tests run (ENVOY_SMOKE_IMAGE), which the envoy-smoke job builds before
-        # them (//packages/envoy:smoke_image, in its smoke-image unit): a change to an input of the
-        # image reaches these tests too.
         "//packages/envoy:smoke_image",  # keep
     ],
+    env = {"ENVOY_SMOKE_IMAGE_OUTPUT": "packages/envoy/smoke_image"},  # keep
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
     # in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -29,6 +27,7 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/imageoutput",
         "//packages/envoy/internal/testnats",
         "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_nats_go//:nats_go",

@@ -75,6 +75,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The native image action reads the same BuildKit pin as the browser builder.
+# keep
+filegroup(
+    name = "native_image_buildkit_workflow",
+    srcs = [".github/workflows/browser-image.yaml"],
+    visibility = ["//bazel/image:__pkg__"],
+)
+
 # The root manifest's read fields
 # (bazel/bun/defs.bzl), with those of @legion/dispatch-e2e and @legion/test-fixtures, which it
 # links: every Bun target with the install holds them through //:bun_install_inputs, since each
@@ -651,6 +659,7 @@ filegroup(
         "//bazel/dispatch:all_files",
         "//bazel/fetch:all_files",
         "//bazel/go:all_files",
+        "//bazel/image:all_files",
         "//bazel/playwright:all_files",
         "//bazel/sh:all_files",
         "//bazel/tools:all_files",
@@ -799,6 +808,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/image-output:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-window:all_files",
@@ -1044,6 +1054,7 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+        "//packages/envoy/internal/imageoutput:all_files",
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",

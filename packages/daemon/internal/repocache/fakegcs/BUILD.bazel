@@ -15,24 +15,22 @@ go_library(
 go_test(
     name = "fakegcs_test",
     srcs = ["fake_test.go"],
-    # storageModuleDir queries the workspace's selected storage module, not a checkout package.
-    data = glob(["testdata/**"]) + ["//:go_work"],  # keep
+    data = glob(["testdata/**"]) + [
+        "@com_google_cloud_go_storage//internal/test/conformance:service-account",
+        "@com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json",
+    ],  # keep
     embed = [":fakegcs"],
-    # Its tests start NATS containers through the runner's Docker (testnats), and run the go of the
-    # Go SDK the target holds in the checkout (testcheckout) with the runner's module cache.
+    env = {
+        "FAKEGCS_STORAGE_SERVICE_ACCOUNT": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:service-account)",
+        "FAKEGCS_STORAGE_V4_SIGNATURES": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json)",
+        "LEGION_TOOL_FILES": "FAKEGCS_STORAGE_SERVICE_ACCOUNT FAKEGCS_STORAGE_V4_SIGNATURES",
+    },  # keep
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
-    tools = [
-        "gh",
-        "go",
-        "jj",
-        "omp",
-        "tmux",
-        "uv",
-    ],
+    # No configured test path invokes a host tool; the conformance files are declared runfiles.
+    tools = [],  # keep
     deps = [
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testwait",

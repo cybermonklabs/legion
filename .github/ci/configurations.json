@@ -974,11 +974,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=900",
-        "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci",
-        "--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:ci"
-      ],
+      "flags": ["--test_timeout=900", "--action_env=LEGION_RUNNER_TOOLS"],
       "pattern_sets": [
         {
           "from": "envoy-smoke/heldport-image",
@@ -1048,7 +1044,7 @@
         "--config=pulumilive",
         "--test_arg=-test.v",
         "--test_timeout=900",
-        "--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:ci",
+        "--action_env=LEGION_RUNNER_TOOLS",
         "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
       ],
       "pattern_sets": [
@@ -1107,7 +1103,7 @@
         "--config=smoke",
         "--test_arg=-test.v",
         "--test_timeout=300",
-        "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci",
+        "--action_env=LEGION_RUNNER_TOOLS",
         "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
       ],
       "pattern_sets": [
@@ -1122,7 +1118,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci"],
+      "flags": ["--test_timeout=1200", "--action_env=LEGION_RUNNER_TOOLS"],
       "pattern_sets": [
         {
           "from": "envoy-smoke/smoke-image",
