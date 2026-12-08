@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"math/bits"
 	"os"
@@ -88,17 +87,20 @@ func countedTreeDigest(t *testing.T, tree *Node) string {
 			return
 		}
 		attrs := node.Attrs
-		if id, ok := attrs[BlockIDAttr].(string); ok && countedMintedBlockID.MatchString(id) {
-			number, seen := ids[id]
+		number := 0
+		if id := attrs.BlockID.value; attrs.BlockID.state == attrHeld && countedMintedBlockID.MatchString(id) {
+			var seen bool
+			number, seen = ids[id]
 			if !seen {
 				number = len(ids) + 1
 				ids[id] = number
 			}
-			attrs = maps.Clone(attrs)
-			attrs[BlockIDAttr] = number
+			attrs.BlockID = Attr[string]{}
 		}
-		// JSON puts attribute keys in sorted order. The child count makes the walk unambiguous.
-		if err := encode.Encode([5]any{node.Type, node.Text, attrs, node.Marks, len(node.Children)}); err != nil {
+		// Go-syntax formatting retains the typed values and sorts map keys without calling
+		// the production encoders. A separate slot keeps generated IDs distinct from literal IDs.
+		// The child count makes the walk unambiguous.
+		if err := encode.Encode([6]any{node.Type, node.Text, fmt.Sprintf("%#v", attrs), fmt.Sprintf("%#v", node.Marks), len(node.Children), number}); err != nil {
 			t.Fatal(err)
 		}
 		for _, child := range node.Children {

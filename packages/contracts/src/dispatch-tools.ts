@@ -236,14 +236,23 @@ function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 /**
  * The `as_of` argument of the seven read tools (dispatch://INFRA-4620, R3), which derives
  * `--as-of`, `--as-of-file` and their help. `parts` says what the tool leaves out at a past time.
+ * `json` is set for a tool that also takes `json`, whose output with it is the JSON alone: the
+ * `Left out at` line then goes to standard error.
  */
-function asOfArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, parts: string): E {
+function asOfArgument<E extends SchemaNode<E>>(
+  z: SchemaApi<E>,
+  parts: string,
+  { json = false }: { readonly json?: boolean } = {}
+): E {
   return z
     .string()
     .describe(
       "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it " +
         `stood at that time. ${parts} The first line, "Left out at <time>:", names each part ` +
         "that the command did not read and each field that Dispatch cannot give at that time. " +
+        (json
+          ? "With json, standard output is the JSON alone, and that line goes to standard error. "
+          : "") +
         "A token that carries a cut reads at its cut, and its cut replaces this time."
     )
     .optional();
@@ -479,13 +488,15 @@ const ISSUE_UPDATE_FIELDS_RULE =
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
+const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
+const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.`;
 
 /** The options of dispatch_issue_update that say what happens to the issues under the issue or
  *  above it when its status changes. A call that sets one to true sends the status change route
  *  (`POST /api/v1/issues/{key}/status-change`) in place of the PATCH, and that route takes the
- *  status and no other field of the PATCH. */
+ *  status and expected_sequence and no other field of the PATCH. */
 export const ISSUE_STATUS_OPTIONS = [
   "include_children",
   "unlink_children",
@@ -520,8 +531,8 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 ] as const;
 
 const ISSUE_UPDATE_OPTIONS_RULE =
-  "include_children, unlink_children and include_parent go with status, and with reason when the status is done, and with no other field. include_children does not go with unlink_children, or with status done.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+  "include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children, or with status done.";
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 /** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
  *  sets no option to true. An option set to false asks for nothing, so the rule does not read it.
@@ -553,7 +564,7 @@ function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): st
     ],
     [
       others.length === 0,
-      `With ${named}, give status alone, and reason when the status is done. This call also names ${others.join(", ")}. Send those fields in a call of their own.`,
+      `With ${named}, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names ${others.join(", ")}. Send those fields in a call of their own.`,
     ],
   ]);
 }
@@ -578,17 +589,21 @@ function issueReasonProblem(input: {
 
 /** The refusal of the parts of dispatch_issue_update's rule `value` breaks, or undefined when it
  *  keeps the rule: reason is the close's note, so it goes with status done and with nothing else;
- *  labels replaces every label and labels_add adds to them, so a call names one of the two, as the
- *  route refuses both; an option of the status change goes with status alone, and with reason when
- *  the status is done; and the update names at least one field to change. It names every part of
- *  the reason's, the labels' and the options' rules the call broke, joined in one refusal, so its
- *  caller fixes them all and calls once. The field part is read only when the call keeps those
- *  three: a call refused for its reason is never told it names no field. `check` and `refusal`
- *  both read this one function, so the refusal never names a part the call kept. */
+ *  expected_sequence goes without reason and without status done, since a close posts its reason
+ *  as a message, which moves the sequence, before the close is sent; labels replaces every label
+ *  and labels_add adds to them, so a call names one of the two, as the route refuses both; an
+ *  option of the status change goes with status, with reason when the status is done and with
+ *  expected_sequence when it is not, and with no other field; and the update names at least one
+ *  field to change. It names every part of the reason's, the fence's, the labels' and the options'
+ *  rules the call broke, joined in one refusal, so its caller fixes them all and calls once. The
+ *  field part is read only when the call keeps those four: a call refused for its reason is never
+ *  told it names no field. `check` and `refusal` both read this one function, so the refusal never
+ *  names a part the call kept. */
 function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
     readonly reason?: unknown;
+    readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
     readonly labels_add?: unknown;
@@ -609,6 +624,11 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
+    [
+      input.expected_sequence === undefined ||
+        (input.reason === undefined && input.status !== "done"),
+      ISSUE_UPDATE_FENCE_REFUSAL,
+    ],
     [input.labels === undefined || input.labels_add === undefined, ISSUE_UPDATE_LABELS_REFUSAL],
     [optionsProblem === undefined, optionsProblem ?? ""],
   ]);
@@ -1049,7 +1069,10 @@ function resultProblem(value: unknown): string | undefined {
     readonly retract?: unknown;
     readonly reason?: unknown;
   };
-  if (input["project"] !== undefined) {
+  // Destructured, not read as `input.project`: claude-envoy compiles this file under
+  // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
+  const { project, verdict } = input;
+  if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
       return `${RESULT_PROJECT_RULE} This call also carries ${others.join(", ")}.`;
@@ -1060,7 +1083,7 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (input["verdict"] === "could_not_run") {
+  if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
   const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
@@ -1094,15 +1117,16 @@ const RESULTS_OWNER_RULE =
  *  them: one owner, and each form's own arguments alone. */
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
-  if ((input["issue"] === undefined) === (input["project"] === undefined)) {
+  const { issue, project, commit } = input;
+  if ((issue === undefined) === (project === undefined)) {
     return RESULTS_OWNER_RULE;
   }
-  if (input["project"] !== undefined) {
+  if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
-    if (input["commit"] === undefined) {
+    if (commit === undefined) {
       return "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
     }
     if (input["reads"] === true && input["check"] !== undefined) {
@@ -1151,16 +1175,35 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
-/** A GitHub repository as `owner/name`, as the two source commands send it in a request path:
+/** A GitHub repository as `owner/name`, as the three source commands send it in a request path:
  *  `dispatch architecture-sync --repo` in
- *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`, and
+ *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
+ *  `dispatch architecture-source --repo` in
+ *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}`, and
  *  `dispatch spec-source --repo` in `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`. A name
  *  of `.` or `..` would resolve away as a path segment, so it is refused here rather than sent;
  *  the server holds the rest of GitHub's rule (`parseSourceRepo`) for both kinds of source. The
  *  owner takes an underscore, since a managed user's login ends in `_<shortcode>`
  *  (`mona-cat_octo`): the server takes a source in such an account, and a refusal here would put
- *  it out of reach of the command, an architecture source saved and never synced. */
+ *  it out of reach of the commands, an architecture source saved and never synced. */
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+
+const sourceActionValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => {
+    const { action, repo, branch } = value as {
+      readonly action?: unknown;
+      readonly repo?: unknown;
+      readonly branch?: unknown;
+    };
+    if (action === "list") return repo === undefined && branch === undefined;
+    if (typeof repo !== "string" || !SOURCE_REPO_PATTERN.test(repo)) return false;
+    return action === "add"
+      ? typeof branch === "string" && branch.trim() !== ""
+      : branch === undefined;
+  },
+  message:
+    "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+};
 
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 
@@ -1433,7 +1476,14 @@ export const dispatchToolSpecs = [
       "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
       "blocked by, replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
-      "it on its project's board. Status is one of " +
+      "it on its project's board. expected_sequence, the issue's last_seq as your own read of it " +
+      "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
+      "event since that read. A sequence already stale when the call arrives changes nothing; with " +
+      "include_children, unlink_children or include_parent, the status change route checks it " +
+      "again at each step, so another writer's event on the issue between steps stops the call " +
+      "at the next step with 409 ISSUE_CHANGED, and the steps that committed before it stay, " +
+      "which the refusal names. expected_sequence suits blocked_by, which replaces the whole " +
+      "list, and it never goes with reason or status done. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1459,7 +1509,8 @@ export const dispatchToolSpecs = [
       "this rule, it refuses a status or parent change that breaks it with 409 " +
       "PARENT_STATUS_CONFLICT, which names each issue that holds it. include_children, " +
       "unlink_children and include_parent tell Dispatch what to do with those issues. Each goes " +
-      "with status alone, and with reason when the status is done. include_children does not go " +
+      "with status alone, with reason when the status is done, and with expected_sequence when " +
+      "it is not. include_children does not go " +
       "with done: only a person signed in at a browser closes the open issues under an issue " +
       "together with it, on the issue's page. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
@@ -1587,6 +1638,12 @@ export const dispatchToolSpecs = [
         .number()
         .describe(
           "The issue's advances revision, which the Advances line of dispatch read --issue <KEY> prints and a 409 ADVANCES_REVISION names. To change two or more priorities, read the issue, then send this revision with the whole list you mean. Alone it changes nothing."
+        )
+        .optional(),
+      expected_sequence: z
+        .number({ int: true, min: 1 })
+        .describe(
+          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It suits blocked_by, which replaces the whole list, so the write never drops a link another session added after your read. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
         )
         .optional(),
       components: componentsArgument(z).optional(),
@@ -2854,6 +2911,22 @@ export const dispatchToolSpecs = [
       "Production and graph checks count only results recorded for the current deploy of the " +
       "program they read. The output names that deploy and says why an excluded result counts " +
       "for nothing. The check's words must be unchanged and the result unretracted. " +
+      "A before_merge check with an open pull request prints `- <id> (before_merge). Compared " +
+      "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
+      "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +
+      "read yes` where a pass and a fail count at one head; or `not known` alone where Dispatch " +
+      "gives no reason, such as a pass at a commit it could not place. A head is one commit, so " +
+      "pull requests at one commit are one head, and <h> can be less than <n>. A pass stands " +
+      "only where each head reads yes. One line for each head follows, `  - #<number> at " +
+      "<commit> (<when Dispatch learned it>): <state>`, the time as `Dispatch read it <time>` " +
+      "or `GitHub updated it <time>`, or no time where Dispatch names none, and the state as " +
+      "`yes, from <roles>. Pass <id> decides it.`; `no, as fail <id> counts " +
+      "there.`; `no, as it holds no result.`; `not known, as pass <id> and fail <id> count at " +
+      "this commit.`, which a later pass does not end and a retraction of the wrong one does; " +
+      "`not known, as Dispatch could not read CI run <run> there.`. A merged pull request's " +
+      "head prints as `#<number> (merged)`, and a pull request of another repository than the " +
+      "issue's as `<owner>/<repo>#<number>`. Then `  The <m> merged pull requests decide " +
+      "nothing while one is open.`, where an open head and a merged one are both compared with. " +
       "The check's own words print once, under the check. Each result then prints its verdict, " +
       "its role, its whole 40-character commit, where that commit stands, whether the check's " +
       "words moved after it was recorded, the time, its id, and the reading the role recorded. " +
@@ -2861,16 +2934,24 @@ export const dispatchToolSpecs = [
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}: ` +
       "no role records its result. Dispatch reads GitHub at every open head, or the final head " +
-      "of the last pull request to merge when none is open. Its result prints as `- <id> (before_merge): <verdict> at " +
+      "of the last pull request to merge when none is open, each in that pull request's own " +
+      "repository, and derives one result from the run that its ci_check names at each head it " +
+      "reads. The derived result at the open pull request of the highest " +
+      "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
-      "words>`, then the `A pass stands:` line a recorded check prints, then `Pull request line:` " +
-      "and the line to write into the pull-request body unchanged, then the reading: the " +
+      "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
+      "head, each followed by `    Pull request line:` and the line to write into that pull " +
+      "request's body unchanged, then the reading: the " +
       "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
-      "words, then the `A pass stands:` line, then `Pull request line:` and `- Check <id> " +
+      "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
+      "line:`, such as `- Check <id> " +
       "(before_merge): CI run <name> has no result (<case>)`. That is a run that has not " +
       "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, an " +
-      "issue with no pull request head, or GitHub not read, with what GitHub answered. " +
+      "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
+      "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
+      "body to write it in. Each other result, a derived one at another head, prints after these " +
+      "lines as a recorded result prints, in the order Dispatch serves them. " +
       "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
       "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
       "such as an issue key or a word holding `_`. " +
@@ -2930,7 +3011,8 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results that CI jobs and its own reads of CI-results runs stored for the spec files."
+        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results that CI jobs and its own reads of CI-results runs stored for the spec files.",
+        { json: true }
       ),
       json: z
         .boolean()
@@ -3389,8 +3471,9 @@ export const dispatchToolSpecs = [
       "line also says what of that source still shows (its commit, its component count when it " +
       "was saved again on another branch and has not imported from it yet, or that it never " +
       "imported), and a credential or branch problem is that source's failed line, or with repo " +
-      "the error 409 SOURCE_ACCESS. Sources " +
-      "are saved in Settings or with PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}; " +
+      "the error 409 SOURCE_ACCESS. Sources are saved in Settings or with " +
+      "dispatch architecture-source --action add " +
+      "(PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}); " +
       "404 SOURCE_NOT_FOUND when the project has none, or none for that repository.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose architecture sources to sync, such as CORE."),
@@ -3408,6 +3491,42 @@ export const dispatchToolSpecs = [
       },
       message: "repo is not a repository: give it as owner/name, such as acme/infra.",
     },
+    strict: true,
+  },
+  {
+    name: "dispatch_architecture_source",
+    example: { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+    description:
+      "Add, list or remove the architecture sources of a project: the repositories whose " +
+      ".dispatch/architecture/ files make its component model, one source per repository, each " +
+      "read from a branch. action add names repo a source read from branch, or moves it to that " +
+      "branch, once Dispatch proves its GitHub App can read repo and branch is the name of one of " +
+      "its branches; otherwise add is 409 SOURCE_ACCESS (a SHA, HEAD or a refs/ path included) " +
+      "and nothing is written. A source saved again keeps its components until its next import. " +
+      "add imports nothing: the server's five-minute schedule or dispatch architecture-sync does. " +
+      "list prints each source as owner/repo@branch with its last imported commit, its component " +
+      "count and its last error. remove takes repo off the list with the components it " +
+      "projected; every other source's components stay. 404 SOURCE_NOT_FOUND when remove names " +
+      "no source of the project.",
+    arguments: (z) => ({
+      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
+      project: z
+        .string()
+        .describe("Project key whose architecture sources to change or list, such as CORE."),
+      repo: z
+        .string()
+        .describe(
+          "The repository, owner/name, that add names or remove takes off; list takes none."
+        )
+        .optional(),
+      branch: z
+        .string()
+        .describe(
+          "The branch whose .dispatch/architecture/ files the source imports; add needs it."
+        )
+        .optional(),
+    }),
+    validation: sourceActionValidation,
     strict: true,
   },
   {
@@ -3437,22 +3556,7 @@ export const dispatchToolSpecs = [
         .describe("The branch whose files The Spec of the repository is read from; add needs it.")
         .optional(),
     }),
-    validation: {
-      check: (value) => {
-        const { action, repo, branch } = value as {
-          readonly action?: unknown;
-          readonly repo?: unknown;
-          readonly branch?: unknown;
-        };
-        if (action === "list") return repo === undefined && branch === undefined;
-        if (typeof repo !== "string" || !SOURCE_REPO_PATTERN.test(repo)) return false;
-        return action === "add"
-          ? typeof branch === "string" && branch.trim() !== ""
-          : branch === undefined;
-      },
-      message:
-        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-    },
+    validation: sourceActionValidation,
     strict: true,
   },
   {
