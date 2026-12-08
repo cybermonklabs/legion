@@ -66,6 +66,12 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+  /** The check of the parser's build at `commit` (parser-build.ts checkParserBuild): `built:
+   *  false` only where Dispatch's code at that commit refuses the program, a module no one form of
+   *  a glue fits or a build Go's compiler refused, which refuses the case; it throws for a build
+   *  that failed for another cause (a checkout or fetch, a signal, a module download, the
+   *  toolchain), a rig error that stops the stage with no `parser` row, so a rerun builds the
+   *  parser again. */
   parser: (commit: string) => Promise<ParserBuildCheck>;
   /** The block schema file at `commit` (block-schema.ts BLOCK_SCHEMA_FILE), as text, from
    *  `directory`, the repository `fetchCommits` fetched the commit into (`git show`). */
@@ -236,7 +242,7 @@ const WHOAMI = "/api/v1/whoami";
  * read of a route that holds history, which the replay stand-in takes for the captured read, and
  * it leaves out each part only a route with no history answers (the issue's references, the
  * reference graph, coverage, the agents' liveness), which no capture at a cut can read. No write
- * command reads whoami, so the agent's writes go out as before.
+ * command reads whoami, so sending a write does not depend on that read.
  */
 function cutWhoami(at: string): CapturedRead {
   return {
@@ -270,6 +276,8 @@ export async function rebuild(
   try {
     const served = servedCommit(input.world);
     if (input.world.writes === "answered") {
+      // A refusal of Dispatch's code is the case's (a `parser` row); any other failure of the
+      // check throws from it, a rig error, and records nothing (RebuildDependencies `parser`).
       const commit = served ?? input.commit;
       const parser = await deps.parser(commit);
       if (!parser.built) {

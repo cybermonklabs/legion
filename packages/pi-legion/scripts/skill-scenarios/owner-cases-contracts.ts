@@ -29,10 +29,9 @@ export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
  * five cases of B3, and split, which holds no case yet. */
 export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
-/** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`),
- * and for a case of B3 `b3` after it (`infra7142b3`): B3 rebuilds issues another set may hold too
- * (INFRA-7142 is a case of B2), and a name is one case's alone, in the case list and in a run's
- * name. */
+/** A case's name: its first planned issue's key in lower case without its hyphen, with `b3`
+ * appended for B3. The suffix distinguishes cases that rebuild the same issue in different
+ * sets; each name identifies one case in the case list and in a run's name. */
 const ownerCaseName = (key: string, set: OwnerCasesSet) =>
   `${key.toLowerCase().replace("-", "")}${set === "b3" ? "b3" : ""}`;
 

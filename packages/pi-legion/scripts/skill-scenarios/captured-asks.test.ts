@@ -17,7 +17,7 @@ import {
   type ParsedText,
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
-import { ASK_GLUE_SOURCES, askGlue } from "./dispatch-blocks-glue";
+import { ASK_GLUE, askGlue } from "./dispatch-blocks-glue";
 import { capturedAnswer, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { withGoOverlay } from "./go-overlay";
@@ -411,6 +411,39 @@ test("uploads over a captured document retain the served ask answer through repe
   }
 });
 
+// Catches a captured answer dropped once a write removes its ask block, so the block a later write
+// brings back under the same id reads open, where Dispatch gives it back the state it had: it keeps
+// the row of an answered ask whose block leaves the document, and the block that comes back is
+// indexed by that row again (docs/ask_blocks.go reconcileAskBlocks). Both forms of the ask-state
+// glue: the served commit's attributes, against the oracle of its own writer, and this
+// repository's node asks, whose text read answers the entry in its asks member.
+test("an answered ask whose block a write removes reads answered again once a later write brings the block back", async () => {
+  const textPath = "/api/v1/artifacts/art-21/text";
+  const remove = { ops: [{ op: "delete", block: blockID }], actor };
+  const restore = { name: "spec.md", content: markdown, actor };
+  const { writes } = fixture();
+  expect((await send(writes, "POST", "/api/v1/artifacts/art-21/edits", remove)).status).toBe(200);
+  expect(read(writes, textPath).markdown).not.toContain(":::ask");
+  const restored = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", restore);
+  expect(restored.status).toBe(201);
+  const oracle = oracleText(markdown);
+  const text = read(writes, textPath);
+  expect(text.markdown).toBe(oracle.markdown);
+  expect(text.markdown).toContain('state="answered"');
+  expect(text.markdown).toContain('answer="Use the early train."');
+  expect(
+    read(writes, "/api/v1/artifacts/art-21/blocks").find(
+      (block: { id: string }) => block.id === blockID
+    ).attributes
+  ).toEqual(oracle.blocks.find((block) => block.id === blockID)?.attributes);
+
+  const nodes = fixture(repositoryParser()).writes;
+  expect((await send(nodes, "POST", "/api/v1/artifacts/art-21/edits", remove)).status).toBe(200);
+  expect(read(nodes, textPath)).not.toHaveProperty("asks");
+  expect((await send(nodes, "POST", "/api/v1/issues/DEMO-21/artifacts", restore)).status).toBe(201);
+  expect(read(nodes, textPath).asks).toEqual([answered]);
+});
+
 // Catches answering held text with an empty asks member when this build stores answers on nodes.
 test("node-only served builds retain captured text asks through edits and uploads without writing answer attributes", async () => {
   const build = repositoryParser();
@@ -572,8 +605,8 @@ test("the replay serves restored captured text before the first write", async ()
 
 // Catches guessed glue forms, test-only declarations, comments, or unsupported signatures.
 test("ask-state glue follows the served docs declarations and rejects unknown writers", () => {
-  expect(askGlue(servedBuild().module, commit)).toBe(ASK_GLUE_SOURCES.attributes.source);
-  expect(askGlue(ENVOY_MODULE, commit)).toBe(ASK_GLUE_SOURCES.nodes.source);
+  expect(askGlue(servedBuild().module, commit)).toBe(ASK_GLUE.forms.attributes.source);
+  expect(askGlue(ENVOY_MODULE, commit)).toBe(ASK_GLUE.forms.nodes.source);
   const module = fresh();
   const docs = path.join(module, "internal/dispatch/docs");
   mkdirSync(docs, { recursive: true });
@@ -588,5 +621,5 @@ test("ask-state glue follows the served docs declarations and rejects unknown wr
   );
   expect(() => askGlue(module, commit)).toThrow("setAskServerAttributes(node *pmdoc.Node) bool");
   writeFileSync(path.join(docs, "ask.go"), `package docs\n${declaration} { return }\n`);
-  expect(askGlue(module, commit)).toBe(ASK_GLUE_SOURCES.attributes.source);
+  expect(askGlue(module, commit)).toBe(ASK_GLUE.forms.attributes.source);
 });

@@ -2,10 +2,10 @@
 // through which dispatch-blocks.go answers what an edit wrote as Dispatch's edit route answers it,
 // the form for a commit whose docs package declares no editBatch.readBack and an EditOutcome that
 // holds no Written: such a commit's ApplyOps reads nothing back of a batch, and its edit route
-// answers no `written` member. dispatch-blocks.ts reads those declarations in the checkout it
-// builds the program in (dispatch-blocks-glue.ts readBackGlue) and adds this form to the docs
-// package (`go build -overlay`); dispatch-blocks-docs-with-read-back.go is the other form. It
-// leaves out the step such a commit does not take, the read-back, and calls nothing.
+// answers no `written` member. dispatch-blocks-glue.ts readBackGlue selects this form from those
+// declarations, and dispatch-blocks.ts buildDispatchBlocks adds it to the docs package
+// (`go build -overlay`); dispatch-blocks-docs-with-read-back.go is the other form. It leaves out the
+// step such a commit does not take, the read-back, and calls nothing.
 
 package docs
 

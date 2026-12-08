@@ -4,10 +4,10 @@
 // a rule, the form for a commit whose docs package declares
 // renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error),
 // adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error) error and
-// refuseCICheckBlocks, the write's check of its check blocks. dispatch-blocks.ts reads those
-// declarations in the checkout it builds the program in (dispatch-blocks-glue.ts layoutGlue) and
-// adds this form to the docs package (`go build -overlay`); dispatch-blocks-docs-without-layout.go
-// is the other form. It holds the calls of Dispatch's own functions alone.
+// refuseCICheckBlocks, the write's check of its check blocks. dispatch-blocks-glue.ts layoutGlue
+// selects this form from those declarations, and dispatch-blocks.ts buildDispatchBlocks adds it
+// to the docs package (`go build -overlay`); dispatch-blocks-docs-without-layout.go is the other
+// form. It holds the calls of Dispatch's own functions alone.
 
 package docs
 

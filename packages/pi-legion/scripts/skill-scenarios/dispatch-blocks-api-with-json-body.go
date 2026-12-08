@@ -2,10 +2,10 @@
 // through which dispatch-blocks.go reads an edit's body as POST /api/v1/artifacts/{id}/edits reads
 // it, the form for a commit whose api package declares
 // decodeJSONBody(r *http.Request, value any) ([]byte, error) and
-// replaceFieldsRefusal(ops []model.EditOp, body []byte) error. dispatch-blocks.ts reads those
-// declarations in the checkout it builds the program in (dispatch-blocks-glue.ts jsonBodyGlue) and
-// adds this form to the api package (`go build -overlay`); dispatch-blocks-api-without-json-body.go
-// is the other form. It holds the calls of Dispatch's own functions alone.
+// replaceFieldsRefusal(ops []model.EditOp, body []byte) error. dispatch-blocks-glue.ts jsonBodyGlue
+// selects this form from those declarations, and dispatch-blocks.ts buildDispatchBlocks adds it
+// to the api package (`go build -overlay`); dispatch-blocks-api-without-json-body.go is the other
+// form. It holds the calls of Dispatch's own functions alone.
 
 package api
 

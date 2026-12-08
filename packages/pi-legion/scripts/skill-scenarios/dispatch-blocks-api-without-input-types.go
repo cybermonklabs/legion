@@ -3,8 +3,8 @@
 // commit whose api package declares none of createIssueInput, updateIssueInput, claimIssueInput,
 // actorInput, approvalRequestInput and editArtifactInput. Each of those routes' handlers there
 // reads its body into a struct type it declares inside itself, which no function of the commit
-// exposes. dispatch-blocks.ts reads those declarations in the checkout it builds the program in
-// (dispatch-blocks-glue.ts inputGlue) and adds this form to the api package (`go build -overlay`);
+// exposes. dispatch-blocks-glue.ts inputGlue selects this form from those declarations, and
+// dispatch-blocks.ts buildDispatchBlocks adds it to the api package (`go build -overlay`);
 // dispatch-blocks-api-with-input-types.go is the other form.
 //
 // It calls the commit's own reader, decodeJSON, with a map of the body's members for its target,

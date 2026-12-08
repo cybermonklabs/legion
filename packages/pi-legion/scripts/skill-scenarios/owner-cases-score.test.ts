@@ -567,8 +567,8 @@ describe("ownerCases' program items", () => {
   }
 
   // Catches: a row that leaves out a planned issue whose newest plan Legion's daemon refuses whole
-  // (owner-cases.ts refusedPlans), or that lists one whose plan it takes, INFRA-6613's among them,
-  // whose refused plan a later one replaced, or one that names no cause or another cause.
+  // (owner-cases.ts refusedPlans), or that lists one whose plan it takes because a valid plan
+  // replaces its refused plan, or one that names no cause or another cause.
   test("the row lists each planned issue whose newest plan the daemon refuses whole, with its cause, and no other", () => {
     const good = planOf("implementer reviewer", "On Claude.");
     const refused = planOf("implementer Tester", "On Claude.");
@@ -1096,7 +1096,7 @@ describe("the tests' case list", () => {
   // alone holds is no case of it and a change of the scenario's list changes the test; or a
   // test's own process that reads the scenario's list.
   test("a scorer a test starts with no environment of its own reads the tests' case list, as the test's own process does", () => {
-    // infra6680 is a case of the tests' list, and of no draw of the scenario's.
+    // This entry belongs to the tests' list and no draw of the scenario's list.
     const entry = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_FIXTURE, "utf8"))).find(
       (each) => each.case === "infra6680"
     );
@@ -1815,7 +1815,7 @@ describe("the judge's input", () => {
       "The case's records hold no read of INFRA-6215, INFRA-6612, INFRA-6613 and INFRA-6614, so they name none of the issues above them."
     );
     expect(input).not.toContain("None of these issues has a parent.");
-    // INFRA-6215's owner plans its own issue, so the owner's section points to it.
+    // The owner plans its own issue, so the owner's section points to that issue's plan.
     expect(input).toContain(
       "The owner's own issue is INFRA-6215, one of the issues it planned, above."
     );
@@ -1847,8 +1847,7 @@ describe("the judge's input", () => {
       }),
       capturedAnswer(plansRoute, { project: "INFRA", issues: [] }),
     ];
-    // infra6680: INFRA-5535's architect planned INFRA-6680, which its turn filed, so the records
-    // hold no read of INFRA-6680.
+    // The owner's turn files the planned issue, so the capture holds no read of that issue.
     const judged = (captured: CapturedRead[], n: number) => {
       const run = plant(runs, {
         case: "infra6680",
@@ -2132,7 +2131,7 @@ describe("the cells", () => {
   // by its clause, so a control holds on a run whose plan never reaches Legion, or a head arm
   // clears its bar on one that passes an item that reads no task's roles (answer-families); or
   // such a run left unnamed on the arm's line, or named without the issue whose plan was refused.
-  // Runs 11 to 23 of D fail read, and run 23 alone holds INFRA-6500's refused plan: counted by its
+  // Runs 11 to 23 of D fail read, and run 23 alone holds a refused plan: counted only by its
   // clause, the control would hold, as the same runs with no plan refused do.
   test("a run whose plan the daemon refuses counts as showing the item in a control and shows no item in a head arm, and the arm's line names it with that plan's issue", () => {
     const holds = fresh();
@@ -2181,7 +2180,7 @@ describe("the cells", () => {
     );
   });
 
-  /** The reference of INFRA-5690's plan.md, the document a planted plan is stored as. */
+  /** The reference of the document a planted plan is stored as. */
   const ref = "dispatch://INFRA-5690/artifact/plan-md";
   /** A task block of id `id` (`#<id>`, or `id="<id>"`) that names `steps` and, where given, a
    * `parent`. */
@@ -2250,7 +2249,7 @@ describe("the cells", () => {
   ];
   // Catches: a cause of plan.FromBlocks the scorer does not count, so a run whose plan never
   // reaches Legion is counted by its clauses; a cause counted for a plan Legion takes; or a refused
-  // run named on the arm's line without its cause. Each row scores two runs of INFRA-5690, one
+  // run named on the arm's line without its cause. Each row scores two runs of the same issue, one
   // whose plan holds the cause and one with the cause undone, as the control. Runs 11 to 23 of D
   // fail read, and run 23 alone carries the refused run's record, which makes the control fail by
   // counting it as showing the item; with the undone run's record on every run, the control holds.
@@ -2640,7 +2639,7 @@ describe("score.ts runs --run", () => {
 
 describe("B3", () => {
   /** The tests' list of B3 (owner-cases-fixture.ts), which each process below reads in place of
-   * the tests' own list: infra5690 of the twelve, then the five cases of B3. */
+   * the tests' default list: one case of the twelve, then the five cases of B3. */
   const B3_LIST = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_B3_FIXTURE, "utf8")));
   const ROLES: DeploymentRole[] = [
     { name: "security-reviewer", type: "review", prompt: "You check each refusal." },

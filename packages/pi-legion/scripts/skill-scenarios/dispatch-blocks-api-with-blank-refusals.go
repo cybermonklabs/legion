@@ -2,9 +2,9 @@
 // glue through which dispatch-blocks.go refuses an upload with no content as Dispatch's upload
 // route refuses it, the form for a commit whose api package declares
 // createRoleNameRefusal(name, slug, role string) error and
-// blankWriteToADocumentThatExists(name string, artifact model.Artifact) error. dispatch-blocks.ts
-// reads those declarations in the checkout it builds the program in (dispatch-blocks-glue.ts
-// blankUploadGlue) and adds this form to the api package (`go build -overlay`);
+// blankWriteToADocumentThatExists(name string, artifact model.Artifact) error.
+// dispatch-blocks-glue.ts blankUploadGlue selects this form from those declarations, and
+// dispatch-blocks.ts buildDispatchBlocks adds it to the api package (`go build -overlay`);
 // dispatch-blocks-api-without-blank-refusals.go is the other form. It holds the calls of
 // Dispatch's own refusals alone.
 

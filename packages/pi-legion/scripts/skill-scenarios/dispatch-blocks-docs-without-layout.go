@@ -5,10 +5,10 @@
 // adviseRemovedPreconditionBlock and refuseCICheckBlocks, whose ReplaceText renders the tree it
 // stores with renderTree, whose ApplyOps answers a precondition's refusal as checkEditPrecondition
 // makes it (docs/mutation.go), and whose writes hold a check block to no rule of its attributes.
-// dispatch-blocks.ts reads those declarations in the checkout it builds the program in
-// (dispatch-blocks-glue.ts layoutGlue) and adds this form to the docs package
-// (`go build -overlay`); dispatch-blocks-docs-with-layout.go is the other form. It holds the calls
-// of Dispatch's own functions alone, and leaves out the steps such a commit does not take: the
+// dispatch-blocks-glue.ts layoutGlue selects this form from those declarations, and
+// dispatch-blocks.ts buildDispatchBlocks adds it to the docs package (`go build -overlay`);
+// dispatch-blocks-docs-with-layout.go is the other form. It holds the calls of Dispatch's own
+// functions alone, and leaves out the steps such a commit does not take: the
 // advice on a precondition block the document no longer holds, and the rule of a check block's
 // own attributes.
 

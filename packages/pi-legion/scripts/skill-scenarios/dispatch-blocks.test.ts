@@ -35,12 +35,12 @@ import {
   layoutGlue,
   parserDeclarations,
   READ_BACK_GLUE,
-  readBackGlue,
   ROLE_NAME_GLUE_SOURCES,
+  readBackGlue,
   roleNameGlue,
   SCHEMA_GLUE,
   schemaGlue,
-  VERSION_BLOCKS_GLUE_SOURCES,
+  VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
   WRITTEN_ASK_GLUE,
@@ -202,10 +202,10 @@ function versionBlocksModule(declaration?: string): string {
 // with ?blocks=true is answered without them; a test file's or a comment's declaration taken for
 // the package's; or a module that declares it in another way given a form anyway rather than
 // refused naming what it declares. The control is this repository's envoy module, which declares
-// it as every served commit does.
+// it.
 test("the version-blocks glue's form is the one the docs package's VersionBlocks chooses, and another declaration is a rig error", () => {
   const commit = "e".repeat(40);
-  const { declared, undeclared } = VERSION_BLOCKS_GLUE_SOURCES;
+  const { declared, undeclared } = VERSION_BLOCKS_GLUE.forms;
   expect(versionBlocksGlue(ENVOY_MODULE, commit)).toBe(declared.source);
   expect(versionBlocksGlue(versionBlocksModule(`${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
     declared.source
@@ -711,7 +711,7 @@ test("the version-blocks glue's form a module's declaration chooses builds there
   expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
 
   const mismatched = runProbe(
-    versionBlocksProbeModule(false, VERSION_BLOCKS_GLUE_SOURCES.declared.source)
+    versionBlocksProbeModule(false, VERSION_BLOCKS_GLUE.forms.declared.source)
   );
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: VersionBlocks");
@@ -848,8 +848,8 @@ function writtenAskModule(...names: (keyof typeof WRITTEN_ASK_DECLARATIONS)[]): 
 }
 
 // Catches: a written-ask glue's form chosen by anything but what the module's docs package declares
-// of readWrittenAskBlockStrictly, validateWrittenAskBlocks and askRefusalInstead, so a commit of
-// 2026-11-05 gets the form that calls readWrittenAskBlockStrictly, which it does not declare (the
+// of readWrittenAskBlockStrictly, validateWrittenAskBlocks and askRefusalInstead, so a commit that
+// declares none gets the form that calls readWrittenAskBlockStrictly, which it lacks (the
 // control: that form placed by hand in such a module fails, naming the function), or a commit that
 // declares all three the form that holds an upload's asks to pmdoc.AskContentError; a form that
 // calls other functions than its commit's for a replacement's changed asks, a seed's asks and the
@@ -952,7 +952,7 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
 
 // Catches: a layout glue's form chosen by anything but what the module's docs package declares of
 // renderTreeWithLayout, adviseRemovedPreconditionBlock and refuseCICheckBlocks, in either of the
-// two signatures commits declared the last with, so a commit of 2026-11-12 gets the form that
+// two signatures commits declared the last with, so a commit that declares none gets the form that
 // calls renderTreeWithLayout, which it does not declare (the control: that form placed by hand in
 // such a module fails, naming the function), or a commit that declares them all the form that
 // renders with renderTree and gives no advice; a form that renders an upload's tree or refuses a
@@ -1026,7 +1026,9 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
         ? [`\t${READ_BACK_DECLARATIONS["EditOutcome.Written"]}`]
         : []),
       "}",
-      ...(names.includes("editBatch.readBack") ? [READ_BACK_DECLARATIONS["editBatch.readBack"]] : []),
+      ...(names.includes("editBatch.readBack")
+        ? [READ_BACK_DECLARATIONS["editBatch.readBack"]]
+        : []),
     ],
     "internal/dispatch/docs/probe.go": [
       "package docs",
@@ -1043,7 +1045,7 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
 }
 
 // Catches: a read-back glue's form chosen by anything but what the module's docs package declares
-// of editBatch.readBack and EditOutcome.Written, so a commit of 2026-11-15 that declares neither
+// of editBatch.readBack and EditOutcome.Written, so a commit that declares neither
 // gets the form that calls readBack, which it does not declare (the control: that form placed by
 // hand in such a module fails, naming the method), or a commit that declares both the form that
 // reads nothing back, so its edits answer no `written`; the declaring form answering other than
@@ -1085,7 +1087,8 @@ test("the read-back glue's form is the one the docs package's read-back and writ
 
 /** Install as every pmdoc package that declares one declares it, answering the version of what it
  *  is given. */
-const INSTALL = 'func Install(value BlockSchema) error { return fmt.Errorf("installed %d", value.Version) }';
+const INSTALL =
+  'func Install(value BlockSchema) error { return fmt.Errorf("installed %d", value.Version) }';
 
 /** A planted module whose pmdoc package declares `install`, where given, beside a Probe that calls
  *  the schema glue's form's SkillScenariosInstall. */
@@ -1093,7 +1096,9 @@ function schemaModule(install?: string): string {
   return plantedModule({
     ...(install === undefined
       ? {}
-      : { "internal/dispatch/pmdoc/manifest.go": ["package pmdoc", "", 'import "fmt"', "", install] }),
+      : {
+          "internal/dispatch/pmdoc/manifest.go": ["package pmdoc", "", 'import "fmt"', "", install],
+        }),
     "internal/dispatch/pmdoc/probe.go": [
       "package pmdoc",
       "",
@@ -1108,7 +1113,7 @@ function schemaModule(install?: string): string {
 }
 
 // Catches: a schema glue's form chosen by anything but how the module's pmdoc package declares
-// Install, so a commit before 2026-11-23, which declares none, gets the form that calls it (the
+// Install, so a commit that declares none gets the form that calls it (the
 // control: that form placed by hand in such a module fails, naming the function), or a commit
 // that declares it the form that installs nothing, so the case's schema is never installed; the
 // declaring form installing other than what it is given, or the other installing anything; or a
@@ -1202,7 +1207,7 @@ function inputModule(...names: (keyof typeof INPUT_DECLARATIONS)[]): string {
 }
 
 // Catches: an input glue's form chosen by anything but what the module's api package declares of
-// the write routes' input types, so a commit of 2026-11-05 to 2026-11-08, whose handlers read
+// the write routes' input types, so a commit that names none of them, whose handlers read
 // those bodies into types of their own, gets the form that names createIssueInput, which it does
 // not declare (the control: that form placed by hand in such a module fails, naming the type), or
 // a commit that declares them the form that leaves out their refusals; the declaring form reading
@@ -1242,7 +1247,17 @@ test("the input glue's form is the one the api package's input types choose, bui
   for (const [module, answered] of [
     [
       typed,
-      [true, false, 'refused: json: unknown field "other"', ops, { document: "d" }, false, "", mistyped, false],
+      [
+        true,
+        false,
+        'refused: json: unknown field "other"',
+        ops,
+        { document: "d" },
+        false,
+        "",
+        mistyped,
+        false,
+      ],
     ],
     [untyped, [true, true, "", ops, { document: "d" }, true, "", mistyped, false]],
   ] as const) {
@@ -1305,8 +1320,8 @@ function jsonBodyModule(...names: (keyof typeof JSON_BODY_DECLARATIONS)[]): stri
 }
 
 // Catches: a JSON-body glue's form chosen by anything but what the module's api package declares
-// of decodeJSONBody and replaceFieldsRefusal, so a commit before 2026-11-23, which declares
-// neither, gets the form that calls them (the control: that form placed by hand in such a module
+// of decodeJSONBody and replaceFieldsRefusal, so a commit that declares neither gets the form that
+// calls them (the control: that form placed by hand in such a module
 // fails, naming the function), or a commit that declares both the form that reads no bytes and
 // refuses no replace; the declaring form answering other than decodeJSONBody's bytes and
 // replaceFieldsRefusal's refusal of them, or the other refusing anything; or a module that
@@ -1388,8 +1403,8 @@ function blankUploadModule(...names: (keyof typeof BLANK_UPLOAD_DECLARATIONS)[])
 }
 
 // Catches: a blank-upload glue's form chosen by anything but what the module's api package
-// declares of createRoleNameRefusal and blankWriteToADocumentThatExists, so a commit before
-// 2026-11-15, which declares neither, gets the form that calls them (the control: that form placed
+// declares of createRoleNameRefusal and blankWriteToADocumentThatExists, so a commit that
+// declares neither gets the form that calls them (the control: that form placed
 // by hand in such a module fails, naming the function), or a commit that declares both the form
 // that refuses nothing; the declaring form passing those refusals other arguments than the
 // upload's, or the other refusing anything; or a module that declares one and not the other given
@@ -1413,7 +1428,10 @@ test("the blank-upload glue's form is the one the api package's blank refusals c
   for (const [module, answered] of [
     [
       both,
-      ["createRoleNameRefusal Plan.md plan-md plan", "blankWriteToADocumentThatExists plan.md plan-md"],
+      [
+        "createRoleNameRefusal Plan.md plan-md plan",
+        "blankWriteToADocumentThatExists plan.md plan-md",
+      ],
     ],
     [none, ["", ""]],
   ] as const) {

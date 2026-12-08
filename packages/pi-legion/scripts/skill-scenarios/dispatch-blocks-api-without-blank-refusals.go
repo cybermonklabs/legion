@@ -3,9 +3,9 @@
 // route refuses it, the form for a commit whose api package declares neither
 // createRoleNameRefusal nor blankWriteToADocumentThatExists: such a commit's upload route refuses
 // an inline upload with no content in its handler (uploadArtifactFor, 400 ARTIFACT_INPUT), before
-// it mints a slug or finds an artifact, and makes neither refusal. dispatch-blocks.ts reads those
-// declarations in the checkout it builds the program in (dispatch-blocks-glue.ts blankUploadGlue)
-// and adds this form to the api package (`go build -overlay`);
+// it mints a slug or finds an artifact, and makes neither refusal. dispatch-blocks-glue.ts
+// blankUploadGlue selects this form from those declarations, and dispatch-blocks.ts
+// buildDispatchBlocks adds it to the api package (`go build -overlay`);
 // dispatch-blocks-api-with-blank-refusals.go is the other form. It leaves out the steps such a
 // commit does not take, and calls nothing.
 

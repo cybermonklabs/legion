@@ -572,9 +572,7 @@ export function uncheckedCheckBlockWrites(writes: readonly AnsweredWriteLine[]):
  * declare or whose value they cannot hold the parser leaves out (dispatch-blocks-glue.ts
  * INPUT_GLUE). */
 export function untypedBodyWrites(writes: readonly AnsweredWriteLine[]): number {
-  return writes.filter(
-    (write) => isAnsweredWrite(write) && write.untypedBody !== undefined
-  ).length;
+  return writes.filter((write) => isAnsweredWrite(write) && write.untypedBody !== undefined).length;
 }
 /** The plan of each planned issue, in the order of the case's plans: of the issue's documents whose
  * final stored state, their last in log order (planned), holds a plan task, the one stored last. A

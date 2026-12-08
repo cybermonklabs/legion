@@ -2,9 +2,9 @@
 // written-ask glue through which dispatch-blocks.go holds the ask blocks of a written text to the
 // rules Dispatch holds them to, the form for a commit whose docs package declares none of
 // readWrittenAskBlockStrictly, validateWrittenAskBlocks and askRefusalInstead, whose SeedText and
-// ReplaceText hold an ask block to pmdoc.AskContentError (docs/mutation.go). dispatch-blocks.ts
-// reads those declarations in the checkout it builds the program in (dispatch-blocks-glue.ts
-// writtenAskGlue) and adds this form to the docs package (`go build -overlay`);
+// ReplaceText hold an ask block to pmdoc.AskContentError (docs/mutation.go).
+// dispatch-blocks-glue.ts writtenAskGlue selects this form from those declarations, and
+// dispatch-blocks.ts buildDispatchBlocks adds it to the docs package (`go build -overlay`);
 // dispatch-blocks-docs-with-written-ask-reads.go and dispatch-blocks-docs-with-written-ask-blocks.go
 // are the other forms. It holds the calls of Dispatch's own functions alone, and leaves out the
 // step such a commit does not take: its parseWrittenReplacing names no refusal by the ask rule in

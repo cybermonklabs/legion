@@ -43,8 +43,9 @@
 // build embeds), and a request that names none is refused: dispatch-blocks.ts sends it on every
 // call (DispatchParser), so no call runs under the schema the build embeds for want of one. A
 // document the stand-in holds is `{markdown, ids, asks}`: its stored text, its block ids in
-// document order (heldTree), and the ask entries its last text answer carried (textAnswer), the
-// captured ask answers that survive its writes among them.
+// document order (heldTree), and the ask entries its last text answer carried for the next write
+// (textAnswer): every captured ask entry, by its block id, whether or not the text still holds its
+// block.
 // A command answers `{text}`, the document it leaves (heldText): its markdown, its ids, its
 // blocks, each block as GET /api/v1/artifacts/{id}/blocks lists it before it writes onto it what
 // the document's rows say of it (docs.SkillScenariosBlocks), at any depth, with its markdown and,
@@ -95,6 +96,8 @@
 //	         `blocks` parameter
 //	event-query {schema, query}: GET /api/v1/issues/{key}/events' read of query, its raw query
 //	         (api.SkillScenariosEventQuery): `{}`, or `{refusal}`
+//	ask-state {schema, query}: GET /api/v1/issues/{key}/asks' read of the state it lists by from
+//	         query, its raw query (api.SkillScenariosAskState): `{state}`, or `{refusal}`
 //	kind-mismatch {schema, name, artifact, kind}: the upload's artifactKindMismatch refusal
 //	file-precondition {schema}: uploadArtifactFor's ErrInvalidPrecondition of an upload stored as
 //	         a file or image that names a precondition, answered through writeHandlerError
@@ -137,7 +140,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | version-blocks | event-query | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -215,14 +218,17 @@ type block struct {
 	Descendants []string                    `json:"descendants,omitempty"`
 }
 
+// text is a text a command leaves (heldText, textAnswer): Asks are the ask entries the next write
+// over it carries, and TextAsks the text route's asks member, where the checkout's route answers
+// one.
 type text struct {
-	Markdown     string                   `json:"markdown"`
-	IDs          []string                 `json:"ids"`
-	Blocks       []block                  `json:"blocks"`
-	Pointers     []pointer                `json:"pointers"`
-	Asks         []docs.SkillScenariosAsk `json:"asks,omitempty"`
-	Read         *rendering               `json:"read,omitempty"`
-	SeparateAsks bool                     `json:"separateAsks,omitempty"`
+	Markdown string                   `json:"markdown"`
+	IDs      []string                 `json:"ids"`
+	Blocks   []block                  `json:"blocks"`
+	Pointers []pointer                `json:"pointers"`
+	Asks     []docs.SkillScenariosAsk `json:"asks,omitempty"`
+	TextAsks []docs.SkillScenariosAsk `json:"textAsks,omitempty"`
+	Read     *rendering               `json:"read,omitempty"`
 }
 
 // rendering is the text route's rendering where it differs from the stored tree.
@@ -289,6 +295,7 @@ type answer struct {
 	Response  *response             `json:"response,omitempty"`
 	Position  *model.AnchorPosition `json:"position,omitempty"`
 	Role      *string               `json:"role,omitempty"`
+	State     *string               `json:"state,omitempty"`
 	Version   *versionRead          `json:"version,omitempty"`
 	Untyped   bool                  `json:"untyped,omitempty"`
 	CheckRule bool                  `json:"checkRule,omitempty"`
@@ -328,7 +335,7 @@ func main() {
 	commands := map[string]func(request) (answer, error){
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 		"anchor": anchor, "position": position, "round-trip": roundTrip,
-		"version-blocks": versionBlocks, "event-query": eventQuery,
+		"version-blocks": versionBlocks, "event-query": eventQuery, "ask-state": askState,
 		"kind-mismatch": kindMismatch, "create-role-name": createRoleName, "blank-write": blankWrite,
 		"document-role": documentRole, "role-name": roleName, "file-precondition": filePrecondition,
 		"check-rule": checkRule,
@@ -401,10 +408,9 @@ func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // heldText is the text tree leaves: its rendering, the markdown Dispatch stores, its block ids in
 // document order, its blocks as GET /api/v1/artifacts/{id}/blocks lists them, placed in that
 // rendering, before it writes onto each what the document's rows say of it
-// (docs.SkillScenariosBlocks), its block pointers (pointersOf), the text route's rendering where
-// it differs from that one, with its blocks placed in it (Read, docs.SkillScenariosServedBlocks),
-// and whether the checkout's text route answers an asks member beside its markdown
-// (SeparateAsks, docs.SkillScenariosSeparateAsks).
+// (docs.SkillScenariosBlocks), its block pointers (pointersOf), and the text route's rendering
+// where it differs from that one, with its blocks placed in it (Read,
+// docs.SkillScenariosServedBlocks).
 func heldText(tree *pmdoc.Node) (*text, error) {
 	markdown, listed, err := docs.SkillScenariosBlocks(tree)
 	if err != nil {
@@ -417,7 +423,6 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 	}
 	held := &text{
 		Markdown: markdown, IDs: ids, Blocks: renderedBlocks(markdown, listed), Pointers: pointersOf(tree),
-		SeparateAsks: docs.SkillScenariosSeparateAsks,
 	}
 	served, blocks, changed, err := docs.SkillScenariosServedBlocks(tree)
 	if err != nil {
@@ -591,13 +596,15 @@ func rowsAgree(table *pmdoc.Node, rows []model.BlockTableRow) bool {
 
 // textAnswer is the text tree leaves (heldText), with asks, the ask entries the document it was
 // read or written from carries, restored onto their blocks first (docs.SkillScenariosCapturedAsks).
-// Its asks are the entries the next write carries, and where the checkout's text route answers an
-// asks member (docs.SkillScenariosSeparateAsks) they are that member: one entry per ask block of
+// Its Asks, the entries the next write carries, are asks, every one, by its block id, whether or
+// not tree still holds its block: Dispatch keeps the row of an answered or resolved ask whose block
+// a write removes, and undoes the retraction of an open one when its block comes back
+// (docs/ask_blocks.go reconcileAskBlocks, restoreRetractedAsk), so a block a later write brings
+// back under the same id reads the state it had. Where the checkout's text route answers an asks
+// member (docs.SkillScenariosSeparateAsks), TextAsks is that member: one entry per ask block of
 // tree, at any depth, in document order, as Dispatch's textAsks answers it, the entry asks holds
 // for the block where it holds one, else the block's id alone, as Dispatch answers a block no ask
 // indexes. The stand-in opens no ask for an ask block a write adds, so it holds no state of one.
-// Where the route answers no such member, they are the entries of asks whose ask block tree still
-// holds.
 func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error) {
 	if len(asks) > 0 {
 		if err := docs.SkillScenariosCapturedAsks(tree, asks); err != nil {
@@ -608,6 +615,10 @@ func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error)
 	if err != nil {
 		return answer{}, err
 	}
+	held.Asks = asks
+	if !docs.SkillScenariosSeparateAsks {
+		return answer{Text: held}, nil
+	}
 	byID := make(map[string]docs.SkillScenariosAsk, len(asks))
 	for _, ask := range asks {
 		byID[ask.BlockID] = ask
@@ -617,11 +628,11 @@ func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error)
 			return true
 		}
 		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		if ask, ok := byID[id]; ok {
-			held.Asks = append(held.Asks, ask)
-		} else if docs.SkillScenariosSeparateAsks {
-			held.Asks = append(held.Asks, docs.SkillScenariosAsk{BlockID: id})
+		entry, ok := byID[id]
+		if !ok {
+			entry = docs.SkillScenariosAsk{BlockID: id}
 		}
+		held.TextAsks = append(held.TextAsks, entry)
 		return true
 	})
 	return answer{Text: held}, nil
@@ -742,6 +753,14 @@ func eventQuery(req request) (answer, error) {
 		return refused(err), nil
 	}
 	return answer{}, nil
+}
+
+func askState(req request) (answer, error) {
+	state, err := api.SkillScenariosAskState(req.Query)
+	if err != nil {
+		return refused(err), nil
+	}
+	return answer{State: &state}, nil
 }
 
 func readBody(req request) (answer, error) {

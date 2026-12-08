@@ -318,7 +318,8 @@ test("replay writes answer each route of the set in the shape its route declares
 // other than the case's parser program gives that version's text; a read the run's memory cannot
 // answer as Dispatch does (a download, a comment filter, a page of threads, an asks list's
 // threads) answered rather than falling to the capture, and to not captured; an asks list not
-// filtered by its `state`; or an events query Dispatch's route refuses answered as an empty page.
+// filtered by its `state`, or a `state` Dispatch's own parseAskListState refuses answered as not
+// captured, or as any list; or an events query Dispatch's route refuses answered as an empty page.
 test("a read of what the run wrote answers each query as Dispatch's route reads it, or falls to not captured", async () => {
   const writes = replay(capture, { at, filed: ["DEMO-30"] });
   // The intro holds characters of two and three bytes, so a range counted by character is off.
@@ -422,12 +423,17 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     const url = new URL(path, "http://127.0.0.1");
     expect([path, writes.memory.read(url.pathname, url.searchParams)]).toEqual([path, undefined]);
   }
-  for (const query of ["thread=1", "state=open&order=activity", "state=closed"]) {
+  for (const query of ["thread=1", "state=open&order=activity"]) {
     expect(writes.memory.read(`${child}/asks`, new URLSearchParams(query))).toMatchObject({
       status: 404,
       uncaptured: true,
     });
   }
+  for (const query of ["state=closed", "state=Open", "state=closed&thread=1"])
+    expect(served(writes, `${child}/asks?${query}`)).toMatchObject({
+      status: 400,
+      body: { code: "INVALID_ASK_STATE", error: "state must be all, open, or answered" },
+    });
 
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
@@ -507,12 +513,16 @@ test("an issue asks read keeps the capture and the run's own approval asks, or a
       status: 200,
       body: [oldAsk, { ...own, last_reply: null }],
     });
-    for (const query of ["?thread=1", "?state=open&order=activity", "?state=closed"]) {
+    for (const query of ["?thread=1", "?state=open&order=activity"]) {
       expect(await read(query)).toMatchObject({
         status: 404,
         body: { code: "REBUILD_NOT_CAPTURED" },
       });
     }
+    expect(await read("?state=closed")).toMatchObject({
+      status: 400,
+      body: { code: "INVALID_ASK_STATE", error: "state must be all, open, or answered" },
+    });
     const reply = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
       ask_id: own.id,
       body: "More evidence.",
@@ -536,7 +546,7 @@ test("an issue asks read keeps the capture and the run's own approval asks, or a
     [200, true, "writes"],
     [404, false, undefined],
     [404, false, undefined],
-    [404, false, undefined],
+    [400, true, "writes"],
     [404, false, undefined],
   ]);
   expect(lines[0]).not.toHaveProperty("from");
@@ -3192,8 +3202,8 @@ test("a write that stores a captured document is followed by reads that answer w
 });
 
 // Catches: a captured document's versions read from the run's memory, once a write over it stored
-// it, with `named: false` and no `size`, `mime` or `sha256` where the capture gave them, as each
-// read after a write over infra4570's open-items-md listed its 510 earlier versions; and a version
+// it, with `named: false` and no `size`, `mime` or `sha256` where the capture gave them, including
+// a document with hundreds of captured versions; and a version
 // the run writes listed with `named: false` and no `size`, where Dispatch names a version it
 // stores a summary with (a non-empty one, trimmed for an edit) and gives each version the bytes
 // it stores as its `size` (docs/mutation.go versionInsert, api/artifacts.go queueFileVersion and
@@ -3662,7 +3672,7 @@ test("a write whose object a captured read holds under any route the CLI reads i
 // plain text before its router sees the request; a path whose escapes name bytes that are no
 // UTF-8, which net/http reads, made a fault too; or either answered otherwise, or kept on another
 // line. The rows run on a stand-in whose writes are answered and on one whose are not; the control,
-// the issue's read written well, is answered as before.
+// the issue's read written well, answers the issue.
 test("a request path net/http cannot unescape is answered 400 as net/http answers it, and one whose escapes are no UTF-8 as Dispatch reads it", async () => {
   const requests = [
     ["GET", "/api/v1/issues/DEMO-21%zz"],

@@ -2,8 +2,8 @@
 // through which dispatch-blocks.go answers what an edit wrote as Dispatch's edit route answers it,
 // the form for a commit whose docs package declares the method
 // (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) and an EditOutcome that
-// holds `Written string`. dispatch-blocks.ts reads those declarations in the checkout it builds
-// the program in (dispatch-blocks-glue.ts readBackGlue) and adds this form to the docs package
+// holds `Written string`. dispatch-blocks-glue.ts readBackGlue selects this form from those
+// declarations, and dispatch-blocks.ts buildDispatchBlocks adds it to the docs package
 // (`go build -overlay`); dispatch-blocks-docs-without-read-back.go is the other form. It holds the
 // calls of Dispatch's own functions alone.
 

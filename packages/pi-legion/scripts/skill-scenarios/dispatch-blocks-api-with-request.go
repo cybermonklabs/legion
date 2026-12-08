@@ -1,9 +1,10 @@
 // This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the glue through
 // which dispatch-blocks.go answers a refusal as Dispatch's routes answer it, the form for a commit
 // whose api package declares writeHandlerError(w http.ResponseWriter, r *http.Request, err error).
-// dispatch-blocks.ts reads that declaration in the checkout it builds the program in and adds the
-// form that calls it to the api package (`go build -overlay`), beside dispatch-blocks-api.go,
-// whose SkillScenariosRefusal calls it; dispatch-blocks-api-without-request.go is the other form.
+// dispatch-blocks-glue.ts glueForm selects this form from that declaration, and dispatch-blocks.ts
+// buildDispatchBlocks adds it to the api package (`go build -overlay`), beside
+// dispatch-blocks-api.go, whose SkillScenariosRefusal calls it;
+// dispatch-blocks-api-without-request.go is the other form.
 // It holds the call of Dispatch's own mapping alone, and the form's name, which the program
 // reports.
 

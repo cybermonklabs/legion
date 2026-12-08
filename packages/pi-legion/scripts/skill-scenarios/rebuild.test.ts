@@ -2267,8 +2267,8 @@ const stagedRows = (id: string, object: string | undefined) =>
     sha256: expect.any(String),
   }));
 
-// Catches: a planning case refused, as infra5576 was, for a fixed read of a route that keeps no
-// history, which Dispatch serves at no cut (400 AS_OF_NOT_SERVED to an `as_of`, 403
+// Catches: a planning case refused for a fixed read of a route that keeps no history, which
+// Dispatch serves at no cut (400 AS_OF_NOT_SERVED to an `as_of`, 403
 // AS_OF_TOKEN_NOT_SERVED to the broker's token cut at the case's time); such a read put in the
 // bundle, left off the stage's record or named there without its path or code, the reads after it
 // left out or reordered, or the run's read of it answered other than REBUILD_NOT_CAPTURED.
@@ -2331,8 +2331,8 @@ test("rebuild refuses a planning case whose fixed read Dispatch refuses 400 or 4
   }
 });
 
-// Catches: a planning case refused, as infra5518 and infra6215 were, for a search its owner made
-// that Dispatch answers 503 SEARCH_TIMEOUT at the cut, which found nothing to capture; the read put
+// Catches: a planning case refused for a search that Dispatch answers 503 SEARCH_TIMEOUT at the
+// cut, which found nothing to capture; the read put
 // in the bundle or left off the stage's record; or another 503 of the same read (SEARCH_BUSY) taken
 // for it rather than left an outage.
 test("rebuild stages a planning case whose search Dispatch answers 503 SEARCH_TIMEOUT, records it uncaptured, and leaves Dispatch unavailable for another 503", async () => {
@@ -2911,13 +2911,12 @@ test("a run refuses a parser built from another commit than the one it asks for,
   }
 });
 
-/** The commit production Dispatch served at the turns of infra5573 and infra5908
- * (worlds/owner-cases/cases.json `served`): its docs package declares none of the names the docs
- * glue's form with renderings calls (SeedRendering, ReplacementRendering, refuseCICheckText,
- * introducedCIChecks), and its api package declares writeHandlerError without the request. */
+/** A served commit whose docs package declares none of the names the docs glue's form with
+ * renderings calls (SeedRendering, ReplacementRendering, refuseCICheckText,
+ * introducedCIChecks), and whose api package declares writeHandlerError without the request. */
 const WITHOUT_RENDERINGS_SERVED = "e60a475c6b3505fe66d2b76b6726dea801915ffe";
-/** infra5573 and infra5908: each case's own commit, the one its owner works in, and the commit
- * Dispatch served at its turn, WITHOUT_RENDERINGS_SERVED for both. */
+/** Two cases' working commits, paired with a served commit that uses the docs glue without
+ * renderings (WITHOUT_RENDERINGS_SERVED). */
 const WITHOUT_RENDERINGS_CASES = [
   {
     name: "infra5573",
@@ -3014,10 +3013,9 @@ for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
   );
 }
 
-/** infra5573's plan as its owner's call 25 sent it, `dispatch artifact --content-file -`, which
- * Dispatch at the case's time, the build of its served commit, stored under another spelling: the
- * CLI's round trip refused the upload, "Dispatch stores this text under another spelling: line 18
- * ends after character 137, where Dispatch goes on with the space". */
+/** A plan whose line 18 has noncanonical trailing whitespace. The served parser stores it under
+ * another spelling, so the CLI's round trip refuses the upload with
+ * "ends after character 137, where Dispatch goes on with the space". */
 const INFRA5573_CALL_25 = path.join(import.meta.dir, "testdata", "infra5573-call-25-plan.md");
 
 /** The first line at which `stored` differs from `sent`, counted from 1: 0 where none does. */
@@ -3026,8 +3024,7 @@ function firstDifferingLine(sent: string, stored: string): number {
   return sent.split("\n").findIndex((line, index) => storedLines[index] !== line) + 1;
 }
 
-// Catches: infra5573's call 25 plan answered otherwise than Dispatch at its turn answered it, the
-// build of the commit it served then, so the run stores a plan its real owner's CLI never uploaded:
+// Catches: the noncanonical plan fixture stored despite the served parser's round-trip refusal:
 // the stand-in's round trip answering the text as given rather than through the route's own handler
 // built at the served commit, which the CLI then uploads; the docs glue's form for a commit whose
 // docs package declares none of the names its form with renderings calls answering the most
@@ -4040,8 +4037,8 @@ test("rebuild withholds a page of events whose comment event holds a pasted run,
 });
 
 /** The planning case with its agent's writes answered whose real turn also wrote to the owner's
- * issue DEMO-20 and to DEMO-24 (world.wrote), as infra6806's turn wrote to an issue filed in an
- * earlier turn: DEMO-24, under DEMO-2, a root no other key of the case reaches. */
+ * issue DEMO-20 and to DEMO-24 (world.wrote), an issue filed in an earlier turn: DEMO-24, under
+ * DEMO-2, a root no other key of the case reaches. */
 const wroteKase = RebuildCase.parse({
   ...answeredKase,
   id: "wrote-case",
@@ -4118,9 +4115,9 @@ const wroteReads = [
   "/api/v1/issues/DEMO-2/events?after=2&limit=10",
 ];
 
-// Catches: an issue a planning case's turn wrote to left out of the stage's capture, as infra6806's
-// was, so the owner's upload to it meets REBUILD_NOT_CAPTURED on the documents list
-// the CLI reads first and sends no write; a read the stage makes of a planned issue left out for
+// Catches: an issue a planning case's turn wrote to left out of the stage's capture, so the
+// owner's upload to it meets REBUILD_NOT_CAPTURED on the documents list the CLI reads first and
+// sends no write; a read the stage makes of a planned issue left out for
 // it (the issue, its documents list, a document's text, its comments, its events, an ancestor's
 // issue, comments and events), or made on another token than the cut's; such a read kept out of
 // the rule bet-992's withholding; a case that names none capturing other reads than before; or
@@ -4149,7 +4146,7 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
   expect((await readRows(run)).filter((read) => !read.captured)).toEqual([]);
 
   // The case naming no issue its turn wrote to captures the planning case's reads alone, and the
-  // same upload meets REBUILD_NOT_CAPTURED and sends no write, as infra6806's did.
+  // same upload meets REBUILD_NOT_CAPTURED and sends no write.
   let unnamed: CliRun[] = [];
   const bare = await stagePlanningRun(
     async (cwd, agent) => {
@@ -4408,17 +4405,17 @@ withGo.describe("a legion built from this checkout", () => {
   test("answers the stage's credentials scan: an act's token id in a captured read staged, a secret beside it refused by generic-api-key", async () => {
     // A token id in the canonical UUID form, from a hash. The Shannon entropy of its 36 characters
     // is 3.77 bits, above generic-api-key's bound of 3.5 (gitleaks v8.30.1), so the rule matches
-    // it and only the allowlist of an act's token id stages it. About one random UUID in twenty
-    // falls below that bound, and for such a draw the row held with the allowlist or without it.
+    // it and only the allowlist of an act's token id stages it: the row holds with that allowlist
+    // and fails without it, which a token id below the bound would not tell apart.
     const tokenId = createHash("sha256")
       .update("a token id the rebuild tests plant")
       .digest("hex")
       .slice(0, 32)
       .replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
     // The secret beside it: the sha1 of "planted-43", 40 hexadecimal digits whose characters have a
-    // Shannon entropy of 3.89 bits, above generic-api-key's bound of 3.5, so the rule refuses it.
-    // About one random draw of 40 such digits in twenty falls below that bound, and for such a
-    // draw the rule matched nothing, the case was staged and the row failed.
+    // Shannon entropy of 3.89 bits, above generic-api-key's bound of 3.5, so the rule refuses it
+    // and the case is not staged, which a secret below the bound, one the rule matches no part of,
+    // would not show.
     const plantedSecret = createHash("sha1").update("planted-43").digest("hex");
     // Each read but the issue's is answered with a comment whose author acted under a personal
     // token, as Dispatch names that token's id in the author's `act`.

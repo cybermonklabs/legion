@@ -18,10 +18,10 @@ import {
   openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
-import { SOURCE_FILES } from "./dispatch-blocks-glue";
+import { type ParserBuildForms, SOURCE_FILES } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
-import type { ParserBuildCheck, ParserBuildForms } from "./parser-build";
+import type { ParserBuildCheck } from "./parser-build";
 import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";
 import { shellWord } from "./rebuild";
 import { isJson, type Json } from "./replay-values";

@@ -1,8 +1,9 @@
 // This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the docs glue
 // through which dispatch-blocks.go answers the steps of a write that read the text alone, the form
 // for a commit whose docs package declares none of SeedRendering, ReplacementRendering,
-// refuseCICheckText and introducedCIChecks. dispatch-blocks.ts reads those declarations in the
-// checkout it builds the program in and adds this form to the docs package (`go build -overlay`),
+// refuseCICheckText and introducedCIChecks. dispatch-blocks-glue.ts docsGlueForm selects this form
+// from those declarations, and dispatch-blocks.ts buildDispatchBlocks adds it to the docs package
+// (`go build -overlay`),
 // beside dispatch-blocks-docs.go, which calls its skillScenariosCheckText and
 // skillScenariosReplaceRefusal; dispatch-blocks-docs-with-renderings.go is the other form. It
 // holds the calls of Dispatch's own functions alone, each step in the order that commit's own code

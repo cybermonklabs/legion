@@ -804,8 +804,10 @@ export class RunMemory {
           ? jsonRead(this.#withHeld(id, captured.filter(isJson)))
           : undefined;
       }
-      if (sub === "asks")
-        return issueAsksRead(state, this.#captured(`/api/v1/issues/${id}/asks`), query);
+      if (sub === "asks") {
+        const listed = this.#captured(`/api/v1/issues/${id}/asks`);
+        return issueAsksRead(state, listed, query, (raw) => this.#parser.askState(raw));
+      }
       if (!filed) return undefined;
       if (sub === "handoffs") return jsonRead([]);
       if (sub === "messages") {

@@ -9,6 +9,8 @@ import { z } from "zod";
 import { captureDispatch } from "./dispatch-capture";
 import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
+import type { CapturedRead } from "./owner-cases-contracts";
+import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
@@ -209,6 +211,21 @@ test("the stage closes turn-specific reads over outside-fixed-set document block
   ).toHaveLength(1);
   expect(requested.some(({ route }) => route === "/api/v1/issues/DEMO-99")).toBe(false);
   expect(requested.some(({ route }) => route === "/api/v1/artifacts/outside")).toBe(false);
+});
+
+// Catches a captured artifact read Dispatch answered otherwise than 200 read as the artifact, so
+// a body that names a document's kind has the stage follow the text of an artifact Dispatch did
+// not answer. The control is the same read answered 200.
+test("the stage follows a document's text only from an artifact read Dispatch answered 200", () => {
+  const artifact = (id: string, status: number): CapturedRead => ({
+    path: `/api/v1/artifacts/${id}`,
+    status,
+    contentType: "application/json",
+    body: JSON.stringify({ id, kind: "doc" }),
+  });
+  const reads = caseWorldReads(input, [artifact("answered", 200), artifact("unanswered", 404)]);
+  expect(reads).toContain("/api/v1/artifacts/answered/text?blocks=true");
+  expect(reads).not.toContain("/api/v1/artifacts/unanswered/text?blocks=true");
 });
 
 // Catches a stage that leaves Dispatch's ids out, so an edit anchored on an earlier read misses.

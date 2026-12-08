@@ -2,10 +2,11 @@
 // glue through which dispatch-blocks.go refuses an upload of a file or an image under the name of
 // an issue's document that plays a role as Dispatch's upload route refuses it, the form for a
 // commit whose api package declares fileUnderRoleNameRefusal(target artifactTarget, kind, name
-// string, found *model.Artifact, minted string) error. dispatch-blocks.ts reads that declaration
-// in the checkout it builds the program in (parserDeclarations) and adds this form to the api
-// package (`go build -overlay`); dispatch-blocks-api-without-role-name.go is the other form. It
-// holds the call of Dispatch's own refusal alone.
+// string, found *model.Artifact, minted string) error. dispatch-blocks-glue.ts declarationsOf
+// reads that declaration in the checkout the program is built in, roleNameGlue chooses this form
+// by it, and dispatch-blocks.ts buildDispatchBlocks adds this form to the api package
+// (`go build -overlay`); dispatch-blocks-api-without-role-name.go is the other form. It holds the
+// call of Dispatch's own refusal alone.
 
 package api
 

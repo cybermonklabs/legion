@@ -9,7 +9,8 @@
 // (SkillScenariosKindMismatch), gives the role a document at a slug takes
 // (SkillScenariosDocumentRole), answers Dispatch's two round trips through their own handlers
 // (SkillScenariosRoundTrip), reads an event list's query as its route reads it
-// (SkillScenariosEventQuery), and answers the position a single comment read gives its anchor's
+// (SkillScenariosEventQuery) and the state an issue's asks list lists by as its route reads it
+// (SkillScenariosAskState), and answers the position a single comment read gives its anchor's
 // block through that read's own step (SkillScenariosAnchorPosition).
 //
 // Three steps a commit's api package declares in more than one way are each a glue of its own,
@@ -169,6 +170,15 @@ func SkillScenariosEventQuery(query string) error {
 	request.URL.RawQuery = query
 	_, err := parseEventListOptions(request)
 	return err
+}
+
+// SkillScenariosAskState is the state GET /api/v1/issues/{key}/asks lists by for query, its raw
+// query, as that route reads it before it reads the issue (listIssueAsks' parseAskListState), or
+// that read's refusal.
+func SkillScenariosAskState(query string) (string, error) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/asks", nil)
+	request.URL.RawQuery = query
+	return parseAskListState(request)
 }
 
 // skillScenariosHeldDocument is the document service of a server whose one document is tree, a
