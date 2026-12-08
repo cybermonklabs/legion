@@ -25,19 +25,12 @@ const (
 	backupWaitMinutes = 30
 )
 
-// fargateDefinition registers <name>-<part>, a Fargate task definition of family with the given
-// size, roles (no task role when nil), containers and volumes, after waits.
-func (b *dispatchBuild) fargateDefinition(part, family, cpu, memory string, execution, task *iam.Role,
-	containers pulumi.StringOutput, volumes ecs.TaskDefinitionVolumeArray, tagService string, waits []pulumi.Resource, extra ...pulumi.ResourceOption,
+// fargateDefinition registers <name>-<part>, the Fargate task definition t with volumes, after
+// waits.
+func (b *dispatchBuild) fargateDefinition(part string, t fargateTask, volumes ecs.TaskDefinitionVolumeArray,
+	waits []pulumi.Resource, extra ...pulumi.ResourceOption,
 ) (*ecs.TaskDefinition, error) {
-	args := &ecs.TaskDefinitionArgs{
-		Family: pulumi.String(family), Cpu: pulumi.String(cpu), Memory: pulumi.String(memory),
-		NetworkMode: pulumi.String("awsvpc"), RequiresCompatibilities: pulumi.StringArray{pulumi.String("FARGATE")},
-		ExecutionRoleArn: execution.Arn, ContainerDefinitions: containers, Tags: b.tags(tagService),
-	}
-	if task != nil {
-		args.TaskRoleArn = task.Arn
-	}
+	args := t.args()
 	if len(volumes) > 0 {
 		args.Volumes = volumes
 	}
@@ -104,8 +97,10 @@ func (b *dispatchBuild) newRestore() error {
 		}}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 	b.restoreLogs = logs
-	b.restoreTask, err = b.fargateDefinition("restore-task", b.s.physical("restore"), "256", "512", b.roles.restore, task,
-		definitions, nil, "-restore", waits)
+	b.restoreTask, err = b.fargateDefinition("restore-task", fargateTask{
+		family: b.s.physical("restore"), cpu: "256", memory: "512", executionRoleArn: b.roles.restore.Arn, taskRoleArn: task.Arn,
+		containerDefinitions: definitions, tags: b.tags("-restore"),
+	}, nil, waits)
 	return err
 }
 
@@ -137,8 +132,10 @@ func (b *dispatchBuild) newBackfill() error {
 		}}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 	b.backfillLogs = logs
-	b.backfillTask, err = b.fargateDefinition("backfill-files-task", b.s.physical("backfill-files"), "256", "512",
-		b.roles.backfill, task, definitions, nil, "-files", waits)
+	b.backfillTask, err = b.fargateDefinition("backfill-files-task", fargateTask{
+		family: b.s.physical("backfill-files"), cpu: "256", memory: "512", executionRoleArn: b.roles.backfill.Arn, taskRoleArn: task.Arn,
+		containerDefinitions: definitions, tags: b.tags("-files"),
+	}, nil, waits)
 	return err
 }
 
@@ -203,8 +200,10 @@ func (b *dispatchBuild) newAssetCopy() error {
 			},
 		}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
-	copyTask, err := b.fargateDefinition("asset-copy-task", s.physical("asset-copy"), "256", "512", execution, task,
-		definitions, scratchVolumes(volume), "-assets", []pulumi.Resource{attachment, write})
+	copyTask, err := b.fargateDefinition("asset-copy-task", fargateTask{
+		family: s.physical("asset-copy"), cpu: "256", memory: "512", executionRoleArn: execution.Arn, taskRoleArn: task.Arn,
+		containerDefinitions: definitions, tags: b.tags("-assets"),
+	}, scratchVolumes(volume), []pulumi.Resource{attachment, write})
 	if err != nil {
 		return err
 	}
@@ -294,8 +293,10 @@ func (b *dispatchBuild) newBackup() error {
 		}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 	b.backupLogs = logs
-	b.backupTask, err = b.fargateDefinition("backup-task", s.physical("backup"), "256", "1024", b.roles.backup, task,
-		definitions, scratchVolumes(volume), "-backup", []pulumi.Resource{attachment, read, write})
+	b.backupTask, err = b.fargateDefinition("backup-task", fargateTask{
+		family: s.physical("backup"), cpu: "256", memory: "1024", executionRoleArn: b.roles.backup.Arn, taskRoleArn: task.Arn,
+		containerDefinitions: definitions, tags: b.tags("-backup"),
+	}, scratchVolumes(volume), []pulumi.Resource{attachment, read, write})
 	if err != nil {
 		return err
 	}
@@ -346,7 +347,7 @@ func (b *dispatchBuild) newBackup() error {
 		EcsTarget: cloudwatch.EventTargetEcsTargetArgs{
 			TaskDefinitionArn: b.backupTask.Arn, LaunchType: pulumi.String("FARGATE"), TaskCount: pulumi.Int(1),
 			NetworkConfiguration: cloudwatch.EventTargetEcsTargetNetworkConfigurationArgs{
-				Subnets: b.subnets(), SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
+				Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
 			},
 		},
 	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{runTask}))...); err != nil {

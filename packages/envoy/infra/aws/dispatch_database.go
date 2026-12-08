@@ -185,11 +185,10 @@ func (b *dispatchBuild) newBootstrap() error {
 				{Key: "logConfiguration", Value: awslogs(v[3].(string), v[5].(string), container)},
 			}}, core.PyJSONOptions{EnsureASCII: true}), nil
 		}).(pulumi.StringOutput)
-	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("bootstrap-task"), &ecs.TaskDefinitionArgs{
-		Family: pulumi.String(s.physical("bootstrap")), Cpu: pulumi.String("256"), Memory: pulumi.String("512"),
-		NetworkMode: pulumi.String("awsvpc"), RequiresCompatibilities: pulumi.StringArray{pulumi.String("FARGATE")},
-		ExecutionRoleArn: b.roles.bootstrap.Arn, ContainerDefinitions: definitions, Tags: b.tags("-db"),
-	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attachment, read}))...)
+	task, err := b.fargateDefinition("bootstrap-task", fargateTask{
+		family: s.physical("bootstrap"), cpu: "256", memory: "512", executionRoleArn: b.roles.bootstrap.Arn,
+		containerDefinitions: definitions, tags: b.tags("-db"),
+	}, nil, []pulumi.Resource{attachment, read})
 	if err != nil {
 		return err
 	}
@@ -211,7 +210,7 @@ func (b *dispatchBuild) newBootstrap() error {
 func (b *dispatchBuild) runOnce(part string, task *ecs.TaskDefinition, logs *cloudwatch.LogGroup, t onceTask,
 	timeout string, triggers pulumi.Array, opts ...pulumi.ResourceOption,
 ) (*local.Command, error) {
-	script := pulumi.All(b.cluster, task.Arn, b.taskGroup, logs.Name, b.subnets(), b.region).ApplyT(func(v []any) string {
+	script := pulumi.All(b.cluster, task.Arn, b.taskGroup, logs.Name, b.subnetIds, b.region).ApplyT(func(v []any) string {
 		t.cluster, t.taskDefinitionArn, t.securityGroup, t.logGroup, t.subnets, t.region =
 			v[0].(string), v[1].(string), v[2].(string), v[3].(string), v[4].([]string), v[5].(string)
 		if t.passing != nil {
