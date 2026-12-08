@@ -1,7 +1,5 @@
 package pmdoc
 
-//ci:reads packages/envoy/internal/dispatch/pmdoc/testdata/ask-block-scanner.json `packages/envoy/internal/dispatch/pmdoc/question_blocks_test.go#TestQuestionBlocksReadTheAskBlocksPmdocReads` reads it at testdata/ask-block-scanner.json: the corpus of the two block scanners, which `packages/contracts/src/dispatch-block-ref.test.ts` reads as well
-
 import (
 	"encoding/json"
 	"os"
@@ -55,8 +53,8 @@ func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 				}
 				var parsed []string
 				Walk(tree, func(node *Node) bool {
-					if id, _ := node.Attrs[BlockIDAttr].(string); node.Type == "ask" {
-						parsed = append(parsed, id)
+					if node.Type == "ask" {
+						parsed = append(parsed, node.ID())
 					}
 					return true
 				})

@@ -19,6 +19,7 @@ import {
 } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { holdReadThrough } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
@@ -30,12 +31,14 @@ import type {
   Comment,
   CreateCommentInput,
 } from "../../api/types";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import {
   type FormRefusalPress,
   pressOn,
@@ -54,13 +57,15 @@ import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
+import { readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
-import { invalidateOwnerReads } from "./owner-reads";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
+import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
@@ -79,7 +84,7 @@ interface UseAskAnswerFormOptions {
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
   /** Called once the server has recorded the reader's answer from this card. */
-  onAnswered?: (id: string) => void;
+  onAnswered?: AskAnswered;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
@@ -117,6 +122,7 @@ function withRefusalReason(reason: string, note: string): string {
  *  label names it (`questionWords`), and where and for which version it was pressed, which a
  *  refusal of the form gives its focus back to (`pressOn`). */
 interface AnswerPress extends AskPress {
+  readonly inboxSend: boolean;
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
   readonly questionWords: string;
@@ -164,6 +170,8 @@ export interface AskAnswerForm {
    *  Read from the form as a refusal found it while the form refuses
    *  (`refusedWhileOut`). */
   readonly answerRefusal: string | null;
+  /** Whether the server write itself is out, not the read after it. */
+  readonly answerWriting: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
   readonly changing: boolean;
@@ -181,6 +189,8 @@ export interface AskAnswerForm {
   readonly edits: AskEditWithTrees[];
   /** Dispatch's refusal of this form's Approve for the form of The Spec, kept for the ask. */
   readonly formRefusal: ApiError | null;
+  readonly inInbox: boolean;
+  readonly onFormAttached: (form: HTMLFormElement) => void;
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
@@ -216,6 +226,7 @@ export interface AskAnswerForm {
   readonly takeFormRefusalFocus: (root: Element | null) => boolean;
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
+  readonly unsettled: string | undefined;
   readonly unsentAnswer: string;
   /** The files pasted or dropped into the answer box, each uploaded and its text added to the
    *  answer of the ask it was pasted under. */
@@ -317,6 +328,11 @@ export function useAskAnswerForm({
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
+  const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
+  // Inside an Inbox the Inbox holds the answer by ask (`AskAnswerWritesContext`): every card of
+  // the ask reads that one write, through the read of the Inbox after an Inbox Send too
+  // (`useInboxSendHold`).
+  const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
@@ -410,9 +426,16 @@ export function useAskAnswerForm({
       return answer(press.ask.id, press.input, bounds);
     },
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
-    // no open row there to take out.
-    removesRow: (press) => !changesAnswer(press),
+    // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
+    // it, since Dispatch dismisses the thread for its writer as it records the answer.
+    removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
+    refreshesUnanswered: (press) => press.inboxSend,
+    onPress: (press) => {
+      if (!press.inboxSend) return;
+      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press);
+    },
     onError: (error, press) => {
+      if (press.inboxSend) inboxHost?.onAskSendRefused(press);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         if (drawnFor(press)) {
           setAskChanged(true);
@@ -450,7 +473,7 @@ export function useAskAnswerForm({
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (updatedAsk, press) => {
+    onSuccess: (updatedAsk, press, focus) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
@@ -478,11 +501,37 @@ export function useAskAnswerForm({
                 }
           );
         }
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-        void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       }
-      if (!changed) onAnswered?.(press.ask.id);
-      invalidateOwnerReads(queryClient, press.ask);
+      if (!press.inboxSend) {
+        if (changed || updatedAsk === null) {
+          void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+          void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
+        }
+        if (!changed) onAnswered?.(press.ask.id);
+        invalidateOwnerReads(queryClient, press.ask);
+        return;
+      }
+      const keys = ownerListKeys(press.ask);
+      // An answer on an issue document can also change the decision block's stored content.
+      const blockDocument = press.ask.block_artifact?.id;
+      if (press.ask.issue_key !== null && blockDocument !== undefined) {
+        keys.push(["artifact", blockDocument]);
+      }
+      if (changed || updatedAsk === null) {
+        keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
+      }
+      for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      const readBack = holdReadThrough(
+        queryClient,
+        askSendReadKey("answer", press.ask.id),
+        readInboxAfterSend(queryClient),
+        focus
+      );
+      if (!changed) {
+        if (inboxHost === null) onAnswered?.(press.ask.id);
+        else inboxHost.onAskSendLanded(press, readBack);
+      }
+      return readBack;
     },
   });
   // A question back carries its ask as an answer does, for the same reason, and inside an Inbox
@@ -574,7 +623,14 @@ export function useAskAnswerForm({
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
-  const isSubmitting = mutation.isPending || clarification.isPending;
+  // Answer is held as the Inbox holds its answer (`useInboxSendHold`), and says "Answering…" only
+  // while the write itself is out; outside an Inbox, while the form's own write is out.
+  const answerPending = inboxHold?.pending ?? mutation.isPending;
+  const answerWriting = inboxHold?.writing ?? mutation.isPending;
+  // The hold keeps the hand-off of the press live as long, so a form that leaves with its row
+  // hands the focus on as the press's doing (`causedByReader`).
+  useHeldThroughAnswer(inInbox && mutation.variables?.ask.id === ask.id && answerPending);
+  const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
   // submit button silently dead.
@@ -621,6 +677,7 @@ export function useAskAnswerForm({
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
+        inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
         timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
@@ -679,7 +736,7 @@ export function useAskAnswerForm({
     const text = answerText.trim();
     submitGuard.guard(() => clarification.mutate({ ask, questionWords: question.line(), text }));
   };
-  const completed = changing ? null : recordedAsk;
+  const completed = changing || inboxHold?.pending === true ? null : recordedAsk;
   // What the reader typed and no form will ever send: the question closed under them - withdrawn,
   // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
   // it where they can read and copy it, since the box it was in has gone. Their own answer is not
@@ -719,7 +776,7 @@ export function useAskAnswerForm({
   const waitsForRead = !tooltips;
   // The newest write of the form that has landed, by when it was sent: 0 while none has.
   const landedWrite = Math.max(
-    mutation.isSuccess ? mutation.submittedAt : 0,
+    !inInbox && mutation.isSuccess ? mutation.submittedAt : 0,
     clarification.isSuccess ? clarification.submittedAt : 0
   );
   // The landing is recorded while rendering, React's pattern for state derived from a change: an
@@ -771,6 +828,7 @@ export function useAskAnswerForm({
     answerRefusal: shown.answerRefusal,
     answers,
     answerText,
+    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -782,8 +840,10 @@ export function useAskAnswerForm({
     displayedAsk,
     edits,
     formRefusal: formRefusal ?? null,
+    inInbox,
     isApproval,
     mutation,
+    onFormAttached,
     otherSelected,
     questionReads: question.reads,
     reasonFieldShownBefore,
@@ -804,6 +864,7 @@ export function useAskAnswerForm({
     takeFormRefusalFocus: takeRefusalFocus,
     toggleOther,
     threadQuery,
+    unsettled: inInbox ? inboxHold?.unsettled : undefined,
     unsentAnswer,
     upload,
   };

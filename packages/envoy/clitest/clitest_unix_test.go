@@ -76,7 +76,7 @@ func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *tes
 func TestConformanceFailsWhileAProcessItStartedHoldsTheOutputPastTheBound(t *testing.T) {
 	t.Parallel()
 	requireFails(t, outputHeldPastTheRun, "", []string{"help"},
-		"clitest.test -h: exited, but a process it started was still running 1m0s after the run began",
+		binaryName+" -h: exited, but a process it started was still running 1m0s after the run began",
 		"--- PASS: TestConformanceChild/complete (",
 	)
 }

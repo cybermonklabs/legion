@@ -16,11 +16,9 @@ import (
 // troubleshootingExtract is the copy of the troubleshooting page's refusal table committed beside
 // this package: the heading of docs/site/src/content/docs/legion/troubleshooting.md's section on a
 // daemon that will not start, and the table under it, in the page's own bytes. The rows are read
-// there and never in the page itself: a test that reads the page puts the page in this job's
-// filter - a declared read applies to every compiled source file of a run - and a documentation
-// edit would then start the whole daemon Go lane. What holds the copy to the page is
-// internal/textcheck's TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable, in the job
-// whose subject is a file's words (INFRA-1413); the copy's header says the rest.
+// there and never in the page itself. internal/textcheck's
+// TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable holds the copy to the page;
+// the copy's header says the rest.
 const troubleshootingExtract = "troubleshooting_refusals_extract.txt"
 
 // daemonWillNotStart is the heading of the refusal table every row below is taken from.

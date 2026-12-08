@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -682,7 +683,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 // calling it would prove nothing. The population steps, which are the settings' own, must stay
 // idle in the same pass.
 func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 5)
 
@@ -760,7 +761,7 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 // which is the defect this issue exists to fix (its own witness, example-org/deployment#2131
 // for INFRA-1219, merged at 2026-11-05T01:09:12Z with head 0018f0a1af2f, is such a row).
 func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 60)
 	own := seedGadgetsIssue(t, ctx, pool, 60)
@@ -822,7 +823,7 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 // and not the arm's `issue_key is null`: a row this pass credited would leave the arm on its
 // issue alone, while this row stays in every way the arm reads but the rule it is stamped with.
 func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 61)
 	// acme/gadgets is the default of a project of its own, as in the test above: what makes the
@@ -1110,9 +1111,12 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 // try; in each the cause is the client's, which reaches the attempt before the pass's own note.
 // A page GitHub answers 502 once and then reads is a page read, whose dropped note is no failure,
 // and a pull request of a deleted repository is an answer the pass takes as data, marking it
-// unfetchable: each records succeeded.
+// unfetchable: each records succeeded. Each row's pass reads its moment from a fake clock of its
+// own (Reconcile.clock) and waits on it between a page's tries; the row moves the fake past each
+// wait once the pass has armed it (movePastPageRetries), so the rows run beside each other and
+// beside the package's other tests.
 func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	answer := func(status int, message string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
@@ -1330,6 +1334,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		},
 	}} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			seedDeliverySettings(t, ctx, pool)
 			fake := newFakeGitHub(t)
@@ -1346,9 +1351,12 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				}
 				options = append(options, githubapp.WithLimits(limits))
 			}
-			pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(options...), events.NewBroker(), unrenamed()))
+			reconcile := NewReconcile(pool, fake.newTestClient(options...), events.NewBroker(), unrenamed())
+			waits := clocktest.New(time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC))
+			reconcile.clock = waits
+			pass, reads := leasedReconciles(t, ctx, pool, reconcile)
 
-			pass()
+			movePastPageRetries(t, waits, pass)
 
 			got := reads.take()
 			if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile {
@@ -1381,7 +1389,9 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 // A leased reconcile pass reads a stored pull request whose first page of commits is past
 // githubapp's generic 1 MiB response limit -- 100 commits of 20,000-character messages, about
 // 2 MB -- and records succeeded: the pull request's attribution inputs are stored with the
-// session trailers of both pages.
+// session trailers of both pages. Its client ends each call at the test's give-up
+// (newHoldingClient): under -race the page takes seconds to read, and on a loaded machine its read
+// can pass the client's own 20 s.
 func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1403,7 +1413,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 			encodeCommitPage(t, w, []string{"fix: the last step\n\nOmp-Session: ses-last"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), unrenamed()))
 
 	pass()
 
@@ -1421,7 +1431,9 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 // *ResponseTooLargeError for that page as its cause, it stores the inputs of the other pull
 // request, and it leaves the large one's unread for a later pass. The pass itself succeeds, with
 // no last_error: a pass that stopped on the large pull request, in place of skipping it, would
-// record that failure there (recordRead).
+// record that failure there (recordRead). Its client ends each call at the test's give-up
+// (newHoldingClient): at the client's own 20 s, a read of the 16 MiB page that a loaded machine
+// slows past that bound records context.DeadlineExceeded as the cause, not the limit.
 func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1439,7 +1451,7 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), unrenamed()))
 
 	pass()
 
