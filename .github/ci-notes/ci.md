@@ -4864,7 +4864,7 @@ Neither is a skip: a job an `if:` holds back on a run that is not cancelled is `
 skipped job's check run is a passing required check.
 `always()` stays true on a cancelled run, and can start the verdict on a runner after the cancel.
 The cancellation rule in ci_workflow_rules.py refuses calls of `always()` in the job condition of
-any job that can carry ci-ok: one whose id is ci-ok and that has no `name:`, one whose plain
+any job of ci.yaml that can carry ci-ok: one whose id is ci-ok and that has no `name:`, one whose plain
 `name:` is ci-ok, and one whose `name:` expression holds ci-ok among its single-quoted literal
 arms, which `.github/scripts/ci_filter_coverage.py#quoted_names` reads as the names it can
 evaluate to.

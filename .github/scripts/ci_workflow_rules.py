@@ -7,12 +7,15 @@ that no other workflow of this repository runs on a merge group, and what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
 which calls it, and the program checks of .dispatch/spec must hold. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
-engine beside them; check-ci-filters.sh's header numbers them 7, 10, 12, 11, 13, 14, 16, 25 and 27, and
+engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25 and 27,
+with rule 7's verdict-cancellation clause, and
 ci_filter_coverage.main()
 is what runs them, over the documents it already loaded where the rule reads only those - the
 rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the
-verdict-cancellation rule over ci.yaml alone too, since the jobs that can carry ci-ok are jobs
-of ci.yaml and it reads their job-level `if:`; the cache
+verdict-cancellation rule over ci.yaml alone too, since it guards the jobs of ci.yaml that can
+carry ci-ok, through their job-level `if:` (a job of another workflow that can carry ci-ok, such
+as .github/workflows/large-pr-lanes.yaml's ci-ok job, is outside it, and nothing here refuses
+`always()` in that job's `if:`); the cache
 rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
 and over every other workflow of the directory, which it reads itself, for the key and paths,
 since a release build's restore misses as silently; the push-condition rule over
