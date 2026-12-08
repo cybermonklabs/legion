@@ -45,14 +45,18 @@
  * finds, a set the Go renderer defines the same way. Where a line ending cannot stand (a table
  * cell, an ATX heading), the default writes a space for the break, and no two spaces replace it.
  * Writer only: a parse runs no handler.
- * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler
- * that writes as the default does, in their markdown writer's `handlers`.
+ * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler,
+ * in their markdown writer's `handlers`. That `root` first writes the tree's formula boundaries
+ * (`withMathBoundaries` from `./math`), since a writer's options replace the `root` handler math's
+ * writer extension would give, then reads which HTML stands on a hard break's line, from the tree
+ * as those boundaries left it, and writes as the default does.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { withMathBoundaries } from "./math.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.
@@ -396,10 +400,10 @@ function htmlAfterBreakHandler(
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
- *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open. */
+ *  HTML the break leaves its line ending for the HTML to write. The `root` handler writes the
+ *  formula boundaries (`withMathBoundaries`), then finds the HTML on the lines hard breaks open. */
 export const hardBreakHandlers = {
-  root: rootHandler,
+  root: withMathBoundaries(rootHandler),
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
 };

@@ -52,22 +52,14 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	keep("complete held group with verb", doc(para(formula(`\text{\verb|$|}`), text("}"))), "$\\text{\\verb|$|}$}\n")
 	hardbreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 	keep("real line ending", doc(para(formula(`\text{a`), hardbreak, text("}"))), "$\\text{a$\\\n}\n")
-	// The two rows below hold a hard break before inline HTML, which the browser's spelling of each
-	// reads back as the text `\ `: its writer writes the break's line ending right before the HTML
-	// as a space, so that the HTML stays inline, and the HTML's `}` then stands on the formula's
-	// line. Go writes no spelling of the comment's row. A change that makes both writers keep a
-	// hard break before inline HTML updates these two rows.
-	afterBreak := func(value string) (tree, browserCanonical *Node) {
-		html := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
-		return doc(para(formula(`\text{a`), hardbreak, html)), doc(para(formula(`\text {a`), text(`\ `), html))
+	// Both writers keep a hard break's line ending before inline HTML, so the HTML's `}` stands on
+	// a later line than the formula and leaves its source as it is. The comment goes four spaces
+	// past the paragraph's content, where it opens no block of HTML.
+	inlineHTML := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
 	}
-	rawHTML, rawHTMLRead := afterBreak(`<i data-x="}">`)
-	rows = append(rows, mathBoundaryRow{name: "hard break before raw HTML", tree: rawHTML, canonical: rawHTML,
-		written: "$\\text{a$\\\n<i data-x=\"}\">\n", browserWritten: "$\\text {a$\\ <i data-x=\"}\">\n", browserCanonical: rawHTMLRead})
-	comment, commentRead := afterBreak(`<!-- } -->`)
-	rows = append(rows, mathBoundaryRow{name: "hard break before an HTML comment", tree: comment, canonical: commentRead,
-		// No Go spelling: Go writes the comment at a line's start, where it opens an HTML block.
-		written: "", browserWritten: "$\\text {a$\\ <!-- } -->\n"})
+	keep("hard break before raw HTML", doc(para(formula(`\text{a`), hardbreak, inlineHTML(`<i data-x="}">`))), "$\\text{a$\\\n<i data-x=\"}\">\n")
+	keep("hard break before an HTML comment", doc(para(formula(`\text{a`), hardbreak, inlineHTML(`<!-- } -->`))), "$\\text{a$\\\n    <!-- } -->\n")
 	image := func(src, alt string) *Node {
 		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
 	}

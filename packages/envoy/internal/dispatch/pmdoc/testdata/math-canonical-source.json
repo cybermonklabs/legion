@@ -2486,37 +2486,7 @@
           }
         ]
       },
-      "written": "$\\text{a$\\\n<i data-x=\"}\">\n",
-      "browser_written": "$\\text {a$\\ <i data-x=\"}\">\n",
-      "browser_canonical": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "\\text {a"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "\\ "
-              },
-              {
-                "type": "html",
-                "attrs": {
-                  "value": "<i data-x=\"}\">"
-                }
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$\\text{a$\\\n<i data-x=\"}\">\n"
     },
     {
       "name": "hard break before an HTML comment",
@@ -2562,13 +2532,15 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a"
+                    "text": "\\text{a"
                   }
                 ]
               },
               {
-                "type": "text",
-                "text": "\\ "
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
               },
               {
                 "type": "html",
@@ -2580,8 +2552,7 @@
           }
         ]
       },
-      "written": "",
-      "browser_written": "$\\text {a$\\ <!-- } -->\n"
+      "written": "$\\text{a$\\\n    <!-- } -->\n"
     },
     {
       "name": "image alt brace",

@@ -6,6 +6,7 @@ import { $nodeSchema, $prose } from "@milkdown/kit/utils";
 import type { Literal, Root } from "mdast";
 import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
+import type { Handle } from "mdast-util-to-markdown";
 import { math } from "micromark-extension-math";
 import type {
   Code,
@@ -1181,7 +1182,8 @@ interface BoundaryBrace {
 }
 
 // Only serializer-owned image nodes enter this map. The default image writer keeps its own
-// escaping; its label's safe() call adds these context-dependent escapes without changing alt.
+// escaping; its label's safe() call adds these context-dependent escapes without changing alt
+// (`withMathBoundaries`).
 const escapedImageAltBraces = new WeakMap<object, Set<number>>();
 
 function hasTextGroupCandidate(node: MathWriteNode): boolean {
@@ -1190,6 +1192,52 @@ function hasTextGroupCandidate(node: MathWriteNode): boolean {
     if (hasTextGroupCandidate(child)) return true;
   }
   return false;
+}
+
+/**
+ * A markdown writer's `root` handler: `root`, after the tree's formula boundaries are written
+ * (`writeMathBoundaries`), with an image handler that adds the alt escapes they need
+ * (`escapedImageAltBraces`). A writer's options replace an extension's handler of the same type,
+ * and both entry points give their writer a `root` handler (`hardBreakHandlers` in
+ * ./hard-break-before-html.ts), which therefore composes this one around its own.
+ */
+export function withMathBoundaries(root: Handle): Handle {
+  return (node, parent, state, info) => {
+    const writeImage = state.handlers.image;
+    state.handlers.image = Object.assign(
+      (...args: Parameters<typeof writeImage>) => {
+        const [image, imageParent, imageState, imageInfo] = args;
+        const offsets = escapedImageAltBraces.get(image);
+        if (offsets === undefined) return writeImage(image, imageParent, imageState, imageInfo);
+        const safe = imageState.safe;
+        imageState.safe = (value, config) => {
+          const written = safe.call(imageState, value, config);
+          if (imageState.stack[imageState.stack.length - 1] !== "label") return written;
+          const parts: string[] = [];
+          let sourceAt = -1;
+          let from = 0;
+          for (let at = 0; at < written.length; at++) {
+            if (written.charAt(at) !== "}") continue;
+            sourceAt = (value ?? "").indexOf("}", sourceAt + 1);
+            if (!offsets.has(sourceAt)) continue;
+            parts.push(written.slice(from, at), "\\");
+            from = at;
+          }
+          if (parts.length === 0) return written;
+          parts.push(written.slice(from));
+          return parts.join("");
+        };
+        try {
+          return writeImage(image, imageParent, imageState, imageInfo);
+        } finally {
+          imageState.safe = safe;
+        }
+      },
+      { peek: () => "!" }
+    );
+    writeMathBoundaries(node as MathWriteNode);
+    return root(node, parent, state, info);
+  };
 }
 
 /**
@@ -1204,7 +1252,7 @@ function writeMathBoundaries(root: MathWriteNode): void {
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
       if (!hasTextGroupCandidate(node)) return;
       const lineBreaks = !cell && (node.type !== "heading" || (node.depth ?? 1) <= 2);
-      const scan = new MathBoundaryScan(cell, lineBreaks);
+      const scan = new MathBoundaryScan(cell, lineBreaks, node.type === "paragraph");
       scan.walk(node);
       scan.finish(node);
     } else {
@@ -1222,7 +1270,8 @@ class MathBoundaryScan {
 
   constructor(
     private readonly cell: boolean,
-    private readonly lineBreaks: boolean
+    private readonly lineBreaks: boolean,
+    private readonly paragraph: boolean
   ) {}
 
   walk(node: MathWriteNode, next?: MathWriteNode): void {
@@ -1238,9 +1287,11 @@ class MathBoundaryScan {
         this.bytes(node.value ?? "");
         return;
       case "break":
-        // The writer writes a line ending right before raw HTML as a space, so that the HTML stays
-        // inline (mdast-util-to-markdown's containerPhrasing): the written line goes on there.
-        if (this.lineBreaks && next?.type !== "html") this.endLine();
+        // A paragraph's writer keeps a hard break's line ending before raw HTML too
+        // (./hard-break-before-html.ts). A setext heading's writes it there as a space, so that
+        // the HTML stays inline (mdast-util-to-markdown's containerPhrasing): the written line
+        // goes on there.
+        if (this.lineBreaks && (this.paragraph || next?.type !== "html")) this.endLine();
         return;
       case "image":
         this.bytes(node.alt ?? "", node);
@@ -1282,7 +1333,8 @@ class MathBoundaryScan {
 
   /**
    * Reads the bytes of `value`. `beforeHtml` is whether raw HTML follows it: a line ending that
-   * ends `value` is then written as a space, as a break is there.
+   * ends `value` is then written as a space, so that the HTML stays inline
+   * (mdast-util-to-markdown's containerPhrasing), in a paragraph as in a heading.
    */
   private bytes(value: string, text?: MathWriteNode, beforeHtml = false): void {
     let start = 0;
@@ -1599,45 +1651,11 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
     data.fromMarkdownExtensions ??= [];
     data.fromMarkdownExtensions.push(mathFromMarkdown(), fromMarkdown);
   }
+  // The formula boundaries are written from the writer's own `root` handler, which
+  // `withMathBoundaries` wraps: a writer's options replace an extension's `root`.
   data.toMarkdownExtensions ??= [];
   data.toMarkdownExtensions.push({
     handlers: {
-      root: (node, _parent, state, info) => {
-        const writeImage = state.handlers.image;
-        state.handlers.image = Object.assign(
-          (...args: Parameters<typeof writeImage>) => {
-            const [image, parent, imageState, imageInfo] = args;
-            const offsets = escapedImageAltBraces.get(image);
-            if (offsets === undefined) return writeImage(image, parent, imageState, imageInfo);
-            const safe = imageState.safe;
-            imageState.safe = (value, config) => {
-              const written = safe.call(imageState, value, config);
-              if (imageState.stack[imageState.stack.length - 1] !== "label") return written;
-              const parts: string[] = [];
-              let sourceAt = -1;
-              let from = 0;
-              for (let at = 0; at < written.length; at++) {
-                if (written.charAt(at) !== "}") continue;
-                sourceAt = (value ?? "").indexOf("}", sourceAt + 1);
-                if (!offsets.has(sourceAt)) continue;
-                parts.push(written.slice(from, at), "\\");
-                from = at;
-              }
-              if (parts.length === 0) return written;
-              parts.push(written.slice(from));
-              return parts.join("");
-            };
-            try {
-              return writeImage(image, parent, imageState, imageInfo);
-            } finally {
-              imageState.safe = safe;
-            }
-          },
-          { peek: () => "!" }
-        );
-        writeMathBoundaries(node as unknown as MathWriteNode);
-        return state.containerFlow(node, info);
-      },
       dispatchMathBrace: Object.assign(() => "\\}", { peek: () => "\\" }),
       math_inline: (node, _parent, state) => {
         // The canonical source reads back as itself; the live editor keeps the source as typed.

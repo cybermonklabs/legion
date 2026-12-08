@@ -268,8 +268,8 @@ test("soft breaks keep the formula boundary on the same written line", async () 
   expect([...named], "the named boundary rows that no row of the shared file holds").toEqual([]);
 });
 
-// The writer writes a line ending that ends a text right before raw HTML as a space, as it writes
-// a hard break's there, so the HTML's `}` stands on the formula's written line.
+// Text's line ending immediately before raw HTML is written as a space, unlike a hard break.
+// The HTML's `}` therefore remains on the formula's written line.
 test("a text's line ending before raw HTML keeps the formula boundary on its line", async () => {
   const engine = await creatingEngine();
   const paragraph = (formula: string, text: string) => ({
