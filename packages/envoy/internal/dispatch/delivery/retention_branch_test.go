@@ -124,7 +124,7 @@ func branchCommitRows(t *testing.T, ctx context.Context, pool *store.Pool) int {
 // and one it does not carry (ahead, diverged) was off it. A refused read of the repository, of the
 // ref or of a comparison, a 404 as much as a 502, tells nothing.
 func TestTheRetentionBranchReadsTakeTheDefaultBranchMovingOnlyForward(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const (
 		repo = "cybermonklabs/legion"

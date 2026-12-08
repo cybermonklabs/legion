@@ -191,7 +191,7 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 		if node.Type != "check" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated := seen[id]; repeated && id != "" {
 			return true
 		}
@@ -212,16 +212,20 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // rules read it through CheckAttributesOfBlock.
 func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
 	var check model.CheckBlock
-	check.BlockID, _ = node.Attrs[pmdoc.BlockIDAttr].(string)
-	check.CICheck, _ = node.Attrs["ci_check"].(string)
-	check.CIRepo, _ = node.Attrs["ci_repo"].(string)
-	check.Run, _ = node.Attrs["run"].(string)
-	check.When, _ = node.Attrs["when"].(string)
-	check.NegativeControl, _ = node.Attrs["negative_control"].(string)
-	check.Surface, _ = node.Attrs["surface"].(string)
-	check.Serves, _ = node.Attrs["serves"].([]string)
-	check.Subject, _ = node.Attrs["subject"].(string)
-	check.Program, _ = node.Attrs["program"].(string)
+	check.BlockID = node.ID()
+	view := pmdoc.CheckOf(node)
+	check.CICheck, _ = view.CICheck()
+	check.CIRepo, _ = view.CIRepo()
+	check.Run, _ = view.Run()
+	when, _ := view.When()
+	check.When = string(when)
+	check.NegativeControl, _ = view.NegativeControl()
+	surface, _ := view.Surface()
+	check.Surface = string(surface)
+	check.Serves, _ = view.Serves()
+	subject, _ := view.Subject()
+	check.Subject = string(subject)
+	check.Program, _ = view.Program()
 	// The results read served a blank `when` as before_merge before ci_check existed, so the
 	// served block keeps that default. It is the served shape, not the rules' reading.
 	if check.When == "" {
@@ -370,7 +374,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 // changed since is left as it is: the change schedules a settlement of its own, which judges it
 // again.
 func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
-	return deleteJudgedCheckAttributes(judged, "ci_check", "ci_repo")
+	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCICheck, pmdoc.CheckView.ClearCIRepo)
 }
 
 // deleteJudgedCIRepo deletes the `ci_repo` alone of a check block that still carries the
@@ -378,19 +382,24 @@ func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
 // `ci_check`, where it carries one, keeps every rule. A block a peer changed since is left as
 // deleteJudgedCICheck leaves it.
 func deleteJudgedCIRepo(judged CheckAttributes) func(*pmdoc.Node) bool {
-	return deleteJudgedCheckAttributes(judged, "ci_repo")
+	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCIRepo)
 }
 
-// deleteJudgedCheckAttributes deletes the attributes names of a check block that still carries
-// the attributes judged holds, and reports whether it did; it changes nothing on any other block.
-func deleteJudgedCheckAttributes(judged CheckAttributes, names ...string) func(*pmdoc.Node) bool {
+// deleteJudgedCheckAttributes deletes, through each of clears, the attributes of a check block that
+// still carries the attributes judged holds, and reports whether it deleted any; it changes nothing
+// on any other block.
+func deleteJudgedCheckAttributes(judged CheckAttributes, clears ...func(pmdoc.CheckView) bool) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		if CheckAttributesOf(node) != judged {
 			return false
 		}
-		for _, name := range names {
-			delete(node.Attrs, name)
+		view := pmdoc.CheckOf(node)
+		cleared := false
+		for _, clear := range clears {
+			if clear(view) {
+				cleared = true
+			}
 		}
-		return true
+		return cleared
 	}
 }

@@ -622,8 +622,8 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	blocks, err := r.tx.Query(ctx, `
 		select b.artifact_id::text, b.block_id, b.type from document_blocks b
 		join artifacts a on a.id = b.artifact_id
-		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = 'ask')
-	`, r.issue, r.spec.id)
+		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = any($3::text[]))
+	`, r.issue, r.spec.id, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)
 	}
@@ -637,7 +637,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 		if artifact == r.spec.id {
 			r.specBlocks[id] = true
 		}
-		if typ == "ask" {
+		if pmdoc.TypeWaitsOnPerson(typ) {
 			if r.askBlocks[artifact] == nil {
 				r.askBlocks[artifact] = map[string]bool{}
 			}

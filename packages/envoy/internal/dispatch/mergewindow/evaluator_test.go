@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // freeTitle is the title of a pass of pull request n.
@@ -240,6 +241,7 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
+	h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion)
 	// 61 pull requests with no issue, of equal rank, so no conflict question is asked.
 	for n := 1; n <= 61; n++ {
 		head := fmt.Sprintf("%040x", n)
@@ -1457,7 +1459,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Error(err)
 			}
-			if req.FetchToken != "ghs_merge_window_contents" {
+			if req.FetchToken != "fake merge-window contents token" {
 				t.Errorf("worker received posting token %q", req.FetchToken)
 			}
 			carryCalls++
@@ -1467,7 +1469,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 			}
 			out := conflicts.ForwardMergeResponse{}
 			for _, pair := range req.Pairs {
-				out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true})
+				out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}})
 			}
 			_ = json.NewEncoder(w).Encode(out)
 			return
@@ -1476,7 +1478,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 		}
-		if req.FetchToken != "ghs_merge_window_contents" {
+		if req.FetchToken != "fake merge-window contents token" {
 			t.Errorf("worker received posting token %q", req.FetchToken)
 		}
 		conflictCalls++
@@ -1522,6 +1524,18 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	entered := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "forward-merges") {
+			var req conflicts.ForwardMergeRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			out := conflicts.ForwardMergeResponse{}
+			for _, pair := range req.Pairs {
+				out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ConflictMerges: []string{}})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+			return
+		}
 		var req conflicts.Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
@@ -1551,6 +1565,262 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {
 		t.Fatalf("worker deadline published no failure: %+v", h.Posted())
+	}
+}
+
+// Source approvals join the worker's ancestry and conflict ranges with current linked actors.
+// Refused reads and unsupported worker evidence remain unread; null account links are settled
+// refusals. Immutable worker proofs survive new inputs, but GitHub account links are reread.
+func TestHeadApprovalConflictMerges(t *testing.T) {
+	t.Parallel()
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const merge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const before = "cccccccccccccccccccccccccccccccccccccccc"
+	const earlier = "dddddddddddddddddddddddddddddddddddddddd"
+	const newer = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	for _, row := range []struct {
+		name, author, committer                                                string
+		reviewers                                                              []string
+		earlier                                                                []string
+		refused, unread                                                        bool
+		failAccounts, oldWorker, missingWorker, missingSource, missingBoundary bool
+	}{
+		{name: "author", author: "ALICE", committer: "carol", refused: true},
+		{name: "committer app", author: "carol", committer: "Legion-Implementer[bot]", reviewers: []string{"legion-implementer"}, refused: true},
+		{name: "another account", author: "bob", committer: "carol"},
+		{name: "unlinked author", committer: "carol", refused: true},
+		{name: "unlinked committer", author: "carol", refused: true},
+		{name: "another head approval", author: "alice", committer: "carol", reviewers: []string{"alice", "bob"}},
+		{name: "intersection excludes already reviewed merge", author: "bob", committer: "carol", earlier: []string{earlier, newer}},
+		{name: "accounts read refused", author: "alice", committer: "carol", failAccounts: true, unread: true},
+		{name: "older worker cannot prove independence", author: "alice", committer: "carol", earlier: []string{earlier, newer}, oldWorker: true, unread: true},
+		{name: "an unread source does not suppress an independent head", author: "bob", committer: "carol", earlier: []string{earlier}, missingSource: true},
+		{name: "an unread boundary does not suppress an independent head", author: "bob", committer: "carol", earlier: []string{earlier}, missingBoundary: true},
+		{name: "unanswered worker", author: "alice", committer: "carol", missingWorker: true, unread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.GitHub.SetCommitAccounts(merge, row.author, row.committer)
+			h.GitHub.SetCommitAccounts(before, "alice", "alice")
+			if row.missingSource || row.missingBoundary {
+				h.GitHub.SetCommitAccounts(before, "bob", "carol")
+			}
+			if row.failAccounts {
+				h.GitHub.FailCommitAccountReads(1)
+			}
+			var logged logtest.Buffer
+			h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+			base, calls := h.Origin.SHA("main"), 0
+			reviewers := row.reviewers
+			if len(reviewers) == 0 {
+				reviewers = []string{"alice"}
+			}
+			p := pull(1, issueRank(2, "ACME", "A"), atHead(head))
+			p.Approvals = nil
+			for _, reviewer := range reviewers {
+				p.Approvals = append(p.Approvals, mergewindow.Approval{Reviewer: reviewer, Commit: head})
+			}
+			for i, commit := range row.earlier {
+				p.Approvals = append(p.Approvals, mergewindow.Approval{Reviewer: fmt.Sprintf("reviewer%d", i), Commit: commit})
+			}
+			p.ApprovalReads = slices.Clone(p.Approvals)
+			h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
+				p.FirstApproved = base
+				if row.missingBoundary {
+					p.FirstApproved = earlier
+				}
+				s := window(p)
+				s.BaseSHA = base
+				return s, nil
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "forward-merges") {
+					t.Errorf("unexpected worker request: %s", r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var req conflicts.ForwardMergeRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				calls++
+				wantCount := 1 + len(row.earlier)
+				out := conflicts.ForwardMergeResponse{}
+				for _, pair := range req.Pairs {
+					a := conflicts.ForwardMergeAnswer{Pair: pair, ConflictMerges: []string{merge}}
+					if len(row.earlier) > 0 && (pair.From == base || pair.From == earlier) {
+						a.ConflictMerges = []string{before, merge}
+					}
+					if row.oldWorker {
+						a.ConflictMerges = nil
+						a.ForwardMergeOnly = true
+					}
+					if (row.missingSource || row.missingBoundary) && pair.From == earlier {
+						a.Error = "source commit could not be read"
+					}
+					if row.missingWorker {
+						a.Error = "commit could not be read"
+					}
+					out.Answers = append(out.Answers, a)
+				}
+				if len(req.Pairs) != wantCount || !slices.Contains(req.Pairs, conflicts.ForwardMergePair{From: base, To: head}) || req.FetchToken != "fake merge-window contents token" {
+					t.Errorf("worker request = %+v, want %d proof ranges with contents token", req, wantCount)
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			}))
+			t.Cleanup(server.Close)
+			h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+			h.Pass()
+			posts := h.Posted()
+			if len(posts) != 1 {
+				t.Fatalf("posted %+v, want one verdict", posts)
+			}
+			summary := posts[0].Summary
+			switch {
+			case row.unread:
+				if !strings.Contains(summary, "the approval carry of #1") || posts[0].Conclusion != "failure" {
+					t.Fatalf("unanswered proof posted %+v", posts[0])
+				}
+			case row.refused:
+				if !strings.Contains(summary, "not ready: ") || !strings.Contains(summary, merge[:7]) || strings.Contains(summary, " not read)") {
+					t.Fatalf("refused head approval posted %s", summary)
+				}
+			default:
+				if !strings.Contains(summary, "approved at "+head[:7]) || strings.Contains(summary, "not ready") {
+					t.Fatalf("independent head approval posted %s", summary)
+				}
+			}
+			if row.oldWorker {
+				lines := strings.Split(strings.TrimSpace(logged.Lines("an older conflict worker")), "\n")
+				if len(lines) != 1 || !strings.Contains(lines[0], server.URL) {
+					t.Fatalf("older worker warning = %v, want one naming %s", lines, server.URL)
+				}
+			}
+			if row.unread {
+				// An incomplete pass retries even with an unchanged snapshot. Worker proofs
+				// survive an accounts failure, but an unsupported worker's answers never do.
+				h.Clock.Advance(time.Minute)
+				h.Pass()
+				if row.failAccounts {
+					posts = h.Posted()
+					if calls != 1 || h.GitHub.CommitAccountReads() != 2 || !strings.Contains(posts[len(posts)-1].Summary, merge[:7]) {
+						t.Fatalf("failed account read did not recover from its kept worker proof: calls=%d reads=%d posts=%+v", calls, h.GitHub.CommitAccountReads(), posts)
+					}
+				} else if calls != 2 {
+					t.Fatalf("incomplete worker proof did not retry: %d calls", calls)
+				}
+				return
+			}
+			if h.GitHub.CommitAccountReads() != 1 {
+				t.Fatalf("read accounts %d times, want once", h.GitHub.CommitAccountReads())
+			}
+			h.Pass()
+			if calls != 1 || h.GitHub.CommitAccountReads() != 1 {
+				t.Fatalf("unchanged input repeated proof work: worker calls=%d account reads=%d", calls, h.GitHub.CommitAccountReads())
+			}
+			base = "ffffffffffffffffffffffffffffffffffffffff"
+			h.Pass()
+			if calls != 2 || h.GitHub.CommitAccountReads() != 2 {
+				t.Fatalf("base move: worker calls=%d account reads=%d, want 2 and 2", calls, h.GitHub.CommitAccountReads())
+			}
+		})
+	}
+	t.Run("new review IDs read current account associations", func(t *testing.T) {
+		t.Parallel()
+		h := mergewindowtest.NewHarness(t, storetest.Open(t))
+		o := h.Origin
+		work := o.Clone(t)
+		start := o.SHA("main")
+		base := o.Commit(t, work, start, "base edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
+		mine := o.Commit(t, work, start, "head edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
+		resolved := mergeWithEdits(t, o, work, mine, map[string]string{"s.txt": body("s", map[int]string{5: "s5 resolved"})}, "resolve base merge", mine, base)
+		h.PushMain(start, base)
+		h.Issue("ACME-1", "ACME", 2, "A")
+		h.Open(1, "ACME-1", mine, "b1", "main")
+		h.Approve(1, mine)
+		h.Push(1, resolved)
+		h.Settle(1, resolved)
+		for i, step := range []struct {
+			author string
+			ready  bool
+		}{{"alice", false}, {"bob", true}, {"", false}, {"bob", true}, {"alice", false}} {
+			h.GitHub.SetCommitAccounts(resolved, step.author, "bill")
+			h.Approve(1, resolved)
+			h.Pass()
+			posts := h.Posted()
+			got := posts[len(posts)-1]
+			if got.Head != resolved || strings.Contains(got.Summary, "; approved at "+resolved[:7]) != step.ready {
+				t.Fatalf("review %d, author %q: stale account evidence: %+v", i+1, step.author, got)
+			}
+			if !step.ready && (!strings.Contains(got.Summary, "merge "+resolved[:7]) || strings.Contains(got.Summary, " not read)")) {
+				t.Fatalf("review %d: expected a settled refusal naming the merge: %s", i+1, got.Summary)
+			}
+			if reads := h.GitHub.CommitAccountReads(); reads != i+1 {
+				t.Fatalf("review %d made %d account reads, want %d", i+1, reads, i+1)
+			}
+			count := len(posts)
+			h.Pass()
+			if h.GitHub.CommitAccountReads() != i+1 || len(h.Posted()) != count {
+				t.Fatal("the unchanged review repeated completed work")
+			}
+		}
+	})
+	t.Run("a known base conflict needs no approval proof", func(t *testing.T) {
+		t.Parallel()
+		h := mergewindowtest.NewHarness(t, storetest.Open(t))
+		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
+			p := pull(1, issueRank(2, "ACME", "A"), atHead(head))
+			p.Conflicting = true
+			return window(p), nil
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("a known conflicting pull request asked for proof: %s", r.URL.Path)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(server.Close)
+		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+		h.Pass()
+		posts := h.Posted()
+		if h.GitHub.CommitAccountReads() != 0 || len(posts) != 1 || !strings.Contains(posts[0].Summary, "conflicts with main") {
+			t.Fatalf("known conflict: account reads=%d posts=%+v", h.GitHub.CommitAccountReads(), posts)
+		}
+	})
+}
+
+// The account query's alias bound does not truncate the conflict merges a head approval must
+// clear. The last of 51 merges was made by its reviewer, so both batches must reach readiness.
+func TestHeadApprovalAccountsBatching(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	merges := make([]string, 51)
+	for i := range merges {
+		merges[i] = fmt.Sprintf("%07x%033x", i+1, 0)
+		h.GitHub.SetCommitAccounts(merges[i], "bob", "carol")
+	}
+	h.GitHub.SetCommitAccounts(merges[50], "alice", "carol")
+	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
+		s := window(pull(1, issueRank(2, "ACME", "A"), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+		s.PullRequests[0].FirstApproved = s.BaseSHA
+		return s, nil
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		out := conflicts.ForwardMergeResponse{}
+		for _, pair := range req.Pairs {
+			out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ConflictMerges: merges})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(server.Close)
+	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+	h.Pass()
+	posts := h.Posted()
+	if h.GitHub.CommitAccountReads() != 2 || len(posts) != 1 || !strings.Contains(posts[0].Summary, "merge "+merges[50][:7]) {
+		t.Fatalf("account batches=%d, posts=%+v, want two queries and the last merge's refusal", h.GitHub.CommitAccountReads(), posts)
 	}
 }
 
