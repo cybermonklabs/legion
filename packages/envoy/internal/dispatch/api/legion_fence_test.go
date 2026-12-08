@@ -1146,7 +1146,7 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 // <pattern>" as the table mounts it, and what it sends, so that the write would store something.
 type fenceRouteWrite struct {
 	route string
-	// also names a second case of a route a case already sends: what it adds.
+	// also describes an extra scenario, excluded from the daemon route census.
 	also string
 	// before stores what the write needs to store something beyond the rig's issue (the claim a
 	// release gives up), before the counters are read; nil for a write that needs nothing more.
@@ -1168,11 +1168,12 @@ type fenceRouteWrite struct {
 // FENCEA's daemon at FENCEA/2 that would store something passes the first check under fence 2 and
 // is held there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is
 // raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
-// of the database is as it stood once the raise had answered (databaseFingerprint). Beside them, the
-// keyed message POST at /api/v2, whose key's row holds the 409 and nothing else changes, and the
-// upload of a file, which leaves at most its object in the file store, which no row names. The
-// delivery rank's POST, which the daemon's client sends and which writes nothing, answers 200 once
-// released and stores nothing, its read-only transaction counted nowhere. Each other
+// of the database is as it stood once the raise had answered (databaseFingerprint). The extra
+// scenarios retain the per-role publication at /api/v1, send the by-session publication and a
+// message POST at /api/v2 under keys whose rows hold the 409 without a commit mark, and upload a
+// file, which leaves at most its object in the file store, which no row names. The delivery rank's
+// POST, which the daemon's client sends and which writes nothing, answers 200 once released and
+// stores nothing, its read-only transaction counted nowhere. Each other
 // write moves the request counter's passed and the transaction counter's stale_epoch by one: its
 // one transaction that wrote was refused at its step.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
@@ -1189,6 +1190,13 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	write := func(method, path string, body any) func(t *testing.T) *http.Request {
 		return func(t *testing.T) *http.Request { return rig.daemonWrite(t, method, path, 2, body) }
 	}
+	publishSessionSet := write(http.MethodPut, "/api/v2/issues/"+issue.Key+"/role-holder-session-set", map[string]any{
+		"holders": []issueRoleHolderSetEntry{
+			{Role: "tester", Session: "ses-a-deposed-tester"},
+			{Role: "tester", Session: "ses-another-deposed-tester"},
+		},
+		"actor": daemon,
+	})
 	file := []byte("the bytes a deposed daemon uploads\n")
 	writes := []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
@@ -1202,7 +1210,8 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			map[string]any{"session": "ses-a-deposed-controller", "revision": 1, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/design-gates", request: write(http.MethodPut, issuePath+"/design-gates",
 			map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID}}, "actor": daemon})},
-		{route: "PUT /api/v1/issues/{key}/role-holders", request: write(http.MethodPut, issuePath+"/role-holders",
+		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", request: publishSessionSet},
+		{route: "PUT /api/v1/issues/{key}/role-holders", also: "the per-role v1 publication", request: write(http.MethodPut, issuePath+"/role-holders",
 			map[string]any{"holders": []issueRoleHolder{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString(), implementerStart(daemon))},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/rating", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/rating",
@@ -1218,24 +1227,28 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
 		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
+		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-role-holder-set",
+			request: publishSessionSet},
 		{route: "POST /api/v1/issues/{key}/artifacts", also: "a file", file: file, request: func(t *testing.T) *http.Request {
 			request := rig.caller.presentingUpload(t, issuePath+"/artifacts", fenceDaemonTokenOf(fenceTestProject), "notes.bin", "application/octet-stream", file)
 			request.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/2")
 			return request
 		}},
 	}
-	var daemonRoutes, unkeyed []string
+	// Primary fixtures cover exactly the client's routes, whether keyed or not; also marks
+	// additional forms and legacy routes, which the loop below exercises too.
+	var daemonRoutes, exercised []string
 	for _, route := range daemonClientWriteRoutes(t, rig.served.routes()) {
 		daemonRoutes = append(daemonRoutes, route.Name)
 	}
 	for _, write := range writes {
-		if write.key == "" && !slices.Contains(unkeyed, write.route) {
-			unkeyed = append(unkeyed, write.route)
+		if write.also == "" && !slices.Contains(exercised, write.route) {
+			exercised = append(exercised, write.route)
 		}
 	}
-	slices.Sort(unkeyed)
-	if !slices.Equal(unkeyed, daemonRoutes) {
-		t.Fatalf("the unkeyed writes are sent to %v, want exactly the routes the daemon's client calls, %v", unkeyed, daemonRoutes)
+	slices.Sort(exercised)
+	if !slices.Equal(exercised, daemonRoutes) {
+		t.Fatalf("the primary writes are sent to %v, want exactly the routes the daemon's client calls, %v", exercised, daemonRoutes)
 	}
 
 	for _, write := range writes {
@@ -1271,13 +1284,17 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			if write.key != "" {
 				var status int
 				var response []byte
+				var committed bool
 				if err := rig.database.Pool.QueryRow(context.Background(),
-					`select status, response from request_keys where idempotency_key = $1`, write.key).Scan(&status, &response); err != nil {
+					`select status, response, committed_at is not null from request_keys where idempotency_key = $1`, write.key).Scan(&status, &response, &committed); err != nil {
 					t.Fatalf("%s: read the key's row: %v", name, err)
 				}
 				var kept refusalAnswer
 				if err := json.Unmarshal(response, &kept); err != nil || status != http.StatusConflict || kept.Code != contracts.StaleEpochCode {
 					t.Errorf("%s: the key's row holds %d %s (%v), want the write's 409 %s", name, status, response, err, contracts.StaleEpochCode)
+				}
+				if committed {
+					t.Errorf("%s: the key's row is marked committed, want no commit mark for the refused write", name)
 				}
 				delete(before, "request_keys")
 				delete(after, "request_keys")

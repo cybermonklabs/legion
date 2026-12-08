@@ -290,7 +290,7 @@ const (
 )
 
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the route a
-// mounted /api/v1 route serves it at, "<method> <pattern>", and how many calls of the client's
+// mounted route serves it at, "<method> <pattern>", and how many calls of the client's
 // own request method name it.
 type daemonClientWriteRoute struct {
 	Name  string
@@ -305,9 +305,9 @@ var wildcardSegment = regexp.MustCompile(`\{[^}]*\}`)
 // from its source (daemonClientSource) with go/parser rather than written out here: each call
 // c.request(ctx, http.Method<X>, <path>, …) whose X is not Get, its pattern built from the path's
 // string literals, each other operand of the path standing for one wildcard ({}), and a query
-// dropped. Each is the /api/v1 route of routes whose pattern matches it, sorted by name. It fails
+// dropped. Each is the route of routes whose pattern matches it, sorted by name. It fails
 // t on a call of c.request whose method is no http.Method* name or whose path it cannot read, on a
-// pattern no mounted /api/v1 route matches or that two match, and on a count of routes or of calls
+// pattern no mounted route matches or that two match, and on a count of routes or of calls
 // other than daemonClientWriteRouteCount and daemonClientWriteCallCount.
 // TestEveryWriteRouteIsBehindTheFence finds each among the fenced routes, and a test of the
 // commit-time check walks the same set.
@@ -323,10 +323,8 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 	}
 	mounted := map[string][]string{}
 	for _, route := range routes {
-		if route.Version == apiV1 {
-			shape := route.Method + " " + wildcardSegment.ReplaceAllString(route.Pattern, "{}")
-			mounted[shape] = append(mounted[shape], route.Method+" "+route.Pattern)
-		}
+		shape := route.Method + " " + wildcardSegment.ReplaceAllString(route.Pattern, "{}")
+		mounted[shape] = append(mounted[shape], route.Method+" "+route.Pattern)
 	}
 	calls := map[string]int{}
 	total := 0
@@ -368,7 +366,7 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 		}
 		names := mounted[method+" "+pattern]
 		if len(names) != 1 {
-			t.Errorf("%s: the client's %s %s is served by the mounted /api/v1 routes %v, want one", where, method, pattern, names)
+			t.Errorf("%s: the client's %s %s is served by the mounted routes %v, want one", where, method, pattern, names)
 			return true
 		}
 		calls[names[0]]++
