@@ -397,13 +397,14 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 // The deadline the bus arms from RequestTimeout for a bucket call made on a client's connection runs
 // on that client's clock, reached through the connection (the handle's owner, clientOwning): the
 // read of a bucket's stream (ReadStreamState), the read of its largest value behind an ErrTooLarge,
-// the leader's read of a key (GetFromLeader) and the open of a handle's jetstream side
-// (WrapKeyValue). Each call's request goes unanswered, from a stream context that answers nothing
-// or a server whose replies the row holds (FreezeReplies); it is still waiting while the fake stands
-// just before RequestTimeout, and ends with context.DeadlineExceeded once the fake reaches it. A
-// client that set WithBucketReadTimeout arms its bound in RequestTimeout's place for each of the
-// four, so with a bound of a minute each call is still waiting at RequestTimeout and ends at the
-// minute; a bound of zero keeps RequestTimeout.
+// the leader's read of a key (GetFromLeader), the listing of a bucket's keys and entries
+// (StoredKeys, HeldEntries) and the open of a handle's jetstream side (WrapKeyValue). Each call's
+// request goes unanswered, from a stream context that answers nothing or a server whose replies
+// the row holds (FreezeReplies); it is still waiting while the fake stands just before
+// RequestTimeout, and ends with context.DeadlineExceeded once the fake reaches it. A client that
+// set WithBucketReadTimeout arms its bound in RequestTimeout's place for each of the six, so with
+// a bound of a minute each call is still waiting at RequestTimeout and ends at the minute; a bound
+// of zero keeps RequestTimeout.
 func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -453,6 +454,26 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
 				_, err := kv.GetFromLeader(context.Background(), "key")
+				return err
+			}
+		}},
+		{name: "StoredKeys", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
+			streams, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatalf("open the jetstream context: %v", err)
+			}
+			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, streams)
+			t.Cleanup(server.FreezeReplies(t))
+			return func() error {
+				_, err := kv.StoredKeys(context.Background(), ">", 0)
+				return err
+			}
+		}},
+		{name: "HeldEntries", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
+			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
+			t.Cleanup(server.FreezeReplies(t))
+			return func() error {
+				_, _, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
 		}},
@@ -961,6 +982,30 @@ func (s *stuckStreams) Stream(ctx context.Context, _ string) (jetstream.Stream, 
 	s.started <- ctx
 	<-ctx.Done()
 	return nil, ctx.Err()
+}
+
+// answeredStateStreams is a jetstream context on conn that answers Stream at once with an empty
+// cached state so ReadStreamState returns and releases its own deadline, leaving the bound
+// HeldEntries arms itself (RequestTimeout, or WithBucketReadTimeout's) as the one deadline on the
+// StoredKeys request that follows over conn.
+type answeredStateStreams struct {
+	jetstream.JetStream
+	conn *nats.Conn
+}
+
+func (s answeredStateStreams) Conn() *nats.Conn { return s.conn }
+
+func (s answeredStateStreams) Stream(_ context.Context, name string) (jetstream.Stream, error) {
+	return cachedStateStream{name: name}, nil
+}
+
+type cachedStateStream struct {
+	jetstream.Stream
+	name string
+}
+
+func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
 }
 
 // namedBucket is a legacy bucket handle that names its bucket and does nothing else.
