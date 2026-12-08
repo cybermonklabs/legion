@@ -7,4 +7,4 @@ body: |-
   remaining time to the test's shared give-up so slow server answers do not end early.
 time: 2026-12-08T16:33:22Z
 custom:
-    Issue: republished-spans
+    Issue: pr8174
