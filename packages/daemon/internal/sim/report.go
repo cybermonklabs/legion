@@ -162,16 +162,19 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 		runContext.Binds = rule.bindsPastReview
 		runContext.MovesBack = rule.conflict == conflictMovesBack || rule.conflict == conflictChecksRed
 	}
-	report.Assumptions = AssumptionsOf(w, runContext)
 
 	// The window's own conflict model and loops are fitted, and its flights read, once for
 	// every seed: each reads the window alone, so each seed would read the same (fitWindow).
 	fitted := fitWindow(w, opts)
 	opts.Scenario, opts.fitted = scenario, &fitted
-	first, runs, err := runEach(w, opts, seeds)
+	first, runs, recordedMerge, err := runEach(w, opts, seeds)
 	if err != nil {
 		return Report{}, err
 	}
+	// The merge rule the first seed's run built decides, not its name: a caller's registry may
+	// give "recorded" to a rule of its own, and the recorded rule a name of its own (assumption 36).
+	runContext.RecordedMerge = recordedMerge
+	report.Assumptions = AssumptionsOf(w, runContext)
 	report.Result = first
 	drawn := map[string]Distribution{}
 	for _, each := range runs {
@@ -206,10 +209,14 @@ type seedRun struct {
 // which no run writes to, so the results are those of the same runs made one after another.
 // Each run is read down to what the output keeps of it as it ends, so the issues and the
 // conflict decisions of no seed but the first outlive its run, however many seeds there are.
+// It also answers whether the first seed's run took the simulator's recorded merge rule
+// (recordedMergeRule), which every seed's run builds from the same name
+// (AssumptionContext.RecordedMerge).
 // The first error in seed order is the one answered, as a run of the seeds one after another
 // would answer it.
-func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, error) {
+func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, bool, error) {
 	var first Result
+	recordedMerge := false
 	runs := make([]seedRun, len(seeds))
 	errs := make([]error, len(seeds))
 	next := make(chan int)
@@ -229,6 +236,7 @@ func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, 
 					runs[at] = r.seedRun()
 					continue
 				}
+				_, recordedMerge = r.merge.(recordedMergeRule)
 				first = r.result(each)
 				runs[at] = seedRun{
 					scorecard: first.Scorecard, conflicts: first.Conflicts.ByPhase(), distributions: first.Distributions,
@@ -243,10 +251,10 @@ func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, 
 	running.Wait()
 	for at := range seeds {
 		if errs[at] != nil {
-			return Result{}, nil, errs[at]
+			return Result{}, nil, false, errs[at]
 		}
 	}
-	return first, runs, nil
+	return first, runs, recordedMerge, nil
 }
 
 // seedRun is what a run of every seed keeps of this run, each part read as result reads it and

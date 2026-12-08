@@ -106,7 +106,7 @@ to: given apart from the slots (assumption 11).
   It is given apart from the slots (assumption 11).
 
 from: **1.** A work segment takes the length
-to: under the recorded rule and held-out forecasts.
+to: past-review, in-flight and queue hours under both exit conventions.
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
   The factor applies to worker pieces only; external `awaiting_person` waits keep their recorded or modeled response timing.
@@ -359,3 +359,40 @@ to: under the recorded rule and held-out forecasts.
   If it is wrong, `done`: Completions can be overstated if an omitted return adds work beyond the same-phase rework.
   The reading that would test it: Read every explicit backward conflict return separately from forward-merge attempts.
   Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.
+
+- **36.** Under the recorded merge rule, the project's own pull requests keep their recorded queue exits and outcomes.
+  If an entry occurs after its recorded exit, it leaves at entry instead.
+  A stay without a recorded exit never leaves.
+  Evidence: For an ended recorded stay, `recordedMergeRule.Step` uses `max(RecordedExited, Entered)`.
+  The entry keeps its recorded merge or removal outcome and cause.
+  For the project's own stays, `run.readQueues` moves entries placed by issue work with that work.
+  Entries already standing at the window's start keep their recorded entry times.
+  Other projects' entries also keep their recorded times.
+  With `Options.Lengths`, `run.drawStay` replaces the recorded exit with a sampled duration anchored to the run's entry.
+  That route does not use fixed calendar exits.
+  The record supplies entry and exit times and outcomes (`window.QueueStay`).
+  It does not show what the exit would be after moving an entry.
+  If it is wrong, every measure: For stays with recorded exits, compare fixed calendar exits with preserving each stay's recorded duration.
+  Earlier entry lengthens the queue wait.
+  Later entry shortens it, to zero when entry reaches or passes the recorded exit.
+  Effects on other measures depend on which work and slot releases wait for the queue exit.
+  If it is wrong, `queue`: Compare each stay with preserving its recorded duration.
+  For stays with recorded exits, earlier entry overstates the wait by the entry's shift.
+  Later entry understates it by that shift, capped at the recorded duration.
+  If it is wrong, `pastReview`: If a queue exit holds work past review, earlier entry can extend that period relative to preserving the recorded duration.
+  Later entry can shorten it.
+  The affected issue can hold a slot or have none.
+  Other work can outlast the queue stay, so aggregate counts need not move.
+  If it is wrong, `slotHours`: If a queue exit holds completion, earlier entry can add in-flight hours relative to preserving the recorded duration.
+  Later entry can remove them.
+  Slot-hours change only where the issue holds a slot during the affected period.
+  Other work can outlast the queue stay, so aggregate totals need not move.
+  If it is wrong, `done`: If completion waits for a queue exit, fixed calendar exits can change which issues finish within the window.
+  Later entry can count a completion whose recorded duration would have extended beyond the window.
+  Earlier entry cannot finish that stay before its recorded exit.
+  Other work can still prevent completion.
+  The reading that would test it: For each moved own entry, compare the fixed calendar exit with entry plus the recorded duration.
+  Read that pull request's merge-group and check timings.
+  Check whether those events would move with entry or still wait on another entry.
+  Separate queue-limited completions from issues held by later work.
+  Compare their past-review, in-flight and queue hours under both exit conventions.

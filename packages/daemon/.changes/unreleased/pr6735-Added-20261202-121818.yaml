@@ -91,6 +91,13 @@ body: |-
     definition of a conflict round. Only a run whose own rule keeps a conflicting head in its
     phase, or a caller's rule whose conflict path is unknown, names that assumption, and a
     forecast's miss names only assumptions that the forecast's own run rests on.
+    Assumption 36 discloses how the recorded merge rule ends the project's own queue stays. Each
+    stay leaves at the later of its recorded exit and its entry in the run. An entry moved earlier
+    waits longer than the record shows. An entry moved later waits less, and not at all once it
+    enters at or after its recorded exit. Only a run under that rule names the assumption, whatever
+    name a caller's registry gives the rule. The run must also keep the record's own outcomes, and
+    its window must hold such a stay. A run that draws its stays gives each a drawn length from its
+    entry instead. This disclosure changes no run's outcome.
     The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
     and renames each over the record the directory held once the write is closed whole, so a
     failed or stopped write leaves the earlier record whole; a failed write tries to remove its

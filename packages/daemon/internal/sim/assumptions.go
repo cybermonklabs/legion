@@ -43,13 +43,17 @@ type Assumption struct {
 	// models rests on it (Options.Lengths), load only a run given fitted load rates
 	// (Options.Load), binds only a run whose rule binds a slot past the review to the approval
 	// of the issue's head (slotRule.bindsPastReview) or a run of a window recorded under such a
-	// rule, which rests on it even where applies answers false, and forward only a run whose
-	// rule can keep a conflicting head in its phase (AssumptionContext.MovesBack).
+	// rule, which rests on it even where applies answers false, forward only a run whose
+	// rule can keep a conflicting head in its phase (AssumptionContext.MovesBack), and exits only
+	// a run that keeps the record's own outcomes under the recorded merge rule
+	// (AssumptionContext.RecordedMerge): a run that draws its stays from the models gives each
+	// stay a drawn length from its entry in the run instead of its recorded exit (run.drawStay).
 	applies func(w window.Window) bool
 	drawn   bool
 	load    bool
 	binds   bool
 	forward bool
+	exits   bool
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
@@ -436,6 +440,21 @@ var Assumptions = []Assumption{
 		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
 		forward: true,
 	},
+	{
+		Number:   36,
+		Text:     "Under the recorded merge rule, the project's own pull requests keep their recorded queue exits and outcomes. If an entry occurs after its recorded exit, it leaves at entry instead. A stay without a recorded exit never leaves.",
+		Evidence: "For an ended recorded stay, recordedMergeRule.Step uses max(RecordedExited, Entered). The entry keeps its recorded merge or removal outcome and cause. For the project's own stays, run.readQueues moves entries placed by issue work with that work. Entries already standing at the window's start keep their recorded entry times. Other projects' entries also keep their recorded times. With Options.Lengths, run.drawStay replaces the recorded exit with a sampled duration anchored to the run's entry. That route does not use fixed calendar exits. The record supplies entry and exit times and outcomes (window.QueueStay). It does not show what the exit would be after moving an entry.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "For stays with recorded exits, compare fixed calendar exits with preserving each stay's recorded duration. Earlier entry lengthens the queue wait. Later entry shortens it, to zero when entry reaches or passes the recorded exit. Effects on other measures depend on which work and slot releases wait for the queue exit."},
+			{Measure: "queue", Moves: "Compare each stay with preserving its recorded duration. For stays with recorded exits, earlier entry overstates the wait by the entry's shift. Later entry understates it by that shift, capped at the recorded duration."},
+			{Measure: "pastReview", Moves: "If a queue exit holds work past review, earlier entry can extend that period relative to preserving the recorded duration. Later entry can shorten it. The affected issue can hold a slot or have none. Other work can outlast the queue stay, so aggregate counts need not move."},
+			{Measure: "slotHours", Moves: "If a queue exit holds completion, earlier entry can add in-flight hours relative to preserving the recorded duration. Later entry can remove them. Slot-hours change only where the issue holds a slot during the affected period. Other work can outlast the queue stay, so aggregate totals need not move."},
+			{Measure: "done", Moves: "If completion waits for a queue exit, fixed calendar exits can change which issues finish within the window. Later entry can count a completion whose recorded duration would have extended beyond the window. Earlier entry cannot finish that stay before its recorded exit. Other work can still prevent completion."},
+		},
+		Reading: "For each moved own entry, compare the fixed calendar exit with entry plus the recorded duration. Read that pull request's merge-group and check timings. Check whether those events would move with entry or still wait on another entry. Separate queue-limited completions from issues held by later work. Compare their past-review, in-flight and queue hours under both exit conventions.",
+		applies: hasOwnStay,
+		exits:   true,
+	},
 }
 
 // hasApproval says whether a work segment of w is a review that ends in the approval of its
@@ -484,6 +503,22 @@ func hasOtherProjectStay(w window.Window) bool {
 	return false
 }
 
+// hasOwnStay says whether a merge queue of w holds a stay of the project's own pull request that
+// enters it at or after the window's start, whose entry a run can move with its issue's work
+// (assumption 36): a stay that stood in the queue at the start enters at its recorded moment
+// in every run, and so does another project's.
+func hasOwnStay(w window.Window) bool {
+	enters := func(stay window.QueueStay) bool { return !stay.Entered.Before(w.From) }
+	for _, repo := range w.Repositories {
+		for _, pull := range repo.PullRequests {
+			if !pull.OtherProject && slices.ContainsFunc(pull.QueueStays, enters) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ClassifiedRemovals is how many stays in the merge queues of w ended at a cause the reader's
 // classifier gave from GitHub's REST facts rather than at GitHub's own reason, which a run's
 // output names beside the removals by cause (assumption 22).
@@ -503,7 +538,8 @@ func ClassifiedRemovals(w window.Window) int {
 
 // AssumptionContext is what a run brings to the assumptions it rests on, beside its window
 // (AssumptionsOf). The zero value is a run that keeps the record's own outcomes and signals,
-// under a rule that binds no slot past the review and whose conflict path is unknown.
+// under a rule that binds no slot past the review and whose conflict path is unknown, and
+// under a merge rule other than the simulator's recorded one.
 type AssumptionContext struct {
 	// Drawn says the run draws its outcomes from the models (Options.Lengths).
 	Drawn bool
@@ -517,14 +553,20 @@ type AssumptionContext struct {
 	// A rule that keeps such a head in its phase leaves it false, and so does a caller's own
 	// rule, whose conflict path is unknown: a run then rests on the assumptions of that path.
 	MovesBack bool
+	// RecordedMerge says the run's merge rule is the simulator's recorded rule
+	// (recordedMergeRule), which leaves each entry at the later of its recorded exit and its
+	// entry in the run. The rule a name builds decides, not the name: a caller's own rule leaves
+	// it false under whatever name a registry gives it, and the recorded rule sets it under any.
+	RecordedMerge bool
 }
 
 // AssumptionsOf is the number of each assumption a run of w rests on, in order: every
 // assumption but those whose window holds nothing for them to bear on, those of a run that draws
 // its outcomes for a run that keeps the record's own, those of modeled load for a run without
 // it, those of a binding rule where neither the run's rule nor the window's recorded rule binds
-// a slot past the review, and those of a conflicting head kept in its phase for a run whose rule
-// moves it back.
+// a slot past the review, those of a conflicting head kept in its phase for a run whose rule
+// moves it back, and those of the recorded merge rule's exits for a run under another merge rule
+// or one that draws its stays from the models.
 func AssumptionsOf(w window.Window, given AssumptionContext) []int {
 	numbers := make([]int, 0, len(Assumptions))
 	recordedBinds := false
@@ -534,7 +576,8 @@ func AssumptionsOf(w window.Window, given AssumptionContext) []int {
 	for _, assumption := range Assumptions {
 		if (assumption.applies != nil && !assumption.applies(w) && !(assumption.binds && recordedBinds)) ||
 			(assumption.drawn && !given.Drawn) || (assumption.load && !given.Load) ||
-			(assumption.binds && !given.Binds && !recordedBinds) || (assumption.forward && given.MovesBack) {
+			(assumption.binds && !given.Binds && !recordedBinds) || (assumption.forward && given.MovesBack) ||
+			(assumption.exits && (!given.RecordedMerge || given.Drawn)) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)

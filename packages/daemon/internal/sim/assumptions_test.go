@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // The spec's Design supplies the first eighteen assumptions. Their numbers and
@@ -101,6 +102,103 @@ func TestOnlyARunWhoseRuleCanKeepAConflictInItsPhaseNamesTheMergeForwardAssumpti
 			}
 			if got := slices.Contains(report.Assumptions, mergeForward); got != row.want {
 				t.Errorf("the run names the assumptions %v; want assumption %d named %v", report.Assumptions, mergeForward, row.want)
+			}
+		})
+	}
+}
+
+// Assumption 36 is about the exits the recorded merge rule gives the project's own queue stays:
+// each leaves at its recorded calendar moment, or at its entry where that comes later. A run
+// rests on it only where the merge rule it picks is that rule, whatever its admission rule and
+// the window's recorded release, where it keeps the record's own outcomes, since a run that draws
+// them gives each stay a drawn length from its entry, and where its window holds a stay of the
+// project's own pull request that enters a queue in the window. The rule a name builds decides,
+// not the name: a caller's registry may give "recorded" to a rule of its own, and the recorded
+// rule a name of its own. github-queue and merge-window are registered by internal/sim/queue,
+// which this package's external tests import (windows_test.go), so this test binary's Rules
+// holds them.
+func TestOnlyARunUnderTheRecordedMergeRuleNamesItsRecordedExitsAssumption(t *testing.T) {
+	t.Parallel()
+	const recordedExits = 36
+	callers := NewRegistry()
+	for _, err := range []error{
+		Register(callers, Admission, Rule[AdmissionRule]{
+			Name: "main", Doc: "the simulator's own main rule",
+			New: func(Params) (AdmissionRule, error) { return Pick[AdmissionRule](Rules, Admission, "main") },
+		}),
+		Register(callers, Priority, Rule[PriorityRule]{
+			Name: "rank", Doc: "the simulator's own rank rule",
+			New: func(Params) (PriorityRule, error) { return Pick[PriorityRule](Rules, Priority, "rank") },
+		}),
+		Register(callers, Merge, Rule[MergeRule]{
+			Name: "recorded", Doc: "a caller's own rule under the recorded rule's name",
+			New: func(Params) (MergeRule, error) { return &newestFirstRule{due: map[string]pendingMerge{}}, nil },
+		}),
+		Register(callers, Merge, Rule[MergeRule]{
+			Name: "kept-record", Doc: "the simulator's recorded rule under a caller's own name",
+			New: func(Params) (MergeRule, error) { return recordedMergeRule{}, nil },
+		}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	noRepository := func(t *testing.T) window.Window {
+		return fixtureWindow(t, 1, fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "11:00")))
+	}
+	otherProjects := func(t *testing.T) window.Window {
+		w := queueFixture(t)
+		pulls := w.Repositories["acme/repo-1"].PullRequests
+		for i := range pulls {
+			pulls[i].Issue, pulls[i].OtherProject = "", true
+		}
+		return w
+	}
+	standingAtStart := func(t *testing.T) window.Window {
+		w := queueFixture(t)
+		pulls := w.Repositories["acme/repo-1"].PullRequests
+		for i := range pulls {
+			pulls[i].QueueStays[0].Entered = at(t, "07:30")
+		}
+		return w
+	}
+	for _, row := range []struct {
+		name, recorded, admission, merge string
+		rules                            *Registry
+		lengths                          Lengths
+		fixture                          func(*testing.T) window.Window
+		want                             bool
+	}{
+		{name: "w1 under its own rule", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", want: true},
+		{name: "w2 under its own rule", recorded: "legion-v19.57.3", admission: "legion-v19.57.3", merge: "recorded", want: true},
+		{name: "w3 under its own rule", recorded: "legion-v22.14.1", admission: "legion-v22.14.1", merge: "recorded", want: true},
+		{name: "w1 under main", recorded: "legion-v20.42.5", admission: "main", merge: "recorded", want: true},
+		{name: "w1 under a caller's own admission rule", recorded: "legion-v20.42.5", admission: "test-cap+cap=1", merge: "recorded", want: true},
+		{name: "GitHub's modelled queue", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "github-queue"},
+		{name: "the merge window", recorded: "legion-v20.42.5", admission: "main", merge: "merge-window"},
+		{name: "a caller's queue that keeps each recorded stay length", recorded: "legion-v20.42.5", admission: "main", merge: "test-newest-first"},
+		{name: "the recorded rule with stays drawn from the models", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", lengths: drawnLengths{}},
+		{name: "a caller's own rule named recorded", recorded: "legion-v20.42.5", admission: "main", merge: "recorded", rules: callers},
+		{name: "the recorded rule under a caller's own name", recorded: "legion-v20.42.5", admission: "main", merge: "kept-record", rules: callers, want: true},
+		{name: "no repository", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: noRepository},
+		{name: "another project's stays alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: otherProjects},
+		{name: "stays that stood in the queue at the window's start alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: standingAtStart},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := queueFixture
+			if row.fixture != nil {
+				fixture = row.fixture
+			}
+			report, err := RunSeeds(recordedBy(fixture(t), row.recorded), Options{
+				Rules: row.rules, Admission: row.admission, Merge: row.merge, Priority: "rank",
+				Seeds: []uint64{1}, Lengths: row.lengths,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(report.Assumptions, recordedExits); got != row.want {
+				t.Errorf("the run names the assumptions %v; want assumption %d named %v", report.Assumptions, recordedExits, row.want)
 			}
 		})
 	}

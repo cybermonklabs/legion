@@ -631,6 +631,12 @@ The child's earlier creation does not move a blocker's completion or a link's re
 ### The merge rules
 
 - `recorded` leaves each entry of a queue at the moment the record shows it leaving.
+  For the project's own pull requests, a moved entry keeps its recorded exit (assumption 36).
+  If entry is later than that exit, it leaves at entry instead.
+  For stays with recorded exits, earlier entry lengthens the wait.
+  Later entry shortens it, to zero at or after the recorded exit.
+  A stay the record never ends never leaves.
+  A run that draws its outcomes from the models gives each stay a drawn length from its entry in the run instead.
 
 - `github-queue` is GitHub's merge queue: entries in order, each group built on the entries ahead of it, merges in batches.
 
@@ -745,6 +751,9 @@ A run prints, before its measures:
 
 - the assumptions its measures rest on, by number, which the list below gives.
   A run names assumption 35 only where its window holds a repository and its own rule keeps a conflicting head in its phase, or is a caller's own rule, whose conflict path is unknown.
+  A run names assumption 36 only under the simulator's `recorded` merge rule, whatever name a caller's registry gives that rule.
+  The run must also keep the record's own outcomes.
+  Its window must also hold a stay of the project's own pull request that enters a merge queue at or after the window's start.
 
 - each distribution a length was drawn from, with where those lengths came from and how many draws it made.
 
@@ -1133,3 +1142,40 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `done`: Completions can be overstated if an omitted return adds work beyond the same-phase rework.
   The reading that would test it: Read every explicit backward conflict return separately from forward-merge attempts.
   Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.
+
+- **36.** Under the recorded merge rule, the project's own pull requests keep their recorded queue exits and outcomes.
+  If an entry occurs after its recorded exit, it leaves at entry instead.
+  A stay without a recorded exit never leaves.
+  Evidence: For an ended recorded stay, `recordedMergeRule.Step` uses `max(RecordedExited, Entered)`.
+  The entry keeps its recorded merge or removal outcome and cause.
+  For the project's own stays, `run.readQueues` moves entries placed by issue work with that work.
+  Entries already standing at the window's start keep their recorded entry times.
+  Other projects' entries also keep their recorded times.
+  With `Options.Lengths`, `run.drawStay` replaces the recorded exit with a sampled duration anchored to the run's entry.
+  That route does not use fixed calendar exits.
+  The record supplies entry and exit times and outcomes (`window.QueueStay`).
+  It does not show what the exit would be after moving an entry.
+  If it is wrong, every measure: For stays with recorded exits, compare fixed calendar exits with preserving each stay's recorded duration.
+  Earlier entry lengthens the queue wait.
+  Later entry shortens it, to zero when entry reaches or passes the recorded exit.
+  Effects on other measures depend on which work and slot releases wait for the queue exit.
+  If it is wrong, `queue`: Compare each stay with preserving its recorded duration.
+  For stays with recorded exits, earlier entry overstates the wait by the entry's shift.
+  Later entry understates it by that shift, capped at the recorded duration.
+  If it is wrong, `pastReview`: If a queue exit holds work past review, earlier entry can extend that period relative to preserving the recorded duration.
+  Later entry can shorten it.
+  The affected issue can hold a slot or have none.
+  Other work can outlast the queue stay, so aggregate counts need not move.
+  If it is wrong, `slotHours`: If a queue exit holds completion, earlier entry can add in-flight hours relative to preserving the recorded duration.
+  Later entry can remove them.
+  Slot-hours change only where the issue holds a slot during the affected period.
+  Other work can outlast the queue stay, so aggregate totals need not move.
+  If it is wrong, `done`: If completion waits for a queue exit, fixed calendar exits can change which issues finish within the window.
+  Later entry can count a completion whose recorded duration would have extended beyond the window.
+  Earlier entry cannot finish that stay before its recorded exit.
+  Other work can still prevent completion.
+  The reading that would test it: For each moved own entry, compare the fixed calendar exit with entry plus the recorded duration.
+  Read that pull request's merge-group and check timings.
+  Check whether those events would move with entry or still wait on another entry.
+  Separate queue-limited completions from issues held by later work.
+  Compare their past-review, in-flight and queue hours under both exit conventions.
