@@ -963,6 +963,48 @@ func TestASecondFailOfTheSameCheckJoinsTheOpenChange(t *testing.T) {
 	}
 }
 
+// A fresh failure of a different check joins in the judgment that records it, not a later read.
+// The companion file keeps the input, lifecycle and rollback cases beside their shared assertions.
+func TestANewFailedCheckJoinsTheOpenChangeInTheSameRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"J01_resolved_A_new_B", sameReadResolvedA},
+		{"J02_failing_A_new_B", sameReadFailingA},
+		{"J03_repeated_results", sameReadRepeatedResults},
+		{"J04_same_check", sameReadSameCheck},
+		{"J05_nonfailing_B", sameReadNonfailingB},
+		{"J06_explicit_no_result", sameReadNoResult},
+		{"J07_live_unknown", sameReadLiveUnknown},
+		{"J08_other_unknown", sameReadOtherUnknown},
+		{"J09_unread", sameReadUnread},
+		{"J09a_unstorable_answer_bytes", sameReadUnreadBytes},
+		{"J10_unfresh_basis", sameReadUnfreshBasis},
+		{"J11_check_classes", sameReadCheckClasses},
+		{"J12_omitted_check", sameReadOmittedCheck},
+		{"J13_resolved_and_repeated", sameReadResolved},
+		{"J14_merged_predecessor", sameReadPredecessor},
+		{"J15_own_pull_request", sameReadOwnPullRequest},
+		{"J16_J17_lifecycle", sameReadLifecycle},
+		{"J18_persistent_reason", sameReadPersistentReason},
+		{"J19_held_result", sameReadHeldResult},
+		{"J20_two_new_checks", sameReadTwoChecks},
+		{"J21_duplicate_event", sameReadDuplicateEvent},
+		{"J22_initial_read_and_record_errors", sameReadInitialErrors},
+		{"J23_refresh_errors", sameReadRefreshErrors},
+		{"J24_join_errors", sameReadJoinErrors},
+		{"J25_post_join_read_error", sameReadPostJoinError},
+		{"J26_competing_event", sameReadCompetingEvent},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
 // A reason that comes once the open change has passed its last step waits for the change after
 // it: the implementer's defect in the change's retro is carried by no generation until the change
 // merges, and then starts the change after it.
