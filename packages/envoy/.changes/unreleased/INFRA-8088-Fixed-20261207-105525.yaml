@@ -9,7 +9,8 @@ body: |-
   whole group when the command is gone, and gives gcloud a parent-death signal of its own, so a
   gcloud that a launcher moves into a session or process group of its own (`setsid`, `setpgid`)
   without a fork ends too. A gcloud ended by a signal now reads as exit status 128 plus the
-  signal's number, as a shell reports one.
+  signal's number, as a shell reports one. The supervisor passes the child command through private
+  arguments without copying or changing the command's inherited or explicit environment.
 time: 2026-12-07T10:55:25Z
 custom:
     Issue: INFRA-8088

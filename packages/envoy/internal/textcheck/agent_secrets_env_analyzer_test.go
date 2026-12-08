@@ -39,8 +39,6 @@ var agentSecretsEnvReadExceptions = []agentSecretsEnvReadSite{
 	{file: "cmd/cipher/signin_renewer.go", function: "startRenewer", receiver: "keptSignIn", recipient: "firstStageCommand", arg: 2},
 	// Run gcloud without a lent access token.
 	{file: "internal/cipher/secretstore/gcp/gcloud.go", function: "gcloudEnv", recipient: "slices.DeleteFunc", arg: 0},
-	// Preserve exec.Cmd's environment inheritance when starting the supervisor.
-	{file: "internal/procgroup/supervisor_linux.go", function: "supervise", variable: "environ"},
 	// Give the curl probe only the environment curlEnviron permits.
 	{file: "tlstimeout/record.go", function: "probeCurl", recipient: "curlEnviron", arg: 0},
 	// Report SDK diagnostic names, never their values. awsAddressesSet accounts for the literal names.

@@ -4,10 +4,10 @@ package procgroup
 
 import (
 	"bytes"
-	"context"
+	"errors"
 	"os"
 	"os/exec"
-	"slices"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,76 +15,155 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestPrepareStartsASupervisorOrTheChildWithSIGKILL: a child that can be found starts this
-// binary, through /proc/self/exe, as its supervisor, with the child's arguments unchanged, the
-// child's path in supervisorEnv and SIGTERM as the supervisor's parent-death signal; the row reads
-// that signal, and drives neither it nor the group kill the supervisor answers it with, which
-// cmd/cipher's TestGcloudEndsWhenAgentSecretsIsKilled drives. One that cannot be found is left to
-// Start's own answer, and starts, should it ever, with SIGKILL as its own parent-death signal,
-// since a child may handle SIGTERM and live on.
-func TestPrepareStartsASupervisorOrTheChildWithSIGKILL(t *testing.T) {
+// TestTheSupervisorArgumentsActOnlyInAGroupLeader: only a complete private argument prefix in a
+// group leader starts a supervisor before the testing package parses flags. Other invocations
+// reach the test binary's own flag handling instead of running the child. None is given a
+// parent-death signal or sent SIGTERM, so even a broken guard cannot kill the test runner's group.
+// A supervisor answers 128 plus the signal that ended its child rather than raising it again.
+func TestTheSupervisorArgumentsActOnlyInAGroupLeader(t *testing.T) {
 	t.Parallel()
-	found := exec.CommandContext(context.Background(), "/bin/true", "auth", "list")
-	Prepare(found)
-	if want := []string{"/bin/true", "auth", "list"}; found.Path != selfExe || !slices.Equal(found.Args, want) || !slices.Contains(found.Env, supervisorEnv+"=/bin/true") {
-		t.Errorf("the prepared command runs %q %q with %s in its environment %t; want %q %q with %s=/bin/true", found.Path, found.Args, supervisorEnv, slices.Contains(found.Env, supervisorEnv+"=/bin/true"), selfExe, want, supervisorEnv)
-	}
-	if attr := found.SysProcAttr; !attr.Setpgid || attr.Pdeathsig != syscall.SIGTERM {
-		t.Errorf("the supervisor starts with %+v; want its own group and SIGTERM as its parent-death signal", attr)
-	}
-	missing := exec.CommandContext(context.Background(), "procgroup-test-no-such-command")
-	if missing.Err == nil {
-		t.Fatal("control: exec.Command found procgroup-test-no-such-command")
-	}
-	path := missing.Path
-	Prepare(missing)
-	if missing.Path != path || missing.Env != nil {
-		t.Errorf("Prepare supervised a command that cannot be found: path %q, environment %q", missing.Path, missing.Env)
-	}
-	if attr := missing.SysProcAttr; !attr.Setpgid || attr.Pdeathsig != syscall.SIGKILL {
-		t.Errorf("an unsupervised child starts with %+v; want its own group and SIGKILL as its parent-death signal", attr)
-	}
-}
-
-// TestTheSupervisorMarkerActsOnlyInAGroupLeader: a run of this binary with supervisorEnv set is a
-// supervisor only where it leads its own process group, as Prepare starts one; elsewhere, the
-// marker strayed into its environment, it runs as itself. A supervisor answers 128 plus the
-// number of the signal that ended its child, here SIGUSR1, which a supervisor that raised the
-// signal again would have handled in its own runtime instead of ending by it.
-func TestTheSupervisorMarkerActsOnlyInAGroupLeader(t *testing.T) {
-	t.Parallel()
-	stray := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^$", "-test.count=1")
-	stray.Env = append(os.Environ(), supervisorEnv+"=/bin/sh")
-	out, err := stray.CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte("PASS")) {
-		t.Errorf("this test binary, with the marker set and not leading its group, ended %v, saying %q; want it ran as a test binary, PASS", err, out)
-	}
-	leader := exec.CommandContext(testwait.Context(t), os.Args[0])
-	leader.Args = []string{"sh", "-c", "kill -USR1 $$"}
-	leader.Env = append(os.Environ(), supervisorEnv+"=/bin/sh")
-	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	out, err = leader.CombinedOutput()
-	if want := 128 + int(syscall.SIGUSR1); leader.ProcessState == nil || leader.ProcessState.ExitCode() != want {
-		t.Errorf("this test binary, with the marker set and leading its group, ended %v, saying %q; want a supervisor's status %d for a child ended by SIGUSR1", err, out, want)
+	for _, row := range []struct {
+		name   string
+		args   []string
+		leader bool
+		status int
+	}{
+		{"not a group leader", []string{selfExe, supervisorArg, "/bin/sh", "sh", "-c", "exit 42"}, false, 2},
+		{"missing child path", []string{selfExe, supervisorArg}, true, 2},
+		{"empty child path", []string{selfExe, supervisorArg, "", "sh", "-c", "exit 42"}, true, 2},
+		{"missing child argv", []string{selfExe, supervisorArg, "/bin/sh"}, true, 2},
+		{"ordinary argv zero", []string{"ordinary", supervisorArg, "/bin/sh", "sh", "-c", "exit 42"}, true, 2},
+		{"ordinary arguments", []string{selfExe, "-test.run=^$", "-test.count=1", "--", supervisorArg, "/bin/sh", "sh", "-c", "exit 42"}, true, 0},
+		{"signal status", []string{selfExe, supervisorArg, "/bin/sh", "sh", "-c", "kill -USR1 $$"}, true, 128 + int(syscall.SIGUSR1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cmd := exec.CommandContext(testwait.Context(t), os.Args[0])
+			cmd.Args = row.args
+			cmd.Env = []string{}
+			if row.leader {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			}
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != row.status {
+				t.Fatalf("the test binary ended %v, saying %q; want exit status %d", err, out, row.status)
+			}
+		})
 	}
 }
 
 // TestASupervisedChildKeepsItsArgumentsStreamsAndStatus: a child Prepare starts under its
-// supervisor runs with the arguments the command gave it, reads the command's standard input,
-// writes its standard output, and its exit status is the command's; the supervisor's own marker
-// is not in its environment.
+// supervisor keeps its argv[0], positional arguments, working directory, standard streams and
+// exit status. The shell consumes the real arguments and input; no stand-in command runs.
 func TestASupervisedChildKeepsItsArgumentsStreamsAndStatus(t *testing.T) {
 	t.Parallel()
-	cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", `echo "$0 $1"; read line; echo "$line ${`+supervisorEnv+`:-unset}"; exit 3`, "named", "one")
+	const script = `printf '<%s>\n' "$0" "$@"; IFS= read -r line; printf '%s\n' "$line"; pwd -P; printf 'child stderr\n' >&2; exit 3`
+	for _, row := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"argv zero", []string{"named shell", "-c", script}, "<named shell>\n"},
+		{"positional arguments", []string{"/bin/sh", "-c", script, "named", "one", "two words", ""}, "<named>\n<one>\n<two words>\n<>\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(testwait.Context(t), "/bin/sh")
+			cmd.Args = row.args
+			cmd.Env = []string{}
+			cmd.Dir = dir
+			cmd.Stdin = strings.NewReader("typed\n")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			Prepare(cmd)
+			err = cmd.Run()
+			if want := row.want + "typed\n" + dir + "\n"; stdout.String() != want {
+				t.Errorf("the supervised child wrote stdout %q; want %q", stdout.String(), want)
+			}
+			if want := "child stderr\n"; stderr.String() != want {
+				t.Errorf("the supervised child wrote stderr %q; want %q", stderr.String(), want)
+			}
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
+				t.Errorf("the supervised child ended %v; want exit status 3", err)
+			}
+		})
+	}
+}
+
+// TestASupervisedChildKeepsItsEnvironment: nil Env inherits at Start, not Prepare, while an
+// explicit empty or custom Env inherits neither of the deliberate test variables.
+func TestASupervisedChildKeepsItsEnvironment(t *testing.T) {
+	// Not parallel: t.Setenv changes the environment inherited by the child.
+	t.Setenv("PROCGROUP_TEST_CUSTOM", "inherited custom")
+	for _, row := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"inherited", nil, "after prepare\ninherited custom\n"},
+		{"empty", []string{}, "unset\nunset\n"},
+		{"custom", []string{"PROCGROUP_TEST_CUSTOM=explicit custom"}, "unset\nexplicit custom\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("PROCGROUP_TEST_INHERITED", "before prepare")
+			cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", `printf '%s\n' "${PROCGROUP_TEST_INHERITED-unset}" "${PROCGROUP_TEST_CUSTOM-unset}"`)
+			cmd.Env = row.env
+			Prepare(cmd)
+			t.Setenv("PROCGROUP_TEST_INHERITED", "after prepare")
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != row.want {
+				t.Errorf("the supervised child ended %v, saying %q; want %q", err, out, row.want)
+			}
+		})
+	}
+}
+
+// TestASupervisedChildWithNoArgumentsUsesItsPath: nil Args keeps exec.Cmd's default argv[0].
+// The shell reads its program from stdin and reports the actual name it received.
+func TestASupervisedChildWithNoArgumentsUsesItsPath(t *testing.T) {
+	t.Parallel()
+	cmd := exec.CommandContext(testwait.Context(t), "/bin/sh")
+	cmd.Args = nil
+	cmd.Env = []string{}
+	cmd.Stdin = strings.NewReader("printf '%s\\n' \"$0\"; exit 7\n")
 	Prepare(cmd)
-	if cmd.Path != selfExe {
-		t.Fatalf("control: Prepare left the command at %q, unsupervised", cmd.Path)
+	out, err := cmd.CombinedOutput()
+	if want := "/bin/sh\n"; string(out) != want || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 7 {
+		t.Errorf("the supervised shell ended %v, saying %q; want %q and exit status 7", err, out, want)
 	}
-	cmd.Stdin = strings.NewReader("typed\n")
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	err := cmd.Run()
-	if want := "named one\ntyped unset\n"; stdout.String() != want || cmd.ProcessState.ExitCode() != 3 {
-		t.Errorf("the supervised child wrote %q and ended %v; want %q and exit status 3", stdout.String(), err, want)
-	}
+}
+
+// TestPrepareKeepsMissingCommandErrors: a failed PATH lookup still answers its original error
+// without starting a process. A supervisor whose explicit child path is missing answers 127
+// and reports that path on stderr.
+func TestPrepareKeepsMissingCommandErrors(t *testing.T) {
+	// Not parallel: t.Setenv gives the missing command an isolated PATH.
+	t.Setenv("PATH", t.TempDir())
+	t.Run("lookup error", func(t *testing.T) {
+		cmd := exec.CommandContext(testwait.Context(t), "procgroup-test-no-such-command")
+		want := cmd.Err
+		if !errors.Is(want, exec.ErrNotFound) {
+			t.Fatalf("control: command lookup answered %v; want exec.ErrNotFound", want)
+		}
+		Prepare(cmd)
+		if err := cmd.Run(); !errors.Is(err, want) || cmd.ProcessState != nil {
+			t.Errorf("the missing command ended %v with process state %v; want its lookup error %v and no process", err, cmd.ProcessState, want)
+		}
+	})
+	t.Run("missing supervised path", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "procgroup-test-no-such-command")
+		cmd := exec.CommandContext(testwait.Context(t), path)
+		cmd.Env = []string{}
+		Prepare(cmd)
+		out, err := cmd.CombinedOutput()
+		var exited *exec.ExitError
+		if !errors.As(err, &exited) || exited.ExitCode() != 127 {
+			t.Fatalf("the supervisor of the missing command ended %v, saying %q; want exit status 127", err, out)
+		}
+		if !bytes.Contains(out, []byte(path)) {
+			t.Errorf("the supervisor said %q; want the missing child path %q in its error", out, path)
+		}
+	})
 }
