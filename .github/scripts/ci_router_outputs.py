@@ -24,9 +24,10 @@ It reads the expressions themselves rather than a copy of them, so a change to a
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
-step that carries an `id` runs in bash with its `env:` and GITHUB_EVENT_NAME, GITHUB_REF,
-GITHUB_SHA and GITHUB_OUTPUT set, and its outputs are what it wrote there. Three steps it models
-instead of running: the `filter` step's outputs are the verdicts given and the list below; the
+step that carries an `id` runs in bash from the workflow's repository root.
+Its env contains the evaluated step inputs, GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA and GITHUB_OUTPUT.
+Its outputs are what it wrote there. Three steps it models instead of running:
+the `filter` step's outputs are the verdicts given and the list below; the
 `base` step's `sha` is the --base given, since that step fetches main's history to find it; and
 the `generate` step writes nothing, as ci-filters-generate.sh writes to its outputs only when it
 falls open (--step-outputs gives what it wrote then). One reader, runs(), decides whether each
@@ -350,17 +351,18 @@ def runs(holder, evaluator, where):
     return truthy(evaluator.evaluate(expression if expression is not None else text))
 
 
-def run_step(step, env, context):
+def run_step(step, env, context, root):
     """A `run:` step's outputs: the script run by bash -e, as the runner's default shell runs it,
     with `env`, its `env:` as evaluated when it started, and the `name=value` lines it wrote to
-    GITHUB_OUTPUT."""
+    GITHUB_OUTPUT. Relative script paths run from the workflow's repository root, not the caller's directory."""
     github = context["github"]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": github["event_name"],
            "GITHUB_REF": github["ref"], "GITHUB_SHA": github["sha"], **env}
     with tempfile.TemporaryDirectory() as scratch:
         env["GITHUB_OUTPUT"] = os.path.join(scratch, "output")
         open(env["GITHUB_OUTPUT"], "w").close()
-        done = subprocess.run(["bash", "-e", "-c", str(step["run"])], env=env, capture_output=True, text=True)
+        done = subprocess.run(["bash", "-e", "-c", str(step["run"])], cwd=root, env=env,
+                              capture_output=True, text=True)
         if done.returncode != 0:
             raise Refused(f"step {step['id']} exited {done.returncode}: {done.stderr.strip()}")
         outputs = {}
@@ -376,7 +378,7 @@ def evaluated_env(step, evaluator):
     return {str(name): text_of(interpolate(value, evaluator)) for name, value in (step.get("env") or {}).items()}
 
 
-def run_steps(job, context, filter_outputs, base, given):
+def run_steps(job, context, filter_outputs, base, given, root):
     """Each step of the job in order, as the runner takes them, its outputs into
     context["steps"] under its `id`: a step given with --step-outputs has those outputs, the
     filter, base and generate steps are modelled as the docstring above says, and any other `run:`
@@ -406,7 +408,7 @@ def run_steps(job, context, filter_outputs, base, given):
         elif step_id == "generate":
             outputs = {}
         elif "run" in step:
-            outputs = run_step(step, evaluated_env(step, evaluator), context)
+            outputs = run_step(step, evaluated_env(step, evaluator), context, root)
         else:
             raise Refused(f"step {step_id} uses {step.get('uses')}, whose outputs this reader does not model")
         context["steps"][step_id] = {"outputs": outputs}
@@ -447,11 +449,15 @@ def dispatch_inputs(document, event, given):
     return inputs
 
 
+def repository_root(workflow):
+    return Path(workflow).resolve().parent.parent.parent
+
+
 def steps_of(workflow, document, job_id, outputs, context, result):
     caller = (document.get("jobs") or {}).get(job_id)
     if not isinstance(caller, dict) or not str(caller.get("uses", "")).startswith("./"):
         raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
-    called_path = Path(workflow).resolve().parent.parent.parent / str(caller["uses"])[2:]
+    called_path = repository_root(workflow) / str(caller["uses"])[2:]
     called = yaml.safe_load(called_path.read_text())
     context = dict(context, needs={"changes": {"result": result, "outputs": outputs}})
     evaluator = Evaluator(context)
@@ -608,7 +614,8 @@ def main():
             print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
             print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
             return 0
-        started = run_steps(changes, context, filter_outputs, args.base, given)
+        root = repository_root(args.workflow)
+        started = run_steps(changes, context, filter_outputs, args.base, given, root)
         if args.filter_step:
             step, at_start, ran = started_step(started, lambda s: s.get("id") == "filter", "step of id filter")
             with_ = step.get("with") or {}

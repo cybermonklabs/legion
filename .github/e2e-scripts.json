@@ -352,6 +352,17 @@
       "jj": true
     },
     {
+      "script": "dispatch-floor.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "DISPATCH_FLOOR_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Runs only TestDispatchFloorLive through live_daemon_proof with CI's loopback pgvector service and an isolated JetStream server. It builds or restores the fixed historical Dispatch and compiles the daemon proof driver, but no historical daemon executable. --negative-control runs the same proof on the fixed pre-fix daemon source and must fail root-start, not setup. Requires yq, git, tar, Python 3 and libpq; no agents or deployed services.",
+      "jj": true
+    },
+    {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],

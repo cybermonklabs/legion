@@ -152,10 +152,10 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     The job is ci.yaml's, which keeps the `if:` the filter gates whichever file holds the
     steps.
 
-    Every such gate reads three files: ci.yaml, where every job's `if:` is (CI_SELF), the file
-    job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
-    filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
-    appended here rather than written out on each gate, so a gate's own `reads` say only what is
+    Every gate reads CI_SELF: ci.yaml, where every job's `if:` is, and the script that selects
+    the run's scope. It also reads job_file, where its steps are, and its own file of
+    .github/ci-gates, which ci_filter_sources.load_gate_files adds.
+    Shared reads are appended here, so a gate's own `reads` say only what is
     its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
     and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
     envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
@@ -458,12 +458,12 @@ def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
 
-# Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
-# dispatch_browser gates add this by hand, since they name the file their steps are in. Each gate
-# reads its own file of .github/ci-gates too, which the loader adds (ci_filter_sources.py): the
-# job's filter is computed from it, as it was read from the filters file this replaced.
+# Computed gates read ci.yaml and its scope script, which together select the job.
+# The docs and dispatch_browser gates add CI_SELF explicitly because their steps are in another file.
+# Each gate also reads its own file of .github/ci-gates, which the loader adds.
 CI_SELF = reads(
     (CI, "a job reads its own definition"),
+    (".github/scripts/ci-run-scope.sh", "the changes job's scope step selects this job's run"),
 )
 
 

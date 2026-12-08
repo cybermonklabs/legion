@@ -17,9 +17,9 @@
 # only an input of the Dispatch lint step's commands selects go_notices, a why that
 # cites a step must name a workflow file that still holds it,
 # ci-ok-classes.jq's reading of each job's class must be the if:'s own and no job's if: may test
-# two outputs of changes, ci.yaml's env may bind no list of the classes, every job but changes and
-# those CI_OK_EXEMPT names must end with the ci-ok
-# report step, the ci-ok job must need every job but itself and the exempt ones, each check
+# two outputs of changes, ci.yaml's env may bind no list of the classes, every accounted job
+# must self-report or have a CI-only reporter for its callee, and the reporter must self-report,
+# the ci-ok job must need every job but itself and the exempt ones, each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
 # dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
 # job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
@@ -4078,6 +4078,113 @@ check "names the caller and the id it passes" \
   "$(has "$out" "::error file=.github/workflows/ci.yaml::job tooling-checks calls .github/workflows/shared.yaml, which other jobs of this file call too, and passes \`job: test\`: pass \`job: tooling-checks\`")"
 check "and says no report goes out under the caller's own id" \
   "$(has "$out" "::error file=.github/workflows/ci.yaml::./.github/workflows/shared.yaml, which job tooling-checks calls, has no job whose last step is")"
+
+# The read-only callee keeps its proof in the shared file.
+# A CI-only job reports that result, then reports its own status in the usual final step.
+caller_owned_report() {
+  local root=$1
+  shared_file "$root" test tooling-checks
+  replace "$root/.github/workflows/shared.yaml" '      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: test
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}' ""
+  replace "$root/.github/workflows/ci.yaml" '      job: test
+      ci-ok-changes: ${{ toJSON(needs.changes) }}' '      job: test'
+  cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+  test-report:
+    needs: [changes, test]
+    if: always() && needs.test.result != 'skipped' && (needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1'))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report the read-only test result
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: test
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ needs.test.result }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+YAML
+  replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint, test, tooling-checks]" \
+    "    needs: [changes, app, image, lint, test, tooling-checks, test-report]"
+}
+
+echo "case: a read-only shared callee has an accounted CI-only reporter"
+root=$(fixture caller-report-green)
+caller_owned_report "$root"
+run_check "$root"
+check "passes without a report or ci-ok payload in the callee" "$(is "$status" 0)"
+
+for broken in id status needs condition skipped step-condition exempt; do
+  echo "case: a caller-owned report with a broken $broken"
+  root=$(fixture "caller-report-$broken")
+  caller_owned_report "$root"
+  case $broken in
+    id)
+      replace "$root/.github/workflows/ci.yaml" "          job: test" "          job: tooling-checks"
+      ;;
+    status)
+      replace "$root/.github/workflows/ci.yaml" '          job-status: ${{ needs.test.result }}' \
+        '          job-status: ${{ job.status }}'
+      ;;
+    needs)
+      replace "$root/.github/workflows/ci.yaml" "    needs: [changes, test]" "    needs: changes"
+      ;;
+    condition)
+      replace "$root/.github/workflows/ci.yaml" "    if: always() && needs.test.result" \
+        "    if: success() && needs.test.result"
+      ;;
+    skipped)
+      replace "$root/.github/workflows/ci.yaml" "needs.test.result != 'skipped'" \
+        "needs.test.result == 'failure'"
+      ;;
+    step-condition)
+      replace "$root/.github/workflows/ci.yaml" "      - name: Report the read-only test result
+        if: always()" "      - name: Report the read-only test result
+        if: success()"
+      ;;
+    exempt)
+      replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+        "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"test-report\"]'"
+      ;;
+  esac
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "still requires the callee to report" \
+    "$(has "$out" "::error file=.github/workflows/ci.yaml::./.github/workflows/shared.yaml, which job test calls, has no job whose last step is")"
+done
+
+echo "case: the CI-only reporter is missing from the final verdict"
+root=$(fixture caller-report-unjudged)
+caller_owned_report "$root"
+replace "$root/.github/workflows/ci.yaml" ", tooling-checks, test-report]" ", tooling-checks]"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "requires the reporter in ci-ok's needs" \
+  "$(has "$out" "job ci-ok does not need test-report")"
+
+echo "case: the CI-only reporter does not report its own failure"
+root=$(fixture caller-report-no-self)
+caller_owned_report "$root"
+replace "$root/.github/workflows/ci.yaml" '          job-status: ${{ needs.test.result }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}' '          job-status: ${{ needs.test.result }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "requires the reporter's own final report" \
+  "$(has "$out" "job test-report's last step is not")"
 
 # The fixture above puts both callers on one filter, so it cannot tell a job held to its own
 # caller's filter from one held to the other's. split_callers <root> puts shared_file's two

@@ -47,6 +47,7 @@ on:
       - '.github/ci-tools.yaml'
       - '.github/ci-gates/docs.py'
       - '.github/scripts/check-private-names.sh'
+      - '.github/scripts/ci-run-scope.sh'
       - '.github/scripts/ci-tools.sh'
       - '.github/scripts/fetch-depth-if-shallow.sh'
       - '.github/scripts/postgres-service-settings.sh'

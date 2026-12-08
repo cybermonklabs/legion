@@ -2117,6 +2117,10 @@ ENV_ALLOWED = frozenset({
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
+    # dispatch-floor.sh's historical fixture build and evidence path, read only at run time.
+    "DELIVERY_RANK_BASE_DISPATCH_BUILD", "DISPATCH_FLOOR_EVIDENCE_DIR",
+    # The current proof job's ID, used only to write its metadata URL after the named live test.
+    "CHECK_RUN_ID",
     # Read at run time by storetest's xid window rig (XidRequireGapsEnv): it turns a run that
     # cannot judge gaps from shape alone into a failure, and go compiles the same files and runs
     # the same tests with it set as without.
@@ -2753,9 +2757,8 @@ OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_ALWAYS
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # check refuses. Read from the tree checked, as every other input of the check is.
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
-# The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
-# it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
-# fixed.
+# Self-reporting jobs end with this action. A read-only callee uses caller_reports instead.
+# The action posts a decisive merge-group failure, so its inputs are fixed.
 REPORT_ACTION = "./.github/actions/ci-ok-report"
 REPORT_CHANGES = "${{ toJSON(needs.changes) }}"
 REPORT_STATUS = "${{ job.status }}"
@@ -2857,6 +2860,34 @@ EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above reads the same key.
 
 
+def caller_reports(jobs: dict, job_id: str, exempt: list) -> bool:
+    """Whether an accounted CI-only job reports this callee's result after it finishes.
+
+    The reporter keeps the callee's selection condition, runs after failure or cancellation,
+    and skips only when the callee skipped. Its own final report and verdict dependency are
+    checked as for every other accounted job.
+    """
+    condition = squash(str((jobs[job_id] or {}).get("if", "")))
+    want_if = f"always() && needs.{job_id}.result != 'skipped' && ({condition})"
+    for reporter_id, reporter in jobs.items():
+        reporter = reporter or {}
+        if reporter_id == job_id or reporter_id in exempt or "uses" in reporter:
+            continue
+        needed = reporter.get("needs") or []
+        needed = [needed] if isinstance(needed, str) else needed
+        if (not {"changes", job_id}.issubset(needed)
+                or squash(str(reporter.get("if", ""))) != want_if):
+            continue
+        for step in reporter.get("steps") or []:
+            given = (step or {}).get("with") or {}
+            if ((step or {}).get("uses") == REPORT_ACTION and str(step.get("if", "")) == "always()"
+                    and str(given.get("job", "")) == job_id
+                    and str(given.get("changes", "")) == REPORT_CHANGES
+                    and str(given.get("job-status", "")) == f"${{{{ needs.{job_id}.result }}}}"):
+                return True
+    return False
+
+
 def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     """ci-ok.sh fails a job its classes say `changes` selected unless the job succeeded, and
     ci-ok-report.sh reads every selected job's result for the verdict it posts. Both take the
@@ -2865,11 +2896,10 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     for not 'true', since ci-ok.sh judges a job by one output and fails a job in no class; this
     check refuses each such job, and works no class out again. The env binds no list of those
     classes (OLD_CLASS_LISTS).
-    Every job but `changes` must end
-    with the report step, or a merge-group run that job's failure decides posts no ci-ok until
-    the verdict job has waited for every other job, and a job that calls
-    a workflow must hand that workflow `ci-ok-changes` for its job's report step. Each
-    REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, or for
+    Every accounted job must end with the report step or use a CI-only reporter for its callee
+    (caller_reports). A self-reporting callee takes `ci-ok-changes` from its caller.
+    Without either report, a decisive failure waits for the verdict job and every other job.
+    Each REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, or for
     a MERGE_GROUP_CHECKS name the one merge_group_check_name gives it, no
     other job carries it or a name expression that can evaluate to it, VERDICT_JOB's reconcile
     step (RECONCILE_STEP) carries reconcile_condition, and VERDICT_JOB must need every job of the file
@@ -3048,6 +3078,8 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                                 f"{EXEMPT_LIST}"))
             continue
         if "uses" in job:
+            if caller_reports(jobs, job_id, exempt):
+                continue
             if str((job.get("with") or {}).get("ci-ok-changes", "")) != REPORT_CHANGES:
                 problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']} without "
                                                 f"`ci-ok-changes: {REPORT_CHANGES}`, so the called job cannot report to ci-ok"))

@@ -30,8 +30,8 @@
 # A scheduled run selects every job whatever the filters say, and is a group of its own, keyed on
 # its run id, never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
-# Copies of ci.yaml with one of those terms broken, or the two steps swapped, show
-# that each case fails without it.
+# Copies of the workflows and scope script with broken terms, or two steps swapped, show
+# that each case fails without its rule.
 #
 # The filter names the outputs read verdicts of are the changes job's filters, which no file of the
 # repository holds: the job computes them when it runs. The script reads them from the file
@@ -128,6 +128,27 @@ off_under() {
 baseline=$(outputs --event pull_request)
 mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 
+echo "case: the router runs its scope script from the workflow tree, not the caller's directory"
+check "outputs are unchanged from another directory" \
+  "$(is "$(cd "$work" && outputs --event pull_request)" "$baseline")"
+
+echo "case: scope script edits select the router harness but no image build"
+scope_selection=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import sys, yaml
+from workflow_paths import PathsFilter
+filters = yaml.safe_load(open(sys.argv[1]))
+for name, expected in (
+    ("ci_router_outputs_test", True),
+    ("browser_image", False),
+    ("merge_window_image", False),
+    ("worker_image", False),
+):
+    rule = PathsFilter(filters[name], "some-with-excludes")
+    if rule.covers(".github/scripts/ci-run-scope.sh") != expected:
+        print(f"{name}: expected {expected}")
+' "$filters")
+check "the scope helper reaches its harness, not an image build" "$(is "$scope_selection" "")"
+
 echo "case: exactly the sixteen slow suites' outputs are held back"
 # A count and the names, so an output whose label term is deleted outright fails here by name
 # rather than leaving the set. A seventeenth gated suite adds its name to this list.
@@ -204,22 +225,25 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names the verdict and the file" "$(contains "$err" "--verdict no_such_filter=false names no filter of $filters\$")"
 
-# copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of this repository's
-# ci.yaml and ci-job-test.yaml under <dir>, the one named <file> with each <text> replaced by its
-# <replacement>, in order; echoes the copy's ci.yaml. It is the one way a case here changes a
-# workflow. A <text> that the file does not hold exactly once, after the pairs before it, a
-# replacement that is its own text, and a <file> that is neither workflow stop the harness, naming
-# the file and the text, since a case run over an unchanged copy would test ci.yaml as it is.
+# copy_with <dir> <file> <text> <replacement> [<text> <replacement>]... copies the router's two
+# workflows and scope script under <dir>, then changes the named file and echoes the copied ci.yaml.
+# Each <text> must occur exactly once and differ from its replacement.
+# These controls change the workflow or script the reader actually runs.
 copy_with() {
-  local dir=$1 file=$2
+  local dir=$1 file=$2 target
   shift 2
-  mkdir -p "$dir/.github/workflows"
+  mkdir -p "$dir/.github/workflows" "$dir/.github/scripts"
   cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-test.yaml" "$dir/.github/workflows/"
-  if [ ! -f "$dir/.github/workflows/$file" ]; then
-    echo "copy_with: $file is neither ci.yaml nor ci-job-test.yaml, so there is nothing to change" >&2
-    return 1
-  fi
-  python3 - "$dir/.github/workflows/$file" "$@" <<'PY'
+  cp "$script_dir/ci-run-scope.sh" "$dir/.github/scripts/"
+  case "$file" in
+    ci.yaml|ci-job-test.yaml) target="$dir/.github/workflows/$file" ;;
+    ci-run-scope.sh) target="$dir/.github/scripts/$file" ;;
+    *)
+      echo "copy_with: $file is not a router workflow or scope script" >&2
+      return 1
+      ;;
+  esac
+  python3 - "$target" "$@" <<'PY'
 import sys
 path, pairs = sys.argv[1], sys.argv[2:]
 if not pairs or len(pairs) % 2:
@@ -495,8 +519,9 @@ echo "case: a run over the computed header leaves no bytecode beside the script"
 # header the script imports ci_filter_coverage to check, and with PYTHONDONTWRITEBYTECODE unset for
 # it alone, so a harness started with bytecode off cannot pass the check for the script.
 bytecode_tree="$work/statement-no-bytecode"
-mkdir -p "$bytecode_tree/.github/workflows"
+mkdir -p "$bytecode_tree/.github/workflows" "$bytecode_tree/.github/scripts"
 cp "$ci_yaml" "$bytecode_tree/.github/workflows/"
+cp "$script_dir/ci-run-scope.sh" "$bytecode_tree/.github/scripts/"
 left=$(unset PYTHONDONTWRITEBYTECODE
   statement_of "$bytecode_tree/.github/workflows/ci.yaml" pull_request
   echo "exit $said_status, $([ -e "$bytecode_tree/.github/scripts/__pycache__" ] && echo a || echo no) __pycache__")
@@ -682,7 +707,7 @@ broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
   "steps.filter.outputs.dispatch_two_builds_go")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
-broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
+broken=$(copy_with "$work/two-builds-every-job" ci-run-scope.sh '[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
 broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
@@ -789,23 +814,23 @@ check "a group that reads no previous build fails it: a tag's two-build run and 
   "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$new")" "group=ci-refs/tags/legion-envoy-v1.2.3 cancel-in-progress=true ")"
 
 echo "case: a scope step that reads no main fails the dispatch-of-main case"
-broken=$(copy_with "$work/scope-no-main" ci.yaml '[ "$IS_MAIN" = true ] || ' '')
+broken=$(copy_with "$work/scope-no-main" ci-run-scope.sh '[ "$IS_MAIN" = true ] || ' '')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/main --verdicts false)
 check "a dispatch of main then selects nothing" "$(is "$(on_of "$got")" "")"
 
 echo "case: a scope step without its schedule arm fails the scheduled-run case"
-broken=$(copy_with "$work/scope-no-schedule" ci.yaml $'\n          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true' '')
+broken=$(copy_with "$work/scope-no-schedule" ci-run-scope.sh $'\n[ "$GITHUB_EVENT_NAME" != schedule ] || v=true' '')
 got=$(outputs_of "$broken" --event schedule --verdicts false)
 check "a scheduled run then selects nothing" "$(is "$(on_of "$got")" "")"
 
 echo "case: a scope step that reads no branch test fails the tag case"
-broken=$(copy_with "$work/scope-no-branch" ci.yaml ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
+broken=$(copy_with "$work/scope-no-branch" ci-run-scope.sh ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/main --verdicts false)
 check "a dispatch of a tag named main then selects nothing" "$(is "$(on_of "$got")" "")"
 
 echo "case: a scope step that writes every_job=false fails the branch case"
 # 'false' is a non-empty string, which an expression reads as true, so every output would turn on.
-broken=$(copy_with "$work/scope-writes-false" ci.yaml '&& v=true || v=' '&& v=true || v=false')
+broken=$(copy_with "$work/scope-writes-false" ci-run-scope.sh '&& v=true || v=' '&& v=true || v=false')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --verdicts false)
 check "a dispatch of a branch then selects every job" "$(is "$(off_of "$got")" "")"
 got=$(outputs_of "$broken" --event pull_request --verdicts false)
@@ -1114,7 +1139,7 @@ check "  and runs all $gated gated steps, not its filter's alone" "$(is "$(runni
 # check-ci-filters.sh fails on purpose, as one whose go cannot run does.
 fallback_tree="$work/fallback-tree"
 mkdir -p "$fallback_tree/.github/scripts" "$fallback_tree/.github/workflows"
-cp "$script_dir/ci-filters-generate.sh" "$fallback_tree/.github/scripts/"
+cp "$script_dir/ci-filters-generate.sh" "$script_dir/ci-run-scope.sh" "$fallback_tree/.github/scripts/"
 printf '#!/bin/sh\necho "check-ci-filters.sh: failing on purpose" >&2\nexit 1\n' > "$fallback_tree/.github/scripts/check-ci-filters.sh"
 chmod +x "$fallback_tree/.github/scripts/check-ci-filters.sh"
 cp "$repo/.github/workflows/ci.yaml" "$fallback_tree/.github/workflows/ci.yaml"
@@ -1234,7 +1259,7 @@ except Exception as error:
 engine="$work/engine-does-not-import"
 mkdir -p "$engine/.github/workflows" "$engine/.github/scripts"
 cp "$repo/.github/workflows/ci.yaml" "$engine/.github/workflows/"
-cp "${verdicts_modules[@]/#/$script_dir/}" "$engine/.github/scripts/"
+cp "${verdicts_modules[@]/#/$script_dir/}" "$script_dir/ci-run-scope.sh" "$engine/.github/scripts/"
 # The copy imports before the break is planted, so a module verdicts_modules leaves out fails
 # here, by name, rather than as the break.
 fresh=$(import_error "$engine/.github/scripts")
@@ -1259,7 +1284,7 @@ check "  and all ${#held[@]} say the widening is UNKNOWN" \
 # check-ci-filters.sh writes this run's computed filters, so the script goes on to read its base.
 generated_tree() {
   mkdir -p "$1/.github/scripts" "$1/.github/workflows"
-  cp "$script_dir/ci-filters-generate.sh" "$1/.github/scripts/"
+  cp "$script_dir/ci-filters-generate.sh" "$script_dir/ci-run-scope.sh" "$1/.github/scripts/"
   cp "$repo/.github/workflows/ci.yaml" "$1/.github/workflows/ci.yaml"
   printf '#!/bin/sh\ncp "%s" "$2" && : > "$2.inputs"\n' "$filters" > "$1/.github/scripts/check-ci-filters.sh"
   chmod +x "$1/.github/scripts/check-ci-filters.sh"
@@ -1405,6 +1430,7 @@ for row in "packages/daemon/docker/worker.Dockerfile|true|skipped failure" \
   ".github/workflows/worker-image.yaml|true|" \
   "packages/daemon/internal/prompts/roles/planner.md|true|" \
   ".github/workflows/ci.yaml|true|skipped" \
+  ".github/scripts/ci-run-scope.sh|false|" \
   ".github/ci-gates/worker-image.py|true|skipped" \
   "packages/daemon/internal/api/acceptance_status_test.go|false|" \
   "packages/daemon/internal/api/testdata/entry-fixtures/20990303030303_pair-add.json|false|"; do

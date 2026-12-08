@@ -1,17 +1,14 @@
 name: CI job plugin-pack
 
-# The steps of two jobs, `.github/workflows/ci.yaml#plugin-pack` and
-# `.github/workflows/ci.yaml#step-models-chain`, in one file.
-# ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
-# `needs: changes` and the whole `if:` that decides whether its steps run. So the `if:` each job
-# here carries only picks the job named for the caller
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file). The two share a file because ci.yaml may
-# call no more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5). They are also
-# the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
-# Pi, off the same go-daemon cache family.
+# Named daemon proofs share this file because ci.yaml may call no more reusable workflows
+# (.github/scripts/check-workflow-files.sh, rule 5).
+# Each caller passes its own id as `job`, and only that job's steps run
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# plugin-pack and step-models-chain run named internal/daemon tests on the real Oh My Pi.
+# dispatch-floor runs the named live proof on the fixed historical Dispatch, also off go-daemon.
 #
 # The split is for the filters. Each job's filter names this file beside ci.yaml. So a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# these steps selects their callers, where a change to ci.yaml selects every job.
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # .github/scripts/ci_job_reads.py's PLUGIN_PACK_TESTS names. A fourth test of that package
@@ -48,24 +45,35 @@ name: CI job plugin-pack
 # What the step-models-chain job runs is the two e2e-tagged tests of the same package, which
 # STEP_MODELS_CHAIN_TESTS names. What it holds is below its own `if:`.
 #
-# Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# plugin-pack and step-models-chain report ci-ok in their last steps.
+# The CI caller reports dispatch-floor separately, so its proof also runs with the release caller's read-only token.
+# `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for the two self-reporting jobs.
 on:
   workflow_call:
     inputs:
       job:
         description: >-
-          The id of ci.yaml's job that calls this file, `plugin-pack` or `step-models-chain`. This
-          file's job of that id runs, and the other is skipped.
+          The job to run: plugin-pack, step-models-chain or dispatch-floor.
         type: string
         required: true
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          `.github/workflows/ci.yaml#toJSON(needs.changes)` for plugin-pack and step-models-chain.
+          The CI caller reports dispatch-floor separately.
         type: string
-        required: true
+        default: ''
+      negative-control:
+        description: Also require the pre-fix daemon to fail the floor's root-start assertion.
+        type: boolean
+        default: true
+      force-failure:
+        description: Fail the floor proof for the release publication control.
+        type: boolean
+        default: false
+    outputs:
+      job:
+        description: The successful floor proof's exact job URL from GitHub's current job and run.
+        value: ${{ jobs.dispatch-floor.outputs.job }}
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -112,9 +120,9 @@ jobs:
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
-      # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
-      # compiles internal/daemon's test binary, with no race detector, on the dependencies that
-      # entry holds.
+      # go-daemon, also read by typecheck, daemon-go, step-models-chain, dispatch-floor and pi-legion:
+      # this step compiles internal/daemon's test binary, with no race detector, on the
+      # dependencies that entry holds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -234,7 +242,7 @@ jobs:
           token: ''
           cache: false
 
-      # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
+      # go-daemon, also read by typecheck, daemon-go, plugin-pack, dispatch-floor and pi-legion. This step compiles
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
@@ -315,3 +323,101 @@ jobs:
           job: step-models-chain
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  dispatch-floor:
+    if: inputs.job == 'dispatch-floor'
+    name: dispatch-floor-proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      job: ${{ steps.metadata.outputs.job }}
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 25
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-
+      - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/install-jj
+      - name: Read the fixed Dispatch floor
+        id: floor
+        run: |
+          commit=$(yq -r .commit .github/dispatch-floor.yaml)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # The same historical-build convention as dispatch-two-builds, filled only on main.
+      - name: Restore the Dispatch floor build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-floor
+          key: dispatch-floor-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.floor.outputs.commit }}
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Start a todo root on the Dispatch floor
+        env:
+          DELIVERY_RANK_BASE_DISPATCH_BUILD: ${{ runner.temp }}/dispatch-floor
+          DISPATCH_FLOOR_EVIDENCE_DIR: ${{ runner.temp }}/dispatch-floor-evidence/positive
+        run: bash scripts/e2e/dispatch-floor.sh
+      - name: Require the pre-fix daemon to fail root-start
+        if: inputs.negative-control
+        env:
+          DELIVERY_RANK_BASE_DISPATCH_BUILD: ${{ runner.temp }}/dispatch-floor
+          DISPATCH_FLOOR_EVIDENCE_DIR: ${{ runner.temp }}/dispatch-floor-evidence/negative
+        run: bash scripts/e2e/dispatch-floor.sh --negative-control
+      - name: Force the release publication control's floor failure
+        if: inputs.force-failure
+        run: |
+          echo '::error::Dispatch floor failure requested by the release publication control; legion-v must not publish.'
+          exit 1
+      - name: Record the successful proof job
+        id: metadata
+        env:
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+        run: |
+          [[ "$CHECK_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::GitHub supplied no numeric proof job check-run ID'; exit 1; }
+          echo "job=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$CHECK_RUN_ID" >> "$GITHUB_OUTPUT"
+      - name: Keep the floor proof's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatch-floor-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-floor-evidence/
+          if-no-files-found: ignore
+          retention-days: 7

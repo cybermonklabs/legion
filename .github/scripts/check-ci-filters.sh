@@ -113,9 +113,9 @@
 #      no class on every run; or an env that still binds CI_OK_SELECTED_BY,
 #      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
-#      calls a workflow with no such step reporting for it, since a merge-group run that job's
-#      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
-#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
+#      calls a workflow with neither a self-report nor an accounted CI-only reporter
+#      (ci_filter_coverage.py#caller_reports), since a decisive failure then waits for the
+#      verdict job and every other job; a job CI_OK_EXEMPT names that reports to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not
 #      the job of that name; ci-ok missing the `name:` expression that gives `ci-ok (dispatch)`

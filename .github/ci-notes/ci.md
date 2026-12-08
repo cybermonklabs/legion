@@ -121,7 +121,7 @@ Each filter is every file its job reads: the package and what its tests, typeche
 outside it; the composite actions the job installs its tools through; for Go, the closure of the
 packages the job compiles (`go list -deps -test`), the targets of the go commands its tests start,
 and the module files of the workspace the build runs in, whose go.mod files move the versions it
-compiles; ci.yaml, since a job reads its own definition; and the job's own file of
+compiles; ci.yaml and `.github/scripts/ci-run-scope.sh`, which together select the job; and the job's own file of
 `.github/ci-gates`, which its filter is computed from. A gate on a job's own `if:` reads what each
 gate on one of that job's steps reads too, since the step runs only in a run the job's filter
 selected: the test job's filter holds every harness its steps test.
@@ -269,6 +269,11 @@ job: dropping it would make each job's `if:` test a second output of changes, wh
 an output written as a disjunction instead would select exactly what this pattern
 selects. The anchor is on the glob rather than on the list, since envoy_smoke and
 worker_image name it too and the image check, .github/scripts/check-image-trigger-paths.sh, reads those two as flat lists.
+
+`CI_SELF` also includes `.github/scripts/ci-run-scope.sh`, which computes the run's scope.
+An edit to that script selects the computed job and test gates through this shared read.
+The hand-kept image filters exclude it because it does not change an image build's inputs.
+The docs push paths use that same read through the native writer, `.github/scripts/check-ci-filters.sh write`.
 
 ## daemon_envoy_deps: The airlock's rules, its decision and its header swap
 
@@ -1325,9 +1330,10 @@ and fails when .github/scripts/ci-ok.sh's verdict over their results is failure,
 verdict rides on that job's own check run — a job's check run is in its run's own check suite,
 where a check run posted with POST /repos/.../check-runs joins the Actions App's first suite
 at that commit, which is another workflow's as often as not (.github/scripts/post-check-run.sh's
-header holds the measurement). Every job but `changes` and those CI_OK_EXEMPT names still
-ends with the ci-ok-report step (.github/actions/ci-ok-report), which posts a failing ci-ok
-at once when that job's own result decides a merge-group run of the queue's front group, so
+header holds the measurement). Each accounted job reports through the ci-ok-report action (.github/actions/ci-ok-report).
+The read-only `dispatch-floor` proof uses a CI-only reporter in its caller.
+The other jobs report in their last step.
+The action posts a failing ci-ok when the reported result decides the queue's front group, so
 the queue drops a doomed group at the first failure rather than at the end of the run; a group
 behind the front posts nothing early, since the queue cannot drop it before the groups in front
 of it end (.github/scripts/ci-ok-report.sh's header says what that costs), and the ci-ok job
@@ -1360,17 +1366,16 @@ for a step its filter gates that runs a tag with -run) written in that file rath
 output carrying the term that skips it on a re-run attempt of a merge-group run
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
 says why every job needs its own); the job's steps in a reusable workflow of
-its own, `.github/workflows/ci-job-<id>.yaml`, which the job here calls with `uses:` and hands
-`ci-ok-changes: ${{ toJSON(needs.changes) }}` in its `with:`, under a `permissions:` block of
-its own (a calling job that declares none hands the called workflow the default GITHUB_TOKEN
-permissions rather than this file's block, and the report step's ci-ok needs `checks: write`);
-the ci-ok-report step as the
-job's last step (a job that calls a workflow passes `ci-ok-changes` to it, and that workflow's
-job ends with the step, as docs-site.yaml's and worker-image.yaml's do); the job's id in the
-ci-ok job's `needs:`, without which the verdict is reached before that job ends and says
-nothing about it; and `//ci:` lines at the top of each test file the job compiles that reads a
-file outside its package. Its `if:` is also what puts it in ci-ok's classes: no list beside the
-jobs names it (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if). Each of those
+its own, `.github/workflows/ci-job-<id>.yaml`, or a shared file (#two-jobs-that-call-one-file).
+The calling job declares its own `permissions:` block.
+Without one, the callee gets the default GITHUB_TOKEN permissions rather than this file's block.
+A self-reporting callee takes `ci-ok-changes: ${{ toJSON(needs.changes) }}` and ends with the ci-ok-report step.
+Its report needs `checks: write`, as docs-site.yaml's and worker-image.yaml's reports do.
+A read-only proof uses a CI-only reporter instead ([the daemon's Dispatch floor](#the-daemons-dispatch-floor)).
+Add the job and any CI-only reporter to the ci-ok job's `needs:`, so the verdict waits for their results.
+Add `//ci:` lines to each test file that reads a file outside its package.
+A job's `if:` also puts it in ci-ok's classes.
+No list beside the jobs names it (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if). Each of those
 lines of this file but one is the job's own: the ci-ok job's `needs:` lists every job. Each pull
 request puts its output, its block and its `needs:` line beside the job it belongs with, so two
 that each add a job beside a different one edit no line in common, and two that add one beside
@@ -1380,11 +1385,11 @@ rather than left to its filter, as every output's every-job case is
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and so is one an event must hold back, as a slow suite's pull-request case is
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
-The ci-filters job's .github/scripts/check-ci-filters.sh holds the filter to that gate, refuses a
-job whose `if:` leaves it in none of ci-ok's classes, and holds the report step to every job, the
-ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but
-`ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a
-skip is a passing required check, so each refuses such an attempt in a step of its own instead.
+The ci-filters job's `.github/scripts/check-ci-filters.sh` holds the filter to that gate and refuses jobs outside ci-ok's classes.
+It requires each accounted job to self-report or use a CI-only reporter.
+It holds ci-ok's `needs:` to every non-exempt job and the re-run term to every job except `ci-ok` and `pr-title`.
+Those two jobs carry checks main's ruleset requires.
+A skipped job passes a required check, so each refuses such an attempt in a step instead.
 A job split off another keeps its steps in that job's file instead: its caller passes
 `job: <its id>` and its steps' job carries `if: inputs.job == '<its id>'`
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and its gate finds them there through the
@@ -1395,11 +1400,11 @@ Caches: no pull request or merge queue job saves an Actions cache entry.
 On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
 The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+ci-caches.yaml's dispatch-builds job fills both and the daemon's fixed Dispatch floor on main.
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
-test binary with no race detector — step-models-chain, which compiles that
+test binary with no race detector — step-models-chain and dispatch-floor, which compile that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
@@ -1621,9 +1626,9 @@ pull request: find-pr-payload.sh, which reads one for a merge group alone, would
 check-pr-text.sh the schedule's own payload, and that script would fail on it. So the job is named
 `pr-title (schedule)`, which no ruleset reads: a pr-title that checks nothing never carries the
 plain name (#why-a-dispatched-run-off-main-reports-under-names-of-its-own). check-ci-filters.sh
-checks that name in `.github/scripts/ci_filter_coverage.py#dispatch_name`, and ci-router-outputs.test.sh holds the
-scope step's schedule arm, with a copy of this file without it, which selects no job on a
-scheduled run whose filters all say no.
+checks that name in `.github/scripts/ci_filter_coverage.py#dispatch_name`.
+`ci-router-outputs.test.sh` holds the schedule arm by removing it from a copy of `.github/scripts/ci-run-scope.sh`.
+That control selects no job on a scheduled run whose filters all say no.
 
 private-names (#the-private-names-job-on-a-merge-group) runs on a scheduled run too, over main's
 tip, and is named `private-names (schedule)` there, which no ruleset reads: the plain name, a
@@ -1670,6 +1675,14 @@ A dispatch with `two-builds-previous` selects only the two-build job
 `formal-models-deep` selects only the formal-models job (#a-dispatch-can-run-the-formal-models-at-deep-depth).
 The scope step writes `two_builds_alone` or `formal_models_deep` instead.
 When a scope output is off, the step writes an empty string, not `false`, which an expression reads as true.
+
+The scope step runs `.github/scripts/ci-run-scope.sh` after the checkout and before the base and filter steps.
+Its step env passes `IS_MAIN` from the ref step and `EVERY_JOB`, `TWO_BUILDS_PREVIOUS` and `FORMAL_MODELS_DEEP` from the dispatch inputs.
+The runner supplies `GITHUB_EVENT_NAME`, `GITHUB_REF` and `GITHUB_OUTPUT`.
+The script appends all three scope outputs through one grouped `GITHUB_OUTPUT` write.
+The output reader runs the workflow's script from that workflow's repository root, including in copied control trees.
+The controls change the copied script, not a duplicate implementation of its selection rules.
+
 Every gated output opens with `steps.scope.outputs.every_job && 'true' ||`. The filter step runs on
 `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep }}`.
 Rule 19 of .github/scripts/check-ci-filters.sh refuses a changes job without the scope step or a
@@ -1973,10 +1986,10 @@ The step log lists every finding, including findings past GitHub's annotation li
 the group's `private-names` check run, so it carries no report step, and the verdict waits for
 nothing of it (the next section says why the job exists). On the daily run it runs as
 `private-names (schedule)`, and a failure of it shows in the run's conclusion.
-That check asks none of the ci-ok rules of a job named here, and refuses
-one that carries the ci-ok-report step: ci-ok.sh fails a result for a job in none of its
-classes. The list is a JSON array written over lines rather than one long one, and it is the one
-list of ci-ok's this file keeps: a job outside the accounting is a decision, which no `if:` says.
+That check asks none of the ci-ok rules of a job named here.
+It refuses a report of an exempt job: ci-ok.sh fails a result for a job in none of its classes.
+The list is a JSON array written over lines rather than one long one.
+It is the one list of ci-ok's this file keeps: a job outside the accounting is a decision, which no `if:` says.
 
 ## The private-names job on a merge group
 
@@ -2058,11 +2071,12 @@ the script's header counts the git merge-tree runs it makes for each.
 
 ## What the priority-conflicts job's scopes are for
 
-`pull-requests: read` is the script's one read: the open pull requests labelled priority,
-through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: write` are the
-ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
-token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
-step reads the queue's refs.
+`pull-requests: read` is the script's only scope: it reads open pull requests labelled priority through GitHub's GraphQL API.
+`contents: read`, `actions: read` and `checks: write` are the ci-ok-report step's scopes.
+This job self-reports in its last step.
+A read-only proof uses a separate CI-only reporter instead ([the daemon's Dispatch floor](#the-daemons-dispatch-floor)).
+The script's fetch needs no token: this repository is public.
+It fetches anonymously, as the ci-ok job's hold step reads the queue's refs.
 
 ## What the changes job selects, and the two terms every job carries
 
@@ -3305,21 +3319,22 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, and plugin-pack, step-models-chain and dispatch-floor call ci-job-plugin-pack.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`.
+The self-reporting jobs end with the ci-ok-report step under their own id.
+The read-only `dispatch-floor` proof uses a CI-only reporter in `ci.yaml` instead.
+A call runs the one job named for its caller, and the others read `skipped` under it.
 
 .github/scripts/ci_filter_coverage.py holds that shape (check_called_jobs): once a file two
 ci.yaml jobs call holds a job named for any of its callers, each caller must have a job of it
 named for itself, which must carry that `if:`, and must pass its own id, since a job that ran
 under a second caller would read files that caller's filter is never held to, and a caller with
 no job of its own there runs nothing its filter is held to.
-Each new half, envoy-refill and step-models-chain names the file it shares in its own `uses:`,
+Each caller names its shared file in its own `uses:`,
 and `.github/scripts/ci_job_reads.py#job_file` reads it there, so its gates find their steps
-there. Each job keeps a filter of its own, and both name the shared file, so a change to it
-selects both.
+there. Each job keeps a filter of its own, and all callers name the shared file, so a change to it
+selects them all.
 dispatch-browser.yaml has three callers,
 dispatch-browser, dispatch-browser-pr and dispatch-references, but every job of it runs under
 any of them: it takes the caller's id as `job` for its artifact names, its read of its own jobs
@@ -4314,6 +4329,43 @@ The rows run beside each other, up to the package's eight process slots at once
 (cmd/dispatch/process_slots_test.go): run one after another they took 13 minutes, nearly all
 of it waiting, with the runner's four cores 91% idle.
 
+## The daemon's Dispatch floor
+
+`dispatch-floor` runs only the named `TestDispatchFloorLive` proof.
+It shares `ci-job-plugin-pack.yaml` with the other named daemon proof jobs and uses `job: dispatch-floor` to select its own steps.
+Its generated `dispatch_floor` filter comes from `.github/ci-gates/dispatch-floor.py`: the e2e-tagged daemon package's compile closure, its live-proof harness and the fixed pin in `.github/dispatch-floor.yaml`.
+It has no lane-label condition, so a matching pull request or first merge-group attempt runs it, and `ci-ok` requires its success.
+The daily full run includes it too.
+No untagged test or other live proof runs in this job.
+
+Both callers and the proof job declare only `contents: read`.
+The build and live-test steps hold no reporting credential.
+`dispatch-floor-report` needs both `changes` and `dispatch-floor`.
+Its condition preserves the proof's filter and first-attempt terms, and uses `always()` after failure or cancellation.
+It skips when the proof skipped.
+Its first report passes `needs.dispatch-floor.result` to `.github/actions/ci-ok-report`, not the reporter's own status.
+Its final step reports the reporter's own status through the same action.
+`ci-ok` needs both jobs, so a failed proof or reporter fails the aggregate.
+Only the reporter grants `actions: read` and `checks: write`.
+The release caller runs no ci-ok reporter.
+
+`scripts/e2e/dispatch-floor.sh` builds or restores that exact Dispatch commit with the historical two-build builder, then boots this tree's daemon through the delivery-rank fixture.
+It creates an ordinary labelled root and moves it to `todo` as the person.
+Success means the root holds an admission slot, Dispatch shows it `in_progress`, and its architect's runtime launch occurred.
+Neither a rank-reason string nor a source-code token decides the result.
+The control runs the same proof with the daemon source at `47a8e01774cf45e16632cd7156c2213f4b5af4bb` and requires its `root-start` assertion to fail.
+A control that fails to build, boot or create its fixture fails the job.
+Both runs create and drop their own Dispatch and daemon databases on the loopback PostgreSQL service and own their JetStream servers.
+
+The job restores `go-daemon` and `dispatch-floor-build`, saves neither, and builds the historical Dispatch on a miss.
+It does not build an unused historical daemon executable.
+The Dispatch-only cache hit archives just `packages/envoy`, the scratch server's working directory and checkout-config location.
+The pinned server embeds its migrations, keeps its user files under the fixture's own home, and has no dashboard build in either source-archive path.
+The full delivery-rank `buildBase()` still archives the whole tree and builds its historical daemon, stand-in and seed.
+The floor build is filled and retained by `ci-caches.yaml`, separately from the moving previous-release entry.
+`release.yaml` calls the same proof at its own release commit and gates only the `legion-v` publication on that call's success.
+The release notes in `.github/ci-notes/release.md` describe its metadata and publication control.
+
 ## The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 
 The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
@@ -4467,8 +4519,9 @@ unit tests run in text-checks, not here. Model selection compares paths with
 [the router's base](#the-commit-a-change-is-measured-against), uses the dispatch's model
 IDs, or selects every model. A change to a Go comparison's package or import selects the
 model too. When `go list` cannot resolve a comparison's packages, select includes that model
-and prints why. An empty matrix skips the legs. Like every job ci.yaml calls, the select job ends
-with its ci-ok report.
+and prints why. An empty matrix skips the legs.
+The select job self-reports in its last step.
+A read-only callee instead uses a CI-only reporter ([the daemon's Dispatch floor](#the-daemons-dispatch-floor)).
 
 Each entry of the selected matrix runs in a leg of its own.
 A model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with `--leg <name>`.

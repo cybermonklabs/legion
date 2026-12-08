@@ -1,9 +1,9 @@
 name: Report ci-ok when this job decides a merge-group run
 description: >-
-  The last step of every job of ci.yaml but `changes` and those CI_OK_EXEMPT names, and of the job
-  of each workflow ci.yaml calls. On a merge-group run of the group at the front of the queue,
-  when this job's own result decides that group — its failure or its cancellation, or a `changes`
-  that failed or was cancelled — it posts the failing ci-ok on the group's commit at once
+  The last step of each self-reporting CI job, or its CI-only reporter when the proof must remain
+  read-only. Pass the proof's id and result when a separate job reports it.
+  On a merge-group run of the queue's front group, a failure or cancellation of the reported job
+  or `changes` posts the failing ci-ok on the group's commit at once
   (.github/scripts/ci-ok-report.sh says how), so the queue takes the pull request out at the first
   failure instead of waiting for the rest of the run. It posts nothing on any other run, nor for a
   group behind the front, which the queue cannot take out before the groups in front of it end:
@@ -22,13 +22,13 @@ description: >-
 
 inputs:
   job:
-    description: The job's id in ci.yaml; a called workflow's job passes the id of ci.yaml's job that calls it.
+    description: The reported job's id in ci.yaml, including when a separate CI-only job reports its result.
     default: ${{ github.job }}
   changes:
     description: "`toJSON(needs.changes)` of the job (a called workflow takes it as an input from its caller)."
     required: true
   job-status:
-    description: "`job.status` of the job: success, failure or cancelled."
+    description: "The reported job's job.status, or needs.<job>.result from its CI-only reporter: success, failure or cancelled."
     required: true
 
 runs:

@@ -1852,9 +1852,9 @@ for workflow, job_name, *_ in builds:
 
 # The steps a job may run and still have an image build as its only purpose: the build itself,
 # and steps that prepare or publish it and read no file of the tree. The exception is the
-# router's own report step, which every job ci.yaml runs ends with
-# (.github/actions/ci-ok-report): it reports the job's result rather than doing work of the
-# job's, and the files it reads are its own action and ci.yaml, which is the origin of every
+# router's report action, which reports either from the job or its CI-only reporter
+# (.github/actions/ci-ok-report): it reports a result instead of running the job's build.
+# Its tree reads are its action and ci.yaml, which is the origin of every
 # trigger that could owe a pattern for it.
 BUILD_PLUMBING = {
     "actions/checkout",

@@ -263,7 +263,8 @@ Only `ci.yaml`'s call passes `ci-ok-changes`, and it calls this workflow on a me
 The report step therefore runs there and on no other run.
 Where this job's result decides the group, it posts the failing ci-ok at once rather than at the end of the run.
 `.github/actions/ci-ok-report` describes how.
-The router requires every called workflow's job to end with this step, and `check-ci-filters.sh` holds it there.
+The router requires each accounted job to self-report or use a CI-only reporter for a read-only callee.
+This build self-reports in its last step, as `check-ci-filters.sh` requires.
 The build checked out the run's own commit, whose `.github` holds the action, so no second checkout is needed.
 
 ## Why the image has a GitHub attestation

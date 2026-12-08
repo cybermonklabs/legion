@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Posts the failing ci-ok of a merge-group run from the job whose own result decides the group, in
-# that job's last step, the moment it ends. Every other verdict is `.github/workflows/ci.yaml#ci-ok` job's: that
-# job needs every job of the run, fails when ci-ok.sh's verdict over their results is failure, and
+# Posts a decisive merge-group failure from a job's final step or its CI-only reporter.
+# The reporter passes the completed proof's result, not its own in-progress status.
+# Every other verdict is `.github/workflows/ci.yaml#ci-ok` job's: that job needs every accounted job,
+# fails when ci-ok.sh's verdict over their results is failure, and
 # its own check run is the ci-ok main's ruleset reads.
 #
 # Why the verdict is a job and this post is not. A check run POSTed with
@@ -99,9 +100,9 @@
 #                      `contents: read` (the tip of the queue's branch) and `checks: write` (the
 #                      post, and the check-run annotations runner-shutdown.sh reads, which
 #                      `checks: read` would carry too).
-#   JOB                the reporting job's id in ci.yaml; a called workflow's job passes the id of
-#                      the ci.yaml job that calls it.
-#   JOB_STATUS         that job's `job.status`: success, failure or cancelled.
+#   JOB                the reported job's id in ci.yaml, also when a CI-only job reports it.
+#   JOB_STATUS         that job's `job.status` or the reporter's `needs.<job>.result`:
+#                      success, failure or cancelled. The reporter skips a skipped proof.
 #   CHANGES            `toJSON(needs.changes)` of the reporting job.
 #   EVENT              `github.event_name`.
 #   HEAD_SHA           the commit ci-ok is for (post-check-run.sh), and the commit whose check
@@ -171,8 +172,8 @@ fi
 
 # Which of the four cases decided this merge-group run, if any: the two lines below name the job
 # whose result decided it and which case it was, so the posted title and summary both say what
-# decided it. A job's own result is read from JOB_STATUS rather than from the jobs route, which
-# shows this job `in_progress` while this step runs.
+# decided it. JOB_STATUS supplies the reported result instead of the jobs route.
+# That route still shows a self-reporting job as `in_progress` while this step runs.
 #
 # A failure a runner shutdown caused is the one that decides nothing: the platform took the
 # machine away under the job, so the group is left to the rest of the run and to the ci-ok job's
