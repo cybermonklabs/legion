@@ -13,8 +13,20 @@ export interface MathPropertyRow {
   cell_canonical: string;
 }
 
+type MathSourcePart = string | [number, number] | { each: [number, number]; before: string };
+
 export interface MathCanonicalData {
   canonical: MathCanonicalRow[];
+  large_canonical: {
+    source: MathSourcePart[];
+    cell: boolean;
+    canonical: MathSourcePart[];
+  }[];
+  taken_delimiters: {
+    source: MathSourcePart[];
+    cell: boolean;
+    canonical_sha256: string;
+  }[];
   edges: { edge: string; space: boolean }[];
   dollars_before_a_formula: { markdown: string; reads: [string, string][]; written: string }[];
   boundaries: {
@@ -47,3 +59,31 @@ export const mathPropertyRows: MathPropertyRow[] = JSON.parse(
     "utf8"
   )
 );
+
+/** Decode literals, inclusive ranges and prefixed range items; Go alone defines the recipes. */
+function sourceParts(parts: MathSourcePart[]): string {
+  return parts
+    .map((part) => {
+      if (typeof part === "string") return part;
+      const [first, last] = Array.isArray(part) ? part : part.each;
+      const prefix = Array.isArray(part) ? "" : part.before;
+      const chars: string[] = [];
+      for (let code = first; code <= last; code++) chars.push(prefix + String.fromCodePoint(code));
+      return chars.join("");
+    })
+    .join("");
+}
+
+export const mathLargeCanonicalRows: MathCanonicalRow[] = mathCanonicalData.large_canonical.map(
+  (row) => ({
+    source: sourceParts(row.source),
+    cell: row.cell,
+    canonical: sourceParts(row.canonical),
+  })
+);
+
+export const mathTakenDelimiterRows = mathCanonicalData.taken_delimiters.map((row) => ({
+  source: sourceParts(row.source),
+  cell: row.cell,
+  canonicalSHA256: row.canonical_sha256,
+}));

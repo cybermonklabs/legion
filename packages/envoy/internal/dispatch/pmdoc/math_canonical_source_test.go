@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -399,6 +401,247 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\text{\text{b}\verb\{a{\$y$}`, true, `\text{\text{b}\verb|{a{|\(y\)}`},
 		{`\text{\verb\a}}{\$y$}`, false, `\text{\verb|a}}{|\(y\)}`},
 		{`\text{\verb\a}}{\$y$}`, true, `\text{\verb|a}}{|\(y\)}`},
+		// Closed fallbacks are settled before open fallbacks on the same written line.
+		{`\verb¥\verb$|!+/:;=$\verb |!+/:;=`, false, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
+		{`\verb¥\verb$|!+/:;=$\verb |!+/:;=`, true, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
+		{"\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=", false, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
+		{"\\verb|\\verb\u2028|!+/:;=\u2028\\verb#|!+/:;=", true, `\verb¢\verb¡|!+/:;=¡\verb¡|!+/:;=`},
+		{"\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=", false, `\verb¢\verb¡!+/:;=|¡\verb¡|!+/:;=`},
+		{"\\verb \\verb\u2028!+/:;=|\u2028\\verb£|!+/:;=", true, `\verb¢\verb¡!+/:;=|¡\verb¡|!+/:;=`},
+	}
+}
+
+// mathLargeCanonicalRows are verbs whose content holds the seven listed delimiters and every
+// fallback, once and then three times over, and then U+10001, which holds only two surrogates:
+// each closed by a backslash, and each with no closing delimiter, in a cell and out of one. The
+// content splits right before each code point that would complete the set in a piece, so piece k
+// takes U+FFFF-k and the last piece, which holds no listed delimiter, takes `|`; the unclosed
+// verb is closed at its line's end and splits the same way. testdata/math-canonical-source.json
+// holds them as literals and ranges of consecutive code points (mathSourceParts), which the
+// browser decodes, so this function is their one definition.
+func mathLargeCanonicalRows() []mathCanonicalRow {
+	bmp := mathExpandParts(mathFallbackRanges())
+	var rows []mathCanonicalRow
+	for _, copies := range []int{1, 3} {
+		body := strings.Repeat(verbDelimiters+bmp, copies) + "\U00010001"
+		var canonical strings.Builder
+		for index := range copies {
+			delimiter := rune(0xffff - index)
+			canonical.WriteString(`\verb`)
+			canonical.WriteRune(delimiter)
+			for high := delimiter + 1; high <= 0xffff; high++ {
+				canonical.WriteRune(high)
+			}
+			canonical.WriteString(verbDelimiters)
+			canonical.WriteString(bmp[:len(bmp)-3*(index+1)])
+			canonical.WriteRune(delimiter)
+		}
+		canonical.WriteString(`\verb|`)
+		for high := rune(0x10000 - copies); high <= 0xffff; high++ {
+			canonical.WriteRune(high)
+		}
+		canonical.WriteString("\U00010001|")
+		for _, cell := range []bool{false, true} {
+			rows = append(rows, mathCanonicalRow{`\verb\` + body + `\`, cell, canonical.String()})
+		}
+		for _, cell := range []bool{false, true} {
+			rows = append(rows, mathCanonicalRow{`\verb\` + body, cell, canonical.String()})
+		}
+	}
+	return rows
+}
+
+// mathSourceParts losslessly encodes a large source as literals and inclusive code-point ranges.
+func mathSourceParts(source string) []any {
+	chars := []rune(source)
+	var parts []any
+	var literal strings.Builder
+	for index := 0; index < len(chars); {
+		end := index + 1
+		for end < len(chars) && chars[end] == chars[end-1]+1 {
+			end++
+		}
+		if end-index < 3 {
+			for _, char := range chars[index:end] {
+				literal.WriteRune(char)
+			}
+		} else {
+			if literal.Len() > 0 {
+				parts = append(parts, literal.String())
+				literal.Reset()
+			}
+			parts = append(parts, [2]rune{chars[index], chars[end-1]})
+		}
+		index = end
+	}
+	if literal.Len() > 0 {
+		parts = append(parts, literal.String())
+	}
+	return parts
+}
+
+// mathFallbackRanges is every fallback delimiter, U+00A1 to U+FFFF but White_Space and the
+// surrogates, as inclusive ranges of consecutive code points, found without the code under test.
+func mathFallbackRanges() []any {
+	var candidates strings.Builder
+	for char := rune(0xa1); char <= 0xffff; char++ {
+		if !unicode.IsSpace(char) && !(0xd800 <= char && char <= 0xdfff) {
+			candidates.WriteRune(char)
+		}
+	}
+	return mathSourceParts(candidates.String())
+}
+
+// mathEachPart is a part of a shared source that writes before and then the code point, for each
+// code point from Each[0] to Each[1].
+type mathEachPart struct {
+	Each   [2]rune `json:"each"`
+	Before string  `json:"before"`
+}
+
+// mathExpandParts is the source that parts encode: literals, inclusive ranges of code points
+// (mathSourceParts) and mathEachPart. The browser's math-testdata.ts decodes them the same way.
+func mathExpandParts(parts []any) string {
+	var source strings.Builder
+	for _, part := range parts {
+		switch part := part.(type) {
+		case string:
+			source.WriteString(part)
+		case [2]rune:
+			for char := part[0]; char <= part[1]; char++ {
+				source.WriteRune(char)
+			}
+		case mathEachPart:
+			for char := part.Each[0]; char <= part.Each[1]; char++ {
+				source.WriteString(part.Before)
+				source.WriteRune(char)
+			}
+		}
+	}
+	return source.String()
+}
+
+// mathTakenDelimiterRow is a shared source as parts, whether it stands in a cell, and the
+// SHA-256 of its canonical form, which Go writes and the browser's form must match.
+type mathTakenDelimiterRow struct {
+	Source          []any  `json:"source"`
+	Cell            bool   `json:"cell"`
+	CanonicalSHA256 string `json:"canonical_sha256"`
+}
+
+// mathTakenDelimiterSource is the smallest source whose joined line leaves a verb whose delimiter
+// is a line feed one delimiter at most: an unclosed `\verb` with each listed delimiter and each
+// fallback but U+FFFF on the first line, 63,316 in all, then a verb delimited by line feeds that
+// holds U+FFFF. Every delimiter it could take on the joined line would close an earlier verb.
+func mathTakenDelimiterSource() []any {
+	parts := []any{`\verb|\verb!\verb+\verb/\verb:\verb;\verb=`}
+	for _, part := range mathFallbackRanges() {
+		run, ok := part.([2]rune)
+		if !ok {
+			panic("mathFallbackRanges holds a literal")
+		}
+		run[1] = min(run[1], 0xfffe)
+		parts = append(parts, mathEachPart{Each: run, Before: `\verb`})
+	}
+	return append(parts, "\\verb\n\uffff\n")
+}
+
+// mathTakenDelimiterRows is mathTakenDelimiterSource in a cell and out of one, with Go's canonical
+// form's SHA-256.
+func mathTakenDelimiterRows() []mathTakenDelimiterRow {
+	parts := mathTakenDelimiterSource()
+	source := mathExpandParts(parts)
+	var rows []mathTakenDelimiterRow
+	for _, cell := range []bool{false, true} {
+		sum := sha256.Sum256([]byte(CanonicalInlineSource(source, cell)))
+		rows = append(rows, mathTakenDelimiterRow{parts, cell, hex.EncodeToString(sum[:])})
+	}
+	return rows
+}
+
+// requireCanonicalReadsBack fails unless canonical, an inline formula's canonical form, is its own
+// canonical form and reads back as the one formula of a paragraph, in a cell where cell says.
+func requireCanonicalReadsBack(t *testing.T, name, canonical string, cell bool) {
+	t.Helper()
+	if again := CanonicalInlineSource(canonical, cell); again != canonical {
+		t.Fatalf("%s cell=%t: the canonical form (%d bytes) is not its own: %d bytes", name, cell, len(canonical), len(again))
+	}
+	markdown := "Before $" + canonical + "$ after.\n"
+	if cell {
+		markdown = "| h |\n| --- |\n| Before $" + strings.ReplaceAll(canonical, "|", `\|`) + "$ after. |\n"
+	}
+	tree, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sources := formulaSources(tree, "math_inline"); len(sources) != 1 || sources[0] != canonical {
+		t.Fatalf("%s cell=%t: the formula's source does not read back", name, cell)
+	}
+	back, err := ReadBack(tree)
+	if err != nil || !back.Equal(tree) {
+		t.Fatalf("%s cell=%t: the tree does not read back: %v", name, cell, err)
+	}
+}
+
+// These shared probes require repeated splitting, and hold both canonical bytes and read-back.
+// The unclosed ones are closed at their line's end, so the rule runs a second time on them.
+func TestMathLargeCanonicalVerbsAreFixedAndReadBack(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	for index, row := range mathLargeCanonicalRows() {
+		if strings.HasSuffix(row.Source, "\U00010001") {
+			first, closed := canonicalInlinePass(row.Source, row.Cell)
+			if !closed {
+				t.Fatalf("large row %d: the unclosed source did not reach a closure", index)
+			}
+			if _, closedAgain := canonicalInlinePass(first, row.Cell); closedAgain {
+				t.Fatalf("large row %d: the second run closed another verb", index)
+			}
+		}
+		got := CanonicalInlineSource(row.Source, row.Cell)
+		if got != row.Canonical {
+			t.Fatalf("large row %d cell=%t: canonical bytes differ (got %d, want %d)", index, row.Cell, len(got), len(row.Canonical))
+		}
+		requireCanonicalReadsBack(t, fmt.Sprintf("large row %d", index), got, row.Cell)
+	}
+}
+
+// A verb delimited by line feeds whose joined line leaves it no delimiter that no earlier
+// unclosed verb has is written so that no earlier verb closes at it, and the canonical form, in
+// which the line's first unclosed verb is closed at the line's end, is its own and reads back.
+func TestMathTakenDelimiterLineIsFixedAndReadsBack(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	source := mathExpandParts(mathTakenDelimiterSource())
+	if len(source) != 504_637 {
+		t.Fatalf("taken-delimiter source is %d bytes, want 504637", len(source))
+	}
+	// The final U+FFFF was content of the source's line-feed-delimited verb. It must still be
+	// content, never ordinary math after an earlier verb closed at that verb's taken delimiter.
+	joined := oneLineSource(source)
+	last := strings.LastIndex(joined, "\uffff")
+	held := false
+	eachVerb(joined, func(verb verbToken) {
+		if verb.end >= 0 && verb.at+verb.width <= last && last < verb.end-verb.width {
+			held = true
+		}
+	})
+	if !held {
+		t.Fatal("the line-feed-delimited verb's content escaped its verb on the joined line")
+	}
+	for _, cell := range []bool{false, true} {
+		first, closed := canonicalInlinePass(source, cell)
+		if !closed {
+			t.Fatalf("cell=%t: the source did not reach a closure", cell)
+		}
+		if _, closedAgain := canonicalInlinePass(first, cell); closedAgain {
+			t.Fatalf("cell=%t: the second run closed another verb", cell)
+		}
+		canonical := CanonicalInlineSource(source, cell)
+		if strings.ContainsAny(canonical, "\u2028\u2029") {
+			t.Fatalf("cell=%t: a temporary terminator delimiter reached the canonical form", cell)
+		}
+		requireCanonicalReadsBack(t, "taken delimiters", canonical, cell)
 	}
 }
 
@@ -502,10 +745,20 @@ type mathBoundaryReading struct {
 // mathCanonicalSourceFile is testdata/math-canonical-source.json: the rows of
 // TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
 type mathCanonicalSourceFile struct {
-	Canonical             []mathCanonicalRow    `json:"canonical"`
-	Edges                 []mathEdgeRow         `json:"edges"`
-	DollarsBeforeAFormula []mathDollarReading   `json:"dollars_before_a_formula"`
-	Boundaries            []mathBoundaryReading `json:"boundaries"`
+	Canonical             []mathCanonicalRow      `json:"canonical"`
+	Edges                 []mathEdgeRow           `json:"edges"`
+	DollarsBeforeAFormula []mathDollarReading     `json:"dollars_before_a_formula"`
+	Boundaries            []mathBoundaryReading   `json:"boundaries"`
+	LargeCanonical        []mathLargeCanonicalRow `json:"large_canonical"`
+	TakenDelimiters       []mathTakenDelimiterRow `json:"taken_delimiters"`
+}
+
+// mathLargeCanonicalRow is a mathLargeCanonicalRows row as the shared file holds it: its source and
+// canonical form as literals and inclusive ranges of code points (mathSourceParts).
+type mathLargeCanonicalRow struct {
+	Source    []any `json:"source"`
+	Cell      bool  `json:"cell"`
+	Canonical []any `json:"canonical"`
 }
 
 // The browser editor's test of the canonical form and of a dollar before a formula (proof-editor's
@@ -513,7 +766,10 @@ type mathCanonicalSourceFile struct {
 // which holds them as this package's tests hold them: each edge with unicode.IsSpace's answer, and
 // each dollar row's inline content as that test reads it (inlineReading).
 func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
-	file := mathCanonicalSourceFile{Canonical: mathCanonicalRows()}
+	file := mathCanonicalSourceFile{Canonical: mathCanonicalRows(), TakenDelimiters: mathTakenDelimiterRows()}
+	for _, row := range mathLargeCanonicalRows() {
+		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
+	}
 	for _, edge := range mathCanonicalEdges() {
 		file.Edges = append(file.Edges, mathEdgeRow{string(edge), unicode.IsSpace(edge)})
 	}

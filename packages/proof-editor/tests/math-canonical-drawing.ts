@@ -20,7 +20,7 @@ const verbTokens =
   /\\verb\*([\s\S])([^\n\r\u2028\u2029]*?)\1|\\verb([^*a-zA-Z])([^\n\r\u2028\u2029]*?)\3|\\[\s\S]|%[^\n]*(?:\n|$)/g;
 
 /** Takes back only dollars that gained a backslash inside a verb, keeping source escapes. */
-export function withBareVerbDollars(canonical: string, source: string): string {
+function withBareVerbDollars(canonical: string, source: string): string {
   const escaped: boolean[] = [];
   for (const match of source.matchAll(verbTokens)) {
     const content = match[2] ?? match[4];
@@ -41,11 +41,11 @@ export function withBareVerbDollars(canonical: string, source: string): string {
   return index === escaped.length ? undone : canonical;
 }
 
-// The fourth and last exception: a cell splits a verb between a backslash and the bar after it.
+// The fourth and last exception: splitting a verb adds only a texttt seam to its HTML.
 const textttSeam = '</span></span><span class="mord text"><span class="mord texttt">';
 
-/** Whether the only drawing change is one more texttt span per verb added by a cell split. */
-export function moreTextttSpans(source: string, canonical: string, before: string, after: string) {
+/** Whether the only drawing change is one more texttt span per verb added by a split. */
+function moreTextttSpans(source: string, canonical: string, before: string, after: string) {
   const count = (text: string) =>
     Array.from(text.matchAll(verbTokens)).filter(
       (match) => match[2] !== undefined || match[4] !== undefined
@@ -58,4 +58,23 @@ export function moreTextttSpans(source: string, canonical: string, before: strin
     after.split(textttSeam).length === before.split(textttSeam).length + splits &&
     after.replaceAll(textttSeam, "") === before.replaceAll(textttSeam, "")
   );
+}
+
+/**
+ * Classifies a drawing difference under the named whitespace/dollar exceptions, the verb-dollar
+ * rule, or a verb split. Splits apply inside and outside a table cell.
+ */
+export function drawingException(
+  source: string,
+  canonical: string,
+  before: string,
+  after: string | null,
+  draw: (source: string) => string | null
+): "named" | "verbDollars" | "split" | null {
+  if (after !== null && drawingExceptions.includes(source)) return "named";
+  const bare = withBareVerbDollars(canonical, source);
+  const undone = bare === canonical ? after : draw(bare);
+  if (undone !== after && undone === before) return "verbDollars";
+  if (undone !== null && moreTextttSpans(source, canonical, before, undone)) return "split";
+  return null;
 }

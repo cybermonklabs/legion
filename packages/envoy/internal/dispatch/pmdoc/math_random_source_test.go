@@ -77,7 +77,7 @@ func (random *mathSourceRandom) piece(depth int) string {
 // a held group, dollar signs before/inside/after verbs, and lines of open and closed verbs.
 func (random *mathSourceRandom) source(index int) string {
 	var source strings.Builder
-	switch index % 5 {
+	switch index % 6 {
 	case 0:
 		tokens := []string{`\text{`, "{", "}", "$", `\$`, "\\", `\\`, "%c\nb", "\r", "\n", "|", "a", " ", `\alpha`, `\LaTeX`}
 		steps := 2 + random.n(10)
@@ -118,6 +118,14 @@ func (random *mathSourceRandom) source(index int) string {
 		if group && random.n(2) == 0 {
 			source.WriteString("}")
 		}
+	case 5:
+		// An open fallback before a closed fallback and another opener: provisional fallback
+		// reservations must not make the closed verb move on a second canonical pass.
+		source.WriteString(`\verb` + random.pick([]string{"¥", "£", "#", " "}))
+		delimiter := random.pick([]string{"$", "\u2028", "\r", "\n"})
+		content := random.pick([]string{"|!+/:;=", "!+/:;=|", "=;:/+!|"})
+		source.WriteString(`\verb` + delimiter + content + delimiter)
+		source.WriteString(`\verb` + random.pick([]string{" ", "#", "¤"}) + content)
 	}
 	return source.String()
 }

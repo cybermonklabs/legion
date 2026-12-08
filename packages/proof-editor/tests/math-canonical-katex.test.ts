@@ -2,17 +2,12 @@ import { expect, test } from "bun:test";
 import type { DocumentJSON } from "../src/document-json";
 import { canonicalInlineSource } from "../src/math";
 import { withDomWindow } from "./dom-window";
-import {
-  drawn,
-  drawingExceptions as exceptions,
-  moreTextttSpans,
-  withBareVerbDollars,
-} from "./math-canonical-drawing";
-import { mathCanonicalData, mathPropertyRows } from "./math-testdata";
+import { drawingException, drawn, drawingExceptions as exceptions } from "./math-canonical-drawing";
+import { mathCanonicalData, mathLargeCanonicalRows, mathPropertyRows } from "./math-testdata";
 
 // Compare every shared row and property source inside and outside a cell. Each named exception
 // must still draw otherwise. Every other source that draws keeps its drawing, but for a dollar
-// that a respelled verb's content holds (the third exception's rule), and a verb split in a cell.
+// that a respelled verb's content holds (the third exception's rule), and a split verb.
 test("KaTeX draws each canonical inline source as it draws the source, where the source draws", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
@@ -34,6 +29,13 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
         [source, true],
       ]
     );
+    // The single-set probe exercises the split exception outside a cell too. Its repeated-set
+    // counterpart has the same split seams and is held to exact bytes and read-back separately.
+    cases.push(
+      ...mathLargeCanonicalRows
+        .slice(0, 2)
+        .map(({ source, cell }): [string, boolean] => [source, cell])
+    );
     const drawings = new Map<string, string | null>();
     let compared = 0;
     let verbDollars = 0;
@@ -46,11 +48,10 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       compared++;
       const after = draw(canonical);
       if (after === before) continue;
-      const bare = withBareVerbDollars(canonical, source);
-      const undone = exceptions.includes(source) || bare === canonical ? after : draw(bare);
-      if (undone !== after && undone === before) {
+      const exception = drawingException(source, canonical, before, after, draw);
+      if (exception === "verbDollars") {
         verbDollars++;
-      } else if (undone !== null && moreTextttSpans(source, canonical, before, undone)) {
+      } else if (exception === "split") {
         split++;
       } else {
         failures.add(
@@ -72,7 +73,7 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     expect(verbDollars).toBeGreaterThan(0);
     expect(split).toBeGreaterThan(0);
     console.info(
-      `KaTeX canonical exceptions (${exceptions.length + 1}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")} and ${verbDollars} rows of its rule, and a verb split in a cell (${split} rows)`
+      `KaTeX canonical exceptions (${exceptions.length + 1}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")} and ${verbDollars} rows of its rule, and a split verb (${split} rows)`
     );
   });
 });

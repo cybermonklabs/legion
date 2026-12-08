@@ -56,11 +56,22 @@ const controlWordLetter = /[A-Za-z@]/;
  * rows. The live editor keeps a source as typed.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
+  const [canonical, closed] = canonicalInlinePass(source, cell);
+  // A closure consumes its line's first unclosed verb and all later verbs. The line then has
+  // no open delimiter to reserve. Other lines retain a free delimiter as a witness for each
+  // opener. Rereading the new closed content only changes dollar/comment handling, which adds
+  // no listed or fallback unit, so the second run cannot close another verb.
+  return closed ? canonicalInlinePass(canonical, cell)[0] : canonical;
+}
+
+/** One run of the canonical passes, and whether it closed a verb no delimiter could keep open. */
+function canonicalInlinePass(source: string, cell: boolean): [string, boolean] {
   let line = trimInlineSource(withoutComments(source));
   // The one line can close a `\verb` a line ending cut, at its end: trim that line too.
   if (/[\n\r]/.test(line)) line = trimInlineSource(oneLineSource(line));
-  line = escapedDollars(trimInlineSource(respelledVerbs(line, cell)));
-  return settledOpenVerbs(cell && line.includes("|") ? cellVerts(line) : line);
+  const [respelled, closed] = respelledVerbs(line, cell);
+  line = escapedDollars(trimInlineSource(respelled));
+  return [settledOpenVerbs(cell && line.includes("|") ? cellVerts(line) : line), closed];
 }
 
 /** `source` with each dollar unescapedDollars finds written with a backslash before it. */
@@ -100,8 +111,8 @@ function cellVerts(source: string): string {
  * with `freeVerbDelimiter` of its content: a verb's whitespace delimiter before a line ending
  * stays. It reads the regions once, so the line it writes holds no LF or CR. No delimiter it takes
  * is that of a `\verb` earlier on the line it writes that no delimiter closes on its own line of
- * the source, which the taken one would close on the next read (a `\verb` that only the join makes
- * is not read: pmdoc's `CanonicalInlineSource`); a U+2028 or U+2029 that line keeps ends a line
+ * the source, which the taken one would close on the next read (`respelledVerbs` reads a `\verb`
+ * that only the join makes on the joined line); a U+2028 or U+2029 that line keeps ends a line
  * there, as `respelledVerbs` reads it.
  */
 function oneLineSource(source: string): string {
@@ -109,8 +120,11 @@ function oneLineSource(source: string): string {
   eachVerb(source, (verb) => {
     verbs.push(verb);
   });
-  // The delimiters of the unclosed verbs before `index` on the line being written.
-  const open = new Set<string>();
+  // Delimiters of earlier open verbs; a pending terminator opener still awaits its next
+  // terminator on the written line.
+  let open = new VerbTaken();
+  let pending = "";
+  let pendingAt = 0;
   let line = "";
   let written = 0;
   let next = 0;
@@ -119,15 +133,34 @@ function oneLineSource(source: string): string {
     if (verb?.start === index) {
       next++;
       if (verb.end < 0) {
-        open.add(verb.delimiter);
+        open.add(verb.delimiter.charCodeAt(0));
+        if (verb.delimiter === "\u2028" || verb.delimiter === "\u2029") {
+          pending = verb.delimiter;
+          pendingAt = verb.at;
+        }
       } else {
         if (verb.delimiter === "\n" || verb.delimiter === "\r") {
           const content = verbContent(source, verb);
-          const delimiter = freeVerbDelimiter(content, true, open);
-          line += `${source.slice(written, verb.at)}${delimiter}${content}${delimiter}`;
+          line += source.slice(written, verb.start);
+          if (verbWritable(content, open)) {
+            line += writeVerb(
+              source.slice(verb.start, verb.at),
+              verb.delimiter,
+              content,
+              false,
+              open
+            );
+          } else {
+            // No split can avoid the taken set. Defer to the whole-line respelling pass
+            // using a terminator that cannot close the pending terminator opener.
+            const terminator = pending === "\u2028" ? "\u2029" : "\u2028";
+            line += `${source.slice(verb.start, verb.at)}${terminator}${content}${terminator}`;
+            pending = "";
+          }
           written = verb.end;
         } else if (verb.delimiter === "\u2028" || verb.delimiter === "\u2029") {
-          open.clear();
+          open = new VerbTaken();
+          pending = "";
         }
         index = verb.end;
         continue;
@@ -140,17 +173,22 @@ function oneLineSource(source: string): string {
     let end = index;
     let breaks = false;
     let ends = false;
+    let after = false;
     while (end < source.length && whiteSpace.test(source.charAt(end))) {
       const space = source.charAt(end);
       breaks ||= space === "\n" || space === "\r";
-      ends ||= space === "\u2028" || space === "\u2029";
+      const terminator = space === "\u2028" || space === "\u2029";
+      ends ||= terminator;
+      after ||= terminator && end > pendingAt;
       end++;
     }
     if (breaks) {
       line += `${source.slice(written, index)} `;
       written = end;
+      if (index <= pendingAt && pendingAt < end) pending = "";
     } else if (ends) {
-      open.clear();
+      open = new VerbTaken();
+      if (after) pending = "";
     }
     index = end;
   }
@@ -211,14 +249,15 @@ function withoutComments(source: string): string {
 
 /**
  * A `\verb` KaTeX reads, or would read if a delimiter closed it, in UTF-16 units: `start` is its
- * backslash, `at` its delimiter, of `width` units, and `end` its exclusive end, or -1 where no
- * delimiter closes it before `lineEnd`, the line terminator, or the source's end, that ends its
- * content.
+ * backslash, `at` its delimiter, of `openingWidth` units, and `end` its exclusive end, or -1
+ * where no delimiter closes it before `lineEnd`, the line terminator, or the source's end, that
+ * ends its content. `width` is the one unit KaTeX reads as the closing delimiter.
  */
 interface VerbToken {
   start: number;
   at: number;
   width: number;
+  openingWidth: number;
   end: number;
   lineEnd: number;
   delimiter: string;
@@ -229,8 +268,10 @@ interface VerbToken {
  * none closes it.
  */
 function verbContent(source: string, verb: VerbToken): string {
-  const width = /[\ud800-\udbff]/.test(verb.delimiter) ? 2 : verb.width;
-  return source.slice(verb.at + width, verb.end < 0 ? verb.lineEnd : verb.end - verb.width);
+  return source.slice(
+    verb.at + verb.openingWidth,
+    verb.end < 0 ? verb.lineEnd : verb.end - verb.width
+  );
 }
 
 // The units the `.` of KaTeX's verb patterns does not match.
@@ -287,7 +328,8 @@ function scanVerbs(source: string, respelling: boolean, visit: (verb: VerbToken)
         line.end = lineTerminatorFrom(source, line.start);
         line.last = undefined;
       }
-      const verb = { start: index, ...opener, end: -1, lineEnd: line.end };
+      const openingWidth = /[\ud800-\udbff]/.test(opener.delimiter) ? 2 : opener.width;
+      const verb = { start: index, ...opener, openingWidth, end: -1, lineEnd: line.end };
       if (verbLineTerminator.test(opener.delimiter)) {
         if (source.charAt(line.end) === opener.delimiter) verb.end = line.end + 1;
       } else {
@@ -329,82 +371,423 @@ function verbRegions(source: string): Map<number, number> | undefined {
 // The list of canonical verb delimiters, in preference order.
 const verbDelimiters = "|!+/:;=";
 
+const verbListed = (unit: number) => verbDelimiters.indexOf(String.fromCharCode(unit));
+const verbFallbackFirst = 0xa1;
+const verbFallbackLast = 0xffff;
+
+/** A fallback is one non-whitespace, non-surrogate UTF-16 unit in the bounded range. */
+function verbFallback(unit: number): boolean {
+  return (
+    unit >= verbFallbackFirst &&
+    unit <= verbFallbackLast &&
+    (unit < 0xd800 || unit > 0xdfff) &&
+    !whiteSpace.test(String.fromCharCode(unit))
+  );
+}
+
+function nextVerbFallback(unit: number): number {
+  for (
+    unit = Math.max(unit, verbFallbackFirst);
+    unit <= verbFallbackLast && !verbFallback(unit);
+    unit++
+  ) {
+    if (unit >= 0xd800 && unit <= 0xdfff) unit = 0xdfff;
+  }
+  return unit;
+}
+
+let fallbackCount: number | undefined;
+function verbFallbackCount(): number {
+  if (fallbackCount === undefined) {
+    fallbackCount = 0;
+    for (
+      let unit = nextVerbFallback(0);
+      unit <= verbFallbackLast;
+      unit = nextVerbFallback(unit + 1)
+    ) {
+      fallbackCount++;
+    }
+  }
+  return fallbackCount;
+}
+
+/** Delimiters of earlier unclosed verbs, with successor links past runs of taken fallbacks. */
+class VerbTaken {
+  fallbacks = new Map<number, number>();
+  constructor(public listed = 0) {}
+
+  has(unit: number): boolean {
+    const index = verbListed(unit);
+    return index >= 0 ? (this.listed & (1 << index)) !== 0 : this.fallbacks.has(unit);
+  }
+
+  add(unit: number): void {
+    const index = verbListed(unit);
+    if (index >= 0) this.listed |= 1 << index;
+    else if (verbFallback(unit)) this.fallbacks.set(unit, nextVerbFallback(unit + 1));
+  }
+
+  free(unit: number): number {
+    unit = nextVerbFallback(unit);
+    let root = unit;
+    for (let next = this.fallbacks.get(root); next !== undefined; next = this.fallbacks.get(root)) {
+      root = next;
+    }
+    while (unit !== root) {
+      const next = this.fallbacks.get(unit) as number;
+      this.fallbacks.set(unit, root);
+      unit = next;
+    }
+    return root;
+  }
+}
+
+interface VerbHeld {
+  has(unit: number): boolean;
+  fallback(taken: VerbTaken): number | undefined;
+}
+
+/** The first listed delimiter or bounded fallback absent from both held and taken. */
+function freeVerbDelimiter(held: VerbHeld, taken: VerbTaken, bar: boolean): number | undefined {
+  for (let at = 0; at < verbDelimiters.length; at++) {
+    const delimiter = verbDelimiters.charCodeAt(at);
+    if ((bar || delimiter !== 124) && !held.has(delimiter) && !taken.has(delimiter))
+      return delimiter;
+  }
+  return held.fallback(taken);
+}
+
+/** A verb keeps only a listed delimiter absent from its content and earlier open delimiters. */
+function keepsVerbDelimiter(
+  delimiter: number,
+  held: boolean,
+  bar: boolean,
+  taken: VerbTaken
+): boolean {
+  return verbListed(delimiter) >= 0 && (bar || delimiter !== 124) && !held && !taken.has(delimiter);
+}
+
+/** Closed content builds its held fallback set only when a fallback is needed. */
+class VerbText implements VerbHeld {
+  private fallbacks: Set<number> | undefined;
+  constructor(private text: string) {}
+
+  has(unit: number): boolean {
+    return this.text.includes(String.fromCharCode(unit));
+  }
+
+  fallback(taken: VerbTaken): number | undefined {
+    if (this.fallbacks === undefined) {
+      this.fallbacks = new Set();
+      for (let at = 0; at < this.text.length; at++) {
+        const unit = this.text.charCodeAt(at);
+        if (verbFallback(unit)) this.fallbacks.add(unit);
+      }
+    }
+    for (
+      let unit = taken.free(verbFallbackFirst);
+      unit <= verbFallbackLast;
+      unit = taken.free(unit + 1)
+    ) {
+      if (!this.fallbacks.has(unit)) return unit;
+    }
+    return undefined;
+  }
+}
+
+/** A backwards-read suffix only gains units, so its fallback search never restarts. */
+class VerbSuffix implements VerbHeld {
+  private units = new Set<number>();
+  private low = verbFallbackFirst;
+
+  add(text: string): void {
+    for (let at = 0; at < text.length; at++) this.addUnit(text.charCodeAt(at));
+  }
+
+  addUnit(unit: number): void {
+    if (verbFallback(unit) || verbListed(unit) >= 0) this.units.add(unit);
+  }
+
+  has(unit: number): boolean {
+    return this.units.has(unit);
+  }
+
+  fallback(taken: VerbTaken): number | undefined {
+    this.low = nextVerbFallback(this.low);
+    while (this.low <= verbFallbackLast && this.units.has(this.low)) {
+      this.low = nextVerbFallback(this.low + 1);
+    }
+    for (let unit = taken.free(this.low); unit <= verbFallbackLast; unit = taken.free(unit + 1)) {
+      if (!this.units.has(unit)) return unit;
+    }
+    return undefined;
+  }
+}
+
+function verbFree(unit: number, cell: boolean, taken: VerbTaken): boolean {
+  return (
+    (verbFallback(unit) || (verbListed(unit) >= 0 && !(cell && unit === 124))) && !taken.has(unit)
+  );
+}
+
+function verbFreeCount(cell: boolean, taken: VerbTaken): number {
+  let count = verbFallbackCount() - taken.fallbacks.size;
+  for (let at = 0; at < verbDelimiters.length; at++) {
+    if (verbFree(verbDelimiters.charCodeAt(at), cell, taken)) count++;
+  }
+  return count;
+}
+
+/** Longest prefixes each missing a free delimiter; split before the code point completing the set. */
+function verbPieces(content: string, cell: boolean, taken: VerbTaken): string[] {
+  const free = verbFreeCount(cell, taken);
+  const pieces: string[] = [];
+  let held = new Set<number>();
+  let start = 0;
+  for (let at = 0; at < content.length; at++) {
+    const unit = content.charCodeAt(at);
+    if (held.has(unit) || !verbFree(unit, cell, taken)) continue;
+    if (held.size + 1 === free) {
+      pieces.push(content.slice(start, at));
+      start = at;
+      held = new Set();
+    }
+    held.add(unit);
+  }
+  pieces.push(content.slice(start));
+  return pieces;
+}
+
+/** Writes a closed verb or repeated exhaustion splits, as pmdoc's writeVerb does. */
+function writeVerb(
+  opener: string,
+  own: string,
+  content: string,
+  cell: boolean,
+  taken: VerbTaken
+): string {
+  const held = new VerbText(content);
+  const bar = !cell || backslashesBefore(content, content.length) % 2 === 0;
+  let delimiter = own.charCodeAt(0);
+  if (
+    !keepsVerbDelimiter(delimiter, verbListed(delimiter) >= 0 && held.has(delimiter), bar, taken)
+  ) {
+    const free = freeVerbDelimiter(held, taken, bar);
+    if (free === undefined) {
+      // Callers reserve only listed units, or check verbWritable before writing.
+      return verbPieces(content, cell, taken)
+        .map((part) => writeVerb(opener, own, part, cell, taken))
+        .join("");
+    }
+    delimiter = free;
+  }
+  const char = String.fromCharCode(delimiter);
+  return `${opener}${char}${content}${char}`;
+}
+
+/** A free delimiter or two free units suffice to write the closed content without taken units. */
+function verbWritable(content: string, taken: VerbTaken): boolean {
+  return (
+    freeVerbDelimiter(new VerbText(content), taken, true) !== undefined ||
+    verbFreeCount(false, taken) >= 2
+  );
+}
+
+/** Cell splits precede delimiter-exhaustion splits. */
+function verbSpelling(
+  opener: string,
+  own: string,
+  content: string,
+  cell: boolean,
+  taken: VerbTaken
+): string {
+  let text = "";
+  for (let first = true; content !== "" || first; first = false) {
+    const split = cell ? oddBarIn(content) : -1;
+    const cut = split < 0 ? content.length : split;
+    text += writeVerb(opener, own, content.slice(0, cut), cell, taken);
+    content = content.slice(cut);
+  }
+  return text;
+}
+
+interface VerbRewrite {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** Disjoint edits arrive from right to left. */
+function applyVerbRewrites(source: string, from: number, to: number, edits: VerbRewrite[]): string {
+  let text = "";
+  for (let index = edits.length - 1; index >= 0; index--) {
+    const edit = edits[index];
+    text += source.slice(from, edit.start) + edit.text;
+    from = edit.end;
+  }
+  return text + source.slice(from, to);
+}
+
 /**
- * Writes every verb's delimiter by pmdoc's CanonicalInlineSource list, cell and open-set rules.
- * A closed verb in a cell is split at each odd-backslash bar in its content.
+ * Plans listed open delimiters forwards, then chooses fallbacks backwards from the written suffix.
+ * Closed fallbacks do not reserve provisional open fallbacks: those openers avoid their final units.
  */
-function respelledVerbs(source: string, cell: boolean): string {
-  const verbs: VerbToken[] = [];
+function respelledVerbs(source: string, cell: boolean): [string, boolean] {
+  const verbs: (VerbToken & {
+    taken: number;
+    listed: number;
+    writtenEnd: number;
+    firstOpen: number;
+  })[] = [];
   const removed = new Set<number>();
   scanVerbs(source, true, (verb) => {
-    verbs.push(verb);
+    verbs.push({ ...verb, taken: 0, listed: 0, writtenEnd: 0, firstOpen: -1 });
     if (verbLineTerminator.test(verb.delimiter)) {
       removed.add(verb.at);
       if (verb.end >= 0) removed.add(verb.end - verb.width);
     }
   });
-  if (verbs.length === 0) return source;
-  // Only a terminator that survives respelling ends an unclosed verb's written line.
+  if (verbs.length === 0) return [source, false];
   const endings: number[] = [];
   for (let at = 0; at < source.length; at++) {
     if (verbLineTerminator.test(source.charAt(at)) && !removed.has(at)) endings.push(at);
   }
   endings.push(source.length);
-  let respelled = "";
-  let written = 0;
+  const last: number[] = [];
+  let taken = new VerbTaken();
   let line = 0;
-  const open = new Set<string>();
-  for (const verb of verbs) {
+  let firstOpen = -1;
+  let indexed = false;
+  for (let index = 0; index < verbs.length; index++) {
+    const verb = verbs[index];
     while (endings[line] < verb.start) {
-      open.clear();
       line++;
+      taken = new VerbTaken();
+      firstOpen = -1;
+      indexed = false;
     }
-    let content =
-      verb.end < 0
-        ? source.slice(
-            verb.at + (/[\ud800-\udbff]/.test(verb.delimiter) ? 2 : verb.width),
-            endings[line]
-          )
-        : verbContent(source, verb);
-    const closed = verb.end >= 0;
-    const oddEnd = (text: string) => backslashesBefore(text, text.length) % 2 === 1;
-    const respell =
-      !verbDelimiters.includes(verb.delimiter) ||
-      open.has(verb.delimiter) ||
-      content.includes(verb.delimiter) ||
-      (cell && closed && (oddBarIn(content) >= 0 || (verb.delimiter === "|" && oddEnd(content))));
-    if (!respell) {
-      if (!closed) open.add(verb.delimiter);
-      continue;
+    verb.taken = taken.listed;
+    verb.writtenEnd = endings[line];
+    if (verb.end < 0) {
+      if (firstOpen < 0) firstOpen = index;
+      if (!indexed) {
+        const text = source.slice(verb.start, endings[line]);
+        for (let at = 0; at < verbDelimiters.length; at++) {
+          last[at] = verb.start + text.lastIndexOf(verbDelimiters.charAt(at));
+        }
+        indexed = true;
+      }
+      const from = verb.at + verb.openingWidth;
+      const own = verb.delimiter.charCodeAt(0);
+      const at = verbListed(own);
+      if (keepsVerbDelimiter(own, at >= 0 && last[at] >= from, true, taken)) verb.listed = own;
+      else {
+        for (let at = 0; at < verbDelimiters.length; at++) {
+          const candidate = verbDelimiters.charCodeAt(at);
+          if (last[at] < from && !taken.has(candidate)) {
+            verb.listed = candidate;
+            break;
+          }
+        }
+      }
+      taken.add(verb.listed);
     }
-    respelled += source.slice(written, verb.at);
-    written = verb.at + (/[\ud800-\udbff]/.test(verb.delimiter) ? 2 : verb.width);
-    if (!closed) {
-      const delimiter = freeVerbDelimiter(content, true, open);
-      respelled += delimiter;
-      open.add(delimiter);
-      continue;
-    }
-    for (let first = true; content !== "" || first; first = false) {
-      const split = cell ? oddBarIn(content) : -1;
-      const part = content.slice(0, split < 0 ? content.length : split);
-      content = content.slice(part.length);
-      const barAllowed = !cell || !oddEnd(part);
-      const delimiter =
-        verbDelimiters.includes(verb.delimiter) &&
-        !open.has(verb.delimiter) &&
-        !part.includes(verb.delimiter) &&
-        (verb.delimiter !== "|" || barAllowed)
-          ? verb.delimiter
-          : freeVerbDelimiter(part, barAllowed, open);
-      respelled += `${first ? "" : source.slice(verb.start, verb.at)}${delimiter}${part}${delimiter}`;
-    }
-    written = verb.end + (/[\ud800-\udbff]/.test(verb.delimiter) ? 1 : 0);
+    verb.firstOpen = firstOpen;
   }
-  return written === 0 ? source : respelled + source.slice(written);
+  const edits: VerbRewrite[] = [];
+  let held = new VerbSuffix();
+  let scanned = 0;
+  let end = -1;
+  let lineEdits = 0;
+  let closed = false;
+  for (let index = verbs.length - 1; index >= 0; index--) {
+    const verb = verbs[index];
+    if (verb.writtenEnd !== end) {
+      end = verb.writtenEnd;
+      scanned = end;
+      lineEdits = edits.length;
+      held = new VerbSuffix();
+    }
+    const reserved = new VerbTaken(verb.taken);
+    const opener = source.slice(verb.start, verb.at);
+    if (verb.end >= 0) {
+      const stop = verb.end + verb.openingWidth - verb.width;
+      held.add(source.slice(stop, scanned));
+      const content = verbContent(source, verb);
+      let text = source.slice(verb.start, stop);
+      const own = verb.delimiter.charCodeAt(0);
+      if (
+        (cell && oddBarIn(content) >= 0) ||
+        !keepsVerbDelimiter(
+          own,
+          verbListed(own) >= 0 && content.includes(verb.delimiter),
+          !cell || backslashesBefore(content, content.length) % 2 === 0,
+          reserved
+        )
+      ) {
+        text = verbSpelling(opener, verb.delimiter, content, cell, reserved);
+      }
+      if (text !== source.slice(verb.start, stop))
+        edits.push({ start: verb.start, end: stop, text });
+      held.add(text);
+      scanned = verb.start;
+      continue;
+    }
+    const from = verb.at + verb.openingWidth;
+    held.add(source.slice(from, scanned));
+    const delimiter = verb.listed || freeVerbDelimiter(held, reserved, true);
+    if (delimiter !== undefined) {
+      edits.push({ start: verb.at, end: from, text: String.fromCharCode(delimiter) });
+      held.addUnit(delimiter);
+      scanned = verb.at;
+      continue;
+    }
+    // No delimiter can leave this line open. Close its first opener, after respelling every
+    // later terminator-delimited token not yet written, so its content holds no line terminator.
+    const first = verbs[verb.firstOpen];
+    for (let previous = index; previous > verb.firstOpen; previous--) {
+      const prior = verbs[previous];
+      if (verbLineTerminator.test(prior.delimiter)) {
+        if (prior.end >= 0) {
+          edits.push({
+            start: prior.start,
+            end: prior.end,
+            text: verbSpelling(
+              source.slice(prior.start, prior.at),
+              prior.delimiter,
+              verbContent(source, prior),
+              cell,
+              new VerbTaken()
+            ),
+          });
+        } else edits.push({ start: prior.at, end: prior.at + prior.openingWidth, text: "|" });
+      }
+    }
+    const content = applyVerbRewrites(
+      source,
+      first.at + first.openingWidth,
+      end,
+      edits.slice(lineEdits)
+    );
+    edits.length = lineEdits;
+    const text = verbSpelling(
+      source.slice(first.start, first.at),
+      first.delimiter,
+      content,
+      cell,
+      new VerbTaken()
+    );
+    edits.push({ start: first.start, end, text });
+    held = new VerbSuffix();
+    held.add(text);
+    scanned = first.start;
+    index = verb.firstOpen;
+    closed = true;
+  }
+  return [applyVerbRewrites(source, 0, source.length, edits), closed];
 }
 
-/** The offset of the first `|` of `content` that ends an odd run of backslashes, or -1. */
+/** The first bar after an odd run of backslashes, or -1. */
 function oddBarIn(content: string): number {
   let run = 0;
   for (let index = 0; index < content.length; index++) {
@@ -416,34 +799,9 @@ function oddBarIn(content: string): number {
 }
 
 /**
- * The first of `verbDelimiters` that `content` does not hold, `|` only where `bar`, or where it
- * holds all of them the first code point from U+00A1 on that is no White_Space and that it does
- * not hold, and in either case none of `taken`.
- */
-function freeVerbDelimiter(content: string, bar: boolean, taken?: Set<string>): string {
-  const listed = [...verbDelimiters].find(
-    (delimiter) =>
-      (bar || delimiter !== "|") && !content.includes(delimiter) && !taken?.has(delimiter)
-  );
-  if (listed !== undefined) return listed;
-  const held = new Set(content);
-  for (let code = 0xa1; ; code++) {
-    const char = String.fromCodePoint(code);
-    if (
-      !held.has(char) &&
-      !taken?.has(char) &&
-      !whiteSpace.test(char) &&
-      (code < 0xd800 || code > 0xdfff)
-    ) {
-      return char;
-    }
-  }
-}
-
-/**
- * Chooses an unclosed verb's fallback from its written content, after later verbs and cell bars
- * have their final spelling. Listed delimiters stay; earlier listed open verbs reserve theirs.
- * Reading suffixes backwards visits each content unit once.
+ * Settles open fallbacks after dollar and cell spelling, reading each final suffix once.
+ * A free delimiter always remains: the preceding passes remove candidate units, never add them.
+ * Later verbs keep their fallback or switch to a bar freed by the cell rewrite.
  */
 function settledOpenVerbs(source: string): string {
   const verbs: (VerbToken & { taken: number })[] = [];
@@ -457,45 +815,32 @@ function settledOpenVerbs(source: string): string {
       lineEnd = verb.lineEnd;
     }
     verbs.push({ ...verb, taken });
-    const index = verbDelimiters.indexOf(verb.delimiter);
+    const index = verbListed(verb.delimiter.charCodeAt(0));
     if (index >= 0) taken |= 1 << index;
     else fallback = true;
   });
   if (!fallback) return source;
-  const held = new Set<string>();
+  let held = new VerbSuffix();
   let scanned = source.length;
   let end = -1;
   let changed = false;
   for (let index = verbs.length - 1; index >= 0; index--) {
     const verb = verbs[index];
     if (verb.lineEnd !== end) {
-      held.clear();
+      held = new VerbSuffix();
       end = verb.lineEnd;
-      scanned = verb.lineEnd;
+      scanned = end;
     }
-    for (const char of source.slice(verb.at + verb.width, scanned)) held.add(char);
-    if (!verbDelimiters.includes(verb.delimiter)) {
-      let delimiter = "";
-      for (let at = 0; at < verbDelimiters.length; at++) {
-        const candidate = verbDelimiters.charAt(at);
-        if (!held.has(candidate) && (verb.taken & (1 << at)) === 0) {
-          delimiter = candidate;
-          break;
-        }
+    held.add(source.slice(verb.at + verb.openingWidth, scanned));
+    if (verbListed(verb.delimiter.charCodeAt(0)) < 0) {
+      const delimiter = freeVerbDelimiter(held, new VerbTaken(verb.taken), true);
+      if (delimiter !== undefined) {
+        const char = String.fromCharCode(delimiter);
+        changed ||= char !== verb.delimiter;
+        verb.delimiter = char;
       }
-      if (delimiter === "") {
-        for (let code = 0xa1; ; code++) {
-          const char = String.fromCodePoint(code);
-          if (!held.has(char) && !whiteSpace.test(char) && (code < 0xd800 || code > 0xdfff)) {
-            delimiter = char;
-            break;
-          }
-        }
-      }
-      changed ||= delimiter !== verb.delimiter;
-      verb.delimiter = delimiter;
     }
-    held.add(verb.delimiter);
+    held.addUnit(verb.delimiter.charCodeAt(0));
     scanned = verb.at;
   }
   if (!changed) return source;
@@ -503,7 +848,7 @@ function settledOpenVerbs(source: string): string {
   let written = 0;
   for (const verb of verbs) {
     result += source.slice(written, verb.at) + verb.delimiter;
-    written = verb.at + verb.width;
+    written = verb.at + verb.openingWidth;
   }
   return result + source.slice(written);
 }

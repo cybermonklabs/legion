@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -173,7 +174,7 @@ func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.
 	if err != nil {
 		t.Fatalf("ParseRendering: %v", err)
 	}
-	this, older, newer, last := RendererVersion, RendererVersion-1, RendererVersion+1, MathRendererVersion-1
+	this, older, newer, newerAgain, last := RendererVersion, RendererVersion-1, RendererVersion+1, RendererVersion+2, MathRendererVersion-1
 	for _, row := range []struct {
 		name  string
 		stamp *int
@@ -181,6 +182,7 @@ func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.
 		{"this renderer", &this},
 		{"an older renderer", &older},
 		{"a newer renderer that creates no math", &newer},
+		{"another newer renderer that creates no math", &newerAgain},
 		{"the last renderer below MathRendererVersion", &last},
 		{"no renderer", nil},
 	} {
@@ -532,6 +534,73 @@ func mathRepeatedCommentShapes() []countedShape {
 			canonical := CanonicalInlineSource(source, false)
 			if canonical != want {
 				t.Fatalf("%s at %d comments: the canonical form is %d bytes, want the %d letters alone", leaf.name, size, len(canonical), len(want))
+			}
+			return countedResult{text: canonical, rendered: true}
+		}
+	}
+	return []countedShape{leaf}
+}
+
+// mathUnclosedVerbSource is openers times `\verb*`, a CJK code point of its own and a line feed:
+// 10 bytes each, so 8,000 openers make 80 KB.
+func mathUnclosedVerbSource(openers int) string {
+	var source strings.Builder
+	source.Grow(openers * 10)
+	for index := range openers {
+		source.WriteString(`\verb*`)
+		source.WriteRune(rune(0x4e00 + index))
+		source.WriteByte('\n')
+	}
+	return source.String()
+}
+
+// mathUnclosedVerbCanonical is mathUnclosedVerbSource's canonical form, built without the code
+// under test: the first seven verbs take the listed delimiters, and the rest take fallbacks from
+// U+00A1 on, the last verb the first, since each verb avoids the delimiters after it on its line.
+func mathUnclosedVerbCanonical(openers int) string {
+	var fallbacks []rune
+	for char := rune(0xa1); len(fallbacks) < max(0, openers-len(verbDelimiters)); char++ {
+		if !unicode.IsSpace(char) && !(0xd800 <= char && char <= 0xdfff) {
+			fallbacks = append(fallbacks, char)
+		}
+	}
+	var out strings.Builder
+	for index := range openers {
+		if index > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(`\verb*`)
+		if index < len(verbDelimiters) {
+			out.WriteByte(verbDelimiters[index])
+		} else {
+			out.WriteRune(fallbacks[openers-1-index])
+		}
+	}
+	return out.String()
+}
+
+// TestMathCanonicalSourceUnclosedVerbsGrowLinearly counts the canonical form of `\verb*`, a CJK
+// code point of its own and a line feed, many times over (mathUnclosedVerbShapes). Folding the
+// line feeds leaves every verb unclosed on one line, so each verb's content is the rest of that
+// line: reading the line's held delimiters once, from its end backwards, keeps the work linear.
+func TestMathCanonicalSourceUnclosedVerbsGrowLinearly(t *testing.T) {
+	runLinearRow(t)
+}
+
+// mathUnclosedVerbShapes is TestMathCanonicalSourceUnclosedVerbsGrowLinearly's one leaf, up to
+// 8,000 verbs, 80 KB. It replaces no row, so its targets are u/2 for the 10 bytes of one verb
+// (countedReading). At each size the canonical form must be mathUnclosedVerbCanonical's.
+func mathUnclosedVerbShapes() []countedShape {
+	leaf := linearShape("distinct CJK-delimited unclosed verbs", "CanonicalInlineSource", "verb")
+	leaf.sizes = [2]int{1_000, 8_000}
+	// Go 1.27.3 reading.
+	leaf.reading = countedReading{past: 810.2342857142858, most: 809.46975, pastMost: 3240.937142857143, bytesPastMost: 7356.269714285714, targetC: 5, bytesTargetC: 5}
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+		source, want := mathUnclosedVerbSource(size), mathUnclosedVerbCanonical(size)
+		return size, len(source), func() countedResult {
+			canonical := CanonicalInlineSource(source, false)
+			if canonical != want {
+				t.Fatalf("%d unclosed verbs: canonical bytes differ", size)
 			}
 			return countedResult{text: canonical, rendered: true}
 		}

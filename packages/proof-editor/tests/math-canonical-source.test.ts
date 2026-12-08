@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { documentFromJSON } from "../src/document-json";
-import { createHeadlessProof } from "../src/lib-headless";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { canonicalInlineSource } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, growthStep, parsedWithinCostBounds } from "./cpu-time";
-import { mathCanonicalData, mathPropertyRows } from "./math-testdata";
+import {
+  mathCanonicalData,
+  mathLargeCanonicalRows,
+  mathPropertyRows,
+  mathTakenDelimiterRows,
+} from "./math-testdata";
 
 const stagedSchema = { ...serverBlockSchema, version: serverBlockSchema.version + 1 };
 let blockNumber = 0;
@@ -81,7 +87,10 @@ test("each generated source reads back through the creating engine's writer and 
 
 // Go's canonical forms for every shared row and property source, and their fixed points.
 test("the canonical form of an inline source is Go's", () => {
-  for (const { source, cell, canonical } of mathCanonicalData.canonical) {
+  for (const { source, cell, canonical } of [
+    ...mathCanonicalData.canonical,
+    ...mathLargeCanonicalRows,
+  ]) {
     expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, canonical]);
     expect([canonical, cell, canonicalInlineSource(canonical, cell)]).toEqual([
       canonical,
@@ -97,6 +106,46 @@ test("the canonical form of an inline source is Go's", () => {
       expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, want]);
       expect([want, cell, canonicalInlineSource(want, cell)]).toEqual([want, cell, want]);
     }
+  }
+});
+
+function expectCanonicalReadBack(
+  engine: HeadlessProofEditor,
+  canonical: string,
+  cell: boolean
+): void {
+  const written = cell ? canonical.replaceAll("|", "\\|") : canonical;
+  let markdown = `Before $${written}$ after.\n`;
+  if (cell) markdown = `| h |\n| --- |\n| ${markdown.trimEnd()} |\n`;
+  const tree = engine.parseMarkdown(markdown);
+  const sources: string[] = [];
+  tree.descendants((node) => {
+    if (node.type.name === "math_inline") sources.push(node.textContent);
+  });
+  expect(sources.length).toBe(1);
+  expect(sources[0] === canonical).toBe(true);
+  expect(withoutIds(engine.parseMarkdown(engine.serializeMarkdown(tree)).toJSON())).toEqual(
+    withoutIds(tree.toJSON())
+  );
+}
+
+test("exhausted-delimiter splits read back in a cell and outside one", async () => {
+  const engine = await creatingEngine();
+  for (const { canonical, cell } of mathLargeCanonicalRows) {
+    expectCanonicalReadBack(engine, canonical, cell);
+  }
+});
+
+test("joined lines that reserve all but one delimiter keep closed verb content and read back", async () => {
+  const engine = await creatingEngine();
+  for (const { source, cell, canonicalSHA256 } of mathTakenDelimiterRows) {
+    expect(new TextEncoder().encode(source).length).toBeLessThan(1 << 20);
+    expect(source.match(/\\verb/g)?.length).toBe(63_317);
+    const canonical = canonicalInlineSource(source, cell);
+    expect(/[\u2028\u2029]/.test(canonical)).toBe(false);
+    expect(createHash("sha256").update(canonical).digest("hex")).toBe(canonicalSHA256);
+    expect(canonicalInlineSource(canonical, cell) === canonical).toBe(true);
+    expectCanonicalReadBack(engine, canonical, cell);
   }
 });
 
@@ -264,4 +313,26 @@ test("a source of 100,000 comments after letters reads in time linear in its com
     canonicalInlineSource(source)
   );
   expect(canonical).toBe(`a${"b".repeat(repeatedComments.full)}`);
+});
+
+// Distinct CJK delimiters leave every verb open after the line fold; no suffix can be rescanned.
+const unclosedVerbs: CostShape = {
+  name: "distinct CJK-delimited unclosed verbs",
+  full: 8_000,
+  grow: (verbs) =>
+    Array.from(
+      { length: verbs },
+      (_, index) => `\\verb*${String.fromCodePoint(0x4e00 + index)}\n`
+    ).join(""),
+};
+
+test("80 KB of unclosed verbs canonicalizes in linear time", () => {
+  const canonical = parsedWithinCostBounds(
+    "canonicalInlineSource",
+    unclosedVerbs,
+    canonicalInlineSource
+  );
+  expect(new TextEncoder().encode(unclosedVerbs.grow(unclosedVerbs.full)).length).toBe(80_000);
+  expect(canonicalInlineSource(canonical)).toBe(canonical);
+  expect(canonical.match(/\\verb\*/g)?.length).toBe(8_000);
 });

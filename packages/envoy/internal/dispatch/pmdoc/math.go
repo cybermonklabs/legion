@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -350,8 +351,10 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // Every `\verb` and `\verb*`, closed or unclosed on its line, keeps its delimiter only where it
 // is one of `|`, `!`, `+`, `/`, `:`, `;` and `=`, its content does not hold it, and the cell and
 // open-set rules below allow it. Otherwise it takes the first of that list its content does not
-// hold. A content that holds all seven takes the first code point from U+00A1 on that is no
-// White_Space and that it does not hold. Thus `\verb$a$` is `\verb|a|`, `\verb\a$b\` is
+// hold. A content that holds all seven takes the first fallback it does not hold: a code point
+// from U+00A1 to U+FFFF that is no White_Space and no surrogate (verbFallback). KaTeX reads a
+// delimiter as one UTF-16 unit, so a code point above U+FFFF is none, and a content holds the two
+// surrogates of each such code point it holds. Thus `\verb$a$` is `\verb|a|`, `\verb\a$b\` is
 // `\verb|a\$b|` (its dollar written below), and `\text{\verb\a}a\$y$}` is
 // `\text{\verb|a}a|\(y\)}`, which KaTeX draws as `a}ay`.
 //
@@ -363,6 +366,17 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // left unclosed on that line, up to a U+2028 or U+2029 that survives there (`\verb|x` then LF,
 // `\verb`, LF, `a` and LF is `\verb|x \verb!a!`). A verb that only the join makes is read on the
 // joined line; its source was a KaTeX error.
+//
+// A closed verb whose content holds every free listed delimiter and fallback is split repeatedly.
+// From left to right, each piece ends just before the code point that would complete that set;
+// a cell's `|` is not counted because the piece may end in an odd run of backslashes. Each piece
+// then takes a delimiter by the same rules. Three copies of all candidates require four pieces.
+// Listed open delimiters are reserved first. Closed fallback choices come before open fallback
+// choices, so an open verb avoids later verbs' final delimiters rather than provisional ones, and
+// no closed verb takes the delimiter of an earlier unclosed verb of its line. If no delimiter can
+// keep a verb open, its line's first unclosed verb is closed at the line's end and split as
+// needed. Its content includes the final spelling of later verbs on that line. Its source was a
+// KaTeX error. The passes run once more to read the newly closed content.
 //
 // On that one-line source an unescaped `\text{` whose group balances is kept whole, including
 // every dollar inside it. For this test, every `{` adds depth and every `}` takes one; a run of
@@ -386,20 +400,39 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 //
 // KaTeX draws a valid source and its canonical form alike, with four exceptions: inside
 // `\text{…}`, a space or a control word before a comment whose next line starts with whitespace
-// can lose a space; a dollar inside `\verb` gains a visible backslash; and a verb split in a
-// table cell draws the same text in one more `texttt` span per split. The rule is its own fixed
-// point. A source whose canonical form is empty is an empty formula (emptyInlineSource).
+// can lose a space; a dollar inside `\verb` gains a visible backslash; and a split verb, in a
+// table cell or where its content leaves no delimiter free, draws the same text in one more
+// `texttt` span per split. The rule is its own fixed point. A source whose canonical form is empty
+// is an empty formula (emptyInlineSource).
 func CanonicalInlineSource(source string, cell bool) string {
+	canonical, closed := canonicalInlinePass(source, cell)
+	if closed {
+		// A second run closes nothing, so the rule needs no third. A run closes a verb only where
+		// an unclosed verb has no free delimiter: no closed verb or split ever lacks one, since a
+		// closed verb reserves only listed delimiters. A closing leaves its line no unclosed verb,
+		// since it closes the first one and holds the rest. Every other line keeps its final
+		// text, where each unclosed verb's delimiter is still outside its suffix and so free. The
+		// new verb regions only take `$`, braces and comments out of the dollar and comment passes,
+		// which change no delimiter, and the one line holds no line ending that the fold reads.
+		canonical, _ = canonicalInlinePass(canonical, cell)
+	}
+	return canonical
+}
+
+// canonicalInlinePass is one run of CanonicalInlineSource's passes, and whether it closed a verb
+// that no delimiter could keep unclosed (respelledVerbs).
+func canonicalInlinePass(source string, cell bool) (string, bool) {
 	source = trimInlineSource(withoutComments(source))
 	if strings.ContainsAny(source, "\n\r") {
 		// The one line can close a `\verb` a line ending cut, at its end: trim that line too.
 		source = trimInlineSource(oneLineSource(source))
 	}
-	source = escapedDollars(trimInlineSource(respelledVerbs(source, cell)))
+	source, closed := respelledVerbs(source, cell)
+	source = escapedDollars(trimInlineSource(source))
 	if cell && strings.Contains(source, "|") {
 		source = cellVerts(source)
 	}
-	return settledOpenVerbs(source)
+	return settledOpenVerbs(source), closed
 }
 
 // cellVerts is source with each `|` that ends an odd run of backslashes written, with that last
@@ -450,17 +483,27 @@ func escapedDollars(source string) string {
 
 // oneLineSource folds each LF or CR, with the whitespace around it outside verb regions, into one
 // space, and writes each verb whose delimiter is a line feed or a carriage return, which one line
-// cannot hold, with freeVerbDelimiter of its content: a verb's whitespace delimiter before a line
-// ending stays. It reads the regions once, so the line it writes holds no LF or CR. No delimiter it
-// takes is that of a `\verb` earlier on the line it writes that no delimiter closes on its own line
-// of the source, which the taken one would close on the next read (a `\verb` that only the join
-// makes is not read: CanonicalInlineSource); a U+2028 or U+2029 that line keeps ends a line there,
-// as respelledVerbs reads it.
+// cannot hold, with freeVerbDelimiter of its content (writeVerb): a verb's whitespace delimiter
+// before a line ending stays. It reads the regions once, so the line it writes holds no LF or CR.
+// No delimiter it takes is that of a `\verb` earlier on the line it writes that no delimiter
+// closes on its own line of the source, which the taken one would close on the next read
+// (respelledVerbs reads a `\verb` that only the join makes on the joined line); a U+2028 or U+2029
+// that line keeps ends a line there, as respelledVerbs reads it.
+//
+// Where those earlier verbs take every delimiter but at most one, which the content holds, so no
+// split leaves each piece one (verbWritable), the verb is written with a U+2028 or U+2029
+// delimiter instead. No verb but one with that delimiter closes at a line terminator, so it takes
+// the one that the last earlier unclosed verb with a terminator delimiter, if its next
+// terminator is still to come, does not have. respelledVerbs then respells it with the whole line
+// in view, and closes the line's first unclosed verb where nothing is free.
 func oneLineSource(source string) string {
 	var verbs []verbToken
 	eachVerb(source, func(verb verbToken) { verbs = append(verbs, verb) })
-	// open holds the delimiters of the unclosed verbs before index on the line being written.
-	var open map[rune]bool
+	// open holds the delimiters of the unclosed verbs before index on the line being written, and
+	// pending the terminator delimiter of an unclosed verb at pendingAt whose next terminator on
+	// that line is still to come, or 0.
+	var open verbTaken
+	pending, pendingAt := rune(0), 0
 	var out strings.Builder
 	out.Grow(len(source))
 	written := 0
@@ -469,22 +512,31 @@ func oneLineSource(source string) string {
 			verb := verbs[0]
 			verbs = verbs[1:]
 			if verb.end < 0 {
-				if open == nil {
-					open = make(map[rune]bool)
+				open.add(verbUnit(verb.delimiter))
+				if verb.delimiter == '\u2028' || verb.delimiter == '\u2029' {
+					pending, pendingAt = verb.delimiter, verb.at
 				}
-				open[verbUnit(verb.delimiter)] = true
 			} else {
 				switch verb.delimiter {
 				case '\n', '\r':
 					content := verb.content(source)
-					delimiter := freeVerbDelimiter(content, true, open)
-					out.WriteString(source[written:verb.at])
-					out.WriteRune(delimiter)
-					out.WriteString(content)
-					out.WriteRune(delimiter)
+					out.WriteString(source[written:verb.start])
+					if verbWritable(content, &open) {
+						writeVerb(&out, source[verb.start:verb.at], verb.delimiter, content, false, &open)
+					} else {
+						terminator := '\u2028'
+						if pending == terminator {
+							terminator = '\u2029'
+						}
+						out.WriteString(source[verb.start:verb.at])
+						out.WriteRune(terminator)
+						out.WriteString(content)
+						out.WriteRune(terminator)
+						pending = 0
+					}
 					written = verb.end
 				case '\u2028', '\u2029':
-					clear(open)
+					open, pending = verbTaken{}, 0
 				}
 				index = verb.end
 				continue
@@ -495,22 +547,31 @@ func oneLineSource(source string) string {
 			index += width
 			continue
 		}
-		end, breaks, ends := index, false, false
+		end, breaks, ends, after := index, false, false, false
 		for end < len(source) {
 			space, size := utf8.DecodeRuneInString(source[end:])
 			if !unicode.IsSpace(space) {
 				break
 			}
 			breaks = breaks || space == '\n' || space == '\r'
-			ends = ends || space == '\u2028' || space == '\u2029'
+			terminator := space == '\u2028' || space == '\u2029'
+			ends = ends || terminator
+			after = after || terminator && end > pendingAt
 			end += size
 		}
 		if breaks {
 			out.WriteString(source[written:index])
 			out.WriteByte(' ')
 			written = end
+			if index <= pendingAt && pendingAt < end {
+				// The fold writes the pending verb's delimiter as a space.
+				pending = 0
+			}
 		} else if ends {
-			clear(open)
+			open = verbTaken{}
+			if after {
+				pending = 0
+			}
 		}
 		index = end
 	}
@@ -668,7 +729,8 @@ type verbLine struct {
 	last       map[rune]int
 }
 
-// reach makes line the line that holds offset from, which lies at or after the line it was.
+// reach makes line the line that holds offset from, which lies at or after the line it was. Each
+// line takes a map of its own: clearing one a long line filled costs that line's length again.
 func (line *verbLine) reach(source string, from int) {
 	if !line.read {
 		line.read, line.end = true, lineTerminatorFrom(source, 0)
@@ -677,7 +739,7 @@ func (line *verbLine) reach(source string, from int) {
 		_, size := utf8.DecodeRuneInString(source[line.end:])
 		line.start = line.end + size
 		line.end = lineTerminatorFrom(source, line.start)
-		clear(line.last)
+		line.last = nil
 	}
 }
 
@@ -685,8 +747,6 @@ func (line *verbLine) reach(source string, from int) {
 func (line *verbLine) lastOf(source string) map[rune]int {
 	if line.last == nil {
 		line.last = make(map[rune]int)
-	}
-	if len(line.last) == 0 {
 		for offset, char := range source[line.start:line.end] {
 			line.last[verbUnit(char)] = line.start + offset
 		}
@@ -738,13 +798,266 @@ func verbRegions(source string) map[int]int {
 // verbDelimiters is the list of canonical verb delimiters, in preference order.
 const verbDelimiters = "|!+/:;="
 
-// respelledVerbs writes every verb's delimiter by CanonicalInlineSource's list, cell and open-set
-// rules. A closed verb in a cell is split at each odd-backslash bar in its content.
-func respelledVerbs(source string, cell bool) string {
-	var verbs []verbToken
+// verbListed is the index of unit in verbDelimiters, or -1.
+func verbListed(unit rune) int {
+	return strings.IndexRune(verbDelimiters, unit)
+}
+
+// verbFallbackFirst and verbFallbackLast bound a fallback delimiter: KaTeX 0.16.47 and eachVerb
+// read a delimiter as one UTF-16 unit, which no code point above U+FFFF is.
+const (
+	verbFallbackFirst rune = 0xa1
+	verbFallbackLast  rune = 0xffff
+)
+
+// verbFallback reports whether unit may be a fallback delimiter (CanonicalInlineSource): from
+// verbFallbackFirst to verbFallbackLast, no White_Space and no surrogate.
+func verbFallback(unit rune) bool {
+	return verbFallbackFirst <= unit && unit <= verbFallbackLast && !unicode.IsSpace(unit) && !utf16.IsSurrogate(unit)
+}
+
+// nextVerbFallback is the first fallback at or after unit, or a unit past verbFallbackLast.
+func nextVerbFallback(unit rune) rune {
+	for unit = max(unit, verbFallbackFirst); unit <= verbFallbackLast && !verbFallback(unit); unit++ {
+		if utf16.IsSurrogate(unit) {
+			unit = 0xdfff
+		}
+	}
+	return unit
+}
+
+// verbFallbackCount is how many fallbacks there are, counted where a split first needs it.
+var verbFallbackCount = sync.OnceValue(func() int {
+	count := 0
+	for unit := nextVerbFallback(0); unit <= verbFallbackLast; unit = nextVerbFallback(unit + 1) {
+		count++
+	}
+	return count
+})
+
+// verbTaken is the delimiters the unclosed verbs of a line take, as UTF-16 units: the listed ones
+// as bits in the order of verbDelimiters, and each fallback with a unit at or past the next one
+// not taken, so a search steps over a run of taken fallbacks at once. No search reads any other
+// unit, so add drops it.
+type verbTaken struct {
+	listed    uint8
+	fallbacks map[rune]rune
+}
+
+func (taken *verbTaken) has(unit rune) bool {
+	if index := verbListed(unit); index >= 0 {
+		return taken.listed&(1<<index) != 0
+	}
+	_, ok := taken.fallbacks[unit]
+	return ok
+}
+
+func (taken *verbTaken) add(unit rune) {
+	if index := verbListed(unit); index >= 0 {
+		taken.listed |= 1 << index
+	} else if verbFallback(unit) {
+		if taken.fallbacks == nil {
+			taken.fallbacks = make(map[rune]rune)
+		}
+		taken.fallbacks[unit] = nextVerbFallback(unit + 1)
+	}
+}
+
+// free is the first fallback at or after unit that taken does not hold, or a unit past
+// verbFallbackLast. Each taken fallback it passes then points at that one.
+func (taken *verbTaken) free(unit rune) rune {
+	unit = nextVerbFallback(unit)
+	root := unit
+	for next, ok := taken.fallbacks[root]; ok; next, ok = taken.fallbacks[root] {
+		root = next
+	}
+	for unit != root {
+		next := taken.fallbacks[unit]
+		taken.fallbacks[unit] = root
+		unit = next
+	}
+	return root
+}
+
+// verbHeld is what a verb's content holds, read by UTF-16 unit as KaTeX reads a delimiter: a code
+// point above U+FFFF holds two surrogates, which no delimiter is.
+type verbHeld interface {
+	// has reports whether the content holds unit, a listed delimiter or a fallback.
+	has(unit rune) bool
+	// fallback is the first fallback that neither the content nor taken holds, if one is left.
+	fallback(taken *verbTaken) (rune, bool)
+}
+
+// freeVerbDelimiter is the delimiter a verb whose content holds held takes in place of its own:
+// the first of verbDelimiters that neither held nor taken holds, `|` only where bar, or else the
+// first fallback that neither holds. None is free where the content and taken hold them all.
+func freeVerbDelimiter(held verbHeld, taken *verbTaken, bar bool) (rune, bool) {
+	for _, delimiter := range verbDelimiters {
+		if (bar || delimiter != '|') && !held.has(delimiter) && !taken.has(delimiter) {
+			return delimiter, true
+		}
+	}
+	return held.fallback(taken)
+}
+
+// keepsVerbDelimiter reports whether a verb keeps its own listed delimiter. held says whether
+// its content holds that delimiter; taken reserves earlier open delimiters, and bar allows `|`.
+func keepsVerbDelimiter(delimiter rune, held, bar bool, taken *verbTaken) bool {
+	return verbListed(delimiter) >= 0 && (bar || delimiter != '|') && !held && !taken.has(delimiter)
+}
+
+// verbText is a closed verb's content, or a part of it, as verbHeld reads it: has searches the
+// text, and the first fallback search sets down the fallbacks it holds.
+type verbText struct {
+	text      string
+	fallbacks map[rune]bool
+}
+
+func (content *verbText) has(unit rune) bool {
+	return strings.ContainsRune(content.text, unit)
+}
+
+func (content *verbText) fallback(taken *verbTaken) (rune, bool) {
+	if content.fallbacks == nil {
+		content.fallbacks = make(map[rune]bool)
+		for _, char := range content.text {
+			if verbFallback(char) {
+				content.fallbacks[char] = true
+			}
+		}
+	}
+	// Each step after the first stands on a fallback the text holds.
+	for unit := taken.free(verbFallbackFirst); unit <= verbFallbackLast; unit = taken.free(unit + 1) {
+		if !content.fallbacks[unit] {
+			return unit, true
+		}
+	}
+	return 0, false
+}
+
+// verbSuffix is what the rest of a line holds from a point that only moves back
+// (settledOpenVerbs), so every fallback below low, its search's place, stays held.
+type verbSuffix struct {
+	units map[rune]bool
+	low   rune
+}
+
+func (suffix *verbSuffix) add(text string) {
+	for _, char := range text {
+		suffix.addUnit(char)
+	}
+}
+
+func (suffix *verbSuffix) addUnit(unit rune) {
+	if verbFallback(unit) || verbListed(unit) >= 0 {
+		suffix.units[unit] = true
+	}
+}
+
+func (suffix *verbSuffix) has(unit rune) bool {
+	return suffix.units[unit]
+}
+
+func (suffix *verbSuffix) fallback(taken *verbTaken) (rune, bool) {
+	suffix.low = nextVerbFallback(suffix.low)
+	for suffix.low <= verbFallbackLast && suffix.units[suffix.low] {
+		suffix.low = nextVerbFallback(suffix.low + 1)
+	}
+	for unit := taken.free(suffix.low); unit <= verbFallbackLast; unit = taken.free(unit + 1) {
+		if !suffix.units[unit] {
+			return unit, true
+		}
+	}
+	return 0, false
+}
+
+// writeVerb writes, after opener (`\verb` or `\verb*`), a verb holding content: with its own
+// delimiter where keepsVerbDelimiter allows, else with freeVerbDelimiter's. A content that leaves
+// no delimiter free is written as the verbs of its pieces (verbPieces). taken leaves at least two
+// delimiters free, or one the content does not hold (verbWritable): a piece that starts with the
+// code point that ended the one before needs a second one. A caller whose taken holds no
+// fallback leaves thousands.
+func writeVerb(out *strings.Builder, opener string, own rune, content string, cell bool, taken *verbTaken) {
+	held := &verbText{text: content}
+	bar := !cell || !oddBackslashesBefore(content, len(content))
+	if !keepsVerbDelimiter(own, verbListed(own) >= 0 && held.has(own), bar, taken) {
+		delimiter, ok := freeVerbDelimiter(held, taken, bar)
+		if !ok {
+			for _, piece := range verbPieces(content, cell, taken) {
+				writeVerb(out, opener, own, piece, cell, taken)
+			}
+			return
+		}
+		own = delimiter
+	}
+	out.WriteString(opener)
+	out.WriteRune(own)
+	out.WriteString(content)
+	out.WriteRune(own)
+}
+
+// verbWritable reports whether writeVerb can write content, out of a cell, with no delimiter of
+// taken: one is free for it, or two are free in all, so that each piece of a split has one.
+func verbWritable(content string, taken *verbTaken) bool {
+	if _, ok := freeVerbDelimiter(&verbText{text: content}, taken, true); ok {
+		return true
+	}
+	return verbFreeCount(false, taken) >= 2
+}
+
+// verbPieces is content, which leaves no delimiter free of taken, cut from left to right into the
+// longest pieces that each leave one free: each piece ends right before the code point that would
+// complete in it the delimiters verbFree counts. A code point above U+FFFF counts none.
+func verbPieces(content string, cell bool, taken *verbTaken) []string {
+	free := verbFreeCount(cell, taken)
+	var pieces []string
+	held := make(map[rune]bool)
+	start := 0
+	for offset, char := range content {
+		if held[char] || !verbFree(char, cell, taken) {
+			continue
+		}
+		if len(held)+1 == free {
+			pieces = append(pieces, content[start:offset])
+			start, held = offset, make(map[rune]bool)
+		}
+		held[char] = true
+	}
+	return append(pieces, content[start:])
+}
+
+// verbFree reports whether unit is a delimiter free of taken that verbPieces counts: a fallback or
+// a listed delimiter, but for a cell's `|`, which a piece's end can forbid.
+func verbFree(unit rune, cell bool, taken *verbTaken) bool {
+	return (verbFallback(unit) || verbListed(unit) >= 0 && !(cell && unit == '|')) && !taken.has(unit)
+}
+
+// verbFreeCount is how many units verbFree counts.
+func verbFreeCount(cell bool, taken *verbTaken) int {
+	count := verbFallbackCount() - len(taken.fallbacks)
+	for _, delimiter := range verbDelimiters {
+		if verbFree(delimiter, cell, taken) {
+			count++
+		}
+	}
+	return count
+}
+
+// respelledVerbs plans listed open delimiters in source order, then writes verbs from right to
+// left. A closed verb reserves earlier listed open delimiters, but not provisional fallbacks:
+// those openers choose from the final suffix, including this verb's final delimiter. Reading each
+// written line backwards visits its content once and keeps the fallback search's place.
+func respelledVerbs(source string, cell bool) (string, bool) {
+	type plannedVerb struct {
+		verbToken
+		taken                 uint8
+		listed                rune
+		writtenEnd, firstOpen int
+	}
+	var verbs []plannedVerb
 	var removed map[int]bool
 	scanVerbs(source, true, func(verb verbToken) {
-		verbs = append(verbs, verb)
+		verbs = append(verbs, plannedVerb{verbToken: verb})
 		if strings.ContainsRune(verbLineTerminators, verb.delimiter) {
 			if removed == nil {
 				removed = make(map[int]bool)
@@ -756,9 +1069,8 @@ func respelledVerbs(source string, cell bool) string {
 		}
 	})
 	if len(verbs) == 0 {
-		return source
+		return source, false
 	}
-	// Only a terminator that survives respelling ends an unclosed verb's written line.
 	var endings []int
 	for at, char := range source {
 		if strings.ContainsRune(verbLineTerminators, char) && !removed[at] {
@@ -766,67 +1078,142 @@ func respelledVerbs(source string, cell bool) string {
 		}
 	}
 	endings = append(endings, len(source))
-	var out strings.Builder
-	written, line := 0, 0
-	open := make(map[rune]bool)
-	for _, verb := range verbs {
+	var last [len(verbDelimiters)]int
+	var taken verbTaken
+	line, firstOpen, indexed := 0, -1, false
+	for index := range verbs {
+		verb := &verbs[index]
 		for endings[line] < verb.start {
-			clear(open)
 			line++
+			taken, firstOpen, indexed = verbTaken{}, -1, false
 		}
-		content := verb.content(source)
+		verb.taken, verb.writtenEnd = taken.listed, endings[line]
 		if verb.end < 0 {
-			content = source[verb.at+verb.width : endings[line]]
-		}
-		closed := verb.end >= 0
-		respell := !strings.ContainsRune(verbDelimiters, verb.delimiter) || open[verbUnit(verb.delimiter)] ||
-			strings.ContainsRune(content, verb.delimiter) ||
-			cell && closed && (oddBarIn(content) >= 0 || verb.delimiter == '|' && oddBackslashesBefore(content, len(content)))
-		if !respell {
-			if !closed {
-				open[verbUnit(verb.delimiter)] = true
+			if firstOpen < 0 {
+				firstOpen = index
 			}
-			continue
-		}
-		if written == 0 {
-			out.Grow(len(source) + 8)
-		}
-		out.WriteString(source[written:verb.at])
-		written = verb.at + verb.width
-		if !closed {
-			delimiter := freeVerbDelimiter(content, true, open)
-			out.WriteRune(delimiter)
-			open[verbUnit(delimiter)] = true
-			continue
-		}
-		for first := true; content != "" || first; first = false {
-			bar := len(content)
-			if cell {
-				if split := oddBarIn(content); split >= 0 {
-					bar = split
+			if !indexed {
+				for at := range len(verbDelimiters) {
+					last[at] = verb.start + strings.LastIndexByte(source[verb.start:endings[line]], verbDelimiters[at])
+				}
+				indexed = true
+			}
+			from := verb.at + verb.width
+			if at := verbListed(verb.delimiter); keepsVerbDelimiter(verb.delimiter, at >= 0 && last[at] >= from, true, &taken) {
+				verb.listed = verb.delimiter
+			} else {
+				for at, candidate := range verbDelimiters {
+					if last[at] < from && !taken.has(candidate) {
+						verb.listed = candidate
+						break
+					}
 				}
 			}
-			part := content[:bar]
-			content = content[bar:]
-			if !first {
-				out.WriteString(source[verb.start:verb.at])
-			}
-			delimiter := verb.delimiter
-			barAllowed := !cell || !oddBackslashesBefore(part, len(part))
-			if !strings.ContainsRune(verbDelimiters, delimiter) || open[verbUnit(delimiter)] ||
-				strings.ContainsRune(part, delimiter) || delimiter == '|' && !barAllowed {
-				delimiter = freeVerbDelimiter(part, barAllowed, open)
-			}
-			out.WriteRune(delimiter)
-			out.WriteString(part)
-			out.WriteRune(delimiter)
+			taken.add(verb.listed)
 		}
-		written = verb.end
+		verb.firstOpen = firstOpen
 	}
-	if written == 0 {
-		return source
+	var edits []verbRewrite
+	var held verbSuffix
+	scanned, end, lineEdits, closed := 0, -1, 0, false
+	for index := len(verbs) - 1; index >= 0; index-- {
+		verb := verbs[index]
+		if verb.writtenEnd != end {
+			end, scanned, lineEdits = verb.writtenEnd, verb.writtenEnd, len(edits)
+			held = verbSuffix{units: make(map[rune]bool)}
+		}
+		reserved := verbTaken{listed: verb.taken}
+		opener := source[verb.start:verb.at]
+		if verb.end >= 0 {
+			held.add(source[verb.end:scanned])
+			content := verb.content(source)
+			text := source[verb.start:verb.end]
+			if (cell && oddBarIn(content) >= 0) ||
+				!keepsVerbDelimiter(verb.delimiter, verbListed(verb.delimiter) >= 0 && strings.ContainsRune(content, verb.delimiter), !cell || !oddBackslashesBefore(content, len(content)), &reserved) {
+				text = verbSpelling(opener, verb.delimiter, content, cell, &reserved)
+			}
+			if text != source[verb.start:verb.end] {
+				edits = append(edits, verbRewrite{verb.start, verb.end, text})
+			}
+			held.add(text)
+			scanned = verb.start
+			continue
+		}
+		from := verb.at + verb.width
+		held.add(source[from:scanned])
+		delimiter, ok := verb.listed, true
+		if delimiter == 0 {
+			delimiter, ok = freeVerbDelimiter(&held, &reserved, true)
+		}
+		if ok {
+			edits = append(edits, verbRewrite{verb.at, from, string(delimiter)})
+			held.addUnit(delimiter)
+			scanned = verb.at
+			continue
+		}
+		// No delimiter can leave this line open. Close its first opener, after respelling every
+		// later terminator-delimited token not yet written, so its content holds no line terminator.
+		first := verbs[verb.firstOpen]
+		for previous := index; previous > verb.firstOpen; previous-- {
+			prior := verbs[previous]
+			if strings.ContainsRune(verbLineTerminators, prior.delimiter) {
+				text := "|"
+				stop := prior.at + prior.width
+				if prior.end >= 0 {
+					text = verbSpelling(source[prior.start:prior.at], prior.delimiter, prior.content(source), cell, &verbTaken{})
+					stop = prior.end
+					edits = append(edits, verbRewrite{prior.start, stop, text})
+				} else {
+					edits = append(edits, verbRewrite{prior.at, stop, text})
+				}
+			}
+		}
+		content := applyVerbRewrites(source, first.at+first.width, end, edits[lineEdits:])
+		edits = edits[:lineEdits]
+		text := verbSpelling(source[first.start:first.at], first.delimiter, content, cell, &verbTaken{})
+		edits = append(edits, verbRewrite{first.start, end, text})
+		held = verbSuffix{units: make(map[rune]bool)}
+		held.add(text)
+		scanned, index, closed = first.start, verb.firstOpen, true
 	}
-	out.WriteString(source[written:])
+	return applyVerbRewrites(source, 0, len(source), edits), closed
+}
+
+// verbRewrite replaces a disjoint source span; readers append these from right to left.
+type verbRewrite struct {
+	start, end int
+	text       string
+}
+
+func applyVerbRewrites(source string, from, to int, edits []verbRewrite) string {
+	if len(edits) == 0 {
+		return source[from:to]
+	}
+	var out strings.Builder
+	out.Grow(to - from)
+	for index := len(edits) - 1; index >= 0; index-- {
+		edit := edits[index]
+		out.WriteString(source[from:edit.start])
+		out.WriteString(edit.text)
+		from = edit.end
+	}
+	out.WriteString(source[from:to])
+	return out.String()
+}
+
+// verbSpelling writes a closed verb, with cell splits before delimiter-exhaustion splits.
+func verbSpelling(opener string, own rune, content string, cell bool, taken *verbTaken) string {
+	var out strings.Builder
+	for first := true; content != "" || first; first = false {
+		cut := len(content)
+		if cell {
+			if split := oddBarIn(content); split >= 0 {
+				cut = split
+			}
+		}
+		writeVerb(&out, opener, own, content[:cut], cell, taken)
+		content = content[cut:]
+	}
 	return out.String()
 }
 
@@ -848,29 +1235,14 @@ func oddBarIn(content string) int {
 	return -1
 }
 
-// freeVerbDelimiter is the first of verbDelimiters that content does not hold, `|` only where bar,
-// or where it holds all of them the first code point from U+00A1 on that is no White_Space and
-// that it does not hold, and in either case none of taken (verbUnit).
-func freeVerbDelimiter(content string, bar bool, taken map[rune]bool) rune {
-	for _, delimiter := range verbDelimiters {
-		if (bar || delimiter != '|') && !taken[delimiter] && !strings.ContainsRune(content, delimiter) {
-			return delimiter
-		}
-	}
-	held := make(map[rune]bool)
-	for _, char := range content {
-		held[char] = true
-	}
-	delimiter := rune(0xa1)
-	for held[delimiter] || taken[delimiter] || unicode.IsSpace(delimiter) || utf16.IsSurrogate(delimiter) {
-		delimiter++
-	}
-	return delimiter
-}
-
 // settledOpenVerbs chooses an unclosed verb's fallback from its written content, after later
 // verbs and cell bars have their final spelling. Listed delimiters stay; earlier listed open
-// verbs reserve theirs. Reading suffixes backwards visits each content byte once.
+// verbs reserve theirs. It reads each line's suffixes backwards, so each content byte once, and
+// its fallback search keeps its place, since what the rest of a line holds only grows as the read
+// moves back (verbSuffix). A delimiter is always free: respelledVerbs chose each fallback outside
+// the verb's suffix, the passes since take only `$`, `|`, whitespace and backslashes out of that
+// suffix and put only ASCII that no delimiter is into it, and each later verb here takes its own
+// fallback again or a `|` that a cell's `\Vert` freed.
 func settledOpenVerbs(source string) string {
 	type openVerb struct {
 		verbToken
@@ -888,7 +1260,7 @@ func settledOpenVerbs(source string) string {
 			taken, lineEnd = 0, verb.lineEnd
 		}
 		verbs = append(verbs, openVerb{verbToken: verb, taken: taken})
-		if index := strings.IndexRune(verbDelimiters, verb.delimiter); index >= 0 {
+		if index := verbListed(verb.delimiter); index >= 0 {
 			taken |= 1 << index
 		} else {
 			fallback = true
@@ -897,35 +1269,23 @@ func settledOpenVerbs(source string) string {
 	if !fallback {
 		return source
 	}
-	held := make(map[rune]bool)
+	var held verbSuffix
 	scanned, end, changed := len(source), -1, false
 	for index := len(verbs) - 1; index >= 0; index-- {
 		verb := &verbs[index]
 		if verb.lineEnd != end {
-			clear(held)
+			held = verbSuffix{units: make(map[rune]bool)}
 			end, scanned = verb.lineEnd, verb.lineEnd
 		}
-		for _, char := range source[verb.at+verb.width : scanned] {
-			held[char] = true
-		}
-		if !strings.ContainsRune(verbDelimiters, verb.delimiter) {
-			delimiter := rune(0)
-			for at, candidate := range verbDelimiters {
-				if !held[candidate] && verb.taken&(1<<at) == 0 {
-					delimiter = candidate
-					break
-				}
+		held.add(source[verb.at+verb.width : scanned])
+		if verbListed(verb.delimiter) < 0 {
+			if delimiter, ok := freeVerbDelimiter(&held, &verbTaken{listed: verb.taken}, true); ok {
+				changed = changed || delimiter != verb.delimiter
+				verb.delimiter = delimiter
 			}
-			if delimiter == 0 {
-				delimiter = 0xa1
-				for held[delimiter] || unicode.IsSpace(delimiter) || utf16.IsSurrogate(delimiter) {
-					delimiter++
-				}
-			}
-			changed = changed || delimiter != verb.delimiter
-			verb.delimiter = delimiter
 		}
-		held[verb.delimiter], scanned = true, verb.at
+		held.addUnit(verb.delimiter)
+		scanned = verb.at
 	}
 	if !changed {
 		return source

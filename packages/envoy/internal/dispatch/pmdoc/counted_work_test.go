@@ -129,6 +129,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestMathFailedInlineLookaheadGrowsLinearly":                                         mathFailedLookaheadShapes,
 	"TestMathHeldGroupLookaheadGrowsLinearly":                                            mathHeldGroupShapes,
 	"TestMathCanonicalSourceDropsRepeatedCommentsLinearly":                               mathRepeatedCommentShapes,
+	"TestMathCanonicalSourceUnclosedVerbsGrowLinearly":                                   mathUnclosedVerbShapes,
 }
 
 // countedStages keeps the four independent readings around the operation, not its preparation.

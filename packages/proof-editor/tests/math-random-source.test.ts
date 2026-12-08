@@ -4,12 +4,7 @@ import { createHeadlessProof } from "../src/lib-headless";
 import { canonicalInlineSource } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import {
-  drawingExceptions,
-  drawn,
-  moreTextttSpans,
-  withBareVerbDollars,
-} from "./math-canonical-drawing";
+import { drawingException, drawn } from "./math-canonical-drawing";
 
 // xorshift32 and every source choice match pmdoc's mathSourceRandom.
 class MathSourceRandom {
@@ -85,7 +80,7 @@ class MathSourceRandom {
 
   source(index: number): string {
     let source = "";
-    switch (index % 5) {
+    switch (index % 6) {
       case 0: {
         const tokens = [
           "\\text{",
@@ -149,6 +144,15 @@ class MathSourceRandom {
         if (group && this.n(2) === 0) source += "}";
         break;
       }
+      case 5: {
+        // Match the Go generator's fallback-heavy open/closed/open line.
+        source += `\\verb${this.pick(["¥", "£", "#", " "])}`;
+        const delimiter = this.pick(["$", "\u2028", "\r", "\n"]);
+        const content = this.pick(["|!+/:;=", "!+/:;=|", "=;:/+!|"]);
+        source += `\\verb${delimiter}${content}${delimiter}`;
+        source += `\\verb${this.pick([" ", "#", "¤"])}${content}`;
+        break;
+      }
     }
     return source;
   }
@@ -189,7 +193,7 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
     drawn: 0,
     sourceErrors: 0,
     verbDollars: 0,
-    cellSplits: 0,
+    splits: 0,
   };
   const failures: string[] = [];
   const fail = (kind: string, row: SourceRow, detail: string) => {
@@ -250,16 +254,13 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
       }
       counts.drawn++;
       const after = drawn(target, canonical);
-      if (after === before || (after !== null && drawingExceptions.includes(row.source))) continue;
-      const bare = withBareVerbDollars(canonical, row.source);
-      const undone = bare === canonical ? after : drawn(target, bare);
-      if (undone !== after && undone === before) counts.verbDollars++;
-      else if (
-        row.cell &&
-        undone !== null &&
-        moreTextttSpans(row.source, canonical, before, undone)
-      )
-        counts.cellSplits++;
+      if (after === before) continue;
+      const exception = drawingException(row.source, canonical, before, after, (source) =>
+        drawn(target, source)
+      );
+      if (exception === "named") continue;
+      if (exception === "verbDollars") counts.verbDollars++;
+      else if (exception === "split") counts.splits++;
       else {
         counts.katexDifferences++;
         fail(
@@ -274,6 +275,7 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
     `Math source run seed=${seed} ${JSON.stringify(counts)} elapsed_ms=${(performance.now() - start).toFixed(1)}`
   );
   expect(failures).toEqual([]);
+  expect(counts.drawn).toBeGreaterThan(0);
   expect(
     counts.generatorDifferences +
       counts.engineDifferences +
