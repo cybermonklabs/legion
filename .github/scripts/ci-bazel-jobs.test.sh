@@ -412,11 +412,9 @@ AUDITED_GO_SCRIPTS = {
         "the matches are its refusal messages, which tell a person to run go test in packages/daemon; "
         "its subprocess calls run git alone"),
     ".github/scripts/go_build_tags.py": AuditedScript(
-        "52dda825ed205f95ab8fd39da12900d4b70f1e864dc1359d24f5869439f46fa0", (),
+        "b103b87a520d6ffe5af5fbd883737e38fdec36f6b161b2e5dbefcd7761603b2b", (),
         'go() runs ["go", *args] with its two callers\' argv alone, tool dist list and list -e -find; '
-        "the docstring's go vet loop is the generated Darwin vet of the go_vet_darwin targets, which "
-        "runs each line the script prints, a set's -tags flag and the packages it vets, as one vet's "
-        "arguments"),
+        "the docstring's go vet loop is the generated Darwin vet of the go_vet_darwin targets"),
     ".github/scripts/daemon-api-contract-merge-order.test.sh": AuditedScript(
         "b3be22625c5b81f366a56cb223469f65a8d255613bdf37c82b91bb1591f73c96",
         (("packages/daemon", "go test -count=1 ./internal/api/ -update"),
@@ -541,12 +539,12 @@ def go_lines_by_directory(directory, script):
     lines = script_lines(script)
     generated = set()
     for start, line in enumerate(lines):
-        if not DARWIN_TAG_SETS.fullmatch(line) or lines[start + 1:start + 2] != ["while read -ra args; do"]:
+        if not DARWIN_TAG_SETS.fullmatch(line) or lines[start + 1:start + 2] != ["while IFS= read -r flag; do"]:
             continue
         vet = start + 2
-        if lines[vet:vet + 1] == ['echo "Vetting for darwin with ${args[*]}"']:
+        if lines[vet:vet + 1] == ['echo "Vetting for darwin with $flag"']:
             vet += 1
-        if lines[vet:vet + 2] == ['GOOS=darwin GOARCH=arm64 go vet "${args[@]}"', 'done <<< "$flags"']:
+        if lines[vet:vet + 2] == ['GOOS=darwin GOARCH=arm64 go vet "$flag" ./...', 'done <<< "$flags"']:
             generated.add(vet)
     for index, line in enumerate(lines):
         whole = re.fullmatch(r"cd\s+(\S+)", line)
@@ -1137,9 +1135,9 @@ def envoy_build_tags():
         problems.append("testhooks negative control: shell-expanded tags were treated as known")
     darwin = """\
 flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-while read -ra args; do
-  echo "Vetting for darwin with ${args[*]}"
-  GOOS=darwin GOARCH=arm64 go vet "${args[@]}"
+while IFS= read -r flag; do
+  echo "Vetting for darwin with $flag"
+  GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
 done <<< "$flags"
 """
     rows = list(go_lines_by_directory("packages/envoy", darwin))
@@ -1147,7 +1145,7 @@ done <<< "$flags"
         problems.append("testhooks Darwin control: the complete generated vet was not read")
     # Filtering the generator down to positive testhooks sets would drop !testhooks files.
     for changed in (darwin.replace(" . darwin arm64)", " . darwin arm64 | grep testhooks)"),
-                    darwin.replace('go vet "${args[@]}"', "go vet -tags testhooks ./...")):
+                    darwin.replace('go vet "$flag"', "go vet -tags testhooks")):
         rows = list(go_lines_by_directory("packages/envoy", changed))
         if len(rows) != 1 or rows[0][2]:
             problems.append("testhooks Darwin negative control: a vet that lost generated sets kept the exception")

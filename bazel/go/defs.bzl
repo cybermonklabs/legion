@@ -129,12 +129,10 @@ def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, with the arguments the script prints for it: the first
-    set vets the whole module, and each later set only the packages that hold the files it is the
-    first set to compile. It runs in the checkout by the host go (step_test), so its data are what
-    that go reads: the module's tree, go_build_tags.py, //:go_work (the root go.work and the module
-    files it binds, which choose the toolchain and each module's version) and the trees of the
-    other modules this one imports through go.work.
+    off the module's own build constraints, run in the checkout by the host go (step_test), so its
+    data are what that go reads: the module's tree, go_build_tags.py, //:go_work (the root go.work
+    and the module files it binds, which choose the toolchain and each module's version) and the
+    trees of the other modules this one imports through go.work.
 
     Args:
       name: the target's name.
@@ -152,8 +150,8 @@ def go_vet_darwin(name, data = [], tags = []):
             "pipefail",
             "-c",
             "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
-            "while read -ra args; do echo \"Vetting for darwin with $${args[*]}\"; " +
-            "GOOS=darwin GOARCH=arm64 go vet \"$${args[@]}\"; done <<< \"$$flags\"",
+            "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
+            "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
         ],
         data = [
             ":tree",
