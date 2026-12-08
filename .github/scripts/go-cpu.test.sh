@@ -668,9 +668,10 @@ check "the binary got the row's id as GO_CPU_PARENT, and GO_TEST_RUN_FROM_BAZEL=
 under 3 "$d/seen-failed" GO_CPU_DIR="$d/rows-failed"
 check "a binary that exits 3 under the wrapper ends the target with 3, and its row says 3" \
   "$(is "$status:$(row "$d/rows-failed" 'r["exit"]')" 3:3)"
+touch "$d/before-unset"
 under 3 "$d/seen-unset" -u GO_CPU_DIR
-check "with no GO_CPU_DIR, <name>_run execs the binary: its status is the target's, and no row is written" \
-  "$(is "$status:$(ls -A "$d/rows-unset" 2> /dev/null || true)" 3:)"
+check "with no GO_CPU_DIR, <name>_run execs the binary: its status is the target's, and no file but the run's own (the binary's, the server's and the output) is written anywhere in the scratch tree" \
+  "$(is "$status:$(find "$work" -newer "$d/before-unset" -type f ! -path "$d/seen-unset" ! -path "$d/up" ! -path "$work/stdout" ! -path "$work/stderr")" 3:)"
 check "  and the binary gets no GO_CPU_PARENT, and GO_TEST_RUN_FROM_BAZEL=1" \
   "$(python3 -c 'import json, sys; print(str(json.load(open(sys.argv[1])) == {"args": ["-test.run", "^TestA$", "-test.v=test2json"], "parent": None, "run_from_bazel": "1"}).lower())' "$d/seen-unset")"
 

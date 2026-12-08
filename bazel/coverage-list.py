@@ -100,15 +100,18 @@ output shapes of the CI before Bazel chose the jobs' work):
 name both hold dashes). Its testResult events are the targets the leg ran; its canonical command
 line, which holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`),
 says the tags and race those Go targets ran under. The tests each target holds are read from the
-head's graph, as --from-graph reads them (`bazel query` of those labels).
+head's graph, as --from-graph reads them, including its service runner and inner executable.
 
---from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
-'tests("//...")'` (each test target's srcs, data and args) and `bazel/bazel-select.sh units`, the
-first job's reader of the units (the patterns of each, read as bazel test reads them, and the flags
-of each bazel-test step that runs it). A target holds, by its rule:
+--from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto`
+of `tests("//...")` and the immediate executable dependencies of service wrappers, and
+`bazel/bazel-select.sh units`, the first job's reader of the units (the patterns of each, read as
+bazel test reads them, and the flags of each bazel-test step that runs it).
+Manual implementation targets are not standalone tests. A target holds, by its rule:
   go_test              its package, under each tag set and race flag a step of its unit gives it
                        (the configurations of .bazelrc its --config flags name, --config=ci among
                        them);
+  service_test         its actual test executable, through service-test-run.sh for Go, with the
+                       inner executable's sources and arguments and the outer label and unit;
   bun_test             (bazel/bun/runner.sh with --junit) the test files of its data its `bun test`
                        picks, as bun does: the words after `bun test`, through the package.json
                        script `bun run <script>` runs, are path filters from its directory;
@@ -871,19 +874,24 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
-    --output=streamed_jsonproto read a line at a time (a line is a rule with all its
-    attributes; the whole graph's output is tens of megabytes)."""
+    """The rules named by text and the bounded executable chain of their service wrappers.
+    Keep scalar test links and tags as well as the sources and arguments of each executable."""
     rules = {}
     try:
-        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
+        wrapped = 'labels(test, kind("service_test rule", $tests))'
+        query = f'let tests = {text} in $tests union kind(".*_test rule|sh_binary rule", deps({wrapped}, 1))'
+        for line in bazel_patterns.query_lines(query, output="streamed_jsonproto"):
             target = json.loads(line)
             rule = target.get("rule")
             if target.get("type") != "RULE" or not rule:
                 continue
             attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
-                          if a["name"] in ("srcs", "data", "args")}
-            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+                          if a["name"] in ("srcs", "data", "args", "tags")}
+            test = next((a.get("stringValue", "") for a in rule.get("attribute", []) if a["name"] == "test"), "")
+            rules[rule["name"]] = {
+                "kind": rule.get("ruleClass"), "test": test,
+                **{k: attributes.get(k, []) for k in ("srcs", "data", "args", "tags")},
+            }
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
     return rules
@@ -912,6 +920,23 @@ def unit_modes(checkout, entry):
     return modes or {go_mode(checkout.expand([]))}
 
 
+def executable(label, rules):
+    """Follow the actual service_test.test edge and the Go service runner's data executable."""
+    rule = rules[label]
+    if rule["kind"] != "service_test":
+        return rule
+    runner = rule["test"]
+    if runner not in rules:
+        raise Failed(f"{label}: its test executable {runner} is absent from the graph")
+    inner = rules[runner]
+    if inner["srcs"] == ["//bazel/go:service-test-run.sh"]:
+        targets = [target for target in inner["data"] if target in rules and rules[target]["kind"] == "go_test"]
+        if len(targets) != 1:
+            raise Failed(f"{label}: {runner} must hold exactly one inner Go executable, found {len(targets)}")
+        inner = rules[targets[0]]
+    return inner
+
+
 def holds(label, rule, modes, checkout):
     """(kind, test) of each test the target holds, under each (tags, race) its unit runs it."""
     kind = rule["kind"]
@@ -919,7 +944,8 @@ def holds(label, rule, modes, checkout):
     files = [path for path in (path_of(item) for item in srcs + data) if path]
     held = set()
     if kind == "go_test":
-        package = label[2:].partition(":")[0] or "."
+        sources = [path_of(source) for source in srcs if path_of(source)]
+        package = os.path.dirname(sources[0]) if sources else label[2:].partition(":")[0] or "."
         held |= {("go", go_test(package, tags, race)) for tags, race in modes}
     elif srcs == [BUN_RUNNER]:
         split = args.index("--") if "--" in args else len(args)
@@ -1106,7 +1132,9 @@ def held_by_units(units, rules, checkout, listing):
     """Each unit's tests, from its patterns read against every test target (bazel_patterns.Graph,
     as the first job reads them), or bazel query where a pattern is of a shape Graph cannot read.
     Returns the labels some unit holds."""
-    graph = Graph(rules)
+    tests_only = {label for label, rule in rules.items()
+                  if rule["kind"].endswith("_test") and "manual" not in rule["tags"]}
+    graph = Graph(tests_only)
     covered = set()
     for job, job_units in units.items():
         for unit, entry in job_units.items():
@@ -1118,9 +1146,9 @@ def held_by_units(units, rules, checkout, listing):
                     raise Failed(str(error)) from error
             modes = unit_modes(checkout, entry)
             for label in sorted(tests):
-                if label in rules:
+                if label in tests_only:
                     covered.add(label)
-                    for kind, test in holds(label, rules[label], modes, checkout):
+                    for kind, test in holds(label, executable(label, rules), modes, checkout):
                         listing.add(kind, test, f"{job}/{unit}", label)
     return covered
 
@@ -1134,8 +1162,10 @@ def from_graph(checkout, units_file):
     # NO_UNIT, which --compare counts as no holder, so the gap shows in the comparison.
     plain = unit_modes(checkout, {})
     for label in sorted(set(rules) - covered):
+        if not rules[label]["kind"].endswith("_test") or "manual" in rules[label]["tags"]:
+            continue
         listing.add("target", label, NO_UNIT, "a test target in no job's unit")
-        for kind, test in holds(label, rules[label], plain, checkout):
+        for kind, test in holds(label, executable(label, rules), plain, checkout):
             listing.add(kind, test, NO_UNIT, label)
     head_jobs(checkout, units, listing)
     return listing
@@ -1191,7 +1221,7 @@ def from_bep(directory, checkout, units_file):
             if label not in rules:
                 listing.problems.append(f"bazel-bep-{job}-{unit}-{leg}: the head's graph has no {label}")
                 continue
-            for kind, test in holds(label, rules[label], {mode}, checkout):
+            for kind, test in holds(label, executable(label, rules), {mode}, checkout):
                 listing.add(kind, test, f"{job}/{unit}", f"{label} (leg {leg})")
     head_jobs(checkout, units, listing)
     return listing

@@ -810,6 +810,76 @@ check "and its leg file is not written" \
 check "a partially reached sibling unit runs only its reached target, not whole" \
   "$(file_is "$reached/dispatch-two-builds/partial.1.txt" //packages/pi-shared:bun_test)"
 
+echo "case: envoy-infra-go's linked and harness units select independently"
+# Read the real workflow's unit declarations with the existing YAML reader.
+# Only this job belongs to the small fixture router.
+infra_workflow="$script_dir/../.github/workflows/ci-job-envoy-infra-go.yaml"
+# The stand-in reads manual.txt beside the tests file it is given, so this case's copy of
+# tests.txt, which adds the two harness targets, has a copy of manual.txt beside it.
+infra_tests="$work/infra-select/tests.txt"
+mkdir "$work/infra-select"
+cp "$testdata/tests.txt" "$testdata/manual.txt" "$work/infra-select/"
+printf '%s\n' //packages/envoy/scripts:forced_order_core_v2_15_3_test \
+  //packages/envoy/scripts:forced_order_seed_v2_15_3_test >> "$infra_tests"
+for unit in harness envoy-infra-go; do
+  root=$(repo "infra-$unit")
+  cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+on: [pull_request, merge_group]
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
+      bazel_units: ${{ steps.select.outputs.bazel_units }}
+      selector_failed: ${{ steps.select.outputs.selector_failed }}
+    steps:
+      - run: "true"
+  envoy-infra-go:
+    needs: changes
+    if: needs.changes.outputs.envoy_infra_go == 'true'
+    uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    with:
+      job: envoy-infra-go
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+YAML
+  python3 - "$infra_workflow" "$root" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+job = yaml.safe_load(Path(sys.argv[1]).read_text())["jobs"]["envoy-infra-go"]
+root = Path(sys.argv[2])
+(root / ".github/workflows/ci-job-envoy-infra-go.yaml").write_text(
+    yaml.safe_dump({"on": "workflow_call", "jobs": {"envoy-infra-go": job}}, sort_keys=False)
+)
+PY
+  git -C "$root" add -A && git -C "$root" commit -qm 'infra unit fixture' && git -C "$root" tag -f base >/dev/null
+  change "$root" README.md
+  run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+  if [ "$unit" = harness ]; then
+    label=//packages/envoy/scripts:forced_order_core_v2_15_3_test
+    sibling=envoy-infra-go
+  else
+    label=//packages/envoy/infra/core:core_test
+    sibling=harness
+  fi
+  printf '%s\n' "$label" > "$root.run/affected/reached.txt"
+  printf '%s\n' "$label" > "$root.run/affected/bazel-diff.txt"
+  infra_status=0
+  infra_out=$(cd "$root" && env OUTCOMES="plan=success setup=success affected=success" \
+    BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$infra_tests" \
+    BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached2" BAZEL_AFFECTED_DIR="$root.run/affected" \
+    GITHUB_OUTPUT="$root.run/answer2.out" "$select_script" answer 2>&1) || infra_status=$?
+  outputs=$(cat "$root.run/answer2.out")
+  check "$unit only: exits 0 ($infra_out)" "$(is "$infra_status" 0)"
+  check "  selects the job without selector_failed" "$(is "$(value envoy_infra_go)/$(value selector_failed)" true/false)"
+  check "  bazel_units lists only $unit: $(units)" "$(is "$(units)" "{\"envoy-infra-go\":{\"$unit\":[1]}}")"
+  check "  the reached leg holds only $label, not the whole unit" \
+    "$(file_is "$root.run/reached2/envoy-infra-go/$unit.1.txt" "$label")"
+  check "  the unreached $sibling unit has no leg file" \
+    "$([ ! -e "$root.run/reached2/envoy-infra-go/$sibling.1.txt" ] && echo true || echo false)"
+done
+
 echo "case: a change no target reads: no job runs, and no leg starts"
 root=$(repo nothing)
 change "$root" README.md

@@ -1,6 +1,7 @@
 load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load("//bazel/sh:defs.bzl", "harness_test")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
 # cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
@@ -183,4 +184,14 @@ go_test_part(
         anchored(["TestTheURLNamesTheAssignedPort"]),
     ],
     services = ["postgres"],
+)
+
+# The completed two-service lifecycle, replayed from one real CI invocation. The same script
+# accepts fresh server_test test.log and both test.outputs/postgres-*.log paths after CI ends.
+harness_test(
+    name = "server_stop_test",
+    src = "server_stop.test.sh",
+    data = [
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/server-stop/**"]),
 )
