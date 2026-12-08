@@ -89,6 +89,11 @@ that no reference allows fails. The clean comes first so that every run checks e
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
 
+Shared list marks import no issue-page vocabulary.
+Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
+The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
+`bun web/scripts/today-chunks.ts dist` checks that boundary on a build made with `bun run build:web -- --manifest`.
+
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
 A person runs these tools by hand:

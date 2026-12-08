@@ -136,6 +136,7 @@ const NO_TOOLTIPS: PageWords = {
   PROPERTY_LABELS: wordsByKey(),
   STATE_LINES: wordsByKey(),
   authorText: { "data-author-text": "" },
+  issueStatusWord: (token) => token,
   pageChrome: { "data-page-chrome": "" },
 };
 

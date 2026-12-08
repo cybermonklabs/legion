@@ -14,14 +14,13 @@ import {
 } from "../../features/issue/badge-select";
 import { inheritedPriorityWords, type PriorityView } from "../../features/issue/issue-priority";
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
-import { authorText } from "../../features/issue-page/page-structure";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
 import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
 import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type ListMarks, MultiSelect } from "../MultiSelect";
 import { QueryError } from "../QueryError";
-import { usePageWords } from "../tooltips";
+import { type PageWords, usePageWords } from "../tooltips";
 
 /** The option that stands for no priority: a pick of it unsets the issue's priority. */
 const UNSET = "";
@@ -318,7 +317,13 @@ export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNo
 }
 
 /** The Details row's plain priority level and its linked provenance. */
-export function PriorityDetails({ priority }: { priority: PriorityView }): ReactNode {
+export function PriorityDetails({
+  priority,
+  words,
+}: {
+  priority: PriorityView;
+  words: Pick<PageWords, "authorText">;
+}): ReactNode {
   if (priority.level === null) return null;
   return (
     <>
@@ -326,7 +331,7 @@ export function PriorityDetails({ priority }: { priority: PriorityView }): React
         className="font-semibold"
         data-list-part="priority"
         data-list-form="details"
-        {...authorText}
+        {...words.authorText}
       >
         P{priority.level}
       </span>

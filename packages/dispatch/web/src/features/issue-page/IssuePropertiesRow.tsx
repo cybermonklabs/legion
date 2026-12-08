@@ -30,6 +30,7 @@ import { gatedStepEntries } from "../issue/gated-steps";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
+import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -511,7 +512,7 @@ function HeaderLabels({
       >
         <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
         {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
-          <HeaderLabelChip key={label} label={label} />
+          <HeaderLabelChip key={label} label={label} words={PAGE_WORDS} />
         ))}
       </div>
       {left === 0 ? null : (

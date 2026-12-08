@@ -69,7 +69,7 @@ import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
-import { NoTooltips } from "./NoTooltips";
+import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, DUE_DATE_REFUSALS, FILE_WORDS, PROGRESS_NOUNS } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -527,11 +527,15 @@ export function IssueMarginPanel({
         sections={sections}
       >
         <Row glyph={<StatusGlyph glyph={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
-          <StatusDetails status={status} />
+          <StatusDetails status={status} words={PAGE_WORDS} />
         </Row>
         {/* The priority the issue works at, and the issue it inherits it from beside it. */}
         <Row glyph={UPRIGHT_BAR} label={PROPERTY_LABELS.priority}>
-          {worksAt.level === null ? none : <PriorityDetails priority={worksAt} />}
+          {worksAt.level === null ? (
+            none
+          ) : (
+            <PriorityDetails priority={worksAt} words={PAGE_WORDS} />
+          )}
         </Row>
         <Row glyph="●" label={PROPERTY_LABELS.assignee}>
           {issue.assignee === null ? (

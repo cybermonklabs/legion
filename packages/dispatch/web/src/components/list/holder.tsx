@@ -4,13 +4,12 @@ import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueClaim } from "../../api/types";
-import { authorText, PROPERTY_LABELS, pageChrome } from "../../features/issue-page/page-structure";
 import { AgentName, useAgentText } from "../../features/refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../../features/refs/agent-registry";
 import { pageInkText } from "../../theme/shell-classes";
 import { pillClassName, usePillWrapped } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
-import { usePageWords, useTooltips } from "../tooltips";
+import { type PageWords, usePageWords, useTooltips } from "../tooltips";
 import { exactTimeLabel, Timestamp } from "./age";
 
 /**
@@ -356,12 +355,18 @@ function ChipGroup({ box, children }: { box: string | undefined; children: React
 }
 
 /** The child's holder line, after its status and blockers, with the page's author marks. */
-export function HolderLine({ claim }: { claim: IssueClaim }): ReactNode {
+export function HolderLine({
+  claim,
+  words,
+}: {
+  claim: IssueClaim;
+  words: Pick<PageWords, "PROPERTY_LABELS" | "authorText" | "pageChrome">;
+}): ReactNode {
   return (
     <span data-list-part="holder" data-list-form="line">
-      <span {...pageChrome}> · </span>
-      <span {...pageChrome}>{PROPERTY_LABELS.claim}</span>{" "}
-      <span data-child-holder="" {...authorText}>
+      <span {...words.pageChrome}> · </span>
+      <span {...words.pageChrome}>{words.PROPERTY_LABELS.claim}</span>{" "}
+      <span data-child-holder="" {...words.authorText}>
         <AgentName actor={claim.actor} author kind="static" />
       </span>
     </span>

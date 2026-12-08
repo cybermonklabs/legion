@@ -7,6 +7,7 @@ import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
+import { PAGE_WORDS } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 
 /**
@@ -71,7 +72,7 @@ export function ChildIssueFacts({
       data-child-facts=""
       data-child-status={child.status}
     >
-      <StatusWord status={child.status} wording="page" {...pageChrome} />
+      <StatusWord status={child.status} wording="page" words={PAGE_WORDS} {...pageChrome} />
       {blockers.length === 0 ? null : (
         // Two keys run together read as one key ("CORE-2CORE-3"), so each follows the last
         // after a comma and a space, as a reader reads a list of keys in a line of text.
@@ -96,7 +97,7 @@ export function ChildIssueFacts({
       {/* `== null`: a Dispatch older than this contract answers a child nobody holds with
           `claim: null`, and during a rollout two builds answer one load balancer
           (`e2e/two-builds.multiprocess.e2e.ts`). */}
-      {child.claim == null ? null : <HolderLine claim={child.claim} />}
+      {child.claim == null ? null : <HolderLine claim={child.claim} words={PAGE_WORDS} />}
     </span>
   );
 }

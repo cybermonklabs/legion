@@ -1,7 +1,5 @@
 import type { HTMLAttributes, ReactNode } from "react";
 
-import { pageChrome } from "../../features/issue-page/page-structure";
-import { issueStatusWord } from "../../features/issue-page/page-words";
 import { type IssueStatus, statusLabel, statusText } from "../../features/project/board-model";
 import {
   badgeLow,
@@ -12,7 +10,7 @@ import {
 } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
-import { usePageWords } from "../tooltips";
+import { type PageWords, usePageWords } from "../tooltips";
 import {
   eachMark,
   GLYPH_BOX,
@@ -51,7 +49,6 @@ export function StatusGlyph(
 ): ReactNode {
   const glyph = "glyph" in props ? props.glyph : statusGlyph(props.status);
   const shapes = REACT_SHAPES[glyph].map(({ attributes, tag: Shape }, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: a mark's shapes never move, and two of them may share a tag.
     <Shape key={index} {...attributes} />
   ));
   return "glyph" in props ? (
@@ -151,16 +148,22 @@ export function StatusSelectPill({
 }
 
 /** The Details row's read-only status, in the page's words. */
-export function StatusDetails({ status }: { status: string }): ReactNode {
+export function StatusDetails({
+  status,
+  words,
+}: {
+  status: string;
+  words: Pick<PageWords, "issueStatusWord" | "pageChrome">;
+}): ReactNode {
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
       data-list-part="status"
       data-list-form="details"
-      {...pageChrome}
+      {...words.pageChrome}
     >
       <StatusGlyph glyph={statusGlyph(status)} />
-      {issueStatusWord(status)}
+      {words.issueStatusWord(status)}
     </span>
   );
 }
@@ -169,14 +172,15 @@ export function StatusDetails({ status }: { status: string }): ReactNode {
 export function StatusWord({
   status,
   wording,
+  words,
   ...attributes
-}: HTMLAttributes<HTMLSpanElement> & {
-  status: string;
-  wording: "page" | "plain";
-}): ReactNode {
+}: HTMLAttributes<HTMLSpanElement> & { status: string } & (
+    | { wording: "page"; words: Pick<PageWords, "issueStatusWord"> }
+    | { wording: "plain"; words?: never }
+  )): ReactNode {
   return (
     <span {...attributes} data-list-part="status" data-list-form="word">
-      {wording === "page" ? issueStatusWord(status) : statusText(status)}
+      {wording === "page" ? words.issueStatusWord(status) : statusText(status)}
     </span>
   );
 }

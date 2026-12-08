@@ -1,13 +1,12 @@
 import { createContext, type ReactNode, useContext } from "react";
 
 import type { IssueSummary } from "../../api/types";
-import { authorText } from "../../features/issue-page/page-structure";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";
 import { LabelPill } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
-import { usePageWords } from "../tooltips";
+import { type PageWords, usePageWords } from "../tooltips";
 
 /** Which issues' labels the reader opened past their "+N", by issue key (`useOpenedGroups`). The
  *  table or the board holds it, not the labels: the table draws only the rows in its window, so a
@@ -104,14 +103,20 @@ export function EditorLabels({
 }
 
 /** One chip in the header's measured labels line; the header keeps the fit calculation. */
-export function HeaderLabelChip({ label }: { label: string }): ReactNode {
+export function HeaderLabelChip({
+  label,
+  words,
+}: {
+  label: string;
+  words: Pick<PageWords, "authorText">;
+}): ReactNode {
   return (
     <span
       className={`inline-flex shrink-0 items-center rounded-md border px-[7px] text-xs leading-[18px] font-medium whitespace-nowrap ${pageLabelChip}`}
       data-header-label=""
       data-list-part="labels"
       data-list-form="header"
-      {...authorText}
+      {...words.authorText}
     >
       {label}
     </span>
