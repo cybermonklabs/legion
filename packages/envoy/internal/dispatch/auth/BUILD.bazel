@@ -6,6 +6,7 @@ go_library(
         "agent_token.go",
         "app.go",
         "callback.go",
+        "caller_log.go",
         "people.go",
         "session.go",
     ],
@@ -22,6 +23,7 @@ go_test(
     name = "auth_test",
     srcs = [
         "agent_token_test.go",
+        "caller_log_test.go",
         "forwarded_address_context_test.go",
         "session_test.go",
         "trusted_proxy_test.go",
