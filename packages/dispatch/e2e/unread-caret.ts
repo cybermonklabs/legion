@@ -30,8 +30,16 @@ interface KeptTransaction {
 
 /** The editor's ProseMirror view, as far as these rows read it. */
 interface KeptView {
-  readonly state: { readonly selection: { readonly head: number } };
+  readonly state: {
+    readonly selection: {
+      readonly empty: boolean;
+      readonly from: number;
+      readonly head: number;
+      readonly to: number;
+    };
+  };
   dispatch: (transaction: KeptTransaction) => void;
+  posAtCoords(coords: { left: number; top: number }): { pos: number } | null;
   posAtDOM(node: Node, offset: number): number;
 }
 

@@ -74,7 +74,7 @@ type Access = "comment" | "edit" | "read";
 /** A key that defines the selected words: what Playwright presses, and the keydown the page gets
  *  for it, as the controlled rows dispatch it. */
 interface DefineKey {
-  readonly event: KeyboardEventInit;
+  readonly event: Pick<KeyboardEventInit, "altKey" | "code" | "ctrlKey" | "key">;
   readonly press: string;
 }
 
@@ -181,20 +181,6 @@ interface Point {
   readonly y: number;
 }
 
-/** The editor's ProseMirror view, as far as these rows read it (`keepDocumentView`). */
-interface DefineView {
-  readonly state: {
-    readonly selection: {
-      readonly empty: boolean;
-      readonly from: number;
-      readonly head: number;
-      readonly to: number;
-    };
-  };
-  posAtCoords(coords: { left: number; top: number }): { pos: number } | null;
-  posAtDOM(node: Node, offset: number): number;
-}
-
 // What these rows keep on the page's window.
 declare global {
   interface Window {
@@ -231,8 +217,8 @@ async function seed(): Promise<Seeded> {
 /** Gives every document the page opens `window.__definePressWords`: the range of the first
  *  reading of `words` in the text under `root`, its text nodes read as one text, so words a
  *  mark's span splits are found too. */
-function findWordsOnEveryPage(page: Page): Promise<void> {
-  return page.addInitScript(() => {
+async function findWordsOnEveryPage(page: Page): Promise<void> {
+  await page.addInitScript(() => {
     window.__definePressWords = (root, words) => {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const runs: { end: number; node: Node; start: number }[] = [];
@@ -382,7 +368,7 @@ for (const place of PLACES) {
     await recordPopoverOpening(page);
     const pressed = await editor.evaluate(
       (root, { after, at, key }) => {
-        const view = window.__unreadCaretView as unknown as DefineView | undefined;
+        const view = window.__unreadCaretView;
         const find = window.__definePressWords;
         const selection = window.getSelection();
         if (view === undefined || find === undefined || selection === null) {
@@ -529,7 +515,6 @@ test("with the focus in the spec page's comment box, d types d there and neither
   page,
 }) => {
   const seeded = await seed();
-  await findWordsOnEveryPage(page);
   const editor = await EDITABLE.open(page, seeded);
   const card = await openMarginThread(page, test.info().project.name, seeded.threadId);
   // Words the editor read as its selection, which it keeps once the focus leaves it.
@@ -570,7 +555,7 @@ test("after Escape closes Define in the editable live spec, one click puts the c
     const caret = () =>
       editor.evaluate(
         (root, { end, words }) => {
-          const view = window.__unreadCaretView as unknown as DefineView | undefined;
+          const view = window.__unreadCaretView;
           const find = window.__definePressWords;
           if (view === undefined || find === undefined) {
             throw new Error("the page keeps no view or no word finder");
@@ -591,11 +576,17 @@ test("after Escape closes Define in the editable live spec, one click puts the c
       .poll(caret, { message: "ProseMirror's caret after the one click" })
       .toEqual({ clicked: wordsEnd, empty: true, head: wordsEnd, wordsEnd });
     await page.keyboard.type("xyz");
-    const stored = async () => (await getArtifactText(seeded.artifactId)).markdown;
+    let stored = "";
     await expect
-      .poll(async () => (await stored()).split("xyz").length - 1, { message: "xyz stored" })
+      .poll(
+        async () => {
+          stored = (await getArtifactText(seeded.artifactId)).markdown;
+          return stored.split("xyz").length - 1;
+        },
+        { message: "xyz stored" }
+      )
       .toBe(index + 1);
-    expect(await stored()).toContain(block.stored);
+    expect(stored).toContain(block.stored);
   }
 });
 
