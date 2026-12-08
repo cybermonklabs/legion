@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -147,11 +148,36 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	}
 }
 
-// captureLog sends the standard logger to a buffer with no date or time until the test ends, and
-// answers the buffer.
-func captureLog(t *testing.T) *bytes.Buffer {
+// lockedLogBuffer synchronises concurrent standard-logger writes (such as NATS reconnect callbacks)
+// with test reads and resets.
+type lockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedLogBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+// captureLog sends the standard logger to a thread-safe buffer with no date or time until the test
+// ends, and answers the buffer.
+func captureLog(t *testing.T) *lockedLogBuffer {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged lockedLogBuffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)
