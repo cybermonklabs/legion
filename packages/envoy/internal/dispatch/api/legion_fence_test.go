@@ -118,18 +118,6 @@ var fenceVersions = [...]string{"v1", "v2"}
 // fenceOutcomes are the outcomes legionFenceRaisesMetric counts.
 var fenceOutcomes = []string{raiseOutcomeRaised, raiseOutcomeUnchanged, raiseOutcomeBusy, raiseOutcomeNotChecked, raiseOutcomeRefused, raiseOutcomeInput}
 
-// raiseGateLike is the raise's statement that takes its project's gate exclusively
-// (legion.RaiseFence) as a LIKE pattern of pg_stat_activity's query: a backend that waits on a lock
-// while it runs it is a raise waiting for the gate. A daemon write's step takes the gate with
-// pg_advisory_xact_lock_shared, and the activation lock is pg_advisory_xact_lock_shared($1, $2), so
-// neither matches.
-const raiseGateLike = "%pg_advisory_xact_lock($1, hashtext($2::text))%"
-
-// registrationLike is earlierBuildAdmit as such a LIKE pattern: a registration of an earlier build
-// waiting for the fence's activation lock in the trigger, whose own statements pg_stat_activity
-// does not show.
-const registrationLike = "%insert into server_processes%"
-
 // earlierBuildAdmit is how the release before the fence registers its process, and writes its row
 // again after a lapse or a prune (that release's processes.admit): its server_processes row, whose
 // conflict it takes as a heartbeat, and the keyword and excerpt registration rows that row feeds.
@@ -293,11 +281,46 @@ func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, s
 	return request
 }
 
-// sent serves request on a goroutine of its own and answers the channel its answer arrives on.
+// sent serves request through the rig's server on a goroutine of its own and answers the channel
+// its answer arrives on.
 func (rig *fenceRig) sent(request *http.Request) <-chan *httptest.ResponseRecorder {
+	return sentThrough(rig.handler, request)
+}
+
+// sentThrough serves request through handler on a goroutine of its own and answers the channel its
+// answer arrives on.
+func sentThrough(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.serve(request) }()
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
 	return answered
+}
+
+// oneConnectionServer is a server of the rig's own on a store of one connection of its own
+// (oneConnectionStore), with that connection's backend process id, for a call a test watches wait
+// for a lock the rig's server holds at a barrier (awaitFenceLockWait): every statement a request
+// sent through it makes on the server's store runs on that backend, so the wait reads that
+// request's backend and no other. It is the rig's Deps with the store replaced, as
+// oneConnectionHandler builds one, the broker-token verifier, LegionStatusScope and the document
+// service among them, and the fence state of the rig's server (serverFenceState): its three
+// barriers, and the fence's counters on the rig's registry, which count the request as the rig's
+// server counts its own. It registers no metric of its own (Deps.Metrics nil): a second counter
+// under the same name would stand beside the rig's in the scrape, and fenceSamples would read one
+// of the two.
+func (rig *fenceRig) oneConnectionServer(t *testing.T) (http.Handler, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStore(t, rig.deps)
+	callDeps := rig.deps
+	callDeps.Store, callDeps.Metrics = callStore, nil
+	mux := http.NewServeMux()
+	served := register(mux, t.Context(), callDeps)
+	served.serverFenceState = rig.served.serverFenceState
+	// Registered after the store's close and so run before it, as oneConnectionHandler's wait is.
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	return mux, pid
 }
 
 // fence is project's fence as committed.
@@ -487,42 +510,36 @@ func requireFenceRefusal(t *testing.T, what string, response *httptest.ResponseR
 	return refusal.Error
 }
 
-// awaitLockWait waits until a backend of database waits on a lock while its statement matches like
-// (storetest.CountLockWaits), for a lock the server under test holds and the test cannot hold a
-// transaction of: what names the call that waits, and answered is where its answer arrives, which
+// awaitFenceLockWait waits until backend pid, the one connection the call what names runs on
+// (oneConnectionServer's, or a connection the test acquired), waits for one of the fence's
+// advisory locks, the one whose first key is namespace (legion.FenceGateNamespace, a project's
+// gate, or legion.FenceActivationNamespace, the activation lock): a backend pg_blocking_pids names
+// for pid holds that lock, granted, in the test's own database. It is for a lock the server under
+// test holds at one of its barriers, of which the test holds no transaction to watch the call
+// through (storetest.WaitForQueuedBehind). answered is where the call's answer arrives, which
 // fails the test when it comes first, since that call never waited.
-func awaitLockWait[T any](t *testing.T, database *store.Store, what, like string, answered <-chan T) {
+func awaitFenceLockWait[T any](t *testing.T, database *store.Store, pid uint32, namespace int32, what string, answered <-chan T) {
 	t.Helper()
-	testwait.Until(t, what+" to wait on its lock (the waiting backends last counted)", func() (int, bool) {
+	testwait.Until(t, fmt.Sprintf("%s (backend %d) to wait for the fence's lock (the backends that block it last read)", what, pid), func() (string, bool) {
 		select {
 		case answer := <-answered:
-			t.Fatalf("%s answered %v and never waited on its lock", what, describeAnswer(answer))
+			t.Fatalf("%s answered %v and never waited for the fence's lock (backend %d)", what, describeAnswer(answer), pid)
 		default:
 		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, like)
-		if err != nil {
+		var behind bool
+		var blockers []int32
+		if err := database.Pool.QueryRow(context.Background(), `
+			with blocking as (select pg_blocking_pids($1) as pids)
+			select exists (
+				select from pg_locks held
+				where held.pid = any(blocking.pids) and held.granted and held.locktype = 'advisory'
+					and held.database = (select oid from pg_database where datname = current_database())
+					and held.classid = $2::integer::oid and held.objsubid = 2
+			), blocking.pids
+			from blocking`, pid, namespace).Scan(&behind, &blockers); err != nil {
 			t.Fatal(err)
 		}
-		return waiting, waiting > 0
-	})
-}
-
-// awaitQueuedBehind waits until a backend queues behind a lock holder's transaction owns, counted
-// through holder's own connection as storetest.WaitForLockWaiters counts them, and fails the test
-// when answered gives what names the call that should queue an answer first.
-func awaitQueuedBehind[T any](t *testing.T, holder pgx.Tx, what string, answered <-chan T) {
-	t.Helper()
-	testwait.Until(t, what+" to queue behind the held lock (the backends last counted)", func() (int, bool) {
-		select {
-		case answer := <-answered:
-			t.Fatalf("%s answered %v and never queued behind the held lock", what, describeAnswer(answer))
-		default:
-		}
-		waiting, err := storetest.LockWaiters(context.Background(), holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting > 0
+		return fmt.Sprintf("backend %d blocked by backends %v", pid, blockers), behind
 	})
 }
 
@@ -747,7 +764,7 @@ func TestARaiseAtOrBelowTheFenceAnswersAtOnce(t *testing.T) {
 // TestARaiseWaitsForATransactionThatHoldsTheGate checks both commit and rollback at both versions.
 // First, a transaction of FENCEA's daemon's write at the fence's epoch, held at afterFenceGate once
 // its step holds the gate shared, makes a raise to the next epoch wait on the gate (the raise's
-// gate statement waits on a lock while the transaction is held, and the raise has not answered);
+// backend waits for the gate behind the held transaction, and the raise has not answered);
 // once released, the transaction commits, and only then does the raise answer 200 at the new epoch:
 // the write's tester is stored when the raise answers. Second, the same, with the held transaction
 // rolled back after its step by a fault the rig injects: while it is held, a repeat's take-over of
@@ -764,15 +781,18 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 	requireFenceAnswer(t, "the raise to 1", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, epoch)), fenceTestProject, epoch)
 	before := rig.raiseCounts(t)
 	// held sends the daemon's write at the fence's epoch under key, holds its transaction at the
-	// gate, and sends the raise to the next epoch at version, which it waits to see waiting on the
-	// gate. It answers the write's and the raise's answers, and the hold's release.
+	// gate, and sends the raise to the next epoch at version through a server of one connection of
+	// its own (oneConnectionServer), whose backend it waits to see waiting for the gate. It answers
+	// the write's and the raise's answers, and the hold's release.
 	held := func(version, session, key string) (write, raise <-chan *httptest.ResponseRecorder, release func()) {
 		t.Helper()
+		raiseServer, raisePID := rig.oneConnectionServer(t)
 		reached, release := rig.step.arm(t)
 		write = rig.sent(rig.publishRequest(t, fenceTestProject, epoch, session, key))
 		testwait.Receive(t, fmt.Sprintf("%s: the epoch-%d write's transaction to hold the gate", version, epoch), reached)
-		raise = rig.sent(rig.raiseBy(t, version, fenceTestProject, epoch+1))
-		awaitLockWait(t, rig.database, fmt.Sprintf("%s: the raise to %d while the epoch-%d transaction holds the gate", version, epoch+1, epoch), raiseGateLike, raise)
+		raise = sentThrough(raiseServer, rig.raiseBy(t, version, fenceTestProject, epoch+1))
+		awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace,
+			fmt.Sprintf("%s: the raise to %d while the epoch-%d transaction holds the gate", version, epoch+1, epoch), raise)
 		if fence := rig.fence(t, fenceTestProject); fence.Epoch != epoch {
 			t.Fatalf("%s: the waiting raise left the fence %s, want it at %d until the transaction ends", version, describeFence(fence), epoch)
 		}
@@ -826,12 +846,13 @@ func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 	stood := rig.fence(t, fenceTestProject)
 	before := rig.raiseCounts(t)
 	for _, version := range fenceVersions {
+		raiseServer, raisePID := rig.oneConnectionServer(t)
 		reached, release := rig.step.arm(t)
 		write := rig.sent(rig.publishRequest(t, fenceTestProject, 2, "ses-held-past-the-bound-"+version, ""))
 		testwait.Receive(t, version+": the epoch-2 write's transaction to hold the gate", reached)
 		sent := time.Now()
-		raise := rig.sent(rig.raiseBy(t, version, fenceTestProject, 3))
-		awaitLockWait(t, rig.database, version+": the raise to 3 while the epoch-2 transaction holds the gate", raiseGateLike, raise)
+		raise := sentThrough(raiseServer, rig.raiseBy(t, version, fenceTestProject, 3))
+		awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, version+": the raise to 3 while the epoch-2 transaction holds the gate", raise)
 		busy := testwait.Receive(t, version+": the raise to 3", raise)
 		waited := time.Since(sent)
 		requireFenceRefusal(t, version+": the raise to 3 past its bound", busy, http.StatusServiceUnavailable, contracts.FenceBusyCode, "1")
@@ -978,6 +999,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 
 	for _, version := range fenceVersions {
 		seedExec(t, rig.database, version+": a fence of 0", `delete from legion_fences`)
+		raiseServer, raisePID := rig.oneConnectionServer(t)
 		registration, err := rig.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("%s: begin the registration: %v", version, err)
@@ -987,8 +1009,12 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 			_ = registration.Rollback(ctx)
 			t.Fatalf("%s: the registration with no fence protocol and no fence: %v, want it admitted", version, err)
 		}
-		raise := rig.sent(rig.raiseBy(t, version, fenceTestProject, 1))
-		awaitQueuedBehind(t, registration, version+": the raise to 1 behind the registration's activation lock", raise)
+		raise := sentThrough(raiseServer, rig.raiseBy(t, version, fenceTestProject, 1))
+		if answer, early := storetest.WaitForQueuedBehind(t, registration, raisePID, raise); early {
+			_ = registration.Rollback(ctx)
+			t.Fatalf("%s: the raise to 1 answered %s before it queued behind the registration's activation lock (backend %d)",
+				version, describeAnswer(answer), raisePID)
+		}
 		if err := registration.Commit(ctx); err != nil {
 			t.Fatalf("%s: commit the registration: %v", version, err)
 		}
@@ -1005,12 +1031,19 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		reached, release := rig.raise.arm(t)
 		raise = rig.sent(rig.raiseBy(t, version, fenceTestProject, 1))
 		testwait.Receive(t, version+": the raise to 1 to hold the gate", reached)
+		conn, err := rig.database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("%s: acquire the registration's connection: %v", version, err)
+		}
+		registrationPID := conn.Conn().PgConn().PID()
 		registered := make(chan error, 1)
 		go func() {
-			_, err := rig.database.Pool.Exec(ctx, earlierBuildAdmit, uuid.NewString())
+			defer conn.Release()
+			_, err := conn.Exec(ctx, earlierBuildAdmit, uuid.NewString())
 			registered <- err
 		}()
-		awaitLockWait(t, rig.database, version+": the registration behind the raise's activation lock", registrationLike, registered)
+		awaitFenceLockWait(t, rig.database, registrationPID, legion.FenceActivationNamespace,
+			version+": the registration behind the raise's activation lock", registered)
 		release()
 		requireFenceAnswer(t, version+": the raise ahead of the registration", testwait.Receive(t, version+": the raise", raise), fenceTestProject, 1)
 		requireSQLState(t, version+": the registration behind the raise", testwait.Receive(t, version+": the registration", registered),
@@ -1234,11 +1267,13 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 	for index, version := range fenceVersions {
 		other := fenceVersions[1-index]
 		high, low := stood.Epoch+2, stood.Epoch+1
+		lowServer, lowPID := rig.oneConnectionServer(t)
 		reached, release := rig.raise.arm(t)
 		highRaise := rig.sent(rig.raiseBy(t, version, fenceTestProject, high))
 		testwait.Receive(t, fmt.Sprintf("%s: the raise to %d to hold the gate", version, high), reached)
-		lowRaise := rig.sent(rig.raiseBy(t, other, fenceTestProject, low))
-		awaitLockWait(t, rig.database, fmt.Sprintf("%s: the raise to %d behind the held raise to %d", other, low, high), raiseGateLike, lowRaise)
+		lowRaise := sentThrough(lowServer, rig.raiseBy(t, other, fenceTestProject, low))
+		awaitFenceLockWait(t, rig.database, lowPID, legion.FenceGateNamespace,
+			fmt.Sprintf("%s: the raise to %d behind the held raise to %d", other, low, high), lowRaise)
 		release()
 		highAnswer := requireFenceAnswer(t, fmt.Sprintf("%s: the raise to %d", version, high), testwait.Receive(t, version+": the held raise", highRaise), fenceTestProject, high)
 		stood = rig.fence(t, fenceTestProject)
@@ -1374,14 +1409,6 @@ func fenceSamples(t *testing.T, registry *metrics.Registry, metric string) map[s
 	}
 	return counts
 }
-
-// fenceStepGateLike is the fence's step's take of its project's gate shared (legion.TransactionStep,
-// pg_advisory_xact_lock_shared of the gate's namespace and the project's hashtext) as a LIKE pattern
-// of pg_stat_activity's query: a backend that waits on a lock while it runs a statement holding it
-// is a daemon write's transaction waiting for the gate, in whichever statement the step takes it.
-// The raise takes the gate with pg_advisory_xact_lock and the activation lock with
-// pg_advisory_xact_lock_shared($1, $2), which names no hashtext, so neither matches.
-const fenceStepGateLike = "%pg_advisory_xact_lock_shared(%, hashtext(%"
 
 // daemonWrite is a write of FENCEA's daemon at Legion-Epoch FENCEA/epoch: method on path with body,
 // on the daemon's own broker token with a fresh proof.
@@ -1607,11 +1634,12 @@ func TestAWriteQueuedBehindARaiseReadsTheRaisedFence(t *testing.T) {
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	checks := rig.checkCounts(t)
+	writeServer, writePID := rig.oneConnectionServer(t)
 	reached, release := rig.raise.arm(t)
 	raise := rig.sent(rig.raiseBy(t, "v1", fenceTestProject, 3))
 	testwait.Receive(t, "the raise to 3 to hold the gate", reached)
-	write := rig.sent(rig.publishRequest(t, fenceTestProject, 2, "ses-queued-behind-the-raise", ""))
-	awaitLockWait(t, rig.database, "the epoch-2 write's step behind the raise's gate", fenceStepGateLike, write)
+	write := sentThrough(writeServer, rig.publishRequest(t, fenceTestProject, 2, "ses-queued-behind-the-raise", ""))
+	awaitFenceLockWait(t, rig.database, writePID, legion.FenceGateNamespace, "the epoch-2 write's step behind the raise's gate", write)
 	release()
 	requireFenceAnswer(t, "the raise to 3", testwait.Receive(t, "the raise to 3", raise), fenceTestProject, 3)
 	requireFenceRefusal(t, "the epoch-2 write queued behind the raise", testwait.Receive(t, "the queued write", write),
@@ -1834,11 +1862,12 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 	rig.requireChecksCounted(t, "the daemon's create at the fence", checks, map[string]int64{"request/passed": 1, "transaction/passed": 2})
 	awaitBackgroundWrites(t, rig.served)
 	checks = rig.checkCounts(t)
+	raiseServer, raisePID := rig.oneConnectionServer(t)
 	reached, release = rig.step.arm(t)
 	created := rig.sent(create(t, "A create whose check a raise overtakes", 3))
 	testwait.Receive(t, "the create's transaction to hold the gate", reached)
-	raise := rig.sent(rig.raiseBy(t, "v1", fenceTestProject, 4))
-	awaitLockWait(t, rig.database, "the raise to 4 while the create's transaction holds the gate", raiseGateLike, raise)
+	raise := sentThrough(raiseServer, rig.raiseBy(t, "v1", fenceTestProject, 4))
+	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 4 while the create's transaction holds the gate", raise)
 	release()
 	overtaken := createdIssue(t, "the create a raise overtakes", testwait.Receive(t, "the create", created))
 	requireFenceAnswer(t, "the raise to 4", testwait.Receive(t, "the raise to 4", raise), fenceTestProject, 4)
