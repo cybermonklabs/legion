@@ -66,6 +66,12 @@ itest_service(
     visibility = ["//visibility:public"],
 )
 
+# The readiness transition tests run the real launcher's handoff and restart preparation.
+exports_files(
+    ["weed_server.sh"],
+    visibility = ["//tools/testservices/seaweedready:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
