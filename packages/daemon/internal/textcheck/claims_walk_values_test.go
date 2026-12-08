@@ -1018,12 +1018,12 @@ func looped(ctx any, tx querier) {
 // The walk fails at the send, naming it and the value it cannot read, wherever it cannot read a
 // text of claims, and never lists what it could not read as text: a read that descends past
 // maxDepth, through a fragment function that calls itself a number of times the walk does not
-// know; a send whose texts outnumber maxCombinations, with the count; and a variable a loop grows
-// by reading itself. A send that shows no table text fails wherever a part of its text can hold
-// any (claimwalk's package doc), so an unknown value never passes as one that reads no table: a
-// strings.Builder's text, a strings.Join of a collection the walk cannot read as one sequence (one
-// an unknown element write changes, one a channel gives), and as the whole text an element of a
-// []string parameter that a caller gives as a field or whose function the source names as a value,
+// know; and a variable a loop grows by reading itself. A send that shows no table text fails wherever
+// a part of its text can hold any (claimwalk's package doc), so an unknown value never passes as one
+// that reads no table: a strings.Builder's text, a strings.Join of a collection the walk cannot read
+// as one sequence (one an unknown element write changes, one a channel gives), and as the whole text
+// an element of a []string parameter that a caller gives as a field or whose function the source
+// names as a value,
 // a query written through its address, a parameter's field, a parameter map's and slice's element,
 // a receive, a result of a call outside the walk, a package-level comma-ok value and a range's key
 // over a map. A literal a readable statement holds that reaches such a part too fails there:
@@ -1040,20 +1040,6 @@ func TestTheClaimsWalkFailsWhereItCannotRead(t *testing.T) {
 		"import (\n\t\"fmt\"\n\t\"strings\"\n)\n\n" +
 		"var _, _ = fmt.Sprintf, strings.Join\n\n" +
 		"type querier interface {\n\tQuery(any, string, ...any) (any, error)\n\tExec(any, string, ...any) (any, error)\n}\n\n"
-	// tooMany is a send whose text joins a part that each of conditions independent conditions
-	// chooses, so it combines 1<<conditions ways. claimwalk's maxCombinations (1024) takes 10
-	// bits, so 11 conditions give 2048 texts, more than the bound.
-	const conditions = 11
-	var tooMany, parameters, parts strings.Builder
-	for i := range conditions {
-		fmt.Fprintf(&parameters, ", c%d", i)
-		fmt.Fprintf(&parts, "+by%d", i)
-	}
-	fmt.Fprintf(&tooMany, "func tooMany(ctx any, tx querier%s bool) {\n", parameters.String())
-	for i := range conditions {
-		fmt.Fprintf(&tooMany, "\tby%[1]d := \"\"\n\tif c%[1]d {\n\t\tby%[1]d = \" and c%[1]d\"\n\t}\n", i)
-	}
-	fmt.Fprintf(&tooMany, "\ttx.Query(ctx, \"select 1 from claims where true\"%s)\n}\n", parts.String())
 	for _, tc := range []struct {
 		name, source string
 		// want is each text the walk's error must hold; at is the path:line of the first planted
@@ -1078,13 +1064,6 @@ func deep(ctx any, t querier, n int) {
 `,
 			want: func(at func(string) string) []string {
 				return []string{"internal/store deep sends at " + at("t.Query") + " ", "maxDepth (64)"}
-			},
-		},
-		{
-			name:   "texts that combine more ways than the walk's bound",
-			source: tooMany.String(),
-			want: func(at func(string) string) []string {
-				return []string{"internal/store tooMany sends at " + at("tx.Query") + " ", " " + strconv.Itoa(1<<conditions) + " combinations, more than maxCombinations"}
 			},
 		},
 		{

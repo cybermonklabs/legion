@@ -395,9 +395,9 @@ func boundedPage(ctx any, tx querier) {
 	}
 }
 
-// The send of the SQL field of a migrations.Migration (internal/store/migrations) that its function
-// is given unchanged, where each caller gives an element of the list migrations.All gives, is a
-// migration (claimwalk's package doc): the walk lists it in Result.Migrations and among no
+// The send of the unchanged SQL field of a migrations.Migration (internal/store/migrations) is a
+// migration only where each caller gives an element of the embedded list migrations.All gives
+// (claimwalk's package doc): the walk lists it in Result.Migrations and among no
 // statements, and the inventory holds it as one line of the kind migration, so a missing line, a
 // line of another kind, a statement read at run time that a line calls a migration, and a
 // migration line that names no send each fail. A field SQL of another type or package is not a
@@ -406,7 +406,7 @@ func boundedPage(ctx any, tx querier) {
 // {migration.SQL} among them, so the walk either refuses the send at its line naming
 // {migration.SQL}, since the planted function has no static caller, or lists the replacement's
 // text among the send's texts; either way Result.Migrations does not list the send.
-func TestTheWalkListsAMigrationByItsTypeAlone(t *testing.T) {
+func TestTheWalkListsAMigrationOfTheEmbeddedList(t *testing.T) {
 	t.Parallel()
 	const head = "package store\n\nimport \"example/%s\"\n\nvar _ migrations.Migration\n\ntype querier interface{ Exec(any, string, ...any) (any, error) }\n\ntype Store struct{}\n\n"
 	plant := func(t *testing.T, imported, body string) (string, string, string) {

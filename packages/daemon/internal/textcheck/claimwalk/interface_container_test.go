@@ -160,7 +160,7 @@ func TestSSAInterfaceContainerUnfollowedUseRefusesTheSend(t *testing.T) {
 			root, texts, err := walkSupersetTexts(t, source)
 			refusesAt(t, root, source, "t.raw.Query", err, texts)
 			line := strings.Count(source[:strings.Index(source, tc.marker)], "\n") + 1
-			want := fmt.Sprintf("through a value that reaches that code at %s:%d", filepath.Join(root, "main.go"), line)
+			want := fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refusal %v must name the use at main.go:%d", err, line)
 			}
@@ -192,20 +192,20 @@ func TestSSAUncalledSetterLeavesItsFieldNil(t *testing.T) {
 // resolve.
 func TestSSASetterWithACallerKeepsTheRefusal(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, imports, setup, extra, reason, marker string }{
-		{"a method value in a package variable", ``, "\tkeptRead = g.UseRead\n" + mainSend, "var keptRead func(func(ctx context.Context, q querier) error)", "the function value escapes a static call through *ssa.Store at", "keptRead = g.UseRead"},
-		{"the receiver given to fmt.Sprint", `; "fmt"`, "\t_ = fmt.Sprint(g)\n" + mainSend, "", "code outside the input can call the method, through a value that reaches that code at", "fmt.Sprint(g)"},
-		{"a caller that gives an unresolved function", ``, "\tg.UseRead((&reads{}).read)\n" + mainSend, "type reads struct {\n\tread func(ctx context.Context, q querier) error\n\tn    int\n}", "a function field no input code stores: read", ""},
+	for _, tc := range []struct{ name, imports, setup, extra, field, marker string }{
+		{"a method value in a package variable", ``, "\tkeptRead = g.UseRead\n" + mainSend, "var keptRead func(func(ctx context.Context, q querier) error)", "", "keptRead = g.UseRead"},
+		{"the receiver given to fmt.Sprint", `; "fmt"`, "\t_ = fmt.Sprint(g)\n" + mainSend, "", "", "fmt.Sprint(g)"},
+		{"a caller that gives an unresolved function", ``, "\tg.UseRead((&reads{}).read)\n" + mainSend, "type reads struct {\n\tread func(ctx context.Context, q querier) error\n\tn    int\n}", "read", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			source := containerSource(tc.imports, tc.setup, ``, appliedChain, tc.extra)
 			root, texts, err := walkSupersetTexts(t, source)
 			refusesAt(t, root, source, "t.raw.Query", err, texts)
-			want := tc.reason
+			want := tc.field
 			if tc.marker != "" {
 				line := strings.Count(source[:strings.Index(source, tc.marker)], "\n") + 1
-				want = fmt.Sprintf("%s %s:%d", tc.reason, filepath.Join(root, "main.go"), line)
+				want = fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
 			}
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refusal %v must name %s", err, want)

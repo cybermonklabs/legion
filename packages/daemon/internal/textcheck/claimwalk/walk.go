@@ -42,9 +42,10 @@
 //   - pgx.TxOptions.CommitQuery: tx.go, Conn.BeginTx, and conn.go's
 //     Conn.SendBatch for a batch that Batch.BeginTx begins, keep it as the
 //     transaction's commit, which dbTx.Commit sends.
-//   - pgproto3.Query.String and pgproto3.Parse.Query: pgproto3/query.go and
-//     pgproto3/parse.go, whose Encode writes each as the message's statement
-//     text, which Frontend.Send, Frontend.SendQuery and Frontend.SendParse
+//   - pgproto3.Query.String: pgproto3/query.go, Query.Encode writes it as a
+//     simple query's text, which Frontend.Send and Frontend.SendQuery send.
+//   - pgproto3.Parse.Query: pgproto3/parse.go, Parse.Encode writes it as a
+//     prepared statement's text, which Frontend.Send and Frontend.SendParse
 //     send.
 //
 // The list holds each exported struct field of pgx v5.13.0's public packages
@@ -145,11 +146,11 @@
 // starts at the call, not where a cycle cuts one short. A function value that
 // does not resolve still lets the arguments of its calls escape and refuses
 // as above. Finite input value builders can use local aggregates, loops,
-// closures, defers and recursive calls within maxDepth, maxCombinations and
-// maxSteps: since the reader takes every return, it executes a call of a
-// function whose returns it is reading. Over maxCombinations, alternatives
-// that give one value at one caller count once. Unknown text and reads
-// outside this set refuse at the send, even beside a known table prefix.
+// closures, defers and recursive calls within maxDepth, maxCombinations,
+// maxBranches and maxSteps: since the reader takes every return, it executes a
+// call of a function whose returns it is reading. Over maxCombinations,
+// alternatives that give one value at one caller count once. Unknown text and
+// reads outside this set refuse at the send, even beside a known table prefix.
 // Numeric/boolean formatter placeholders cannot supply a table identifier.
 //
 // A method that code outside the input can call has no complete caller set,
@@ -163,12 +164,12 @@
 // builtin other than print and println; where it is an argument of an
 // interface call that a type declared outside the input can serve; where it
 // is stored other than in a field of an input struct, a local, a package
-// variable or an element of a container, below; where it is returned by a
-// function whose value escapes its calls or that such code can call; where
-// such code can read, through reflection, the input struct field that holds
-// it or a container of it; and at any other use the walk does not follow. A
-// call of a function of a closed list of outside functions that call no
-// method of a value they are given is no such call where each use of its
+// variable of the input or an element of a container, below; where it is
+// returned by a function whose value escapes its calls or that such code can
+// call; where such code can read, through reflection, the input struct field
+// that holds it or a container of it; and at any other use the walk does not
+// follow. A call of a function of a closed list of outside functions that call
+// no method of a value they are given is no such call where each use of its
 // result is a comparison or the receiver of a call of a method whose results
 // are all of basic type: such a result gives no code a way to make a value of
 // the value's type or to call its methods, as reflect.New or a Method's Func

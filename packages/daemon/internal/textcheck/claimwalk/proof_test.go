@@ -156,17 +156,18 @@ func TestSSACollectionInitializationOrder(t *testing.T) {
 }
 
 func TestSSAExplicitReadingBoundsRefuseAtTheSend(t *testing.T) {
-	for _, mode := range []string{"depth", "combinations"} {
+	for _, mode := range []string{"depth", "combinations", "branches"} {
 		t.Run(mode, func(t *testing.T) {
 			var source strings.Builder
 			source.WriteString("package main\ntype querier interface { Query(any, string, ...any) }\n")
-			if mode == "depth" {
+			switch mode {
+			case "depth":
 				for i := range maxDepth + 2 {
 					fmt.Fprintf(&source, "func clause%d() string { return clause%d() }\n", i, i+1)
 				}
 				fmt.Fprintf(&source, "func clause%d() string { return \"select token from claims\" }\n", maxDepth+2)
 				source.WriteString("func read(ctx any, tx querier) { tx.Query(ctx, clause0()) }\n")
-			} else {
+			case "combinations":
 				// One more independent condition than the bound's bits: 2^n texts, more than
 				// maxCombinations.
 				var names []string
@@ -178,15 +179,31 @@ func TestSSAExplicitReadingBoundsRefuseAtTheSend(t *testing.T) {
 					fmt.Fprintf(&source, "if %s { q += %q }\n", name, " and "+name)
 				}
 				source.WriteString("tx.Query(ctx, q)\n}\n")
+			case "branches":
+				// The loop forces execution of the returned text. Each unread
+				// condition forks once: one path returns, the other continues,
+				// exceeding maxBranches without exponential work.
+				fmt.Fprintf(&source, `func clause(choose bool) string {
+	q := "select token from claims"
+	for i := 0; i < %d; i++ {
+		if choose { return q }
+		q += " "
+	}
+	return q
+}
+func read(ctx any, tx querier, choose bool) { tx.Query(ctx, clause(choose)) }
+`, maxBranches+1)
 			}
 			source.WriteString("func main() {}\n")
 			root := plantSSA(t, map[string]string{"main.go": source.String()})
-			_, err := Walk(root, "claims")
-			marker := "maxDepth"
-			if mode == "combinations" {
-				marker = "maxCombinations"
+			result, err := Walk(root, "claims")
+			var texts []string
+			for _, statement := range result.Statements {
+				texts = append(texts, statement.Text)
 			}
-			if err == nil || !strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "sends at "+filepath.Join(root, "main.go")+":") {
+			refusesAt(t, root, source.String(), "tx.Query", err, texts)
+			marker := map[string]string{"depth": "maxDepth", "combinations": "maxCombinations", "branches": "maxBranches"}[mode]
+			if !strings.Contains(err.Error(), marker) {
 				t.Fatalf("%s must refuse the source send: %v", marker, err)
 			}
 		})

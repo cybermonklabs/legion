@@ -151,6 +151,35 @@ func Converted(text string) pgx.TxOptions { return pgx.TxOptions(options{BeginQu
 	}
 }
 
+// An address use other than a direct load or store can write a listed
+// driver field without a field store the walk reads, so it refuses there.
+func TestSSADriverTextFieldAddressEscapesRefuse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body, marker string }{
+		{"a queued query address passed to a function", `func Write(q *pgx.QueuedQuery, text string) {
+	replace(&q.SQL, text)
+}`, "replace(&q.SQL"},
+		{"an options address passed to a function", `func Write(opts *pgx.TxOptions, text string) {
+	replace(&opts.BeginQuery, text)
+}`, "replace(&opts.BeginQuery"},
+		{"a queued query address stored then written", `func Write(q *pgx.QueuedQuery, text string) {
+	held := []*string{&q.SQL}
+	*held[0] = text
+}`, "held := []*string"},
+		{"an options address stored then written", `func Write(opts *pgx.TxOptions, text string) {
+	held := []*string{&opts.BeginQuery}
+	*held[0] = text
+}`, "held := []*string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := "package main\nimport \"github.com/jackc/pgx/v5\"\nfunc replace(p *string, text string) { *p = text }\n" + tc.body + "\nfunc main() {}\n"
+			root, texts, err := walkWithPGX(t, source)
+			refusesAt(t, root, source, tc.marker, err, texts)
+		})
+	}
+}
+
 // A driver field's write is allowed where its SQL reads no table and scans
 // successfully. The TxOptions.BeginQuery texts and queued query's arguments
 // below refuse nothing; the text a Queue call takes is listed at that call.
@@ -197,10 +226,7 @@ func TestSSADriverTextFieldWritesOfUnreadTextsRefuse(t *testing.T) {
 	for _, write := range writes {
 		fields = append(fields, write.field)
 	}
-	var listed []string
-	for field := range driverTextFields {
-		listed = append(listed, field)
-	}
+	listed := slices.Clone(driverTextFields)
 	slices.Sort(fields)
 	slices.Sort(listed)
 	if !slices.Equal(fields, listed) {

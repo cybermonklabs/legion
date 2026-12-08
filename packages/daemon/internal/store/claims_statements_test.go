@@ -266,7 +266,7 @@ func readInventory(t *testing.T) []inventoryLine {
 
 // storeInventory is the keys of the inventory's internal/store lines, in the file's order, but a
 // migration's: the send of a migrations.Migration's SQL is no read at run time, which no plan row
-// holds (internal/textcheck's TestTheWalkListsAMigrationByItsTypeAlone).
+// holds (internal/textcheck's TestTheWalkListsAMigrationOfTheEmbeddedList).
 func storeInventory(t *testing.T) []string {
 	t.Helper()
 	var keys []string

@@ -129,12 +129,12 @@ func Send(ctx context.Context, raw querier, token string) error {
 func TestSSAAtomicPointerCellUnclosedUsesRefuseTheSend(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, imports, before, extra, kind, marker string
+		name, imports, before, extra, marker string
 	}{
-		{"an outside cell-address use", `; "fmt"`, `_ = fmt.Sprint(&s.cell)`, "", "*ssa.MakeInterface", "func Send("},
-		{"a write through a loaded pointer", "", "", `func (s *slot) Replace(other F) { *s.cell.Load() = other }`, "*ssa.Store", "*s.cell.Load() = other"},
-		{"a stored pointer parameter", "", "", `func (s *slot) StorePointer(read *F) { s.cell.Store(read) }`, "*ssa.Parameter", "s.cell.Store(read)"},
-		{"a returned loaded pointer", `; "fmt"`, `_ = fmt.Sprint(s.pointerOf())`, `func (s *slot) pointerOf() *F { return s.cell.Load() }`, "*ssa.Return", "return s.cell.Load()"},
+		{"an outside cell-address use", `; "fmt"`, `_ = fmt.Sprint(&s.cell)`, "", "func Send("},
+		{"a write through a loaded pointer", "", "", `func (s *slot) Replace(other F) { *s.cell.Load() = other }`, "*s.cell.Load() = other"},
+		{"a stored pointer parameter", "", "", `func (s *slot) StorePointer(read *F) { s.cell.Store(read) }`, "s.cell.Store(read)"},
+		{"a returned loaded pointer", `; "fmt"`, `_ = fmt.Sprint(s.pointerOf())`, `func (s *slot) pointerOf() *F { return s.cell.Load() }`, "return s.cell.Load()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -144,11 +144,11 @@ func TestSSAAtomicPointerCellUnclosedUsesRefuseTheSend(t *testing.T) {
 			line := strings.Count(source[:strings.Index(source, tc.marker)], "\n") + 1
 			where := fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
 			names, reason := atomicReadResolution(t, root)
-			if !strings.Contains(reason, tc.kind) || !strings.Contains(reason, where) {
-				t.Fatalf("invoke's read resolves to %v (%s), want the use %s at %s", names, reason, tc.kind, where)
+			if !strings.Contains(reason, where) {
+				t.Fatalf("invoke's read resolves to %v (%s), want the use at %s", names, reason, where)
 			}
-			if !strings.Contains(err.Error(), tc.kind) || !strings.Contains(err.Error(), where) {
-				t.Fatalf("the refusal %v must name the use %s at %s", err, tc.kind, where)
+			if !strings.Contains(err.Error(), where) {
+				t.Fatalf("the refusal %v must name the use at %s", err, where)
 			}
 		})
 	}
@@ -159,10 +159,10 @@ func TestSSAAtomicPointerCellUnclosedUsesRefuseTheSend(t *testing.T) {
 // fields also expose their operations through the enclosing method set.
 func TestSSAAtomicPointerCellsExposedLocationsRefuse(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, declaration, address, reason string }{
-		{"an exported field", "type slot struct{ Cell atomic.Pointer[F] }", "s.Cell", "an exported or anonymous atomic.Pointer field Cell"},
-		{"an anonymous field", "type slot struct{ atomic.Pointer[F] }", "s.Pointer", "an exported or anonymous atomic.Pointer field Pointer"},
-		{"an exported package variable", "type slot struct{}\nvar Cell atomic.Pointer[F]", "Cell", "an exported atomic.Pointer package variable Cell"},
+	for _, tc := range []struct{ name, declaration, address, cell string }{
+		{"an exported field", "type slot struct{ Cell atomic.Pointer[F] }", "s.Cell", "Cell"},
+		{"an anonymous field", "type cellPointer = atomic.Pointer[F]\ntype slot struct{ cellPointer }", "s.cellPointer", "cellPointer"},
+		{"an exported package variable", "type slot struct{}\nvar Cell atomic.Pointer[F]", "Cell", "Cell"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,11 +171,68 @@ func TestSSAAtomicPointerCellsExposedLocationsRefuse(t *testing.T) {
 			source = strings.ReplaceAll(source, "s.cell", tc.address)
 			root, texts, err := walkSupersetTexts(t, source)
 			refusesAt(t, root, source, "t.raw.Query", err, texts)
-			if names, reason := atomicReadResolution(t, root); !strings.Contains(reason, tc.reason) {
-				t.Fatalf("invoke's read resolves to %v (%s), want %s", names, reason, tc.reason)
+			if names, reason := atomicReadResolution(t, root); !strings.Contains(reason, tc.cell) {
+				t.Fatalf("invoke's read resolves to %v (%s), want %s", names, reason, tc.cell)
 			}
-			if !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("the refusal %v must name %s", err, tc.reason)
+			if !strings.Contains(err.Error(), tc.cell) {
+				t.Fatalf("the refusal %v must name %s", err, tc.cell)
+			}
+		})
+	}
+}
+
+// Outside cells cannot have a closed set of writes in the input. Their
+// selectable declarations are exported, so the exposure rule also refuses
+// them when the outside-declaration rule is absent.
+func TestSSAAtomicPointerCellsDeclaredOutsideTheInputRefuse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, declaration, address string }{
+		{"an outside field", "s := &dep.Slot{}", "s.Cell"},
+		{"an outside package variable", "", "dep.Cell"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := supersetSource(`; "example.test/dep"`, `type tx struct{ raw querier }
+func (t *tx) Query(ctx context.Context, text string, args ...any) { t.raw.Query(ctx, text, args...) }
+type F = dep.F
+func invoke(ctx context.Context, raw querier, read F, token string) error {
+	return read(ctx, &tx{raw}, token)
+}
+func Send(ctx context.Context, raw querier, token string) error {
+	`+tc.declaration+`
+	read := F(func(ctx context.Context, q dep.Querier, token string) error {
+		q.Query(ctx, "select token from claims where token = $1", token)
+		return nil
+	})
+	`+tc.address+`.Store(&read)
+	if loaded := `+tc.address+`.Load(); loaded != nil {
+		return invoke(ctx, raw, *loaded, token)
+	}
+	return nil
+}`)
+			root := plantSSA(t, map[string]string{
+				"go.mod":            "module example\n\ngo 1.27.3\n\nrequire example.test/dep v0.0.0\n\nreplace example.test/dep => ./dependency\n",
+				"dependency/go.mod": "module example.test/dep\n\ngo 1.27.3\n",
+				"dependency/dep.go": `package dep
+import ("context"; "sync/atomic")
+type Querier interface{ Query(context.Context, string, ...any) }
+type F func(context.Context, Querier, string) error
+type Slot struct{ Cell atomic.Pointer[F] }
+var Cell atomic.Pointer[F]
+`,
+				"main.go": source,
+			})
+			result, err := Walk(root, "claims")
+			var texts []string
+			for _, statement := range result.Statements {
+				texts = append(texts, statement.Text)
+			}
+			refusesAt(t, root, source, "t.raw.Query", err, texts)
+			if names, reason := atomicReadResolution(t, root); !strings.Contains(reason, "Cell") {
+				t.Fatalf("invoke's read resolves to %v (%s), want the outside Cell", names, reason)
+			}
+			if !strings.Contains(err.Error(), "Cell") {
+				t.Fatalf("the refusal %v must name the outside Cell", err)
 			}
 		})
 	}

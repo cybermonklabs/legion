@@ -601,19 +601,19 @@ func (p *sourceProgram) writingQueueUse(queue ssa.Value) ssa.Instruction {
 }
 
 // driverTextFields is the closed list of the fields of struct types that a
-// driver package declares whose text pgx v5.13.0 sends as SQL, by package
-// path, type and field, each with where pgx sends it. pgx sends no other
-// driver struct field as SQL text: a write of one is no send. A pgx update
-// must recheck this list.
-var driverTextFields = map[string]string{
-	"github.com/jackc/pgx/v5.QueuedQuery.SQL":          "conn.go: Conn.SendBatch sends it as a batch query's text (sendBatchQueryExecModeSimpleProtocol, sendBatchQueryExecModeExec, sendBatchExtendedWithDescription)",
-	"github.com/jackc/pgx/v5.TxOptions.IsoLevel":       "tx.go: TxOptions.beginSQL writes it into the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
-	"github.com/jackc/pgx/v5.TxOptions.AccessMode":     "tx.go: TxOptions.beginSQL writes it into the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
-	"github.com/jackc/pgx/v5.TxOptions.DeferrableMode": "tx.go: TxOptions.beginSQL writes it into the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
-	"github.com/jackc/pgx/v5.TxOptions.BeginQuery":     "tx.go: TxOptions.beginSQL gives it as the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
-	"github.com/jackc/pgx/v5.TxOptions.CommitQuery":    "tx.go: Conn.BeginTx, and conn.go's Conn.SendBatch for a batch Batch.BeginTx began, keep it as the transaction's commit, which dbTx.Commit sends",
-	"github.com/jackc/pgx/v5/pgproto3.Query.String":    "pgproto3/query.go: Query.Encode writes it as a simple query's text, which Frontend.Send and Frontend.SendQuery send",
-	"github.com/jackc/pgx/v5/pgproto3.Parse.Query":     "pgproto3/parse.go: Parse.Encode writes it as a prepared statement's text, which Frontend.Send and Frontend.SendParse send",
+// driver package declares whose text pgx v5.13.0 sends as SQL, each by
+// package path, type and field; the package doc names where pgx sends each.
+// pgx sends no other driver struct field as SQL text: a write of one is no
+// send. A pgx update must recheck this list.
+var driverTextFields = []string{
+	"github.com/jackc/pgx/v5.QueuedQuery.SQL",
+	"github.com/jackc/pgx/v5.TxOptions.IsoLevel",
+	"github.com/jackc/pgx/v5.TxOptions.AccessMode",
+	"github.com/jackc/pgx/v5.TxOptions.DeferrableMode",
+	"github.com/jackc/pgx/v5.TxOptions.BeginQuery",
+	"github.com/jackc/pgx/v5.TxOptions.CommitQuery",
+	"github.com/jackc/pgx/v5/pgproto3.Query.String",
+	"github.com/jackc/pgx/v5/pgproto3.Parse.Query",
 }
 
 // driverQueueField is pgx.Batch.QueuedQueries, whose queries' SQL
@@ -634,7 +634,7 @@ func driverTextField(typ types.Type, index int) (text, queue bool) {
 	if listedDriverField(driverQueueField, field, structure) {
 		return false, true
 	}
-	for key := range driverTextFields {
+	for _, key := range driverTextFields {
 		if listedDriverField(key, field, structure) {
 			return true, false
 		}

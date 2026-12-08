@@ -134,10 +134,10 @@ func TestSSACallbackParameterCallsAreCallersOfTheFunctionValue(t *testing.T) {
 func TestSSACallbackParameterEscapeKeepsTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, imports, use, extra, kind, marker string
+		name, imports, use, extra, marker string
 	}{
-		{"a package variable", ``, "\tkept = transact\n", "var kept func(context.Context, func(context.Context, querier) error) error", "*ssa.Store", "kept = transact"},
-		{"fmt.Sprint", `; "fmt"`, "\t_ = fmt.Sprint(transact)\n", "", "*ssa.MakeInterface", "func checkpoint("},
+		{"a package variable", ``, "\tkept = transact\n", "var kept func(context.Context, func(context.Context, querier) error) error", "kept = transact"},
+		{"fmt.Sprint", `; "fmt"`, "\t_ = fmt.Sprint(transact)\n", "", "func checkpoint("},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -145,7 +145,7 @@ func TestSSACallbackParameterEscapeKeepsTheRefusal(t *testing.T) {
 			root, texts, err := walkSupersetTexts(t, source)
 			refusesAt(t, root, source, "t.raw.Query", err, texts)
 			line := strings.Count(source[:strings.Index(source, tc.marker)], "\n") + 1
-			want := fmt.Sprintf("through %s at %s:%d", tc.kind, filepath.Join(root, "main.go"), line)
+			want := fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
 			if names, reason := writeResolution(t, root); !strings.Contains(reason, want) {
 				t.Fatalf("transactWith's write resolves to %v (%s), want a reason naming the use %s", names, reason, want)
 			}
@@ -186,7 +186,7 @@ func main() { _ = pass(names) }
 			alias, aliasReason := program.aliasStaticCallers(function)
 			if stored {
 				line := strings.Count(source[:strings.Index(source, "kept = f")], "\n") + 1
-				at := fmt.Sprintf("through *ssa.Store at %s:%d", filepath.Join(root, "main.go"), line)
+				at := fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
 				if !strings.Contains(reason, at) || complete || !strings.Contains(aliasReason, at) {
 					t.Fatalf("a stored parameter must leave names no caller set: %q, complete=%t, %q; want each naming %s", reason, complete, aliasReason, at)
 				}
@@ -382,7 +382,7 @@ func main() { _ = choose(names, true) }
 			alias, aliasReason := program.aliasStaticCallers(function)
 			if stored {
 				line := strings.Count(source[:strings.Index(source, "kept = f")], "\n") + 1
-				at := fmt.Sprintf("through *ssa.Store at %s:%d", filepath.Join(root, "main.go"), line)
+				at := fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
 				if !strings.Contains(reason, at) || complete || !strings.Contains(aliasReason, at) {
 					t.Fatalf("an escaped capture must leave names no caller set: %q, complete=%t, %q; want %s", reason, complete, aliasReason, at)
 				}
@@ -431,7 +431,7 @@ func main() { var hooks unstored; _ = Send(hooks.open, true) }
 	_, complete := program.listedCallers(function)
 	_, aliasReason := program.aliasStaticCallers(function)
 	line := strings.Count(source[:strings.Index(source, "return invoke(names)")], "\n") + 1
-	at := fmt.Sprintf("through *ssa.Call at %s:%d", filepath.Join(root, "main.go"), line)
+	at := fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
 	if !strings.Contains(reason, at) || complete || !strings.Contains(aliasReason, at) {
 		t.Fatalf("an unresolved callee must leave names no caller set: %q, complete=%t, %q; want %s", reason, complete, aliasReason, at)
 	}
