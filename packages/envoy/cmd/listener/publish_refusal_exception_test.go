@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -92,21 +94,43 @@ func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T)
 	}
 }
 
-// A refusal's exception is best effort: the 404 is already written when it is published, so a
-// publish that fails is logged and nothing else -- no retry, and nothing of the answer changes. A
-// closed client is the failure every other cause reaches this branch the same way.
+// A refusal exception on a closed client logs exceptionPublishFailedLine and makes exactly one
+// publish attempt over ten bubble seconds. This check does not cover arbitrarily late timers.
 func TestARefusalExceptionThatCannotBePublishedIsOnlyLogged(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
-	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter("test", logs)
+	var attempts atomic.Int64
+	exceptionTopic := bus.ExceptionTopicPrefix + refusedPublish("").Topic
+	clientLogs := &cmdtest.LockedBuffer{}
+	client := setupPublishTestClient(t,
+		bus.WithAfterPublishTransport(func(topic string, _ bool) {
+			if topic == exceptionTopic {
+				attempts.Add(1)
+			}
+		}),
+		bus.WithClock(clock.Real()),
+		bus.WithPublishAcknowledgementClock(clock.Real()),
+		bus.WithLogger(logging.NewWithWriter("test", clientLogs).Slog()))
 	client.Close()
+	// Close returns before nats.go's disconnect and close callbacks. The recovery log comes
+	// after both have signalled the connection change, before the bubble takes that channel.
+	testwait.Until(t, "the closed client's recovery to be cancelled", func() (string, bool) {
+		lines := clientLogs.String()
+		return lines, strings.Contains(lines, `"msg":"envoy nats recovery cancelled"`)
+	})
 
-	publishRefusalException(client, logger, nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
+	testwait.Bubble(t, func(t testing.TB) {
+		logs := &cmdtest.LockedBuffer{}
+		logger := logging.NewWithWriter("test", logs)
+		publishRefusalException(client, logger, nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
 
-	testwait.Until(t, "the failed refusal exception to be logged", func() (string, bool) {
-		lines := logs.String()
-		return lines, strings.Contains(lines, exceptionPublishFailedLine)
+		testwait.Until(t, "the failed refusal exception to be logged", func() (string, bool) {
+			lines := logs.String()
+			return lines, strings.Contains(lines, exceptionPublishFailedLine)
+		})
+		testwait.Idle(t, 10*time.Second, "publishBound=5*time.Second; ten bubble seconds span two bounds, so an attempt made after one bound is counted")
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("observed %d exception publish attempts, want 1", got)
+		}
 	})
 }
 
