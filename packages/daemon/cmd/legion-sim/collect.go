@@ -377,7 +377,11 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 		len(collected.Files), collected.Reused)
 	fmt.Fprintf(stdout, "daemon lines: %d; launcher lines: %d; provider minutes: %d\n",
 		collected.LogLines, collected.LauncherLines, collected.ProviderMinutes)
-	fmt.Fprintf(stdout, "issues: %d; Dispatch has no %d of them\n", collected.Issues, len(collected.Missing))
+	if collected.IssueTotalsUnavailable {
+		fmt.Fprintln(stdout, "issues: unavailable; missing issues: unavailable (no first-read issue records)")
+	} else {
+		fmt.Fprintf(stdout, "issues: %d; Dispatch has no %d of them\n", collected.Issues, len(collected.Missing))
+	}
 	if len(collected.MissingAncestors) > 0 {
 		fmt.Fprintf(stdout, "ancestors Dispatch does not have: %s\n", strings.Join(collected.MissingAncestors, ", "))
 	}

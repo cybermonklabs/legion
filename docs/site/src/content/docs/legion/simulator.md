@@ -428,9 +428,14 @@ The list names only the commits that ran a collection of the directory, not the 
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
 A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
-For Dispatch, a finished directory's `raw.json.Files` inventory already proves the completed events-file set: the resume restores that set offline, verifies those inputs against their recorded digests, and preserves `missingAncestors` rather than discovering the links again.
-That also works for finished directories from older collectors that saved no detail-link metadata.
-Those collectors did not record other missing issues or successful issues with zero kept events, so the collection warns that its issue and missing counts include only the evidence the saved files retain; it does not invent historical counts or lost edges.
+For Dispatch, a finished directory's `raw.json.Files` inventory proves the completed events-file set, which the resume reuses and verifies against its recorded digests.
+With first-read metadata, a plain resume retries missing issues and issues with zero kept events.
+It follows one hop of related links from those reads and walks parent chains from the saved discovery seeds, within the same 32-level bound.
+An ancestor that now answers successfully is no longer listed as missing.
+A refresh, or a finished legacy directory without first-read metadata, restores the recorded Dispatch set offline and preserves `missingAncestors`.
+Older collectors did not record other missing issues or successful issues with zero kept events.
+For those directories, standard output reports both the issue total and the missing-issue total as unavailable, with known missing ancestors labelled separately.
+The collector does not invent historical counts or lost edges.
 Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
 An input it reads again, as it reads the merge queue's settings each time, is listed as that read leaves it: no more where the read is answered, and with this read's own reason where it fails again.
 

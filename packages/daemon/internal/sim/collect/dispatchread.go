@@ -158,23 +158,14 @@ func (c *collection) readDispatch(ctx context.Context) error {
 	if err := c.readIssues(ctx, c.discovered.Lines); err != nil {
 		return err
 	}
-	related := map[string]bool{}
-	gone := c.goneKeys()
-	for _, facts := range c.issues {
-		for _, key := range facts.related {
-			if _, held := c.issues[key]; !held && !gone[key] {
-				related[key] = true
-			}
-		}
-	}
-	if err := c.readIssues(ctx, sortedKeys(related)); err != nil {
+	if _, err := c.readRelated(ctx, c.discovered.Lines); err != nil {
 		return err
 	}
 	// Every issue of the project, so that a signal which reads every ask of the project reads
 	// them all: the listing's, and the event log's too, since a listing read a page at a time can
 	// miss an issue whose status or rank changed between two pages.
 	rest := map[string]bool{}
-	gone = c.goneKeys()
+	gone := c.goneKeys()
 	for _, key := range slices.Concat(c.discovered.Listed, c.discovered.Logged) {
 		if _, held := c.issues[key]; !held && !gone[key] {
 			rest[key] = true
@@ -183,7 +174,7 @@ func (c *collection) readDispatch(ctx context.Context) error {
 	if err := c.readIssues(ctx, sortedKeys(rest)); err != nil {
 		return err
 	}
-	if err := c.readAncestors(ctx); err != nil {
+	if err := c.readAncestors(ctx, sortedKeys(c.issues)); err != nil {
 		return err
 	}
 	return c.finishIssueReads()
@@ -265,6 +256,29 @@ func (c *collection) listIssues(ctx context.Context) ([]string, error) {
 			return sortedKeys(keys), nil
 		}
 	}
+}
+
+// readRelated reads one hop of blockers and children named by keys, without reading a held or
+// missing issue again. It returns the whole related set, including held inputs, as ancestor
+// walk seeds. Related issues do not themselves start another related-issue walk.
+func (c *collection) readRelated(ctx context.Context, keys []string) ([]string, error) {
+	related := map[string]bool{}
+	for _, key := range keys {
+		if facts := c.issues[key]; facts != nil {
+			for _, key := range facts.related {
+				related[key] = true
+			}
+		}
+	}
+	gone := c.goneKeys()
+	keys = sortedKeys(related)
+	var reads []string
+	for _, key := range keys {
+		if _, held := c.issues[key]; !held && !gone[key] {
+			reads = append(reads, key)
+		}
+	}
+	return keys, c.readIssues(ctx, reads)
 }
 
 // readIssues reads the detail and the whole event log of each of keys, at most the
@@ -425,26 +439,25 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 	}
 }
 
-// readAncestors reads the events of each issue on the Dispatch parent chain of every issue the
-// collection holds, in any project, up to raw.AncestorLevels above it, and keeps each such
-// ancestor Dispatch answered it does not have: the priority Dispatch resolves for an issue below
-// it may rest on it. It walks a level at a time, so an ancestor is read once, at the level of its
-// nearest descendant.
-func (c *collection) readAncestors(ctx context.Context) error {
+// readAncestors reads each parent chain above keys, up to raw.AncestorLevels, and keeps each
+// missing ancestor. It walks held ancestors too, without another read, so a finished resume
+// follows new links without restarting the depth bound above every held ancestor.
+func (c *collection) readAncestors(ctx context.Context, keys []string) error {
 	tried := map[string]bool{}
-	for key := range c.issues {
+	for _, key := range keys {
 		tried[key] = true
 	}
-	gone := map[string]bool{}
-	for _, key := range c.missing {
-		tried[key], gone[key] = true, true
-	}
+	gone := c.goneKeys()
 	missing := map[string]bool{}
-	level := sortedKeys(c.issues)
+	level := sortedKeys(tried)
 	for depth := 1; depth <= raw.AncestorLevels && len(level) > 0; depth++ {
 		parents := map[string]bool{}
 		for _, key := range level {
-			for _, parent := range c.issues[key].parents {
+			facts := c.issues[key]
+			if facts == nil {
+				continue
+			}
+			for _, parent := range facts.parents {
 				switch {
 				case gone[parent]:
 					missing[parent] = true
@@ -454,7 +467,13 @@ func (c *collection) readAncestors(ctx context.Context) error {
 			}
 		}
 		next := sortedKeys(parents)
-		if err := c.readIssues(ctx, next); err != nil {
+		var reads []string
+		for _, key := range next {
+			if _, held := c.issues[key]; !held {
+				reads = append(reads, key)
+			}
+		}
+		if err := c.readIssues(ctx, reads); err != nil {
 			return err
 		}
 		for _, key := range c.missing {

@@ -56,6 +56,11 @@ body: |-
     are unchanged, and neither record is among the manifest's files. The collector syncs no file
     to disk, so a power loss can still cut a record, and a copy of a directory that a collection
     still writes is not a whole collection.
+    A plain resume follows newly available missing ancestors and their newly discovered links
+    without reading held issue histories again, within the original ancestor-depth bound.
+    For a finished legacy directory, both a plain resume and a log refresh remain offline for
+    Dispatch and report unavailable issue and missing-issue totals on standard output, with known
+    missing ancestors listed separately.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

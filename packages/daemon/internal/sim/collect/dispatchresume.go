@@ -340,13 +340,27 @@ func (c *collection) restoreDispatch(ctx context.Context) error {
 	if err := c.readIssues(ctx, reads); err != nil {
 		return err
 	}
-	for _, key := range c.ancestors {
-		c.gone(key)
+	if !c.cfg.RefreshLogs && c.discovered != nil {
+		// Reuse the first discovery and held links, but follow the links of issues whose
+		// no-file outcomes were read again. A newly found ancestor is no longer missing.
+		related, err := c.readRelated(ctx, slices.Concat(c.discovered.Lines, reads))
+		if err != nil {
+			return err
+		}
+		seeds := slices.Concat(c.discovered.Lines, c.discovered.Listed, c.discovered.Logged, related)
+		if err := c.readAncestors(ctx, seeds); err != nil {
+			return err
+		}
+	} else {
+		for _, key := range c.ancestors {
+			c.gone(key)
+		}
 	}
 	if c.discovered == nil {
+		c.counts.IssueTotalsUnavailable = true
 		fmt.Fprintln(c.stderr(), "collect: this finished directory has no first-read issue records; the manifest "+
 			"restores its complete events-file set and missing ancestors, but does not record other missing issues "+
-			"or issues with zero kept events. The issue and missing counts include only what those files prove")
+			"or issues with zero kept events. The issue and missing-issue totals are unavailable")
 	}
 	return c.finishIssueReads()
 }

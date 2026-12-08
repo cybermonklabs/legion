@@ -198,6 +198,9 @@ type Collected struct {
 	// does not have, and MissingAncestors those of them on the parent chain of an issue it holds.
 	Issues                    int
 	Missing, MissingAncestors []string
+	// IssueTotalsUnavailable means first-read records are absent from a finished legacy
+	// directory. Issues and Missing then prove only partial totals. MissingAncestors stays known.
+	IssueTotalsUnavailable bool
 	// Repositories is each repository read, sorted, PullRequests how many pull requests of them
 	// the window holds, and Heads, Verdicts, Conflicts and Pairs what git read of them. Skipped
 	// is each repository the collection read nothing of, Unread each other input it could not
