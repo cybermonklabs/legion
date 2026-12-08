@@ -33,11 +33,10 @@ func windowRun(id uint64, conclusion, observedAt, app string) contracts.CIObserv
 	return run
 }
 
-// windowHead is a head whose runs have concluded -- ciOK and the merge window's failed run 2 --
-// recorded through a listener's store with ENVOY_CI_VERIFY on, whose summary loop has claimed it
-// and written the claim's one verify request, and Dispatch's writer of the same bucket.
-// Only the listener receives the merge-window App setting named by its row.
-// The store stamps on fake, and each pass runs at a moment of it (verifyFake).
+// windowHead is a head of recordRunsHead with a listener's store and Dispatch's writer of the same
+// bucket; ciOK is its succeeded ci-ok run 1. Only the listener's store may be given the merge
+// window's App (WithMergeWindowApp). The store stamps on fake, and each pass runs at a moment of
+// it (verifyFake).
 type windowHead struct {
 	s       *Store
 	writer  *Writer
@@ -404,7 +403,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 }
 
 // A window run first discovered by Dispatch is ordinary, even with a configured listener.
-// A later webhook for the same CheckRunID keeps that mark and causes no second re-arm.
+// A later webhook repeating that run's identical observation keeps it unmarked and re-arms nothing.
 // Only the new claim's answer can settle the changed snapshot.
 func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 	h := claimWindowHead(t, windowApp)

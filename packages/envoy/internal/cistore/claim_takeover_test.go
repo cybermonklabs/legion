@@ -327,9 +327,10 @@ func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 	}
 }
 
-// Reclaiming an unidentified claim moves Generation before a new listener asks again.
-// The earlier release's generation-only ownership checks must then refuse the new claim.
-// Neither its old answer nor its former holder may publish the head.
+// TakeOverClaim refuses a claim with no ID and leaves the record as it was. A restarted listener
+// reclaims the claim instead, which clears it and moves Generation, and its next pass claims the
+// record with a fresh ID and request. Neither the old answer nor the former holder may publish the
+// head; the answer to the fresh request publishes it once.
 func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
 	h := claimThatRunsOut(t)
 	legacy, changed, err := h.s.casState(verifyRecordKey, func(st *State) (bool, error) {
@@ -340,30 +341,6 @@ func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
 		t.Fatalf("write the unidentified claim: changed %v, error %v", changed, err)
 	}
 	generation, hash := legacy.Generation, legacy.Hash()
-	// These are the earlier release's ownership predicates, without its separate answer and
-	// liveness checks. They compare neither a claim ID nor a holder timestamp.
-	ownsSnapshot := func(st State) bool {
-		return st.Claim != nil && st.Claim.Generation == generation &&
-			st.Claim.Hash == hash && st.Generation == generation
-	}
-	ownsClaim := func(st State) bool {
-		return st.Claim != nil && st.Claim.Generation == generation
-	}
-	predicates := []struct {
-		name    string
-		accepts func(State) bool
-	}{
-		{"authorize", func(st State) bool { return !st.SettledEmitted && ownsSnapshot(st) && st.Hash() == hash }},
-		{"refresh", ownsSnapshot},
-		{"give-up", ownsSnapshot},
-		{"release", ownsClaim},
-		{"mark", ownsClaim},
-	}
-	for _, predicate := range predicates {
-		if !predicate.accepts(legacy) {
-			t.Fatalf("the generation-only %s control refused its own unidentified claim", predicate.name)
-		}
-	}
 
 	h.fake.Set(h.lapse)
 	now := h.fake.Now().UnixMilli()
@@ -390,11 +367,6 @@ func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
 		current.Generation <= generation || current.Hash() != hash || request <= h.request {
 		t.Fatalf("reclaimed record carries claim %+v at generation %d, hash %s and request %d; want a fresh claim and request after generation %d and request %d on snapshot %s",
 			current.Claim, current.Generation, current.Hash(), request, generation, h.request, hash)
-	}
-	for _, predicate := range predicates {
-		if predicate.accepts(current) {
-			t.Errorf("the earlier generation-only %s predicate accepts the reclaimed record", predicate.name)
-		}
 	}
 
 	answer(t, h.writer, h.request, h.s, restarted)

@@ -62,10 +62,12 @@ import (
 // listener publishes the episode. That covers a restarted listener, which holds no wait of its
 // own, and another listener that finds the claim of one whose loop stalled. A wait whose claim ran
 // out with no takeover takes the claim again itself and keeps its request (checkVerify).
-// A new incarnation, or a claim whose ID an older writer dropped, cannot adopt the old request:
-// a takeover gives the unidentified claim a new ID and asks again. Strict ID equality also refuses
-// an old wait if an answer drops the claim's ID. While an older writer keeps dropping IDs, waits
-// may refuse answers and ask again until that writer upgrades.
+// A new incarnation, or a claim whose ID an older writer dropped, cannot adopt the old request.
+// TakeOverClaim refuses a claim with no ID; the summary loop reclaims such a claim once it is
+// stale (settle, ReclaimSettlement), which clears the claim and moves Generation, and a later
+// verify claim of the record (ClaimSettlement) gets a new ID and asks again. Strict ID equality
+// also refuses an old wait if an answer drops the claim's ID. While an older writer keeps dropping
+// IDs, waits may refuse answers and ask again until that writer upgrades.
 //
 // Revisions order everything, never clocks: within one stream of the bucket a KV revision only
 // grows, an expired or deleted key never gets an old one back, and a revision read before the
@@ -476,11 +478,13 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // stream's leader holds it (episodeRequest). Only a request with the surviving claim's nonempty ID
 // and generation is adopted. This covers a takeover after a restart or stall, and recovery when a
 // request's Put landed but its reply was lost. Generation alone proves no incarnation: a recreated
-// record can repeat it. A claim whose ID an older writer dropped gets a new ID at takeover and asks
-// again, never an authorization fallback. Otherwise ask writes the request, and it is the one place
-// that writes one. A read or a write that fails keeps the wait without a request, and the next pass
-// asks again; the claim holds the head meanwhile. A request written or found is never written again
-// under its claim (checkVerify).
+// record can repeat it. A claim whose ID an older writer dropped never reaches ask: TakeOverClaim
+// refuses it, the summary loop reclaims it (settle, ReclaimSettlement), which clears the claim and
+// moves Generation, and a later verify claim of the record gets a new ID and asks again. Where the
+// read finds no such request, ask writes one, and it is the one place that writes one. A read or a
+// write that fails keeps the wait without a request, and the next pass asks again; the claim holds
+// the head meanwhile. A request written or found is never written again under its claim
+// (checkVerify).
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
