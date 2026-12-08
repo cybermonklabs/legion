@@ -370,18 +370,19 @@ func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
 		doc  *Node
 		id   string
 		kind error
+		want string
 	}{
-		{"not a doc", doc.Children[0], "intro", ErrSchema},
-		{"empty id", doc, "", ErrSchema},
-		{"untyped block", doc, "intro", ErrTargetNotFound},
-		{"unknown id", doc, "unknown", ErrTargetNotFound},
+		{"not a doc", doc.Children[0], "intro", ErrSchema, "outside Proof schema: SetBlockBody wants a doc"},
+		{"empty id", doc, "", ErrSchema, "outside Proof schema: block id is required"},
+		{"untyped block", doc, "intro", ErrTargetNotFound, ""},
+		{"unknown id", doc, "unknown", ErrTargetNotFound, ""},
 		// An empty replacement is not a no-op: the ask's schema refuses the empty body.
-		{"nil children", doc, "ask-1", ErrSchema},
+		{"nil children", doc, "ask-1", ErrSchema, `outside Proof schema: typed block "ask" requires block children`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			out, err := SetBlockBody(test.doc, test.id, nil, nil)
-			if out != nil || !errors.Is(err, test.kind) {
-				t.Fatalf("SetBlockBody(%q) = (%v, %v), want (nil, %v)", test.id, out, err, test.kind)
+			if out != nil || !errors.Is(err, test.kind) || (test.want != "" && err.Error() != test.want) {
+				t.Fatalf("SetBlockBody(%q) = (%v, %v), want (nil, %v) with text %q", test.id, out, err, test.kind, test.want)
 			}
 		})
 	}
