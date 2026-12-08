@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -44,6 +43,9 @@ const legionProject = 0
 // Dispatch server started on the seeded database reads the project whole once, as each new build
 // does (legionfacts' legionProjects).
 const legionBuild = "dispatch-seed"
+
+// legionDaemonSessionPrefix starts the seed's daemon-session IDs, which legion.DaemonSession recognizes.
+const legionDaemonSessionPrefix = "legion-daemon:"
 
 // legionStateURL is the daemon the project's setting names. It is a reserved name no daemon
 // answers: the seed records what a daemon said and runs none.
@@ -290,7 +292,7 @@ func (l *legionPlan) actor(plan *seedPlan, position int, event eventRow) (string
 		return "", false
 	}
 	if turn == issueUpdateTurn {
-		return sessionActor(ciphertoken.LegionDaemonSessionPrefix + plan.projects[legionProject].Key), true
+		return sessionActor(legionDaemonSessionPrefix + plan.projects[legionProject].Key), true
 	}
 	role := legionRoles[min(len(legionRoles)-1, (event.seq-1)/legionRoleStretch)]
 	title := role
@@ -709,7 +711,7 @@ type workflowWrite struct {
 // and its runs, and answers the count of each issue's tuples by worked index. The writer of every
 // node and tuple is the project's daemon, as the steps route writes it.
 func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]legionTupleCounts, error) {
-	writer, err := json.Marshal(model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + project})
+	writer, err := json.Marshal(model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project})
 	if err != nil {
 		return nil, fmt.Errorf("encode the daemon's actor: %w", err)
 	}
