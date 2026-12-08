@@ -139,6 +139,12 @@ func (m *Memory) Watches(sessionID string) int {
 	return m.watchSeen[sessionID]
 }
 
+// Disconnected never closes: an in-process source has no connection to lose, and nil is a channel
+// a select never picks. Drop is how the e2e suite ends a viewer.
+func (m *Memory) Disconnected() <-chan struct{} {
+	return nil
+}
+
 // Viewers reports how many viewers are subscribed to sessionID's frames now.
 func (m *Memory) Viewers(sessionID string) int {
 	m.mu.Lock()

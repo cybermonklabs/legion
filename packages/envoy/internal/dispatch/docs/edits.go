@@ -711,7 +711,7 @@ func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Ran
 	if standsInside(holder, with) == "" {
 		return valid.Splice(at, with)
 	}
-	id := blockID(holder)
+	id := holder.ID()
 	if held, err := valid.BlockRange(id); err != nil || at.From <= held.From || at.From >= held.To {
 		return valid.Splice(at, with)
 	}
@@ -949,7 +949,7 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	}
 	tokens := treeTokens{documentErr: err, blocks: make(map[string]string)}
 	pmdoc.Walk(tree.Node(), func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			return true
 		}
@@ -1181,8 +1181,8 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 		if required, err = rangePreconditionBlock(tree, r); err != nil {
 			return nil, nil, nil, err
 		}
-		if typed := rewrittenTypedBlock(tree, at, r, op, byMarker); typed != nil && blockID(typed) != "" {
-			rewritten = []string{blockID(typed)}
+		if typed := rewrittenTypedBlock(tree, at, r, op, byMarker); typed != nil && typed.ID() != "" {
+			rewritten = []string{typed.ID()}
 		}
 		return required, nil, rewritten, nil
 	case "delete":
@@ -1587,7 +1587,7 @@ func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
 	}
 	blocks := make([]documentBlock, 0, len(tree.Children))
 	for _, child := range tree.Children {
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			blocks = append(blocks, documentBlock{id: id, node: child})
 		}
 	}
@@ -1632,7 +1632,7 @@ func removedDocumentBlocks(before []documentBlock, standing map[string]struct{},
 func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id := blockID(node); id != "" {
+		if id := node.ID(); id != "" {
 			ids[id] = struct{}{}
 		}
 		return true
@@ -2488,7 +2488,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		if op.Type == "" {
 			return nil, invalidOp("type")
 		}
-		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, pmdoc.Attrs(op.Attributes))
+		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, op.Attributes)
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		if errors.Is(err, pmdoc.ErrSchema) {
 			field := "attributes"
@@ -2511,10 +2511,10 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 // an item by its first paragraph (pmdoc.QuoteFinder.FindListItem), so the item is that
 // paragraph's parent.
 func listItemSelected(at pmdoc.TextblockAt, r pmdoc.Range) (string, error) {
-	if len(at.Ancestors) == 0 || at.Ancestors[0].Type != "list_item" || blockID(at.Ancestors[0]) == "" {
+	if len(at.Ancestors) == 0 || at.Ancestors[0].Type != "list_item" || at.Ancestors[0].ID() == "" {
 		return "", fmt.Errorf("%w: no list item carrying a block id holds the text a list marker selected at %d", pmdoc.ErrSchema, r.From)
 	}
-	return blockID(at.Ancestors[0]), nil
+	return at.Ancestors[0].ID(), nil
 }
 
 // deleteTarget is what a delete removes, as resolveDelete reads it over the tree the delete
@@ -2668,7 +2668,7 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 func keepsBlockStandingInside(tree *pmdoc.Node, target deleteTarget) bool {
 	var block *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if blockID(node) == target.block {
+		if node.ID() == target.block {
 			block = node
 		}
 		return block == nil
@@ -2679,7 +2679,7 @@ func keepsBlockStandingInside(tree *pmdoc.Node, target deleteTarget) bool {
 // keptStandsInside is keepsBlockStandingInside below node, a block the delete removes.
 func keptStandsInside(node *pmdoc.Node, held map[string]struct{}) bool {
 	for _, child := range node.Children {
-		if id := blockID(child); id != "" {
+		if id := child.ID(); id != "" {
 			if _, removed := held[id]; !removed {
 				if pmdoc.AdmitsAfterContent(node.Type, child.Type) {
 					return true
@@ -3128,7 +3128,7 @@ func removedText(at pmdoc.TextblockAt, r pmdoc.Range, writes, byMarker bool) pmd
 // find is weighed over this range (refuseCrossing), and the write cuts exactly it
 // (settleBlockReplacement).
 func blockReplacementRemoves(at pmdoc.TextblockAt, r pmdoc.Range) (pmdoc.Range, error) {
-	if blockID(at.Node) == "" {
+	if at.Node.ID() == "" {
 		return r, nil
 	}
 	return at.SpaceBeside(r, markdownSpace)
@@ -3545,11 +3545,6 @@ func unreadableReason(with string, unreadable error) string {
 		)
 	}
 	return fmt.Sprintf("with %q leaves markdown the document cannot read back where it lands (%v); write it inside a line of text, or insert the block you mean as its own block", with, unreadable)
-}
-
-func blockID(block *pmdoc.Node) string {
-	id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
-	return id
 }
 
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
@@ -3981,7 +3976,7 @@ func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
 // The ids follow the settlement, which drops an unwritten half only while that half carries no id
 // of its own (carryReplacedBlockIDs).
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
-	held := blockID(at.Node)
+	held := at.Node.ID()
 	trimSplitEdges(splitHalves(next, found, held), r, removed)
 	next = settleAccepted(valid, next, found, with)
 	carryReplacedBlockIDs(next, found, held, fragment)
@@ -4003,7 +3998,7 @@ func splitHalves(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node
 	last := min(found.lastAfter(next), len(next.Children)-1)
 	for index := found.first; index <= last; index++ {
 		pmdoc.Walk(next.Children[index], func(node *pmdoc.Node) bool {
-			if blockID(node) == held {
+			if node.ID() == held {
 				halves = append(halves, node)
 			}
 			return true
@@ -4102,8 +4097,8 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 	if len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
 		return
 	}
-	if written := blockWithID(next, blockID(fragment.Children[0]), "paragraph"); written != nil {
-		written.Attrs[pmdoc.BlockIDAttr] = held
+	if written := blockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
+		written.SetID(held)
 	}
 }
 
@@ -4111,7 +4106,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 // stamps that block alone, so the rest of the document is left as it is: a repeat the document
 // already carried is settlement's to repair, not a write's.
 func mintFreshBlockID(block *pmdoc.Node) {
-	delete(block.Attrs, pmdoc.BlockIDAttr)
+	block.Attrs.BlockID = pmdoc.Attr[string]{}
 	pmdoc.EnsureBlockIDs(block)
 }
 
@@ -4156,17 +4151,17 @@ func typedBlockHolder(at pmdoc.TextblockAt) *pmdoc.Node {
 // `requirement` and into a `callout`, so the blocks are found by id. A holder the fit took away
 // holds nothing, which is the same lifting out.
 func holdsWrittenBlocks(next, holder, fragment *pmdoc.Node) bool {
-	held := blockWithID(next, blockID(holder), holder.Type)
+	held := blockWithID(next, holder.ID(), holder.Type)
 	if held == nil {
 		return false
 	}
 	inside := map[string]bool{}
 	pmdoc.Walk(held, func(node *pmdoc.Node) bool {
-		inside[blockID(node)] = true
+		inside[node.ID()] = true
 		return true
 	})
 	for _, block := range fragment.Children {
-		if id := blockID(block); id != "" && !inside[id] {
+		if id := block.ID(); id != "" && !inside[id] {
 			return false
 		}
 	}
@@ -4181,7 +4176,7 @@ func blockWithID(tree *pmdoc.Node, id, nodeType string) *pmdoc.Node {
 	}
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == nodeType && blockID(node) == id {
+		if node.Type == nodeType && node.ID() == id {
 			found = node
 		}
 		return found == nil

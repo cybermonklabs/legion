@@ -648,12 +648,6 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 }
 
 // v1ActionWordPaths are the rows of /api/v1 whose path holds an action word.
-// POST /api/v1/credential-requests/{id}/dismiss answers under /api/v2 as the state write
-// PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and the two history
-// reads GET /api/v1/comments/{id}/history and GET /api/v1/messages/{id}/history as
-// GET /api/v2/comments/{id}/corrections and GET /api/v2/messages/{id}/corrections.
-// POST /api/v1/issues/{key}/nodes/{id}/settle, which settles a proposed node, is a row of /api/v1
-// alone.
 var v1ActionWordPaths = []string{
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"GET /api/v1/comments/{id}/history",
@@ -699,8 +693,7 @@ var v1ActionWordPaths = []string{
 // TestTheShapeRulesRefuseTheV1Rows is this file's /api/v1 half: three rules of R1, run on each v1
 // row read as a /api/v2 row at its path under /api/v2 with the columns of R1 its path and shape
 // decide (a v1 row declares none), refuse the action-word paths v1ActionWordPaths lists, every
-// list that answers a bare array at a path the map keeps, and the 16 slug addresses, among them
-// POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert. The
+// list that answers a bare array at a path the route map keeps, and the 16 slug addresses. The
 // action-word rule reads the path alone. The envelope rule reads a GET answering a list at a kept
 // path as a collection. The one-address rule reads a path naming {slug} as an item of the noun
 // before its last wildcard, keyed by that wildcard, or as a collection of its last noun, in the
@@ -755,7 +748,7 @@ func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
 	}
 	slices.Sort(actions)
 	t.Logf("action words, %d:\n%s", len(actions), strings.Join(actions, "\n"))
-	t.Logf("a bare array at a path the map keeps, %d:\n%s", len(bare), strings.Join(bare, "\n"))
+	t.Logf("a bare array at a path the route map keeps, %d:\n%s", len(bare), strings.Join(bare, "\n"))
 	t.Logf("a lookup by a slug, %d:\n%s", len(slugs), strings.Join(slugs, "\n"))
 	if !slices.Equal(actions, v1ActionWordPaths) {
 		t.Errorf("the action-word rule refuses %v, want the paths v1ActionWordPaths lists %v", actions, v1ActionWordPaths)
