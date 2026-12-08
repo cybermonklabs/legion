@@ -101,8 +101,10 @@ body: |-
     waits longer than the record shows. An entry moved later waits less, and not at all once it
     enters at or after its recorded exit. Only a run under that rule names the assumption, whatever
     name a caller's registry gives the rule. The run must also keep the record's own outcomes, and
-    its window must hold such a stay. A run that draws its stays gives each a drawn length from its
-    entry instead. This disclosure changes no run's outcome.
+    its window must hold such a stay that the record ends after the window's start or never ends:
+    a stay that stood in the queue at the start counts, since it keeps its recorded exit, and one
+    that ended at or before the start does not. A run that draws its stays gives each a drawn
+    length from its entry instead. This disclosure changes no run's outcome.
     The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
     and renames each over the record the directory held once the write is closed whole, so a
     failed or stopped write leaves the earlier record whole; a failed write tries to remove its

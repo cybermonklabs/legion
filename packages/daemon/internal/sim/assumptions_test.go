@@ -112,11 +112,13 @@ func TestOnlyARunWhoseRuleCanKeepAConflictInItsPhaseNamesTheMergeForwardAssumpti
 // rests on it only where the merge rule it picks is that rule, whatever its admission rule and
 // the window's recorded release, where it keeps the record's own outcomes, since a run that draws
 // them gives each stay a drawn length from its entry, and where its window holds a stay of the
-// project's own pull request that enters a queue in the window. The rule a name builds decides,
-// not the name: a caller's registry may give "recorded" to a rule of its own, and the recorded
-// rule a name of its own. github-queue and merge-window are registered by internal/sim/queue,
-// which this package's external tests import (windows_test.go), so this test binary's Rules
-// holds them.
+// project's own pull request that the record ends after the window's start, or never ends. A
+// stay that stood in the queue at the start is one: the run keeps its recorded entry, and its
+// queue shows the stay leaving at its recorded exit. A stay that ended at or before the start is
+// the record's past (run.readQueues), and none. The rule a name builds decides, not the name: a
+// caller's registry may give "recorded" to a rule of its own, and the recorded rule a name of its
+// own. github-queue and merge-window are registered by internal/sim/queue, which this package's
+// external tests import (windows_test.go), so this test binary's Rules holds them.
 func TestOnlyARunUnderTheRecordedMergeRuleNamesItsRecordedExitsAssumption(t *testing.T) {
 	t.Parallel()
 	const recordedExits = 36
@@ -162,12 +164,29 @@ func TestOnlyARunUnderTheRecordedMergeRuleNamesItsRecordedExitsAssumption(t *tes
 		}
 		return w
 	}
+	// stayedFrom is the fixture with each of its stays in the queue from entered to exited,
+	// "" being a stay the record never ends, which neither merges nor is removed.
+	stayedFrom := func(entered, exited string) func(*testing.T) window.Window {
+		return func(t *testing.T) window.Window {
+			w := queueFixture(t)
+			pulls := w.Repositories["acme/repo-1"].PullRequests
+			for i := range pulls {
+				stay := &pulls[i].QueueStays[0]
+				stay.Entered, stay.Exited = at(t, entered), moment(t, exited)
+				if exited == "" {
+					stay.Merged, stay.ExitCause = false, ""
+				}
+			}
+			return w
+		}
+	}
 	for _, row := range []struct {
 		name, recorded, admission, merge string
 		rules                            *Registry
 		lengths                          Lengths
 		fixture                          func(*testing.T) window.Window
 		want                             bool
+		stays                            []string
 	}{
 		{name: "w1 under its own rule", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", want: true},
 		{name: "w2 under its own rule", recorded: "legion-v19.57.3", admission: "legion-v19.57.3", merge: "recorded", want: true},
@@ -182,7 +201,10 @@ func TestOnlyARunUnderTheRecordedMergeRuleNamesItsRecordedExitsAssumption(t *tes
 		{name: "the recorded rule under a caller's own name", recorded: "legion-v20.42.5", admission: "main", merge: "kept-record", rules: callers, want: true},
 		{name: "no repository", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: noRepository},
 		{name: "another project's stays alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: otherProjects},
-		{name: "stays that stood in the queue at the window's start alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: standingAtStart},
+		{name: "stays that stood in the queue at the window's start alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: standingAtStart, want: true, stays: []string{"07:30:00-13:00:00 merged", "07:30:00-14:00:00 merged"}},
+		{name: "unended stays that stood in the queue at the window's start alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: stayedFrom("07:30", ""), want: true},
+		{name: "stays that left the queue before the window's start alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: stayedFrom("07:00", "07:30")},
+		{name: "stays that left the queue at the window's start alone", recorded: "legion-v20.42.5", admission: "legion-v20.42.5", merge: "recorded", fixture: stayedFrom("07:30", "08:00")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -199,6 +221,14 @@ func TestOnlyARunUnderTheRecordedMergeRuleNamesItsRecordedExitsAssumption(t *tes
 			}
 			if got := slices.Contains(report.Assumptions, recordedExits); got != row.want {
 				t.Errorf("the run names the assumptions %v; want assumption %d named %v", report.Assumptions, recordedExits, row.want)
+			}
+			if row.stays != nil {
+				// The assumption discloses the recorded exits a standing stay keeps; it moves
+				// neither the stay's recorded entry nor its recorded exit.
+				requireStays(t, recordedBy(fixture(t), row.recorded), Options{
+					Rules: row.rules, Admission: row.admission, Merge: row.merge, Priority: "rank",
+					Seed: 1, Lengths: row.lengths,
+				}, row.stays...)
 			}
 		})
 	}

@@ -756,7 +756,9 @@ A run prints, before its measures:
   A run names assumption 35 only where its window holds a repository and its own rule keeps a conflicting head in its phase, or is a caller's own rule, whose conflict path is unknown.
   A run names assumption 36 only under the simulator's `recorded` merge rule, whatever name a caller's registry gives that rule.
   The run must also keep the record's own outcomes.
-  Its window must also hold a stay of the project's own pull request that enters a merge queue at or after the window's start.
+  Its window must also hold a stay of the project's own pull request whose recorded exit from a merge queue falls after the window's start, or that the record never ends.
+  A stay that stood in the queue at the start is one: the run keeps its recorded entry, and it still leaves at its recorded exit.
+  A stay that left the queue at or before the window's start is not.
 
 - each distribution a length was drawn from, with where those lengths came from and how many draws it made.
 

@@ -503,15 +503,18 @@ func hasOtherProjectStay(w window.Window) bool {
 	return false
 }
 
-// hasOwnStay says whether a merge queue of w holds a stay of the project's own pull request that
-// enters it at or after the window's start, whose entry a run can move with its issue's work
-// (assumption 36): a stay that stood in the queue at the start enters at its recorded moment
-// in every run, and so does another project's.
+// hasOwnStay says whether a merge queue of w holds a stay of the project's own pull request
+// that the run's queue holds, whose exit the recorded merge rule takes from the record
+// (assumption 36): one whose recorded exit falls after the window's start, or that the record
+// never ends. A stay that stood in the queue at the start is one: the run keeps its recorded
+// entry, and it still leaves at its recorded exit. A stay that ended at or before the start is
+// the record's past, as run.readQueues reads it, and another project's stay is outside the
+// assumption, which is about the project's own pull requests.
 func hasOwnStay(w window.Window) bool {
-	enters := func(stay window.QueueStay) bool { return !stay.Entered.Before(w.From) }
+	inRun := func(stay window.QueueStay) bool { return stay.Exited.IsZero() || stay.Exited.After(w.From) }
 	for _, repo := range w.Repositories {
 		for _, pull := range repo.PullRequests {
-			if !pull.OtherProject && slices.ContainsFunc(pull.QueueStays, enters) {
+			if !pull.OtherProject && slices.ContainsFunc(pull.QueueStays, inRun) {
 				return true
 			}
 		}
