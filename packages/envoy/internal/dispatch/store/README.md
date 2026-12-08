@@ -42,14 +42,14 @@ A `create … if not exists` or a `create or replace` of a name that a relation 
 The check judges `ALTER … OWNER TO` against the object's current owner.
 A statement made only of owner changes does not run.
 A mixed `ALTER TABLE` runs its other subcommands too.
-The check then restores the relation's owner mark from its record or owner-file entry.
+The check then gives the relation back the owner mark it had before the statement.
 `ALTER SEQUENCE … OWNED BY NONE` makes a free sequence of the owner file that names it.
 
 After each statement, the check compares definition catalogs with their earlier rows.
 The comparison covers names, schemas, owners, ACLs, definitions and comments.
 It refuses changes to another owner's object that no rule admitted.
-Catalog queries use qualified names and hash catalog references as numeric OIDs.
-Their results do not depend on the migration's `search_path`.
+Catalog queries call their functions as `pg_catalog.<name>` and hash catalog references as numeric OIDs.
+A migration's `search_path` changes neither the rows they hash nor the functions they call.
 Checker reads preserve the migration's effective settings.
 
 After the last migration, each table has a head record, each other such object a head owner-file entry, each record and entry names an object of the database, and each object's owner is its entry's.

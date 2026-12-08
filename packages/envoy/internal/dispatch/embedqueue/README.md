@@ -45,8 +45,8 @@ That report failure does not fail the completed pass.
 A successful report logs the counts at INFO.
 
 The recorded inputs let an issue refresh reuse its stored content hash.
-It builds and hashes the text only when the current inputs differ from the recorded inputs.
-Input recording also builds and hashes text only where the inputs changed.
+The refresh builds and hashes the text when the current inputs differ from the recorded inputs, or when it must check for blank text.
+Input recording builds and hashes the text only of an issue whose recorded source differs from its current inputs, or that has none.
 
 ## Coverage counts and recounts
 
