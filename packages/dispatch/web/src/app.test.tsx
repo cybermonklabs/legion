@@ -1023,10 +1023,9 @@ test("a page identity change at an unchanged location leaves the focus on the bo
   try {
     await screen.findByRole("heading", { name: "Issue not found" });
     expect(screen.getByTestId("main-content")).not.toHaveFocus();
-    const navigation = within(screen.getByRole("navigation", { name: "App" })).getByRole(
-      "button",
-      { name: "Open navigation" }
-    );
+    const navigation = within(screen.getByRole("navigation", { name: "App" })).getByRole("button", {
+      name: "Open navigation",
+    });
     act(() => navigation.focus());
     expect(navigation).toHaveFocus();
     await act(async () => {

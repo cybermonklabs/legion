@@ -675,7 +675,7 @@ test("a Spec address whose absent line arrives after the reader's act and a live
   const comments = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(comments.promise);
   const view = drawStage("#b-no-such-block", {
-    issue: { ...issueDetails(), artifacts: [], primary_artifact_id: null },
+    issue: { ...issueDetails(), artifacts: [], primary_artifact_id: "" },
     preset: "spec",
   });
   const control = document.createElement("button");

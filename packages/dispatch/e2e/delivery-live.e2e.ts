@@ -575,6 +575,7 @@ async function holdLandingData(page: Page): Promise<void> {
         listener: EventListenerOrEventListenerObject | null,
         options?: boolean | AddEventListenerOptions
       ): void {
+        if (listener === null) return;
         if (type !== "message" || typeof listener !== "function") {
           super.addEventListener(type, listener, options);
           return;
