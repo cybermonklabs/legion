@@ -189,6 +189,22 @@ export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
+/** happy-dom answers `matchMedia` from the dimensions of its window. */
+export function setInboxViewport(size: { width: number; height?: number }): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
+    innerWidth: number;
+  };
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+/** The reading column is drawn from 1280 px. */
+export function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
+}
+
 /** A width the test can move while the Inbox is mounted, which `widenToReadingPane` cannot:
  *  happy-dom answers `matchMedia` from its own window, but it delivers no `change` to a list
  *  made before `setViewport`, so a column already standing never hears the viewport narrow.
@@ -229,6 +245,12 @@ export function movableReadingPaneWidth(width: number): {
       for (const listener of changeListeners) listener(new Event("change"));
     },
   };
+}
+
+/** Every element of the render with role alert that says `words`. */
+export function alertsSaying(words: string): HTMLElement[] {
+  const alerts = screen.queryAllByRole("alert");
+  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
 }
 
 /** One row by its ask id: a short row holds no card, so there is no `ask-<id>` to find it by. */

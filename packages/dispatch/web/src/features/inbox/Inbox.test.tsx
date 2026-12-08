@@ -105,6 +105,7 @@ import {
 } from "./inbox-fixture";
 import {
   address,
+  alertsSaying,
   headings,
   holdThreadsRead,
   inboxIssue,
@@ -115,8 +116,10 @@ import {
   renderInbox,
   rowIds,
   selectedIds,
+  setInboxViewport,
   shortRow,
   soon,
+  widenToReadingPane,
 } from "./inbox-page-fixture";
 import type { InboxRoute } from "./inbox-route";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
@@ -7688,22 +7691,6 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
 // `Inbox.reading-view.test.tsx`'s.
 // ----------------------------------------------------------------------------------------
 
-/** happy-dom answers `matchMedia` from the dimensions of its window. */
-function setInboxViewport(size: { width: number; height?: number }): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number; height?: number }): void };
-    innerWidth: number;
-  };
-  const was = { height: window.innerHeight, width: window_.innerWidth };
-  window_.happyDOM.setViewport(size);
-  return () => window_.happyDOM.setViewport(was);
-}
-
-/** The reading column is drawn from 1280 px. */
-function widenToReadingPane(): () => void {
-  return setInboxViewport({ width: 1440 });
-}
-
 test("from 1280 px the Inbox is two columns: short rows in the list, the question in the pane", async () => {
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "# Which approach?\n\nThe detail.");
@@ -13102,12 +13089,6 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     words: "the request's documents would be too large to load",
   },
 ];
-
-/** Every element of the render with role alert that says `words`. */
-function alertsSaying(words: string): HTMLElement[] {
-  const alerts = screen.queryAllByRole("alert");
-  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
-}
 
 /** (c): the row of the write in Pending changes, where Pending changes shows one, has no alert
  *  role. */

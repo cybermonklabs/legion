@@ -324,7 +324,7 @@ export function AskBody({
   const [formRef, trackForm] = useAnswerFormFocus({
     formRefusal,
     onFormAttached,
-    pending: mutation.isPending || mutation.keptPending,
+    pending: answerOut,
     takeFormRefusalFocus,
   });
   // The change form takes the press's focus once, after its controls enter the page.

@@ -260,9 +260,9 @@ interface AskKeptRetry {
  * `alert`, or, where it names none, its kept note is the `alert` (`HeldRetryRefusal.alert`, the
  * surface). Where no such surface is drawn, the ask's row says it as its `alert` (`"row"`), as it
  * says a refused press of the same kind. From then on every display of the refusal is plain
- * text: the surface's alert ends as that surface goes, and the row's as a surface drawn outside
- * the row is drawn for the subject again, which is the ask's head or card drawn for it once the
- * reader selects it again.
+ * text: the surface's alert ends as that surface goes, and the row's as the row's own surface
+ * for the subject goes, or as a surface drawn outside the row is drawn for the subject again,
+ * which is the ask's head or card drawn for it once the reader selects it again.
  *
  * The store keeps the refused write, so a surface drawn for the subject later shows it with its
  * Retry and Discard, and Pending changes names it with no `alert` role; the hold does not let it
@@ -354,7 +354,10 @@ export class AskRetryRefusals {
       if (surfaces.size === 0 && this.#drawn.get(subject) === surfaces) {
         this.#drawn.delete(subject);
       }
-      this.#said(subject, surface);
+      // A surface's alert ends as it goes. So does the row's, as the row's own surface for the
+      // subject goes: that display was its one announcement, though no head or card is drawn for
+      // the subject after it (a card that draws its ask's settled record is drawn for none).
+      this.#said(subject, surface.inRow ? "row" : surface);
     };
   };
 

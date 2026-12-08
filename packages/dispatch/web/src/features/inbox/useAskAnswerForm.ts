@@ -727,8 +727,6 @@ export function useAskAnswerForm({
   // The hold keeps the hand-off of the press live as long, so a form that leaves with its row
   // hands the focus on as the press's doing (`causedByReader`).
   useHeldThroughAnswer(inInbox && mutation.variables?.ask.id === ask.id && answerPending);
-  // An answer of this ask out: the write itself, not the Inbox's read after it, or a kept answer
-  // made again (`keptPending`). A question back of it out, the same way.
   const answerOut = answerWriting || mutation.keptPending;
   const questionBackOut = clarification.isPending || clarification.keptPending;
   // Holds the form while its own press or any kept answer/question back of this ask is out, so a

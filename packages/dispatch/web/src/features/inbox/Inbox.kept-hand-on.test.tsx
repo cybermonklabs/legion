@@ -3,7 +3,9 @@
  * card shows settles while that Retry is out. The card then draws the ask's settled record, which
  * says no hand-on, so it is drawn for no hand-on of the ask: the Inbox's hold (`AskRetryRefusals`)
  * chooses no surface the reader cannot see to say Dispatch's refusal, and the ask's row says it
- * as its one alert. The rows of the surfaces the card keeps drawing are `Inbox.test.tsx`'s.
+ * as its one alert. No head or card is drawn for the hand-on after that, so the row's own display
+ * ends that alert, and the row says the refusal as text from then on. The rows of the surfaces the
+ * card keeps drawing are `Inbox.test.tsx`'s.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -12,16 +14,18 @@ import userEvent from "@testing-library/user-event";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { ApiError, api, askHandOnRequest } from "../../api/client";
-import type { AskRead, InboxRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
+  alertsSaying,
   inboxIssue,
   mockIssueReads,
   renderInbox,
   selectedIds,
   shortRow,
+  widenToReadingPane,
 } from "./inbox-page-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, so the file
@@ -32,34 +36,7 @@ beforeAll(async () => {
 
 installInboxApiMocks();
 
-/** The reading column is drawn from 1280 px. */
-function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
-}
-
-/** `ask` as the thread read answers it. */
-function threadOf(ask: InboxRow): AskRead {
-  return {
-    answers: [],
-    ask,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-  };
-}
-
-test("refused own Retry in the Inbox: a kept hand-on whose card settles while its Retry is out is said by the ask's row as its one alert, and Pending changes has no alert", async () => {
+test("refused own Retry in the Inbox: a kept hand-on whose card settles while its Retry is out is said by the ask's row as its one alert, then as text on the row's later displays, and Pending changes has no alert", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const a = inboxIssue("ask-a", "CORE-1", "Which approach?", {
@@ -72,12 +49,10 @@ test("refused own Retry in the Inbox: a kept hand-on whose card settles while it
     state: "answered",
   };
   // The thread read answers A open until somebody else answers it.
-  let threadA = a;
+  const threads: InboxRow[] = [a, b];
   const reads = [
     spyOn(api, "getInbox").mockResolvedValue([a, b]),
-    spyOn(api, "getAsk").mockImplementation(async (id: string) =>
-      threadOf(id === a.id ? threadA : b)
-    ),
+    mockAskReads(threads),
     mockIssueReads(),
   ];
   const sent = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
@@ -104,7 +79,7 @@ test("refused own Retry in the Inbox: a kept hand-on whose card settles while it
 
     // Somebody else answers A while the Retry is out: the card draws A's settled record, with no
     // form and no hand-on.
-    threadA = answered;
+    threads[0] = answered;
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["ask-thread", a.id] });
     });
@@ -124,13 +99,21 @@ test("refused own Retry in the Inbox: a kept hand-on whose card settles while it
     await user.click(shortRow(b.id));
     await waitFor(() => expect(selectedIds()).toEqual([b.id]));
     const [alert] = await waitFor(() => {
-      const alerts = screen
-        .queryAllByRole("alert")
-        .filter((each) => each.textContent?.includes(words) === true);
+      const alerts = alertsSaying(words);
       expect(alerts).toHaveLength(1);
       return alerts;
     });
     expect(shortRow(a.id)).toContainElement(alert ?? null);
+    expect(within(screen.getByTestId("pending-writes")).queryByRole("alert")).toBeNull();
+
+    // A selected again, and then B: A's row says the words again, as plain text, since its first
+    // display was the refusal's one announcement.
+    await user.click(shortRow(a.id));
+    await waitFor(() => expect(selectedIds()).toEqual([a.id]));
+    await user.click(shortRow(b.id));
+    await waitFor(() => expect(selectedIds()).toEqual([b.id]));
+    expect(await within(shortRow(a.id)).findByText(words)).toBeInTheDocument();
+    expect(alertsSaying(words)).toHaveLength(0);
     expect(within(screen.getByTestId("pending-writes")).queryByRole("alert")).toBeNull();
   } finally {
     unmount();

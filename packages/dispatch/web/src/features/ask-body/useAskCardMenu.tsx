@@ -257,7 +257,7 @@ export function useAskCardMenu({
   const actionLabel = askingBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
   // Answer says "Answering…" only while its write is out, as the body's other sends do
   // (`answerOut`, `useAskAnswerForm`): an Inbox's hold of the answer before its write keeps the
-  // label standing. Ask back says "Sending…" while a question back is out (`questionBackOut`).
+  // label standing.
   const actionBusy = askingBack
     ? questionBackOut
       ? ASK_FORM_WORDS.sending
