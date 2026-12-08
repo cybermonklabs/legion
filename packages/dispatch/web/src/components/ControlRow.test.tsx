@@ -1391,6 +1391,60 @@ test("Delete on a chip's link beside its remove control takes nothing off and fo
   }
 });
 
+test("a chip clicked with nothing taken off hands no focus on when a narrower layout takes it away after a live update left the focus on the body", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const room = { width: 300 };
+  const restore = layOutLine(room, { "Asks from Planner": 100, Beta: 100 }, { width: 1000 });
+  const remove = mock(() => {});
+  const chips: readonly FilterChip[] = [
+    {
+      label: "Asks from Planner",
+      link: { label: "Open live conversation", to: "/agents/planner/live" },
+      remove,
+    },
+    { label: "Beta", remove },
+  ];
+  const view = render(
+    <>
+      <Bar chips={chips} />
+      <a href="#next-row">The next row</a>
+    </>
+  );
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    const viewport = window.innerWidth;
+    const live = screen.getByRole("link", { name: "Open live conversation" });
+    await user.keyboard("{Control>}");
+    await user.click(live);
+    await user.keyboard("{/Control}");
+    expect(remove).not.toHaveBeenCalled();
+    expect(lineChips()).toEqual(["Asks from Planner", "Beta"]);
+    act(() => screen.getByRole("link", { name: "The next row" }).focus());
+    view.rerender(<Bar chips={chips} />);
+    expect(document.activeElement).toBe(document.body);
+    expect(live.isConnected).toBe(true);
+    scrolls.length = 0;
+
+    room.width = 80;
+    sizes.resize();
+    expect(window.innerWidth).toBe(viewport);
+    expect(lineChips()).toEqual([]);
+    expect(live.isConnected).toBe(false);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    view.unmount();
+    stopWatching();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("a removal that commits later hands the focus on then, whatever held it meanwhile, and moves nothing once the reader has moved it elsewhere", async () => {
   const user = userEvent.setup();
   const removals = heldRemovals();
@@ -1423,6 +1477,31 @@ test("a removal that commits later hands the focus on then, whatever held it mea
     expect(search).toHaveFocus();
   } finally {
     view.unmount();
+  }
+});
+
+test("a press outside the chip's box ends its delayed hand-off even when the focus stays on the body", async () => {
+  const user = userEvent.setup();
+  const removals = heldRemovals();
+  const view = render(<ChipsBar held={removals.hold} names={["Alpha", "Beta"]} />);
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    act(() => chip("Alpha").click());
+    expect(document.activeElement).toBe(document.body);
+    await user.click(document.body);
+    expect(document.activeElement).toBe(document.body);
+    scrolls.length = 0;
+    await removals.release();
+    expect(queryChip("Alpha")).toBeNull();
+    expect(chip("Beta")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    view.unmount();
+    stopWatching();
   }
 });
 

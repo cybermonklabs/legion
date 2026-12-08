@@ -11,6 +11,7 @@ import {
 
 import { focusOnDocument } from "../features/shell/roving";
 import { observeStrip } from "../hooks/observe-strip";
+import { useLeavingWatch } from "../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { BarAction, type BarActionProps } from "./BarAction";
@@ -165,11 +166,9 @@ function chipsThatFit(keys: readonly string[], line: LineLayout, probe: boolean)
   return count;
 }
 
-/** A removal a click has started, which hands the keyboard focus on once it has committed:
- *  `from` is what was clicked - a chip, or **Clear filters** - and `index` is that chip's place
- *  among all the row's chips, the line's first and then the panel's, or -1 for **Clear
- *  filters**, whose focus goes to the row's filter trigger. `panelPlace` is its place among the
- *  panel's chips, for a chip clicked in the panel, else null. */
+/** The chip box or **Clear filters** a click starts watching, with its place among all chips
+ *  and, where clicked there, among the panel's chips. The doc of `components/focus-place.ts`
+ *  states the hand-off rule. */
 interface HandOff {
   readonly from: Element;
   readonly index: number;
@@ -457,30 +456,11 @@ export interface ControlRowProps<TData = unknown> {
  * chip, and Escape, or Tab or Shift+Tab past its last or first chip, close it and hand the focus
  * back to `+N more`.
  *
- * A chip or **Clear filters** that is taken off hands the keyboard focus on rather than drop it
- * onto the page, where a keyboard reader would start again from the page's first link for each
- * chip. A chip taken off - by Enter, Space or Delete, or by a pointer, under the same rule - hands
- * it to the chip now at its place, else to the chip before it, else to the row's filter trigger
- * (`data-control="panel-trigger"`, or the search box in a row with no trigger; on a phone, with
- * the panel that holds the trigger shut, the bar's control that opens it, `phone`), and **Clear
- * filters** hands it to the trigger. A chip's place is among all the row's chips, the line's
- * first and then the panel's, so a chip that moved into the line in its place takes it. A chip
- * taken off in the panel while the panel stays hands it to the panel's chip now at its place, else
- * to the one before it, since the panel is where the reader is. The panel's last chip taken off
- * closes the panel, and the focus goes by the line's rule: to the chip now at its place, else to
- * the last chip of the line. Delete presses a chip's own control alone - the child of the strip
- * or of the panel's list itself, or a `Chip` - and never another control drawn in its chip's box,
- * such as a chip's link. The hand-off waits for the removal to commit, whatever holds the focus
- * meanwhile (a pointer's click in Safari focuses no button, so the focus stays on the body), and
- * then moves the focus only if it is on the page's body, so a reader who moved it elsewhere while
- * the chip was going keeps it there. It lands the control through `landWhole`: with no scroll of
- * the engine's own, and shown whole at its nearest edge whether the reader can see a part of it
- * or none, at once and again once the commit is done, since the Inbox list's anchor puts this row
- * back where the commit found it after the hand-off has run (`ViewportAnchor`'s `keepPressedRow`).
- * A chip taken off in the trigger's panel hands it to the panel's chip now at its place, else to
- * the one before it, as the line's chips do: the panel's list of chips is a focus place of its own
- * (`PanelChips`). Its last chip takes the list with it, and `PanelTrigger` then hands the focus on
- * inside the panel, to its first field.
+ * The chips' hand-off watches each click with `useLeavingWatch` and lands the chip now at its
+ * place, else the one before it, else the filter trigger (or the search box with no trigger);
+ * **Clear filters** lands the trigger, under the rule in the doc of `components/focus-place.ts`.
+ * A chip removed in `+N more`'s panel stays among that panel's chips while it stands, and each
+ * landing uses `landWhole`; the trigger panel's chips have their own place (`PanelChips`).
  *
  * Any other focused control the reader's own press takes out of a slot while the bar stays hands
  * the focus on too (`useFocusPlace`): to the control now at its place in that slot, else to the
@@ -527,7 +507,7 @@ export function ControlRow<TData = unknown>({
   trigger,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
-  const handOff = useRef<HandOff | null>(null);
+  const handOff = useLeavingWatch<HandOff>();
   // The box the chips and `+N more` share. The bar draws it in every layout except the phone
   // head, so a ref holds it while that line stands and a bar taken away sets no state as it goes.
   const boxRef = useRef<HTMLDivElement>(null);
@@ -621,16 +601,12 @@ export function ControlRow<TData = unknown>({
     if (box === null) return;
     return observeStrip(box, () => measure.current(), { childList: true });
   }, [inPhone]);
-  // After every commit of the row: a removal a click started hands the focus on once it has
-  // committed.
+  // A watched click whose chip has left lands its replacement after the commit; the doc of
+  // `components/focus-place.ts` states the hand-off rule.
   useLayoutEffect(() => {
-    const pending = handOff.current;
-    if (pending === null) return;
-    // What was clicked is still in the page: its removal commits later, whatever holds the
-    // focus meanwhile.
-    if (pending.from.isConnected) return;
-    handOff.current = null;
-    // Gone: a reader who has moved the focus elsewhere meanwhile keeps it there.
+    const pending = handOff.held();
+    if (pending === undefined || pending.from.isConnected) return;
+    handOff.take();
     if (!focusOnDocument()) return;
     const root = rowRef.current;
     if (root === null) return;
@@ -728,7 +704,9 @@ export function ControlRow<TData = unknown>({
         data-chip-strip=""
         onClickCapture={(event) => {
           const held = chipHolding(event.currentTarget, event.target);
-          if (held !== null) handOff.current = { ...held, panelPlace: null };
+          if (held !== null) {
+            handOff.start({ ...held, panelPlace: null }, (into) => held.from.contains(into));
+          }
         }}
         onKeyDown={deleteChip}
       >
@@ -762,11 +740,10 @@ export function ControlRow<TData = unknown>({
             onClickCapture={(event) => {
               const held = chipHolding(event.currentTarget, event.target);
               if (held === null) return;
-              handOff.current = {
-                from: held.from,
-                index: shown + held.index,
-                panelPlace: held.index,
-              };
+              handOff.start(
+                { from: held.from, index: shown + held.index, panelPlace: held.index },
+                (into) => held.from.contains(into)
+              );
             }}
             onKeyDown={deleteChip}
             ref={panelRef}
@@ -827,13 +804,14 @@ export function ControlRow<TData = unknown>({
           )}
         </PanelTrigger>
         {clearShown ? (
-          // **Clear filters**: a × button beside the trigger, which hands the focus to the
-          // trigger once its press has committed.
+          // **Clear filters** watches its click through the commit and lands the trigger; the
+          // doc of `components/focus-place.ts` states the hand-off rule.
           <button
             aria-label="Clear filters"
             className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
             onClick={(event) => {
-              handOff.current = { from: event.currentTarget, index: -1, panelPlace: null };
+              const from = event.currentTarget;
+              handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
               clear();
             }}
             title="Clear filters"

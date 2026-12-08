@@ -784,8 +784,10 @@ turn of the history, and a reply under a view; the module doc of
 `web/src/components/focus-place.ts` states the hand-off rule.
 The late view landings after that removal run in `issue-page-q` (the Decisions foot, an
 addressed decision, and the stage's take without an address), `issue-page-k` (the Plan stage's
-take and chart landing), and `issue-page-j` (the Spec view's absent line); see the module doc
-of `web/src/components/focus-place.ts`.
+take and chart landing), and `issue-page-j` (the Spec view's absent line), and `inbox`'s row
+that a chip clicked with nothing taken off hands no focus on when another tab's sidebar
+narrowing removes it after a live focus loss; see the module doc of
+`web/src/components/focus-place.ts`.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s

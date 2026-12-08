@@ -17,8 +17,8 @@ import { ROW_SELECTOR } from "./row-marker";
  * is still live there (`causedByReader`, `pressOnRowMark`): on the lost control, inside any row
  * around it, or inside the dialog, panel or selection bar it was lost from. Some hand-offs work
  * from a record of their own instead, and ask none of this, among them ControlRow's chips
- * hand-off, which keeps the last click inside a chip's box or on **Clear filters**, whether or
- * not it took anything off (`ControlRow`'s `handOff`), until what was clicked has left the page,
+ * hand-off, which watches a click inside a chip's box or on **Clear filters** through
+ * `useLeavingWatch` until what was clicked leaves or the reader moves (`ControlRow`'s `handOff`),
  * and the Agents page's follow of a row the reader's own pin moved (`AgentsPage`'s
  * `focusAfterPin`), which keeps a pin made from the row holding the focus until the commit that
  * draws it. A hold on what answers the press keeps it live (`holdHandOff`) - a hold over a write
