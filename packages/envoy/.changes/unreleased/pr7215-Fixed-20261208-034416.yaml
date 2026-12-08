@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Test-only: in both copies of a set-and-unset scenario, each pool opened for the compared helpers
+  pings every connection it hands out. This covers Dispatch's `storetest` admin pool, clone stores,
+  template-build store and Fill pools, and the stores the `delivery/deliverytest` and `embedqueue`
+  scenarios open. Before, pgxpool pinged only a connection idle for more than a second, so whether
+  an acquire sent a ping depended on each copy's timing. `setunset.InCopy` reports a copy in either
+  mode from the copy's own marker. `store.OpenConfiguredForTest` changes the pool's configuration
+  before the pool opens. `store.Open`, each pool outside those copies, and every explicit ping
+  policy keep their behaviour, and the comparison still records and compares every ping.
+time: 2026-12-08T03:44:16Z
+custom:
+  Issue: pr7215

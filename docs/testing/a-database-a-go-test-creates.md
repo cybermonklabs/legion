@@ -234,6 +234,16 @@ In `packages/envoy`: the broker's `internal/cipher/store` and `internal/cipher/s
 Each of these scenarios whose copies migrate through `pgmigrate` (Dispatch's `store`, `store/storetest`, `delivery/deliverytest`, `embedqueue`, `legion/metrics` and `textversions/textversionstest`, and the broker's `store/storetest`) migrates in both copies on a `clocktest` clock that nothing moves, set through `SetLockingClockForTest`, so the runner's lock watch never dials.
 On the real clock the watch opens a connection of its own only once a statement outlasts its first tick (200 ms) and reads lock waits on it until the statement returns, so whether it dials, and what it reads, depends on timing, which the recorder moves.
 `pgmigrate`'s own tests cover the watch instead (`TestACancelAfterTheLockWaitEndedIsNoLockTimeout`, `TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout`, `TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish`, `TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout` and `TestObserveNamesOnlyAHolderTheLatestReadingsSupport`).
+
+Dispatch's `storetest` pools use `store.PingEveryAcquireForTest` in both scenario copies.
+`runPackage` selects this policy through `setunset.InCopy` before template setup, once-only initialization and `m.Run`.
+The admin pool, template stores, clone stores and replacement Fill pools therefore ping on every acquire, including the first.
+The `delivery/deliverytest` and `embedqueue` scenarios configure their own stores through `store.OpenConfiguredForTest` before those pools open.
+
+These copies do not use pgxpool's elapsed-idle predicate to decide whether to ping.
+Every ping remains in the wire comparison, including `store.Open`'s explicit ping.
+Outside the comparison copies, nil policies remain nil and existing explicit policies remain unchanged.
+The missing-ping comparator control remains, and an isolated real-pool fault disables acquire pings in one copy to prove rejection.
 Dispatch's `store` also has two isolated helper-level comparator witnesses in `setunset_test.go`.
 `TestTheTemplateBuildReturnsTheSameSchemaWithTheRecorderSetAndUnset` builds one template of its own through both migrations of `ladderTestSet`, with the same unmoved clock, and reads its completed product through a copy.
 It prints the schema, ordered migration versions, relations, columns and constraints, and no later migration or rung build consumes that product.

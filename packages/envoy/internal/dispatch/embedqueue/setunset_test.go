@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
@@ -33,6 +34,13 @@ import (
 // TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
 // TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
 // TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
+//
+// Every pool the scenario's helpers open pings each connection on every acquire, in both modes
+// (store.PingEveryAcquireForTest): the pool of the store the corpus's migrate writes through
+// (openSmallCoverageCorpusOn), and storetest's admin pool and clone's store, which its TestMain
+// (storetest.Main) gives that policy in a copy. Under pgxpool's own policy, which every other run
+// of the binary keeps, a pool pings a connection only where it sat idle more than a second, so
+// whether an acquire pinged would turn on the copy's timing. Every ping is still sent and compared.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -65,7 +73,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			}
 			var name string
 			t.Run("corpus and server copy", func(t *testing.T) {
-				database := openSmallCoverageCorpusOn(t, clocktest.New(time.Unix(0, 0).UTC()))
+				database := openSmallCoverageCorpusOn(t, clocktest.New(time.Unix(0, 0).UTC()), store.PingEveryAcquireForTest)
 				name = database.Pool.Config().ConnConfig.Database
 				var issues, embeddings int
 				err := database.Pool.QueryRow(ctx, "select (select count(*) from issues), (select count(*) from embeddings)").Scan(&issues, &embeddings)
