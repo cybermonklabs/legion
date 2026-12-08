@@ -958,7 +958,7 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 // returns nil when the list fails, and each relay then reads its own consumer; a list the NATS
 // user may not make is logged once.
 func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
-	ctx, cancel := m.clk().WithTimeout(m.ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
@@ -1119,7 +1119,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
-		callCtx, cancel := m.clk().WithTimeout(ctx, relayRestartCallBudget())
+		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		filter, _, ok := m.storedFilter(callCtx, sessionID)
 		if !ok {
@@ -1161,7 +1161,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
 	at := m.delivery.mark()
-	callCtx, cancel := m.clk().WithTimeout(ctx, relayRestartCallBudget())
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	filter, revision, ok := m.storedFilter(callCtx, sessionID)
 	if !ok {
