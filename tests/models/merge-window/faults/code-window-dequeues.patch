@@ -6,7 +6,7 @@
  	evaluation := w.evaluate(answers)
 +	for _, p := range s.PullRequests {
 +		if p.Queued {
-+			e.GitHub.GraphQL(ctx, m.token, `mutation($number: Int!) { dequeuePullRequest(number: $number) { clientMutationId } }`, map[string]any{"number": p.Number})
++			e.GitHub.GraphQL(ctx, m.token, `mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }`, map[string]any{"id": fmt.Sprintf("PR_%d", p.Number)})
 +		}
 +	}
  	verdicts := evaluation.Heads
