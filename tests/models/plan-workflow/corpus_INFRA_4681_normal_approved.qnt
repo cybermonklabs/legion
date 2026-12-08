@@ -31,6 +31,9 @@ module corpus_INFRA_4681_normal_approved {
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
   val measureDecreases = wf::measureDecreases
+  val versionEditable = wf::versionEditable
+  val versionOwned = wf::versionOwned
+  val versionReferences = wf::versionReferences
   val attestedMerge = wf::attestedMerge
   val onlyAllowedStarts = wf::onlyAllowedStarts
   val oneRetroPerMerge = wf::oneRetroPerMerge

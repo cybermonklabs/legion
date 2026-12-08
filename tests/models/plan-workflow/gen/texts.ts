@@ -7,11 +7,11 @@
  *     writes into the model's directory, or into <out dir>, for each text of TEXTS (gen/families.ts):
  *     family_1232_<text>.qnt, and corpus_<plan>_<text>.qnt for each plan of CORPUS_PARTS: the corpus plan alone,
  *     bound as a shard's main module is (`shardMainImports` of gen/families.ts). Each declares every property,
- *     SHARD_HOLDS and VIOLATES of gen/families.ts, by its own name.
+ *     SHARD_HOLDS, VERSION_HOLDS and VIOLATES of gen/families.ts, by its own name.
  *
  * gen/texts.test.ts fails where a committed module differs from what this writes.
  */
-import { type ModelText, SHARD_HOLDS, shardMainImports, TEXTS, VIOLATES } from "./families";
+import { type ModelText, SHARD_HOLDS, shardMainImports, TEXTS, VERSION_HOLDS, VIOLATES } from "./families";
 import { MODEL_DIR } from "./faults";
 import { writeFiles } from "./plans";
 
@@ -43,7 +43,7 @@ const TLC_NOTE = [
 
 /** The lines of a per-text module that declare every property by its own name, after `note`. */
 function properties(...note: string[]): string[] {
-  return [...note, ...[...SHARD_HOLDS, ...VIOLATES].map((name) => `  val ${name} = wf::${name}`)];
+  return [...note, ...[...SHARD_HOLDS, ...VERSION_HOLDS, ...VIOLATES].map((name) => `  val ${name} = wf::${name}`)];
 }
 
 /**

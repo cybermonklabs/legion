@@ -59,6 +59,9 @@ module workflow_test {
   // text and bounds. stale-twice and add-cycle run with every interleaving here, so that no CI pass comes by
   // reduction R1 at a choice of the simulator's.
   pure def fixtureNamed(name: str): Setup = FIXTURES.select(r => r.name == name)[0]
+  import plan_form.restrict from "./plan_form"
+  import plan_form.versionShape from "./plan_form"
+  import plan_form.Impl from "./plan_form"
   pure val STALE_TWICE: Setup = fixtureNamed("stale-twice").with("reduce", false)
   pure val SHARED_PART: Setup = fixtureNamed("shared-part")
   pure val INDEPENDENT: Setup = fixtureNamed("independent")
@@ -66,16 +69,59 @@ module workflow_test {
   pure val ADD_CYCLE: Setup = fixtureNamed("add-cycle").with("reduce", false)
   pure val VERSION_CYCLE: Setup = fixtureNamed("version-cycle").with("reduce", false)
   pure val VERSION_RUNNING: Setup = VERSION_CYCLE.with("name", "version-running").with("proposals",
-    [{ owner: 0, plan: versionBase.with("tasks", versionBase.tasks.setBy(0, t => t.with("merges", false))) }])
+    [proposal(0, versionBase.with("tasks", versionBase.tasks.setBy(0, t => t.with("merges", false))))])
   pure val VERSION_OWNER: Setup = VERSION_CYCLE.with("name", "version-owner")
-    .with("proposals", [{ owner: 77, plan: versionValid }])
+    .with("proposals", [proposal(77, versionValid)])
   pure val VERSION_STOPPED: Setup = VERSION_CYCLE.with("name", "version-stopped")
-    .with("bounds", VERSION_CYCLE.bounds.with("stops", 1)).with("proposals", [{ owner: 0, plan: versionValid }])
+    .with("bounds", VERSION_CYCLE.bounds.with("stops", 1)).with("proposals", [proposal(0, versionValid)])
+  pure val VERSION_SLOT: Setup = fixtureNamed("version-slot").with("reduce", false)
+  pure val VERSION_ADD_CYCLE: Setup = fixtureNamed("version-add-cycle").with("reduce", false)
+  pure val VERSION_EDITABLE: Setup = fixtureNamed("version-editable").with("reduce", false)
+  pure val VERSION_FOREIGN: Setup = fixtureNamed("version-owner").with("reduce", false)
+  pure val VERSION_REFERENCE: Setup = fixtureNamed("version-reference").with("reduce", false)
+  pure val VERSION_NEED: Setup = VERSION_REFERENCE.with("name", "version-need").with("proposals",
+    [proposal(0, versionDangling.with("tasks", versionDangling.tasks.setBy(1, t => t.with("needs", Set(0)))))])
+  pure val NESTED_REMOVED = restrict(nestedRepair, Set(0, 1, 3, 4))
+  pure val VERSION_NESTED: Setup = fixture("version-nested", nestedRepair, "approved",
+    noBounds.with("versions", 1), Set()).with("reduce", false).with("proposals", [proposal(7, NESTED_REMOVED)])
+  pure val NESTED_ADDED = nested.with("tasks", nested.tasks.put(3, td(Set()).with("parent", 0).with("added", true)))
+    .with("steps", nested.steps.put(4, sd(3, 0, Impl, 8)).put(5, sd(3, 1, Review, 9)))
+  pure val VERSION_NESTED_ADD: Setup = fixture("version-nested-add", nested, "approved",
+    noBounds.with("versions", 1), Set()).with("reduce", false)
+    .with("proposals", [proposal(7, NESTED_ADDED).with("present", Set(0, 1, 2, 3))])
+  pure val VERSION_DESCENDANTS: Setup = VERSION_NESTED.with("name", "version-descendants")
+    .with("proposals", [proposal(0, restrict(nestedRepair, Set()))])
+  pure val VERSION_ORPHAN: Setup = VERSION_NESTED.with("name", "version-orphan")
+    .with("proposals", [proposal(7, restrict(nestedRepair, Set(1)))])
+  // Later step IDs on existing tasks are in the reserved universe too. They are genuine task changes under R16.
+  pure val STEP_CHANGED_RUNNING = shared.with("steps", shared.steps.put(2, sd(0, 1, Other, 9)))
+  pure val STEP_CHANGED_WAITING = versionOwnerBase.with("steps", versionOwnerBase.steps.put(2, sd(1, 1, Other, 9)))
+  pure val VERSION_STEP_RUNNING: Setup = fixture("version-step-running", shared, "approved",
+    noBounds.with("versions", 1).with("stops", 1), Set()).with("reduce", false)
+    .with("proposals", [proposal(0, STEP_CHANGED_RUNNING)])
+  pure val VERSION_STEP_FOREIGN_RUNNING: Setup = VERSION_STEP_RUNNING.with("name", "version-step-foreign-running")
+    .with("proposals", [proposal(77, STEP_CHANGED_RUNNING)])
+  pure val VERSION_STEP_WAITING: Setup = fixture("version-step-waiting", versionOwnerBase, "approved",
+    noBounds.with("versions", 1), Set()).with("reduce", false)
+    .with("proposals", [proposal(0, STEP_CHANGED_WAITING)])
+  pure val VERSION_STEP_FOREIGN: Setup = VERSION_STEP_WAITING.with("name", "version-step-foreign")
+    .with("proposals", [proposal(77, STEP_CHANGED_WAITING)])
   import workflow(PLANS = [], TEXTS = Set("approved"),
     SETUPS = [STALE_TWICE, SHARED_PART, INDEPENDENT, STOPPED_CI_FAIL, ADD_CYCLE,
-      VERSION_CYCLE, VERSION_RUNNING, VERSION_OWNER, VERSION_STOPPED], DROP = "", FOCUS = "", REDUCE = true,
+      VERSION_CYCLE, VERSION_RUNNING, VERSION_OWNER, VERSION_STOPPED, VERSION_SLOT, VERSION_ADD_CYCLE,
+      VERSION_EDITABLE, VERSION_FOREIGN, VERSION_REFERENCE, VERSION_NEED, VERSION_NESTED, VERSION_NESTED_ADD,
+      VERSION_DESCENDANTS, VERSION_ORPHAN, VERSION_STEP_RUNNING, VERSION_STEP_FOREIGN_RUNNING,
+      VERSION_STEP_WAITING, VERSION_STEP_FOREIGN], DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,
     DEFECTS = 0, WITNESS_FLAGS = true) as wx from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"),
+    SETUPS = [VERSION_STEP_RUNNING.with("reduce", true)], DROP = "version-task-editable", FOCUS = "",
+    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as stepEditable from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"),
+    SETUPS = [VERSION_STEP_FOREIGN.with("reduce", true)], DROP = "version-task-owner", FOCUS = "",
+    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as stepOwned from "./workflow"
   // v37, the text of root spec version 37, which only the tests of findings 1 to 7 run (README.md, "Findings"),
   // unreduced and reduced with the scope `all`.
   import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
@@ -877,12 +923,13 @@ module workflow_test {
     .then(wx::pass(0, true)).then(wx::settle(0)).then(wx::ciReport(0, "pass"))
     .expect(wx::state.head.get(0) == Set(1) and wx::state.writes.get(0) == 1 and
       wx::state.phase.get(0) == wx::Last and wx::state.sst.get(1) == wx::Active and wx::viol == Set())
-  run validVersionTest = validVersion.expect(wx::completion and wx::measureDecreases)
+  run validVersionTest = validVersion.expect(wx::completion and wx::measureDecreases and wx::didVersion)
 
   // Compare the whole state across the refusal. Only the delivered proposal, version budget, owner notice and
   // derived measure change; this includes the accepted plan/facts, every runtime map, reports, heads and sessions.
+  // A singleton choice pins the pre-state across expect; a val is a state-dependent definition, not a snapshot.
   action refusedVersionPreserves = {
-    val before = wx::state
+    nondet before = Set(wx::state).oneOf()
     val expected = before.with("versions", [before.versions[0]])
       .with("left", before.left.with("versions", before.left.versions - 1))
       .with("notices", before.notices.union(Set((0, "version-refused"))))
@@ -911,7 +958,7 @@ module workflow_test {
     .then(wx::proposeVersion).expect(wx::state.versions[0].plan == versionBase and
       wx::state.sst.get(0) == wx::Active and wx::state.notices == Set((0, "version-refused")) and wx::viol == Set())
   run versionOtherOwnerRefusedTest = wx::initSetup(VERSION_OWNER).then(wx::startTask(0)).then(wx::acquire(0))
-    .expect(wx::versionRefusals(wx::state) == Set("version-task"))
+    .expect(wx::versionRefusals(wx::state) == Set("version-owner"))
     .then(wx::proposeVersion).expect(wx::state.versions[0].plan == versionBase and
       wx::state.notices == Set((77, "version-refused")) and wx::viol == Set())
   run versionStoppedTaskTest = wx::initSetup(VERSION_STOPPED).then(wx::startTask(0)).then(wx::acquire(0))
@@ -919,4 +966,205 @@ module workflow_test {
     .expect(wx::state.versions[0].plan == versionValid and wx::state.phase.get(2) == wx::Wait and
       wx::state.pos.get(2) == -1 and wx::state.restarted == Set(2) and wx::state.sst.get(0) == wx::Active and
       wx::state.subst.get(0) == -1 and wx::state.subst.get(2) == -1 and wx::viol == Set())
+
+  // All new runtime slots exist as idle reservations, but neither participate in the accepted graph nor affect
+  // its waits before delivery. Addition changes only the accepted graph, presence, delivery budget and measure.
+  action addReservedTask = wx::initSetup(VERSION_SLOT).then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::state.present == Set(0, 1) and wx::state.info.tasks == Set(0, 1) and
+      wx::state.phase.get(2) == wx::Wait and wx::state.sst.get(2) == wx::Idle and wx::state.sst.get(3) == wx::Idle)
+    .then({
+      nondet before = Set(wx::state).oneOf()
+      val expected = before.with("versions", [proposal(0, versionSlotAdded), proposal(0, versionSlotBase)])
+        .with("left", before.left.with("versions", 1)).with("present", Set(0, 1, 2))
+        .with("versionChanged", true)
+        .with("info", wx::extendFacts(before.info, wx::facts(VERSION_SLOT.with("plan", versionSlotAdded))))
+      wx::proposeVersion.expect(wx::state == expected.with("measured", wx::measure(expected)))
+    })
+    .expect(wx::state.info.tasks == Set(0, 1, 2) and wx::state.head.get(2) == Set() and
+      wx::state.writes.get(2) == 0 and wx::state.nfail.get(2) == 0 and wx::state.rep.get(2) == wx::noRep and
+      wx::state.subst.get(2) == -1 and wx::state.fix.get(2) == wx::noFix and wx::viol == Set())
+  run versionAdditionTest = addReservedTask.then(wx::startTask(2)).then(wx::acquire(2))
+    .then(wx::pass(2, true)).then(wx::settle(2)).then(wx::acquire(3)).then(wx::pass(3, false)).then(wx::settle(2))
+    .then(wx::tellAttested(2)).then(wx::lastDone(2)).then(wx::ciReport(2, "pass")).then(wx::merge(2))
+    .expect(wx::state.phase.get(2) == wx::Done and wx::state.mainSet.contains(21) and wx::viol == Set())
+
+  action removeReservedTask = {
+    nondet before = Set(wx::state).oneOf()
+    val expected = before.with("versions", [proposal(0, versionSlotBase)]).with("present", Set(0, 1))
+      .with("left", before.left.with("versions", 0))
+      .with("info", wx::extendFacts(before.info, wx::facts(VERSION_SLOT)))
+    wx::proposeVersion.expect(wx::state == expected.with("measured", wx::measure(expected)))
+  }
+  action finishSlotBase = wx::pass(0, false).then(wx::settle(0)).then(wx::lastDone(0))
+    .then(wx::ciReport(0, "pass")).then(wx::merge(0)).then(wx::startTask(1)).then(wx::acquire(1))
+    .then(wx::pass(1, false)).then(wx::settle(1)).then(wx::lastDone(1)).then(wx::ciReport(1, "pass"))
+    .then(wx::merge(1)).then(wx::close).expect(wx::state.closed and wx::viol == Set())
+  run versionWaitingRemovalTest = addReservedTask.then(removeReservedTask)
+    .expect(wx::state.info.tasks == Set(0, 1) and wx::state.phase.get(2) == wx::Wait and
+      not(wx::enabledWork(wx::state).contains(("startTask", wx::arg(2)))) and wx::viol == Set())
+    .then(finishSlotBase)
+  run versionStoppedRemovalTest = addReservedTask.then(wx::startTask(2)).then(wx::acquire(2))
+    .then(wx::pass(2, true)).then(wx::settle(2)).then(wx::stop(2))
+    .expect(wx::state.head.get(2) == Set(21) and wx::state.writes.get(2) == 1 and
+      wx::state.notices.contains((2, "stopped")) and wx::state.subst.get(2) == -1)
+    .then(removeReservedTask).then(finishSlotBase)
+    .expect(wx::state.head.get(2) == Set(21) and wx::state.writes.get(2) == 1 and
+      wx::state.notices.contains((2, "stopped")) and wx::state.subst.get(2) == -1)
+
+  // Adding a task can itself introduce a cycle, without editing any running task. The old implementation has
+  // already pushed; refusal preserves every runtime field, then the earlier graph continues to its normal close.
+  action addedCycleRefused = wx::initSetup(VERSION_ADD_CYCLE).then(wx::startTask(0)).then(wx::startTask(1))
+    .then(wx::acquire(0)).then(wx::acquire(1)).then(wx::pass(0, true)).then(wx::settle(0))
+    .then(wx::ciReport(0, "pass")).then({
+      nondet before = Set(wx::state).oneOf()
+      val expected = before.with("versions", [before.versions[0]]).with("left", before.left.with("versions", 0))
+        .with("notices", Set((0, "version-refused")))
+      all { wx::versionRefusals(before) == Set("wait-cycle"), wx::proposeVersion }
+        .expect(wx::state == expected.with("measured", wx::measure(expected)))
+    })
+  run versionAddedCycleRefusedTest = addedCycleRefused
+    .expect(wx::state.info.tasks == Set(0, 1, 2, 3) and not(wx::state.present.contains(4)) and wx::viol == Set())
+    .then(wx::pass(1, true)).then(wx::settle(1)).then(wx::ciReport(1, "pass"))
+    .then(wx::startTask(3)).then(wx::acquire(3)).then(wx::pass(3, false)).then(wx::settle(3))
+    .then(wx::tellAttested(1)).then(wx::lastDone(1)).then(wx::merge(1))
+    .then(wx::lastDone(3)).then(wx::ciReport(3, "pass")).then(wx::merge(3))
+    .then(wx::startTask(2)).then(wx::acquire(2)).then(wx::pass(2, false)).then(wx::settle(2))
+    .then(wx::tellAttested(0)).then(wx::lastDone(0)).then(wx::merge(0))
+    .then(wx::lastDone(2)).then(wx::ciReport(2, "pass")).then(wx::merge(2)).then(wx::close)
+    .expect(wx::state.closed and wx::viol == Set())
+
+  // R16's two refusals are distinct. Both retain the accepted plan and the whole runtime, apart from the answer.
+  action removalRefused(by) = {
+    nondet before = Set(wx::state).oneOf()
+    val expected = before.with("versions", [before.versions[0]]).with("left", before.left.with("versions", 0))
+      .with("notices", before.notices.union(Set((by, "version-refused"))))
+    all {
+      before.versions[1].owner == by,
+      wx::versionRefusals(before) != Set(),
+      wx::proposeVersion
+    }.expect(wx::state == expected.with("measured", wx::measure(expected)))
+  }
+  run versionRunningRemovalRefusedTest = wx::initSetup(VERSION_EDITABLE).then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::versionRefusals(wx::state) == Set("version-task"))
+    .then(removalRefused(0)).expect(wx::versionEditable and wx::versionOwned and wx::viol == Set())
+  run versionDoneRemovalRefusedTest = wx::initSetup(VERSION_EDITABLE).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::pass(0, false)).then(wx::settle(0)).then(wx::lastDone(0)).then(wx::ciReport(0, "pass"))
+    .then(wx::merge(0)).then(wx::startTask(1)).then(wx::acquire(1))
+    .expect(wx::versionRefusals(wx::state) == Set("version-task"))
+    .then(removalRefused(0)).expect(wx::state.phase.get(0) == wx::Done and wx::viol == Set())
+  run versionForeignRemovalRefusedTest = wx::initSetup(VERSION_FOREIGN).then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::versionRefusals(wx::state) == Set("version-owner"))
+    .then(removalRefused(77)).expect(wx::state.notices.contains((77, "version-refused")) and wx::viol == Set())
+  run versionRemovedReferenceRefusedTest = wx::initSetup(VERSION_REFERENCE).then(wx::startTask(2)).then(wx::acquire(2))
+    .expect(wx::versionRefusals(wx::state) == Set("version-reference"))
+    .then(removalRefused(0)).expect(wx::versionReferences and wx::viol == Set())
+  run versionRemovedNeedRefusedTest = wx::initSetup(VERSION_NEED).then(wx::startTask(2)).then(wx::acquire(2))
+    .expect(wx::versionRefusals(wx::state).contains("needs-part"))
+    .then(removalRefused(0)).expect(wx::viol == Set())
+  run versionSubownerRemovalTest = wx::initSetup(VERSION_NESTED).then(wx::startTask(0)).then(wx::startTask(1))
+    .then(wx::acquire(0)).then(wx::proposeVersion)
+    .expect(wx::state.info.tasks == Set(0, 1, 3, 4) and wx::state.present == Set(0, 1) and
+      wx::state.sst.get(0) == wx::Active and wx::viol == Set())
+  run versionSubownerAdditionTest = wx::initSetup(VERSION_NESTED_ADD).then(wx::startTask(0)).then(wx::startTask(1))
+    .then(wx::acquire(0)).then(wx::proposeVersion)
+    .expect(wx::state.present == Set(0, 1, 2, 3) and wx::state.info.parent.get(3) == 0 and
+      wx::state.phase.get(3) == wx::Wait and wx::state.sst.get(4) == wx::Idle and wx::state.sst.get(0) == wx::Active and
+      wx::viol == Set())
+  pure val versionDescendantsTest = assert(versionShape(nested, restrict(nested, Set(1))) and
+    not(wx::referencesPresent(restrict(nested, Set(1)))))
+  run versionForeignDescendantsRefusedTest = wx::initSetup(VERSION_DESCENDANTS).then(wx::startTask(0))
+    .expect(wx::versionRefusals(wx::state).contains("version-owner"))
+    .then(removalRefused(0)).expect(wx::state.present == Set(0, 1, 2) and wx::viol == Set())
+  run versionOrphanRefusedTest = wx::initSetup(VERSION_ORPHAN).then(wx::startTask(0))
+    .expect(wx::canProposeVersion(wx::state) and wx::versionRefusals(wx::state).contains("version-reference"))
+    .then(removalRefused(7)).expect(wx::state.present == Set(0, 1, 2) and wx::viol == Set())
+
+  // Nonvacuity of the R14/R16 properties: each fixed act is offered by the actual reduced/unreduced selector.
+  // The accepted version changes the graph by making the reserved implementation task present.
+  action versionWitnessAct(name: str, id: int): bool = all {
+    wx::enabledWork(wx::state).contains((name, wx::arg(id))),
+    if (name == "startTask") wx::startTask(id)
+    else if (name == "acquire") wx::acquire(id)
+    else wx::doProposeVersion
+  }
+  run didVersionTest = wx::initSetup(VERSION_SLOT).expect(not(wx::didVersion))
+    .then(versionWitnessAct("startTask", 0)).then(versionWitnessAct("acquire", 0))
+    .expect(not(wx::didVersion))
+    .then(versionWitnessAct("proposeVersion", -1))
+    .expect(wx::didVersion and wx::state.versions[0].plan == versionSlotAdded and wx::state.present.contains(2) and
+      wx::versionEditable and wx::versionOwned and wx::versionReferences and wx::viol == Set())
+
+  // The reported owner-77 probe remains an offered candidate, but neither R16 refusal can be bypassed by
+  // changing only a task's steps. The captured frame proves that refusal also retains its running session.
+  run runningForeignStepChangeRefusedTest = wx::initSetup(VERSION_STEP_FOREIGN_RUNNING)
+    .then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::canProposeVersion(wx::state) and
+      wx::versionRefusals(wx::state) == Set("version-task", "version-owner"))
+    .then(removalRefused(77))
+    .expect(not(wx::state.versions[0].plan.steps.keys().contains(2)) and wx::state.sst.get(0) == wx::Active and
+      wx::state.info.ngroups.get(0) == 1 and wx::versionEditable and wx::versionOwned and wx::viol == Set())
+  run runningOwnedStepChangeRefusedTest = wx::initSetup(VERSION_STEP_RUNNING)
+    .then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::canProposeVersion(wx::state) and wx::versionRefusals(wx::state) == Set("version-task"))
+    .then(removalRefused(0)).expect(wx::state.sst.get(0) == wx::Active and wx::state.sst.get(2) == wx::Idle and
+      wx::state.info.ngroups.get(0) == 1 and wx::viol == Set())
+  run foreignWaitingStepChangeRefusedTest = wx::initSetup(VERSION_STEP_FOREIGN)
+    .then(wx::startTask(0)).then(wx::acquire(0))
+    .expect(wx::canProposeVersion(wx::state) and wx::versionRefusals(wx::state) == Set("version-owner"))
+    .then(removalRefused(77)).expect(wx::state.phase.get(1) == wx::Wait and wx::state.info.ngroups.get(1) == 1 and
+      not(wx::state.versions[0].plan.steps.keys().contains(2)) and wx::viol == Set())
+  run doneStepChangeRefusedTest = wx::initSetup(VERSION_STEP_RUNNING).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::pass(0, false)).then(wx::settle(0)).then(wx::lastDone(0)).then(wx::ciReport(0, "pass"))
+    .then(wx::merge(0)).then(wx::startTask(1)).then(wx::acquire(1))
+    .expect(wx::canProposeVersion(wx::state) and wx::versionRefusals(wx::state) == Set("version-task"))
+    .then(removalRefused(0)).expect(wx::state.phase.get(0) == wx::Done and wx::state.sst.get(1) == wx::Active and
+      wx::state.info.ngroups.get(0) == 1 and wx::viol == Set())
+
+  // A reserved StepDef can validly extend an owned waiting task. Its new group really executes; merely
+  // checking a refusal string would not catch a discarded step or an incorrect step/session definition.
+  run ownedWaitingStepChangeTest = wx::initSetup(VERSION_STEP_WAITING).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::proposeVersion)
+    .expect(wx::state.versions[0].plan == STEP_CHANGED_WAITING and wx::state.info.ngroups.get(1) == 2 and
+      wx::state.phase.get(1) == wx::Wait and wx::state.sst.get(0) == wx::Active and wx::state.sst.get(2) == wx::Idle and
+      wx::didVersion and wx::viol == Set())
+    .then(wx::pass(0, false)).then(wx::settle(0)).then(wx::ciReport(0, "pass")).then(wx::lastDone(0))
+    .then(wx::startTask(1)).then(wx::acquire(1)).then(wx::pass(1, false)).then(wx::settle(1))
+    .expect(wx::state.pos.get(1) == 1 and wx::state.sst.get(2) == wx::Ready and wx::agent(wx::state, 2) == 9)
+    .then(wx::acquire(2)).then(wx::pass(2, false)).then(wx::settle(1)).then(wx::lastDone(1))
+    .then(wx::ciReport(1, "pass")).then(wx::merge(1)).then(wx::close)
+    .expect(wx::state.closed and wx::viol == Set())
+  run ownedStoppedStepChangeTest = wx::initSetup(VERSION_STEP_RUNNING).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::stop(0)).then(wx::proposeVersion)
+    .expect(wx::state.versions[0].plan == STEP_CHANGED_RUNNING and wx::state.phase.get(0) == wx::Wait and
+      wx::state.pos.get(0) == -1 and wx::state.restarted == Set(0) and wx::state.info.ngroups.get(0) == 2 and
+      wx::state.sst.get(2) == wx::Idle and wx::agent(wx::state, 0) == 1 and wx::didVersion and wx::viol == Set())
+    .then(wx::startTask(0)).then(wx::acquire(0)).then(wx::pass(0, false)).then(wx::settle(0))
+    .expect(wx::state.pos.get(0) == 1 and wx::state.sst.get(2) == wx::Ready and wx::agent(wx::state, 2) == 9)
+    .then(wx::acquire(2)).then(wx::pass(2, false)).then(wx::settle(0)).then(wx::lastDone(0))
+    .then(wx::ciReport(0, "pass")).then(wx::merge(0)).then(wx::startTask(1)).then(wx::acquire(1))
+    .then(wx::pass(1, false)).then(wx::settle(1)).then(wx::lastDone(1)).then(wx::ciReport(1, "pass"))
+    .then(wx::merge(1)).then(wx::close).expect(wx::state.closed and wx::viol == Set())
+
+  // The independent monitors must also detect forbidden step-only acceptance when their rule is dropped.
+  // Every act below is checked against the deeper reduction's actual enabledWork set.
+  run runningStepChangeEditableFaultTest = stepEditable::initSetup(VERSION_STEP_RUNNING.with("reduce", true))
+    .expect(stepEditable::enabledWork(stepEditable::state).contains(("startTask", stepEditable::arg(0))))
+    .then(stepEditable::startTask(0))
+    .expect(stepEditable::enabledWork(stepEditable::state).contains(("startTask", stepEditable::arg(1))))
+    .then(stepEditable::startTask(1))
+    .expect(stepEditable::enabledWork(stepEditable::state).contains(("acquire", stepEditable::arg(0))))
+    .then(stepEditable::acquire(0))
+    .expect(stepEditable::enabledWork(stepEditable::state).contains(("proposeVersion", stepEditable::arg(-1))))
+    .then(stepEditable::proposeVersion)
+    .expect(stepEditable::state.versions[0].plan.steps.keys().contains(2) and
+      stepEditable::state.sst.get(0) == stepEditable::Active and not(stepEditable::versionEditable))
+  run foreignStepChangeOwnedFaultTest = stepOwned::initSetup(VERSION_STEP_FOREIGN.with("reduce", true))
+    .expect(stepOwned::enabledWork(stepOwned::state).contains(("startTask", stepOwned::arg(0))))
+    .then(stepOwned::startTask(0))
+    .expect(stepOwned::enabledWork(stepOwned::state).contains(("acquire", stepOwned::arg(0))))
+    .then(stepOwned::acquire(0))
+    .expect(stepOwned::enabledWork(stepOwned::state).contains(("proposeVersion", stepOwned::arg(-1))))
+    .then(stepOwned::proposeVersion)
+    .expect(stepOwned::state.versions[0].owner == 77 and stepOwned::state.versions[0].plan.steps.keys().contains(2) and
+      stepOwned::state.phase.get(1) == stepOwned::Wait and not(stepOwned::versionOwned))
 }

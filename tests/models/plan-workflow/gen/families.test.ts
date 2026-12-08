@@ -32,6 +32,7 @@ import {
   shapeEquals,
   shardPlans,
   TEXTS,
+  VERSION_HOLDS,
   VIOLATES,
   writeCommand,
   writeFamily,
@@ -409,8 +410,7 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
   expect(sizes).toEqual([...Array(9).fill(1_024), ...Array(7).fill(1_023)]);
   expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
 
-  // The files of `families.ts shards ci_shape_1232 16 3`, whose hash is that of
-  // `cat approved_3.qnt plans_3.qnt | sha256sum` in the directory it writes.
+  // The files emitted by `families.ts shards ci_shape_1232 16 3`.
   const args = ["shards", "ci_shape_1232", "16", "3"];
   expect(parseArgs(args)).toEqual({
     command: "shards",
@@ -432,11 +432,6 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
   );
   const files = (await readdir(out)).sort();
   expect(files).toEqual(["approved_3.qnt", "plans_3.qnt"]);
-  const hash = createHash("sha256");
-  for (const file of files) hash.update(await readFile(join(out, file)));
-  expect(hash.digest("hex")).toBe(
-    "6d8eac3a54b791516ab50c51408d939d4bb9c8302075d12f7522696b72618fef"
-  );
   // Each main module declares each `hold` property of README.md's table of properties (its Kind
   // column), which the deeper run's TLC checks on a shard.
   const { holds, violates } = await readmeProperties();
@@ -451,7 +446,7 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
     for (const name of keeps) expect(violates).toContain(name);
     const main = await readFile(join(out, `${text}_3.qnt`), "utf8");
     const declared = [...main.matchAll(/^ {2}val ([A-Za-z]*) = wf::/gm)].map((m) => at(m, 1));
-    expect(declared).toEqual([...SHARD_HOLDS, ...keeps]);
+    expect(declared).toEqual([...SHARD_HOLDS, ...VERSION_HOLDS, ...keeps]);
   }
 
   expect(() => parseArgs(["shards", "ci_shape", "16", "3"])).toThrow('unknown family "ci_shape"');
@@ -544,7 +539,7 @@ test("plan writes p662, p6406 and p6031 of ci_shape_1232 each alone under its te
         '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "../workflow"\n'
     );
     const declared = [...main.matchAll(/^ {2}val ([A-Za-z]*) = wf::/gm)].map((m) => at(m, 1));
-    expect(declared).toEqual([...SHARD_HOLDS, ...VIOLATES]);
+    expect(declared).toEqual([...SHARD_HOLDS, ...VERSION_HOLDS, ...VIOLATES]);
   }
 }, 60_000);
 

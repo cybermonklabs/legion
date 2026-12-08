@@ -104,6 +104,9 @@ module deep_fault {
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
   val measureDecreases = wf::measureDecreases
+  val versionEditable = wf::versionEditable
+  val versionOwned = wf::versionOwned
+  val versionReferences = wf::versionReferences
   val didSubReport = wf::didSubReport
 }
 
@@ -150,6 +153,10 @@ module faults_deep_test {
   // Rules of root spec version 40 where the model's variant4 departed from it.
   import deep_fault(FAULT = "add-wait-cycle", FIXTURE = "add-cycle") as awc
   import deep_fault(FAULT = "version-wait-cycle", FIXTURE = "version-cycle") as vwc
+  import deep_fault(FAULT = "version-add-wait-cycle", FIXTURE = "version-add-cycle") as vac
+  import deep_fault(FAULT = "version-task-editable", FIXTURE = "version-editable") as ved
+  import deep_fault(FAULT = "version-task-owner", FIXTURE = "version-owner") as von
+  import deep_fault(FAULT = "version-references", FIXTURE = "version-reference") as vrf
 
   // Refusals and action faults.
   import deep_fault(FAULT = "refuse-needs-part", FIXTURE = "needs-added-part") as rp
@@ -414,4 +421,17 @@ module faults_deep_test {
     .then(vwc::pass(0, true)).then(vwc::settle(0)).then(vwc::ciPassed(0)).then(vwc::proposeVersion)
     .then(vwc::pass(1, true)).then(vwc::settle(1)).then(vwc::ciPassed(1))
     .expect(not(vwc::completionOnFixtures))
+
+  run versionAddedCycleDeepTest = vac::init.then(vac::startTask(0)).then(vac::startTask(1))
+    .then(vac::acquire(0)).then(vac::acquire(1)).then(vac::pass(0, true)).then(vac::settle(0))
+    .then(vac::ciPassed(0)).then(vac::proposeVersion).then(vac::pass(1, true)).then(vac::settle(1))
+    .then(vac::startTask(3)).then(vac::acquire(3)).then(vac::ciPassed(1))
+    .then(vac::pass(3, false)).then(vac::settle(3)).then(vac::lastDone(3)).then(vac::ciPassed(3))
+    .expect(not(vac::completionOnFixtures))
+  run versionEditableDeepTest = ved::init.then(ved::startTask(0)).then(ved::startTask(1))
+    .then(ved::acquire(0)).then(ved::proposeVersion).expect(not(ved::versionEditable))
+  run versionOwnedDeepTest = von::init.then(von::startTask(0)).then(von::acquire(0))
+    .then(von::proposeVersion).expect(not(von::versionOwned))
+  run versionReferencesDeepTest = vrf::init.then(vrf::startTask(2)).then(vrf::acquire(2))
+    .then(vrf::proposeVersion).expect(not(vrf::versionReferences))
 }

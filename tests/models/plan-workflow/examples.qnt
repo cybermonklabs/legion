@@ -170,6 +170,32 @@ module examples {
     .setBy(3, t => t.with("needs", Set(1)).with("merges", true)))
   pure val versionValid = versionBase.with("tasks", versionBase.tasks.setBy(2, t => t.with("needs", Set(0, 1))))
   pure val versionCycle = versionValid.with("tasks", versionValid.tasks.setBy(3, t => t.with("needs", Set(0, 1))))
+  pure def proposal(by: int, p: Plan): Proposal = { owner: by, plan: p, present: initialTasks(p) }
+
+  // One additional reserved task. The acyclic earlier plan can run task 0's implementation before delivery.
+  // Adding task 4 alone creates the same cross-merge cycle: task 1's finish now also needs task 4's review, whose
+  // start waits for task 0's merge. No accepted task definition changes.
+  pure val versionAddCycleBase = versionValid.with("name", "version-add-cycle")
+  pure val versionAddCycle = versionAddCycleBase
+    .with("tasks", versionAddCycleBase.tasks.put(4, td(Set(0, 1)).with("merges", true)
+      .with("attests", Set(1)).with("hasAttests", true)))
+    .with("steps", versionAddCycleBase.steps.put(4, sd(4, 0, Review, 5)))
+
+  // A reserved implementation task with its own independent review. Adding it initializes one task's two steps;
+  // removing it while waiting or stopped retains its runtime, including any work it already wrote.
+  pure val versionSlotBase = shared.with("name", "version-slot")
+  pure val versionSlotAdded = versionSlotBase.with("tasks", versionSlotBase.tasks.put(2, td(Set())))
+    .with("steps", versionSlotBase.steps.put(2, sd(2, 0, Impl, 2)).put(3, sd(2, 1, Review, 3)))
+  pure val versionRemoveBase = shared.with("name", "version-remove")
+  pure val versionRemoved = restrict(versionRemoveBase, Set(1))
+  pure val versionOwnerBase = versionRemoveBase.with("name", "version-owner")
+    .with("tasks", versionRemoveBase.tasks.setBy(1, t => t.with("needs", Set(0))))
+  // The implementation waits for task 2; its separate attester also waits for task 2. Removing the waiting
+  // implementation without updating the attester's explicit reference must be refused, not silently trimmed.
+  pure val versionReferenceBase = example("version-reference",
+    Map(0 -> td(Set(2)), 1 -> td(Set(2)).with("attests", Set(0)).with("hasAttests", true), 2 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Other, 3)))
+  pure val versionDangling = restrict(versionReferenceBase, Set(1, 2))
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
@@ -301,7 +327,19 @@ module examples {
     // version-wait-cycle: delivery, not init, reads each candidate's waits. Two proposals share the version budget
     // with the unchanged-plan restart; neither is a restart, and the second must preserve the accepted runtime.
     fixture("version-cycle", versionBase, "approved", noBounds.with("versions", 2), Set("completion"))
-      .with("proposals", [{ owner: 0, plan: versionValid }, { owner: 0, plan: versionCycle }]),
+      .with("proposals", [proposal(0, versionValid), proposal(0, versionCycle)]),
+    fixture("version-add-cycle", versionAddCycleBase, "approved", noBounds.with("versions", 1), Set("completion"))
+      .with("proposals", [proposal(0, versionAddCycle)]),
+    fixture("version-slot", versionSlotBase, "approved", noBounds.with("versions", 2).with("stops", 1), Set())
+      .with("proposals", [proposal(0, versionSlotAdded), proposal(0, versionSlotBase)]),
+    // Each R16 rule has its own fault: a running task removed by its owner, and a waiting task removed by a
+    // foreign owner. The proposal remains an offered act when its rule is restored, so controls reach the assertion.
+    fixture("version-editable", versionRemoveBase, "approved", noBounds.with("versions", 1), Set())
+      .with("proposals", [proposal(0, versionRemoved)]),
+    fixture("version-owner", versionOwnerBase, "approved", noBounds.with("versions", 1), Set())
+      .with("proposals", [proposal(77, restrict(versionOwnerBase, Set(0)))]),
+    fixture("version-reference", versionReferenceBase, "approved", noBounds.with("versions", 1), Set())
+      .with("proposals", [proposal(0, versionDangling)]),
     // Finding 7 (README.md, "Findings"; workflow_test.qnt, doneTargetRestartFindingTest): the tester
     // passes both, task 0 becomes done, the owner stops task 2 and a later version starts it again,
     // the tester fails both, task 0 stays done, task 1 returns and its implementer pushes, the tester

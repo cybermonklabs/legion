@@ -42,6 +42,9 @@ module sim_deep {
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
   val measureDecreases = wf::measureDecreases
+  val versionEditable = wf::versionEditable
+  val versionOwned = wf::versionOwned
+  val versionReferences = wf::versionReferences
 
   val didMerge = wf::didMerge
   val didReturnAfterAttestation = wf::didReturnAfterAttestation
@@ -66,4 +69,5 @@ module sim_deep {
   val didSubstitute = wf::didSubstitute
   val didConfirm = wf::didConfirm
   val didLateDefect = wf::didLateDefect
+  val didVersion = wf::didVersion
 }

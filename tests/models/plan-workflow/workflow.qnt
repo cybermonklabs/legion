@@ -87,7 +87,11 @@ module workflow {
     "replay-ended-notice",   // R24
     "return-waits-fix",      // R7, R7a
     "add-wait-cycle",        // R10, R14
-    "version-wait-cycle"     // R14, R16
+    "version-wait-cycle",    // R14, R16
+    "version-add-wait-cycle",// R14, R16: delivery of an additional slot
+    "version-task-editable", // R16
+    "version-task-owner",    // R16
+    "version-references"     // R14: references to removed tasks
   )
   // A guard of rule `name` of RULES: `condition`, or true in a run that drops the rule.
   pure def rule(w: WorkflowState, name: str, condition: bool): bool = condition or name == w.info.drop
@@ -143,6 +147,12 @@ module workflow {
     // entry is accepted; each later entry is a proposal, unread by admission. With no proposals (in particular
     // every existing VERSIONS=0 plan) this is the constant empty list and no new action is enabled.
     versions: List[Proposal],
+    // A version-enabled setup reserves at most one additional task, with its fixed steps. This constant plan
+    // supplies slot identities and archived commit/session metadata; `info.tasks` and `present` remain accepted.
+    // With no version proposals this is [], so fixed-plan runs gain only a constant empty field.
+    slots: List[Plan],
+    // Witness-only: an accepted nonempty version change, not a restart or refusal. Constant false at VERSIONS=0.
+    versionChanged: bool,
     // The completion measure of this state (`measure`), a function of the rest: each step computes the
     // measure of the state it reaches alone and compares it with this one.
     measured: List[int]
@@ -228,6 +238,37 @@ module workflow {
     }
   }
 
+  // Override only the supplied keys, retaining runtime and metadata for dormant or removed slots.
+  pure def overlay(before, after) = after.keys().fold(before, (m, k) => m.put(k, after.get(k)))
+  pure def reservedPlan(r: Setup): Plan = r.proposals.foldl(r.plan, (p, v) =>
+    p.with("tasks", overlay(v.plan.tasks, p.tasks)).with("steps", overlay(v.plan.steps, p.steps)))
+  // Derive the accepted graph through the existing facts helper. Inactive map entries retain their last values:
+  // heads on another task or on main may still name their commits, and a removed stopped task keeps its session.
+  pure def extendFacts(before: Info, current: Info): Info = current
+    .with("taskOf", overlay(before.taskOf, current.taskOf))
+    .with("roleOf", overlay(before.roleOf, current.roleOf))
+    .with("assignedOf", overlay(before.assignedOf, current.assignedOf))
+    .with("posOf", overlay(before.posOf, current.posOf))
+    .with("stepsOf", overlay(before.stepsOf, current.stepsOf))
+    .with("implOf", overlay(before.implOf, current.implOf))
+    .with("positionsOf", overlay(before.positionsOf, current.positionsOf))
+    .with("ngroups", overlay(before.ngroups, current.ngroups))
+    .with("groupAt", overlay(before.groupAt, current.groupAt))
+    .with("targetsOf", overlay(before.targetsOf, current.targetsOf))
+    .with("attesters", overlay(before.attesters, current.attesters))
+    .with("attestedBy", overlay(before.attestedBy, current.attestedBy))
+    .with("needs", overlay(before.needs, current.needs))
+    .with("parent", overlay(before.parent, current.parent))
+    .with("parts", overlay(before.parts, current.parts))
+    .with("subtree", overlay(before.subtree, current.subtree))
+    .with("upstream", overlay(before.upstream, current.upstream))
+    .with("downstream", overlay(before.downstream, current.downstream))
+    .with("tracked", overlay(before.tracked, current.tracked))
+    .with("addBranch", overlay(before.addBranch, current.addBranch))
+    .with("firstImpl", overlay(before.firstImpl, current.firstImpl))
+    .with("lastImpl", overlay(before.lastImpl, current.lastImpl))
+    .with("freshAgent", maxInt(before.freshAgent, current.freshAgent))
+
   // R1, R14: no execution starts from a refused plan. A run lets in the one refusal that its fault
   // (DROP) drops: each refusal of the approved text has one. v37's refusal of two joined steps with one key
   // (plan_form.qnt, `joined-key`) has none.
@@ -269,10 +310,12 @@ module workflow {
     initSetup(planSetup(p, TEXTS.getOnlyElement()))
   }
   action initSetup(r) = {
-    val i = facts(r)
-    val ts = i.tasks
-    val ss = i.steps
     val b = r.bounds
+    val versioned = b.versions > 0 and r.proposals != []
+    val slots = if (versioned) reservedPlan(r) else r.plan
+    val i = if (slots == r.plan) facts(r) else extendFacts(facts(r.with("plan", slots)), facts(r))
+    val ts = taskIds(slots)
+    val ss = stepIds(slots)
     val initial = {
       info: i, phase: ts.mapBy(_ => Wait), pos: ts.mapBy(_ => -1),
       head: ts.mapBy(_ => Set()), startHead: ts.mapBy(_ => Set()), base: ts.mapBy(_ => Set()),
@@ -290,12 +333,19 @@ module workflow {
       present: i.initial,
       repairing: Set(), announce: Set(), paused: Set(), restarted: Set(),
       tookHead: false, joinedReturn: false, nextChanged: false,
+      versionChanged: false,
       sent: ts.mapBy(_ => noOffer), toTell: ts.mapBy(_ => noOffer), probeBack: ts.mapBy(_ => noProbe),
-      versions: if (b.versions == 0 or r.proposals == []) [] else [{ owner: 0, plan: r.plan }].concat(r.proposals),
+      versions: if (not(versioned)) [] else [{ owner: 0, plan: r.plan, present: i.initial }].concat(r.proposals),
+      slots: if (versioned) [slots] else [],
       measured: List()
     }
     all {
       setups.contains(r),
+      taskIds(slots).exclude(taskIds(r.plan)).size() <= 1,
+      not(versioned) or taskIds(slots).forall(t => {
+        val parent = slots.tasks.get(t).parent
+        parent == -1 or (taskIds(slots).contains(parent) and slots.tasks.get(parent).sub)
+      }),
       state' = initial.with("measured", measure(initial)),
       viol' = Set()
     }
@@ -1083,31 +1133,59 @@ module workflow {
   }
   action stop(t) = all { othersMayAct(state), doStop(t) }
 
-  // R14/R16: a setup supplies a finite sequence of actual candidate plans, not restarts. Delivery is an owner's
-  // act while the issue runs, spending the same bounded version budget as `restart`. The input bound keeps the
-  // task/step structure (`versionShape`); each candidate can change needs, merges and attestation targets.
-  // Admission never reads a candidate's refusals. In particular a future wait cycle does not reject the earlier
-  // valid plan. The accepted entry stays first after either answer, followed by proposals not delivered yet.
-  pure def canProposeVersion(w: WorkflowState): bool =
+  // R14/R16: proposals edit the actual accepted plan and its presence, using one extra reserved slot. Candidates
+  // must retain the parent of every retained descendant, including dormant R10 parts. A surviving task's dangling
+  // needs or attests is refused at delivery, not silently trimmed. Text-only versions have no representation here.
+  pure def canProposeVersion(w: WorkflowState): bool = {
     if (not(v40(w)) or w.left.versions == 0 or w.versions.length() <= 1) false
-    else w.present.exists(t => started(w, t)) and versionShape(w.versions[0].plan, w.versions[1].plan)
-  pure def changedTasks(before: Plan, after: Plan): Set[int] =
-    taskIds(before).filter(t => before.tasks.get(t) != after.tasks.get(t))
+    else {
+      val p = w.versions[1]
+      val ts = taskIds(p.plan)
+      w.present.exists(t => w.phase.get(t) != Wait) and versionShape(w.slots[0], p.plan) and
+        p.present.subseteq(ts) and initialTasks(p.plan).subseteq(p.present) and
+        w.present.intersect(ts).subseteq(p.present) and ts.exclude(taskIds(w.versions[0].plan)).subseteq(p.present)
+    }
+  }
+  // A task's definition includes its steps, not only its task record. Compare both step membership and the
+  // complete StepDef values so a newly reserved step, a removed step or a changed definition is authorized as
+  // a change of that step's task. The same semantic diff observes actual accepted transitions in the monitors.
+  pure def changedTasks(before: Plan, after: Plan): Set[int] = taskIds(before).filter(t => {
+    if (not(taskIds(after).contains(t))) true
+    else if (before.tasks.get(t) != after.tasks.get(t)) true
+    else {
+      val oldSteps = taskSteps(before, t)
+      val newSteps = taskSteps(after, t)
+      if (oldSteps != newSteps) true else oldSteps.exists(s => before.steps.get(s) != after.steps.get(s))
+    }
+  })
+  pure def referencesPresent(p: Plan): bool = taskIds(p).forall(t => {
+    val d = p.tasks.get(t)
+    d.needs.subseteq(taskIds(p)) and (not(d.hasAttests) or d.attests.subseteq(taskIds(p))) and
+      (if (d.parent == -1) true else if (not(taskIds(p).contains(d.parent))) false else p.tasks.get(d.parent).sub)
+  })
+  pure def parentsPresent(p: Plan, present: Set[int]): bool =
+    present.forall(t => p.tasks.get(t).parent == -1 or present.contains(p.tasks.get(t).parent))
   pure def versionRefusals(w: WorkflowState): Set[str] = {
     val before = w.versions[0].plan
     val proposal = w.versions[1]
     val after = proposal.plan
     val changed = changedTasks(before, after)
-    // R16: a structural change is allowed only on an unstarted or stopped task written by this owner. Text is
-    // outside Plan's representation; these candidates cannot use the text-only exception to change waits.
-    val immutable = changed.exists(t => owner(before, t) != proposal.owner or
-      not(Set(Wait, Stopped).contains(w.phase.get(t))))
-    // R14 also refuses a newly added attestation of a task already done, even on an otherwise editable task.
-    val doneTarget = stepIds(after).exists(s =>
-      targets(after, s).exclude(targets(before, s)).exists(t => w.phase.get(t) == Done))
-    val cycleFault = rule(w, "version-wait-cycle", false)
-    refusalsAt(after, w.info.text, w.present).exclude(if (cycleFault) Set("wait-cycle") else Set())
-      .union(addIf(immutable, "version-task")).union(addIf(doneTarget, "attests-done"))
+    val additions = taskIds(after).exclude(taskIds(before)).union(proposal.present.exclude(w.present))
+    val editable = changed.forall(t => Set(Wait, Stopped).contains(w.phase.get(t)))
+    val owned = changed.forall(t => owner(before, t) == proposal.owner) and
+      additions.forall(t => owner(w.slots[0], t) == proposal.owner)
+    val doneTarget = stepIds(after).exists(s => {
+      val previous = if (stepIds(before).contains(s)) targets(before, s) else Set()
+      targets(after, s).exclude(previous).exists(t => w.phase.get(t) == Done)
+    })
+    val cycleFault = rule(w, "version-wait-cycle", false) or
+      (taskIds(after).exclude(taskIds(before)) != Set() and rule(w, "version-add-wait-cycle", false))
+    refusalsAt(after, w.info.text, proposal.present).exclude(if (cycleFault) Set("wait-cycle") else Set())
+      .union(addIf(not(rule(w, "version-task-editable", editable)), "version-task"))
+      .union(addIf(not(rule(w, "version-task-owner", owned)), "version-owner"))
+      .union(addIf(not(rule(w, "version-references", referencesPresent(after) and parentsPresent(after, proposal.present))),
+        "version-reference"))
+      .union(addIf(doneTarget, "attests-done"))
   }
   // The restart effect shared by the unchanged-plan restart and an accepted edit of a stopped task. It does not
   // spend a second version or change an agent's session.
@@ -1139,8 +1217,14 @@ module workflow {
           name: "", plan: proposal.plan, text: w.info.text, bounds: w.info.bounds,
           reduce: w.info.reduce, twins: w.info.twins, proposals: []
         }
-        val stopped = changedTasks(w.versions[0].plan, proposal.plan).filter(t => w.phase.get(t) == Stopped)
-        recordStep(restartTasks(delivered.with("info", facts(r)), stopped), "proposeVersion", arg(proposal.owner))
+        val stopped = changedTasks(w.versions[0].plan, proposal.plan).intersect(proposal.present)
+          .union(taskIds(proposal.plan).exclude(taskIds(w.versions[0].plan)))
+          .filter(t => w.phase.get(t) == Stopped)
+        val applied = delivered.with("info", extendFacts(w.info, facts(r))).with("present", proposal.present)
+          .with("versionChanged", w.versionChanged or (WITNESS_FLAGS and
+            (changedTasks(w.versions[0].plan, proposal.plan) != Set() or
+              taskIds(proposal.plan).exclude(taskIds(w.versions[0].plan)) != Set() or proposal.present != w.present)))
+        recordStep(restartTasks(applied, stopped), "proposeVersion", arg(proposal.owner))
       }
     }
   }
@@ -1431,6 +1515,11 @@ module workflow {
   }
   pure def lexLess(a: List[int], b: List[int]): bool =
     a.indices().exists(i => a[i] < b[i] and a.indices().forall(j => j < i implies a[j] == b[j]))
+  // Observe the accepted state after delivery, not the refusal guard or the pending proposal.
+  pure def acceptedVersion(before: WorkflowState, after: WorkflowState, label: str): bool =
+    if (label != "proposeVersion") false else before.versions[0] != after.versions[0]
+  pure def deliveredEdits(before: WorkflowState, after: WorkflowState): Set[int] =
+    changedTasks(before.versions[0].plan, after.versions[0].plan)
   pure def broken(before: WorkflowState, after: WorkflowState, label: str, args: Args): Set[str] = {
     val ts = after.info.tasks
     val ss = after.info.steps
@@ -1474,6 +1563,17 @@ module workflow {
         (label == "reportDefect" and before.phase != after.phase)),
       ("closeOnlyWhenDone", not(before.closed) and after.closed and
         (not(allDone(after)) or not(allCiPass(after)) or after.defects != 0)),
+      ("versionEditable", if (not(acceptedVersion(before, after, label))) false else
+        deliveredEdits(before, after).exists(t => not(Set(Wait, Stopped).contains(before.phase.get(t))))),
+      ("versionOwned", if (not(acceptedVersion(before, after, label))) false else {
+        val old = before.versions[0].plan
+        val now = after.versions[0]
+        deliveredEdits(before, after).exists(t => owner(old, t) != now.owner) or
+          taskIds(now.plan).exclude(taskIds(old)).union(after.present.exclude(before.present))
+            .exists(t => owner(after.slots[0], t) != now.owner)
+      }),
+      ("versionReferences", if (not(acceptedVersion(before, after, label))) false else
+        not(referencesPresent(after.versions[0].plan) and parentsPresent(after.versions[0].plan, after.present))),
       // Every step makes the completion measure smaller: each state stores its own (`measured`).
       ("measure", not(lexLess(after.measured, before.measured)))
     )
@@ -1519,12 +1619,22 @@ module workflow {
         else if (keepRead) w.rep.get(s) else w.rep.get(s).with("rd", Set())
       }))
   }
+  // normalize intentionally projects fixed-plan maps onto their domains. Version slots have a larger lifetime
+  // domain: preserve inactive entries and fix reservations without changing normalization on accepted tasks.
+  pure def retainSlots(candidate: WorkflowState, normalized: WorkflowState): WorkflowState =
+    if (candidate.slots == [] or (candidate.info.tasks == candidate.phase.keys() and
+        candidate.info.steps == candidate.rep.keys())) normalized else normalized
+      .with("ci", overlay(candidate.ci, normalized.ci))
+      .with("base", overlay(candidate.base, normalized.base))
+      .with("probeBack", overlay(candidate.probeBack, normalized.probeBack))
+      .with("rep", overlay(candidate.rep, normalized.rep))
+      .with("fixedAt", normalized.fixedAt.union(candidate.fixedAt.exclude(candidate.info.tasks)))
   pure def stalePass(w) = w.passes.exists(v => not(w.head.get(v.target).subseteq(v.rd)))
   pure def agentWait(w) = w.info.steps.exists(s => w.sst.get(s) == Ready and
     not(w.paused.contains(task(w, s))) and not(freeExcept(w, proposedAgent(w, s), Set())))
   action recordStep(candidate, label, args) = {
     val captured = captureCertificates(state, candidate)
-    val normal = normalize(state, captured).with("tookHead", WITNESS_FLAGS and label == "takeHead")
+    val normal = retainSlots(captured, normalize(state, captured)).with("tookHead", WITNESS_FLAGS and label == "takeHead")
       .with("nextChanged", WITNESS_FLAGS and label == "nextChange")
       .with("joinedReturn", WITNESS_FLAGS and label == "settle" and captured.joinedReturn)
     // With the reduction, a task whose last step just passed, at an unchanged head, holds the CI pass that may
@@ -1568,6 +1678,10 @@ module workflow {
   // INFRA-6542 R2: Retro and close
   invariant oneRetroPerMerge = not(viol.contains("oneRetroPerMerge"))
   invariant closeOnlyWhenDone = not(viol.contains("closeOnlyWhenDone"))
+  // R14/R16: separate, consumer-visible checks of accepted versions, including changes and removals.
+  invariant versionEditable = not(viol.contains("versionEditable"))
+  invariant versionOwned = not(viol.contains("versionOwned"))
+  invariant versionReferences = not(viol.contains("versionReferences"))
   // INFRA-6542 R2: Completion. State predicates, evaluated in every state including init.
   invariant completion = state.closed or stoppedAndTold(state) or workEnabled(state)
   invariant noSilentStuck = state.closed or state.notices != Set() or workEnabled(state)
@@ -1616,4 +1730,5 @@ module workflow {
   val didConfirm = state.info.tasks.exists(t => state.probe.get(t) != Set() and
     state.probe.get(t).forall(s => state.sst.get(s) == Reported and state.rep.get(s).ok))
   val didLateDefect = state.notices.exists(n => n._2 == "late-defect")
+  val didVersion = state.versionChanged
 }

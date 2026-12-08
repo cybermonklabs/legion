@@ -2833,9 +2833,8 @@ const SHARD_TEXTS = ["approved"] as const satisfies readonly ModelText[];
 type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
- * The `hold` properties that every shard's main module and every per-text module (gen/texts.ts) declare, each by its
- * name: the `hold` properties of README.md's table of properties, which the deeper run's TLC checks on a shard. The
- * generator reads no README, so the list is here; `families.test.ts` checks it against the README's table.
+ * The original R2 `hold` properties of README.md's table. Every shard and per-text module declares these and
+ * VERSION_HOLDS below. The generator reads no README; families.test.ts checks this R2 list against its table.
  */
 export const SHARD_HOLDS = [
   "attestedDone",
@@ -2855,6 +2854,9 @@ export const SHARD_HOLDS = [
   "attestedMergeOnFixtures",
   "measureDecreases",
 ];
+
+/** Additional R14/R16 transition properties: each has an independent accepted-state monitor and planted fault. */
+export const VERSION_HOLDS = ["versionEditable", "versionOwned", "versionReferences"];
 
 /**
  * The `violate` properties of README.md's table of properties, each by its name, which the main module of one plan
@@ -2940,7 +2942,7 @@ function renderShardMain(
     "  action step = wf::step",
     "",
     "  // Each `hold` property, by its name: a check names the ones it checks (`--invariants`).",
-    ...SHARD_HOLDS.map((name) => `  val ${name} = wf::${name}`),
+    ...[...SHARD_HOLDS, ...VERSION_HOLDS].map((name) => `  val ${name} = wf::${name}`),
     ...(SHARD_KEEPS[text].length === 0
       ? []
       : [
@@ -3197,7 +3199,7 @@ function renderPlanMain(
     "  action step = wf::step",
     "",
     "  // Each `hold` property and each `violate` property, by its name: a check names the ones it checks.",
-    ...[...SHARD_HOLDS, ...VIOLATES].map((name) => `  val ${name} = wf::${name}`),
+    ...[...SHARD_HOLDS, ...VERSION_HOLDS, ...VIOLATES].map((name) => `  val ${name} = wf::${name}`),
     "}",
     "",
   ].join("\n");

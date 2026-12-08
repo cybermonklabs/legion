@@ -6,9 +6,9 @@ module plan_form {
     attests: Set[int], hasAttests: bool, added: bool
   }
   type Plan = { name: str, tasks: int -> TaskDef, steps: int -> StepDef }
-  // A bounded later version, given by its owner. Setups list proposals in delivery order; init reads only the
-  // accepted plan. The version slice changes waits on the same task/step structure (`versionShape` below).
-  type Proposal = { owner: int, plan: Plan }
+  // A bounded later version, given by its owner. `present` is the candidate's current task graph, separate from
+  // the dormant R10 parts that its plan may reserve. Initial admission never reads the proposed graph.
+  type Proposal = { owner: int, plan: Plan, present: Set[int] }
   type Shape = {
     tasks: int, parts: int, depth: int, steps: int, sharedKeys: int,
     separateMerges: int, longestChain: int
@@ -96,17 +96,20 @@ module plan_form {
   pure def restrict(p: Plan, ts: Set[int]): Plan = p.with("tasks", ts.mapBy(t => p.tasks.get(t)))
     .with("steps", stepIds(p).filter(s => ts.contains(p.steps.get(s).task)).mapBy(s => p.steps.get(s)))
 
-  // The later-version bound: tasks, steps, owners and part reservations stay fixed. Needs, separate merges and
-  // explicit attestation targets may change, so a proposal can introduce waits that the accepted plan did not have.
-  // Adding/removing tasks, changing steps and text-only versions are outside this slice; R10's added parts and
-  // R16's existing restart remain separate actions. This is an input bound, not an additional refusal of R14.
-  pure def versionShape(before: Plan, after: Plan): bool =
-    taskIds(before) == taskIds(after) and before.steps == after.steps and taskIds(before).forall(t => {
-      val d = before.tasks.get(t)
-      val n = after.tasks.get(t)
-      d.with("needs", n.needs).with("merges", n.merges).with("attests", n.attests)
-        .with("hasAttests", n.hasAttests) == n
-    })
+  // R16's finite universe reserves at most one additional task and all StepDefs named by the input proposals.
+  // Each step ID keeps its first declared definition. The initial plan may omit reserved steps on an existing
+  // task; a candidate contains every reserved step of each task it retains. Such additions are task changes
+  // subject to R16, not exemptions. There is no separate numeric step-slot bound. Parent/sub-owner identities
+  // stay fixed; needs, merges and attests may change. R14 refuses dangling descendants/references at delivery.
+  // Text-only versions are outside Plan's representation, not a refusal of the running-task text rule.
+  pure def versionShape(slots: Plan, after: Plan): bool =
+    taskIds(after).subseteq(taskIds(slots)) and after.steps == restrict(slots, taskIds(after)).steps and
+      taskIds(after).forall(t => {
+        val d = slots.tasks.get(t)
+        val n = after.tasks.get(t)
+        d.with("needs", n.needs).with("merges", n.merges).with("attests", n.attests)
+          .with("hasAttests", n.hasAttests) == n
+      })
 
   // F-D: the early-start arm of first/fixes.go:waitCycle. Its L(t) is the
   // last-group report barrier, and its M(t) is finalization (including merge).

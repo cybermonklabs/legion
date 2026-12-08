@@ -151,6 +151,36 @@ module faults_test {
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_CYCLE],
     DROP = "version-wait-cycle", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vwcr from "./workflow"
+  pure val VERSION_ADD_CYCLE = FIXTURES.select(r => r.name == "version-add-cycle")[0]
+  pure val VERSION_EDITABLE = FIXTURES.select(r => r.name == "version-editable")[0]
+  pure val VERSION_OWNER = FIXTURES.select(r => r.name == "version-owner")[0]
+  pure val VERSION_REFERENCE = FIXTURES.select(r => r.name == "version-reference")[0]
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_ADD_CYCLE.with("reduce", false)],
+    DROP = "version-add-wait-cycle", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vac from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_ADD_CYCLE],
+    DROP = "version-add-wait-cycle", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vacr from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_EDITABLE.with("reduce", false)],
+    DROP = "version-task-editable", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as ved from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_EDITABLE],
+    DROP = "version-task-editable", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vedr from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_OWNER.with("reduce", false)],
+    DROP = "version-task-owner", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as von from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_OWNER],
+    DROP = "version-task-owner", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vonr from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_REFERENCE.with("reduce", false)],
+    DROP = "version-references", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vrf from "./workflow"
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_REFERENCE],
+    DROP = "version-references", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vrfr from "./workflow"
+  action addedVersionCiPassed(t) = if (vacr::state.ci.get(t) == "pass")
+    all { vacr::state' = vacr::state, vacr::viol' = vacr::viol } else vacr::ciReport(t, "pass")
   // As in deep_fault: accept either CI choice of reduction R1, without inserting a workflow act.
   action versionCiPassed(t) = if (vwcr::state.ci.get(t) == "pass")
     all { vwcr::state' = vwcr::state, vwcr::viol' = vwcr::viol } else vwcr::ciReport(t, "pass")
@@ -656,4 +686,32 @@ module faults_test {
     .then(vwcr::proposeVersion).then(vwcr::pass(0, true)).then(vwcr::settle(0)).then(versionCiPassed(0))
     .then(vwcr::proposeVersion).then(vwcr::pass(1, true)).then(vwcr::settle(1)).then(versionCiPassed(1))
     .expect(not(vwcr::completion))
+
+  run versionAddedCycleTest = vac::initSetup(VERSION_ADD_CYCLE.with("reduce", false))
+    .then(vac::startTask(0)).then(vac::startTask(1)).then(vac::acquire(0)).then(vac::acquire(1))
+    .then(vac::pass(0, true)).then(vac::settle(0)).then(vac::ciReport(0, "pass")).then(vac::proposeVersion)
+    .then(vac::pass(1, true)).then(vac::settle(1)).then(vac::startTask(3)).then(vac::acquire(3))
+    .then(vac::ciReport(1, "pass")).then(vac::pass(3, false)).then(vac::settle(3)).then(vac::lastDone(3))
+    .then(vac::ciReport(3, "pass")).expect(not(vac::completion))
+  run versionAddedCycleReducedTest = vacr::initSetup(VERSION_ADD_CYCLE)
+    .then(vacr::startTask(0)).then(vacr::startTask(1)).then(vacr::acquire(0)).then(vacr::acquire(1))
+    .then(vacr::pass(0, true)).then(vacr::settle(0)).then(addedVersionCiPassed(0)).then(vacr::proposeVersion)
+    .then(vacr::pass(1, true)).then(vacr::settle(1)).then(vacr::startTask(3)).then(vacr::acquire(3))
+    .then(addedVersionCiPassed(1)).then(vacr::pass(3, false)).then(vacr::settle(3)).then(vacr::lastDone(3))
+    .then(addedVersionCiPassed(3)).expect(not(vacr::completion))
+  // Each removal is an offered owner action with the rule enabled or dropped. Only acceptance differs.
+  run versionEditableTest = ved::initSetup(VERSION_EDITABLE.with("reduce", false))
+    .then(ved::startTask(0)).then(ved::acquire(0)).then(ved::proposeVersion).expect(not(ved::versionEditable))
+  run versionEditableReducedTest = vedr::initSetup(VERSION_EDITABLE)
+    .then(vedr::startTask(0)).then(vedr::startTask(1)).then(vedr::acquire(0))
+    .then(vedr::proposeVersion).expect(not(vedr::versionEditable))
+  run versionOwnedTest = von::initSetup(VERSION_OWNER.with("reduce", false))
+    .then(von::startTask(0)).then(von::acquire(0)).then(von::proposeVersion).expect(not(von::versionOwned))
+  run versionOwnedReducedTest = vonr::initSetup(VERSION_OWNER)
+    .then(vonr::startTask(0)).then(vonr::acquire(0))
+    .then(vonr::proposeVersion).expect(not(vonr::versionOwned))
+  run versionReferencesTest = vrf::initSetup(VERSION_REFERENCE.with("reduce", false))
+    .then(vrf::startTask(2)).then(vrf::acquire(2)).then(vrf::proposeVersion).expect(not(vrf::versionReferences))
+  run versionReferencesReducedTest = vrfr::initSetup(VERSION_REFERENCE)
+    .then(vrfr::startTask(2)).then(vrfr::acquire(2)).then(vrfr::proposeVersion).expect(not(vrfr::versionReferences))
 }

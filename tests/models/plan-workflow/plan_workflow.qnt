@@ -15,10 +15,9 @@ module plan_workflow {
     K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0,
     WITNESS_FLAGS = true) as wf from "./workflow"
 
-  // The weight of each setup of SETUPS that weighs more than 1: init picks a setup in proportion
-  // to its weight, so that the fast check's simulator call reached v37's breaks of attestedMerge and
-  // oneRetroPerMerge (findings 7 and 2) often enough while keeping every witness reached, and TLC
-  // starts from the same setups with no weight in state.
+  // The weights retained for the approved text's fixed-seed witness sampling. Only approved runs here; v37's
+  // findings run in workflow_test.qnt, not in the fast check's simulator. TLC starts from the same setups without
+  // a weight in state.
   pure val WEIGHTS: str -> int = Map(
     "done-target-refused" -> 225,
     "retro-refused" -> 12,
@@ -64,6 +63,9 @@ module plan_workflow {
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
   val measureDecreases = wf::measureDecreases
+  val versionEditable = wf::versionEditable
+  val versionOwned = wf::versionOwned
+  val versionReferences = wf::versionReferences
 
   val didMerge = wf::didMerge
   val didReturnAfterAttestation = wf::didReturnAfterAttestation
@@ -88,4 +90,5 @@ module plan_workflow {
   val didSubstitute = wf::didSubstitute
   val didConfirm = wf::didConfirm
   val didLateDefect = wf::didLateDefect
+  val didVersion = wf::didVersion
 }
