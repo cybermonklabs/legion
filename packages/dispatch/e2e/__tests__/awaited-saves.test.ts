@@ -156,6 +156,12 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       reason:
         "Unsubscribing a session from an artifact writes no relation read by the backlink count.",
     },
+  "features/inbox/DefinePopover.tsx#DefinePopover|api.defineWords|POST /api/v1/definitions|words,<dynamic>":
+    {
+      countChanging: false,
+      reason:
+        "POST /api/v1/definitions writes the person's definition and their Define use (the definitions and word_questions tables) and appends no event, node, tuple or reference the backlink count reads.",
+    },
 
   // Conversation, composers, messages, comment edits
   "features/conversation/ConversationTab.tsx#ConversationReply|api.createMessageDelivery|POST /api/v1/messages/{id}/deliveries|<none>":
