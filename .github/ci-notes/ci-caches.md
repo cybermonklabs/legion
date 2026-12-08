@@ -549,8 +549,11 @@ Go version (restore-keys). It saves only on a miss of the exact key in a push, s
 workflow_dispatch run: a run of any other event (pull_request, pull_request_target, merge_group,
 issue_comment, workflow_run and the rest) may hold another person's code, so it restores the entry
 and never saves it. The workflow's push to main is where the entry lands in the scope every later
-run reads. check-ci-filters.sh's cache-family rule reads the workflow's own actions/cache steps and
-not a composite action's, so it holds nothing of these two families; the "Caches" paragraph of
+run reads. check-ci-filters.sh's cache-family rule reads each restore of a composite action once
+for every step that uses the action, with the inputs that step gives it or the action's defaults
+for them, and holds its key and paths to a fill workflow's save of its family. No fill workflow
+saves either of these families: each action's own save writes its family, so of these two the
+rule holds only that a save writes each. The "Caches" paragraph of
 .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs is the record
 of their restores and saves.
 

@@ -1491,8 +1491,12 @@ of that Go version), and the ci-caches.yaml job of the action's name fills it on
 action saves only in a push, schedule or workflow_dispatch run, so within this workflow, which
 runs on no push, only a dispatched or a scheduled run can save it (the bypass check dispatches
 one at main), only on a miss of the exact key, and into the scope of the ref it ran
-on. check-ci-filters.sh's cache-family rule reads a workflow's own actions/cache steps and not a
-composite action's, so this paragraph is the one record of the two actions' restores and saves.
+on. check-ci-filters.sh's cache-family rule reads each restore of a composite action once for every
+step that uses the action, with the inputs that step gives it or the action's defaults for them,
+and holds its key and paths to a fill workflow's save of its family. No fill workflow saves either
+of these two families, since each action's own save writes its family, so of these two the rule
+holds only that a save writes each, and this paragraph is the record of when the two actions
+restore and save them.
 
 Runners: a job of this workflow, or of a workflow it calls, runs on ubuntu-24.04-arm unless it
 needs an x86_64 machine, and runs on ubuntu-24.04 then. The two pools queue apart, and both
