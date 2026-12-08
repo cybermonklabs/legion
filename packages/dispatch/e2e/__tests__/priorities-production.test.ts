@@ -42,6 +42,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
+import {
+  activatePhaseTracing,
+  isPhaseTracingActive,
+  phase,
+  traceError,
+  traceMs,
+} from "../../../../../phase-trace";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
@@ -202,14 +209,21 @@ interface Look extends Printed {
 
 /** One look: the script run from the package root with the stand-ins of `production` in its
  *  environment, the required inputs with `inputs` over them (an undefined one taken away), and
- *  `label` as DISPATCH_E2E_CASE. */
+ *  `label` as DISPATCH_E2E_CASE. While the diagnostic phase trace is active, which only the
+ *  torn-line row turns on (`activatePhaseTracing`), it records its fixture setup, its run's
+ *  outcome and each read of what the stand-ins recorded (`recordedRead`); every other row's look
+ *  records nothing. */
 async function look(
   label: string,
   production: Production,
   inputs: Readonly<Record<string, string | undefined>> = {}
 ): Promise<Look> {
+  phase("look.directory.enter", { label });
   const dir = directories();
+  phase("look.directory.exit", { label });
+  phase("look.standIns.enter", { label });
   const functions = standIns(dir, production);
+  phase("look.standIns.exit", { label });
   const run = await runBounded({
     argv: ["bash", "e2e/acceptance/priorities-production.sh"],
     bound: "short",
@@ -217,14 +231,33 @@ async function look(
     env: lookEnv(label, functions, { ...requiredInputs, ...inputs }),
     from: import.meta.url,
   });
-  return {
+  phase("look.run.returned", { label, code: run.code });
+  const read = {
     ...printed(run),
-    requests: curlRequests(dir),
-    gh: recorded(dir, "gh-calls"),
-    gcloud: gcloudCalls(dir),
-    date: recorded(dir, "date-calls"),
-    sleeps: recorded(dir, "sleeps"),
+    requests: recordedRead("curl-calls", () => curlRequests(dir)),
+    gh: recordedRead("gh-calls", () => recorded(dir, "gh-calls")),
+    gcloud: recordedRead("gcloud-calls", () => gcloudCalls(dir)),
+    date: recordedRead("date-calls", () => recorded(dir, "date-calls")),
+    sleeps: recordedRead("sleeps", () => recorded(dir, "sleeps")),
   };
+  phase("look.exit", { label });
+  return read;
+}
+
+/** `read`, one read of what a look's stand-ins recorded in `file`. While the diagnostic phase
+ *  trace is active (`isPhaseTracingActive`) its time and the count it read are appended to the
+ *  trace; otherwise it is `read` alone. A read that throws still throws. */
+function recordedRead<T extends readonly unknown[]>(file: string, read: () => T): T {
+  if (!isPhaseTracingActive()) return read();
+  const began = performance.now();
+  try {
+    const value = read();
+    phase("look.read", { file, ms: traceMs(performance.now() - began), entries: value.length });
+    return value;
+  } catch (error) {
+    phase("look.read.threw", { file, error: traceError(error) });
+    throw error;
+  }
 }
 
 /** How many programs past the host a look ran: curl, gh and gcloud. */
@@ -1225,6 +1258,8 @@ test(
 test(
   "a line of the route without its user_agent, status, elapsed_ms and bytes cannot be measured, and is named by its time",
   async () => {
+    activatePhaseTracing({ row: "torn-line" });
+    phase("row.enter", { row: "torn-line" });
     const torn =
       'time=2026-11-25T09:15:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=user';
     const run = await look(
@@ -1232,6 +1267,7 @@ test(
       { log: [...fullLines(times(200, 50)), torn, ...summaryLines(times(200, 50))] },
       settled
     );
+    phase("row.assert.reach", { code: run.code });
     expect(
       {
         code: run.code,
@@ -1243,6 +1279,7 @@ test(
       },
       said(run)
     ).toEqual({ code: 2, reason: true, verdict: [], reads: 0 });
+    phase("row.assert.passed");
   },
   rowLimit("short")
 );

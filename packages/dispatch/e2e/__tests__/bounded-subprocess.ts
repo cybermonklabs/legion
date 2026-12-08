@@ -160,6 +160,34 @@ import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 
+// Diagnostic-only helper outside the disposable tree; transfer it beside tree/ with this copy.
+import {
+  isPhaseTracingActive,
+  phase,
+  phaseOf,
+  traceError,
+  traceMs,
+} from "../../../../../phase-trace";
+
+/** How many `runBounded` calls this process began, and each one's number by its `Running`, which
+ *  ties the kill's events to their run. */
+let runsBegun = 0;
+const runIds = new WeakMap<Running, number>();
+
+/** The CPU a child that ended used, its largest resident set and its context switches, for the
+ *  trace: none where the runtime gives no usage. */
+function usageOf(child: Pick<Subprocess, "resourceUsage">): Readonly<Record<string, unknown>> {
+  const usage = child.resourceUsage();
+  if (usage === undefined) return {};
+  return {
+    cpuUserUs: Number(usage.cpuTime.user),
+    cpuSystemUs: Number(usage.cpuTime.system),
+    maxRss: Number(usage.maxRSS),
+    voluntarySwitches: Number(usage.contextSwitches.voluntary),
+    involuntarySwitches: Number(usage.contextSwitches.involuntary),
+  };
+}
+
 /** The bound each kind of child is stopped at, in milliseconds. The header holds the reading
  *  behind each one. */
 export const bounds = Object.freeze({
@@ -226,18 +254,42 @@ export const pastDeadline = Symbol("past the deadline");
 
 /** Answers `answer` where it settles before `deadline`, a `performance.now()` reading, and
  *  `pastDeadline` where the deadline comes first. A rejection before the deadline rejects here.
- *  The timer is cleared either way. */
+ *  The timer is cleared either way. With `traced`, the phase trace records under that label the
+ *  timer's arm and due time, its callback where it fires, and the race's outcome. */
 export async function beforeDeadline<T>(
   answer: T | Promise<T>,
-  deadline: number
+  deadline: number,
+  traced?: string
 ): Promise<T | typeof pastDeadline> {
   const timeUp = Promise.withResolvers<typeof pastDeadline>();
-  const timer = setTimeout(
-    () => timeUp.resolve(pastDeadline),
-    Math.max(0, deadline - performance.now())
-  );
+  const delay = Math.max(0, deadline - performance.now());
+  const timer = setTimeout(() => {
+    if (traced !== undefined) {
+      phase("deadline.fired", {
+        label: traced,
+        due: traceMs(deadline),
+        late: traceMs(performance.now() - deadline),
+      });
+    }
+    timeUp.resolve(pastDeadline);
+  }, delay);
+  if (traced !== undefined) {
+    phase("deadline.armed", { label: traced, due: traceMs(deadline), delay: traceMs(delay) });
+  }
   try {
-    return await Promise.race([answer, timeUp.promise]);
+    const raced = await Promise.race([answer, timeUp.promise]);
+    if (traced !== undefined) {
+      phase("deadline.race", {
+        label: traced,
+        outcome: raced === pastDeadline ? "past" : "answer",
+      });
+    }
+    return raced;
+  } catch (error) {
+    if (traced !== undefined) {
+      phase("deadline.race", { label: traced, outcome: "rejected", error: traceError(error) });
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -473,15 +525,46 @@ function listedAt(entry: string, { own, root }: ProcTree): Listed | undefined {
   return step.value;
 }
 
-/** `listedAt`, each file read off this process's event loop (`procTextYielding`). */
+/** `listedAt`, each file read off this process's event loop (`procTextYielding`). With `reads`,
+ *  each file's read is counted and timed there for the phase trace (`PassReads`). */
 async function listedAtYielding(
   entry: string,
-  { own, root }: ProcTree
+  { own, root }: ProcTree,
+  reads?: PassReads
 ): Promise<Listed | undefined> {
-  const reads = entryReads(entry, own);
-  let step = reads.next();
-  while (step.done !== true) step = reads.next(await procTextYielding(root, entry, step.value));
+  const steps = entryReads(entry, own);
+  let step = steps.next();
+  while (step.done !== true) {
+    if (reads === undefined) {
+      step = steps.next(await procTextYielding(root, entry, step.value));
+    } else {
+      const file = step.value;
+      const began = performance.now();
+      const text = await procTextYielding(root, entry, file);
+      const took = performance.now() - began;
+      const count = reads[file];
+      count.n += 1;
+      if (text === undefined) count.none += 1;
+      if (text === "") count.empty += 1;
+      count.ms += took;
+      count.maxMs = Math.max(count.maxMs, took);
+      step = steps.next(text);
+    }
+  }
   return step.value;
+}
+
+/** What one pass of `processTableYielding` read of each kind of file, for the phase trace: how
+ *  many reads, how many found nothing (the process gone, or another user's environ), how many
+ *  read empty, and their summed and longest time in milliseconds. It counts no content. */
+type PassReads = Record<
+  ProcFile,
+  { n: number; none: number; empty: number; ms: number; maxMs: number }
+>;
+
+function passReads(): PassReads {
+  const fresh = () => ({ n: 0, none: 0, empty: 0, ms: 0, maxMs: 0 });
+  return { cgroup: fresh(), comm: fresh(), environ: fresh(), stat: fresh() };
 }
 
 /** Every process the machine lists, or undefined where neither `/proc` nor `ps` answers.
@@ -560,17 +643,38 @@ const entriesAtOnce = 16;
  *  rows are why this is exported. */
 export async function processTableYielding(tree = machineTree): Promise<Listed[] | undefined> {
   if (tree === undefined) return processTable();
+  const reads = isPhaseTracingActive() ? passReads() : undefined;
+  const began = performance.now();
+  phase("proc.pass.enter");
   const entries = await readdir(tree.root);
+  const readdirMs = performance.now() - began;
+  phase("proc.readdir.exit", { ms: traceMs(readdirMs), entries: entries.length });
   const listed: (Listed | undefined)[] = [];
   let next = 0;
   await Promise.all(
     Array.from({ length: entriesAtOnce }, async () => {
       for (let at = next++; at < entries.length; at = next++) {
-        listed[at] = await listedAtYielding(entries[at] as string, tree);
+        listed[at] = await listedAtYielding(entries[at] as string, tree, reads);
       }
     })
   );
-  return listed.filter((one): one is Listed => one !== undefined);
+  const table = listed.filter((one): one is Listed => one !== undefined);
+  if (reads !== undefined) {
+    phase("proc.pass.exit", {
+      readdirMs: traceMs(readdirMs),
+      passMs: traceMs(performance.now() - began),
+      entries: entries.length,
+      listed: table.length,
+      unknown: table.filter(({ unknown }) => unknown).length,
+      reads: Object.fromEntries(
+        Object.entries(reads).map(([file, count]) => [
+          file,
+          { ...count, ms: traceMs(count.ms), maxMs: traceMs(count.maxMs) },
+        ])
+      ),
+    });
+  }
+  return table;
 }
 
 /** The pids one child's kill takes from `table`: every process whose environment carries `token`,
@@ -698,10 +802,11 @@ function sigkill(pid: number): void {
  *  `execPause` before it reads again. `stopTree` answers each in one synchronous pass, and
  *  `stopTreeYielding` awaits each, so the two kills take the same processes in the same order. */
 function* killSteps(
-  { child, start, token }: Running,
+  run: Running,
   fromProc: boolean,
   signal: (pid: number) => void
 ): Generator<"read" | "pause", void, readonly Listed[] | undefined> {
+  const { child, start, token } = run;
   const alive = child.exitCode === null && child.signalCode === null;
   if (!alive && !fromProc) return;
   // The child's pid counts as killed from the start, so nothing but `child.kill` signals it.
@@ -720,6 +825,10 @@ function* killSteps(
       }
       killed.add(pid);
     }
+    if (isPhaseTracingActive()) {
+      const seeded = root !== undefined;
+      phase("kill.step", killStepCounts(run, reads, seeded, table, found, fresh, killed));
+    }
     if (!fromProc) break;
     if (fresh.length > 0) continue;
     const pending = table.some(
@@ -728,6 +837,42 @@ function* killSteps(
     if (!pending) break;
     yield "pause";
   }
+}
+
+/** What one read of a kill found, for the phase trace: counts alone, never a process's
+ *  environment. `pending` counts the unknown processes that keep the reads going, as `killSteps`
+ *  reads them: started at or after the child, and not signalled by this kill. */
+function killStepCounts(
+  run: Running,
+  read: number,
+  seeded: boolean,
+  table: readonly Listed[],
+  found: ReadonlySet<number>,
+  fresh: readonly number[],
+  killed: ReadonlySet<number>
+): Readonly<Record<string, unknown>> {
+  let unknown = 0;
+  let unknownSinceChild = 0;
+  let pending = 0;
+  for (const listed of table) {
+    if (!listed.unknown) continue;
+    unknown += 1;
+    if (listed.start < run.start) continue;
+    unknownSinceChild += 1;
+    if (!killed.has(listed.pid)) pending += 1;
+  }
+  return {
+    run: runIds.get(run),
+    read,
+    seeded,
+    table: table.length,
+    found: found.size,
+    fresh: fresh.length,
+    signalled: killed.size,
+    unknown,
+    unknownSinceChild,
+    pending,
+  };
 }
 
 /** Kills one bounded child and every process it started.
@@ -842,17 +987,62 @@ export async function stopTreeYielding(
     observe,
   }: YieldingCollaborators = {}
 ): Promise<void> {
+  const id = runIds.get(run);
+  const began = performance.now();
+  let reads = 0;
+  let pauses = 0;
+  // Diagnostic-only: the count of processes each read pass listed, null where neither `/proc`
+  // nor `ps` answered. Kept only while the trace is active, so a kill of another row or file
+  // does no more work than an uninstrumented one.
+  const listedCounts: (number | null)[] | undefined = isPhaseTracingActive() ? [] : undefined;
+  if (listedCounts !== undefined) {
+    phase("kill.enter", {
+      run: id,
+      fromProc,
+      alive: run.child.exitCode === null && run.child.signalCode === null,
+    });
+  }
   const steps = killSteps(run, fromProc, signal);
   let step = steps.next();
   while (step.done !== true) {
     if (step.value === "read") {
+      const at = performance.now();
+      phase("kill.read.enter", { run: id, read: reads });
       const table = await read();
+      if (listedCounts !== undefined) {
+        const listed = table === undefined ? null : table.length;
+        listedCounts.push(listed);
+        phase("kill.read", {
+          run: id,
+          read: reads,
+          ms: traceMs(performance.now() - at),
+          listed,
+        });
+      }
+      reads += 1;
       observe?.(table);
       step = steps.next(table);
     } else {
+      const at = performance.now();
       await pause();
+      phase("kill.pause", { run: id, pause: pauses, ms: traceMs(performance.now() - at) });
+      pauses += 1;
       step = steps.next();
     }
+  }
+  if (listedCounts !== undefined) {
+    // The processes this cleanup read, per pass and over all its passes; null where no pass
+    // listed a table.
+    const answered = listedCounts.filter((count): count is number => count !== null);
+    phase("kill.exit", {
+      run: id,
+      reads,
+      pauses,
+      ms: traceMs(performance.now() - began),
+      listedCounts,
+      maxListed: answered.length === 0 ? null : Math.max(...answered),
+      totalListed: answered.length === 0 ? null : answered.reduce((sum, count) => sum + count, 0),
+    });
   }
 }
 
@@ -1205,11 +1395,15 @@ async function drain(
 export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   const { argv, bound, cwd, env, from, relaysLines = false } = options;
   const started = performance.now();
+  const runId = ++runsBegun;
+  traceModule();
+  phase("run.enter", { run: runId, bound, boundMs: bounds[bound] });
   const token = crypto.randomUUID();
   const ancestors = process.env[tokensVariable];
   // No `detached`: the child stays in this process's process group, so a signal sent to that
   // group reaches it too. `bun test --parallel` ends its workers by their groups when it is
   // interrupted, and `bounded-subprocess.test.ts` holds that no child outlives that.
+  phase("run.spawn.before", { run: runId });
   const child = Bun.spawn([...argv], {
     cwd,
     env: {
@@ -1219,27 +1413,52 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
     stderr: "pipe",
     stdout: "pipe",
   });
+  phase("run.spawn.after", { run: runId, childPid: child.pid });
   // Read now, while the child is listed: the kill waits only on unknown processes that started
   // at or after it. A child the runtime reaped already reads as gone, and gets 0.
+  phase("run.stat.before", { run: runId });
   const stat = procfs ? procText("/proc", child.pid, "stat") : undefined;
   const start = stat === undefined ? 0 : Number(statFields(stat)[19] ?? 0);
+  phase("run.stat", { run: runId, procfs, read: stat !== undefined, start });
   const run: Running = { child, start, token };
+  runIds.set(run, runId);
   running.add(run);
+  phase("run.readers.before", { run: runId });
   const stdoutReader = child.stdout.getReader();
   const stderrReader = child.stderr.getReader();
+  phase("run.readers", { run: runId });
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
-  const whole = Promise.all([
-    child.exited,
-    drain(stdoutReader, stdoutChunks),
-    drain(stderrReader, stderrChunks),
-  ]);
+  const whole = phaseOf(
+    "run.whole",
+    Promise.all([
+      phaseOf("run.exited", child.exited, (code) => ({
+        run: runId,
+        code,
+        signal: child.signalCode,
+        ...usageOf(child),
+      })),
+      phaseOf("run.stdout.eof", drain(stdoutReader, stdoutChunks), () => ({
+        run: runId,
+        chars: stdoutChunks.reduce((total, chunk) => total + chunk.length, 0),
+      })),
+      phaseOf("run.stderr.eof", drain(stderrReader, stderrChunks), () => ({
+        run: runId,
+        chars: stderrChunks.reduce((total, chunk) => total + chunk.length, 0),
+      })),
+    ]),
+    () => ({ run: runId })
+  );
   let stuck = false;
   let stuckProcesses = "";
   // Read once the child and its pipes ended, before its kill; a stuck child throws instead.
   let endedAt = Number.NaN;
   try {
-    const settled = await beforeDeadline(whole, performance.now() + bounds[bound]);
+    const settled = await beforeDeadline(
+      whole,
+      performance.now() + bounds[bound],
+      `run-${runId}:bound`
+    );
     endedAt = Date.now();
     if (settled === pastDeadline) {
       stuck = true;
@@ -1248,7 +1467,11 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
           if (stuckProcesses === "") stuckProcesses = runningAtBound(run, table);
         },
       });
-      if ((await beforeDeadline(whole, performance.now() + pipeGrace)) === pastDeadline) {
+      if (
+        (await beforeDeadline(whole, performance.now() + pipeGrace, `run-${runId}:pipeGrace`)) ===
+        pastDeadline
+      ) {
+        phase("run.readers.cancel", { run: runId });
         // Each pending read ends as the end of its stream would; what each pipe carried so far
         // stays in its chunks.
         stdoutReader.cancel().catch(() => {});
@@ -1261,8 +1484,10 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
     // then this child leaves the set the exit listener kills. It stays in that set while its kill
     // reads, since the loop turns meanwhile and a signal may come. A child that exited is found by
     // its token here and never by its pid, which the runtime has reaped.
+    phase("run.cleanup.enter", { run: runId, stuck });
     if (!stuck) await stopTreeYielding(run);
     running.delete(run);
+    phase("run.cleanup.exit", { run: runId, stuck });
   }
   const ms = Math.round(performance.now() - started);
   const name = named({ argv, env, from });
@@ -1285,7 +1510,17 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
           ? ""
           : ` | exit ${child.exitCode}`);
   process.stderr.write(`${marker} ${name} | ${ms} ms${ended}\n`);
+  if (isPhaseTracingActive()) {
+    phase("run.cost", {
+      run: runId,
+      ms,
+      stuck,
+      exitCode: child.exitCode,
+      signal: child.signalCode,
+    });
+  }
   if (stuck) {
+    phase("run.throw", { run: runId });
     throw new Error(
       `the bounded child ${name} did not end inside the ${bound} bound of ${bounds[bound]} ms: ` +
         `it and every process it started were killed after ${ms} ms\n` +
@@ -1293,5 +1528,28 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
         `${wroteTo("stdout", stdout)}\n${wroteTo("stderr", stderr)}`
     );
   }
+  phase("run.return", { run: runId });
   return { code: await child.exited, endedAt, named: name, stderr, stdout };
+}
+
+/** Diagnostic-only: whether this process's trace holds `bounded.module` yet. */
+let moduleTraced = false;
+
+/** Diagnostic-only: records the unchanged bounds and this process's proc capabilities once, at
+ *  the first run that begins while the trace is active. The trace is off as this module loads
+ *  (`activatePhaseTracing`), so importing the module records nothing. */
+function traceModule(): void {
+  if (moduleTraced || !isPhaseTracingActive()) return;
+  moduleTraced = true;
+  phase("bounded.module", {
+    procfs,
+    ownCgroupRead: machineTree?.own !== undefined,
+    insideBoundedChild: process.env[tokensVariable] !== undefined,
+    short: bounds.short,
+    rowLimitShort: rowLimit("short"),
+    pipeGrace,
+    entriesAtOnce,
+    maxReads,
+    execPause,
+  });
 }

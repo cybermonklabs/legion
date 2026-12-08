@@ -13,6 +13,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 
+// Diagnostic-only helper outside the disposable tree; transfer it beside tree/ with this copy.
+import {
+  deactivatePhaseTracing,
+  isPhaseTracingActive,
+  phase,
+  traceMs,
+} from "../../../../phase-trace";
+
 /** What {@link temporaryDirectories} takes. */
 export type TemporaryDirectoriesOptions = {
   /**
@@ -176,13 +184,38 @@ export function temporaryDirectories(
   const root = options.root ?? tmpdir();
   const made: string[] = [];
   afterEach(async () => {
-    await removeEvery(made.splice(0));
+    phase("dirs.teardown.enter", { prefix, count: made.length });
+    try {
+      await removeEvery(made.splice(0));
+    } catch (error) {
+      phase("dirs.teardown.threw", {
+        prefix,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      endRowTrace(prefix);
+      throw error;
+    }
+    phase("dirs.teardown.exit", { prefix });
+    endRowTrace(prefix);
   }, NO_HOOK_LIMIT);
   return (suffix) => {
+    const began = performance.now();
+    phase("dirs.make.enter", { prefix });
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
     made.push(directory);
+    phase("dirs.make.exit", { prefix, ms: traceMs(performance.now() - began) });
     return directory;
   };
+}
+
+/**
+ * Diagnostic-only: the torn-line row of `priorities-production.test.ts` turns the phase trace on
+ * and leaves it on through its own `afterEach`, so the trace holds that row's directory teardown.
+ * The trace ends here, once `dirs.teardown.exit` or `dirs.teardown.threw` is recorded, so no later
+ * row or file the same process runs records anything.
+ */
+function endRowTrace(prefix: string): void {
+  if (prefix === "priorities-production" && isPhaseTracingActive()) deactivatePhaseTracing();
 }
 
 /**
@@ -279,6 +312,8 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
  */
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
+  const began = performance.now();
+  phase("dirs.remove.enter", { count: directories.length });
   const removal = await onHookClock(() =>
     spawnWithinAsync(
       {
@@ -289,6 +324,11 @@ async function removeEvery(directories: readonly string[]): Promise<void> {
       { cwd: import.meta.dir }
     )
   );
+  phase("dirs.remove.exit", {
+    count: directories.length,
+    exitCode: removal.exitCode,
+    ms: traceMs(performance.now() - began),
+  });
   if (removal.exitCode !== 0) {
     const said = removal.stderr.trim();
     throw new Error(
