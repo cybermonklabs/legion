@@ -60,6 +60,7 @@ func (g *knownLookupWrite) Write(p []byte) (int, error) {
 func (g *knownLookupWrite) open() { g.once.Do(func() { close(g.release) }) }
 
 func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
+	t.Parallel()
 	t.Run("a lookup held before its native timer", func(t *testing.T) {
 		const budget = 3 * time.Second
 		seed, public := testnats.User(t)
@@ -132,6 +133,7 @@ func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 }
 
 func TestAnUnopenedKnownSessionStoreWaitsForNoCache(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
