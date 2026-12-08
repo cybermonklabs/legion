@@ -20,6 +20,13 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
+Each also names its package's `go_directory` (bazel/go/srcs.bzl), declared once, among its
+`aspect_hints`, after any the caller gives: the .go files of the package's directory, whatever
+their build constraint, its test files among them, each of which the host go's package loader opens
+when it loads the package. go_srcs reads them through its aspect. An aspect hint reaches an aspect
+alone, so no compile of the package and no test's runfiles hold them, and a change to one reaches
+no native build or test.
+
 go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -44,6 +51,7 @@ load(
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
+load("//bazel/go:srcs.bzl", "go_directory")
 load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
 load("//bazel/sh:defs.bzl", "step_test")
 
@@ -77,13 +85,32 @@ def all_files():
             visibility = ["//visibility:public"],
         )
 
+# The aspect hint every Go rule of a package names: its directory's .go files (bazel/go/srcs.bzl).
+_GO_DIRECTORY = ":go_directory"
+
+def _with_go_directory(kwargs):
+    """kwargs with the package's go_directory, declared unless an earlier rule of the package
+    declared it, among its aspect_hints after the caller's own, and named there once."""
+    if not native.existing_rule("go_directory"):
+        go_directory(
+            name = "go_directory",
+            # The go command reads no file whose name starts with . or _ (`go help packages`).
+            srcs = native.glob(["*.go"], exclude = [".*", "_*"], allow_empty = True),
+        )
+    hints = list(kwargs.get("aspect_hints", []))
+    own = native.package_relative_label(_GO_DIRECTORY)
+    if own not in [native.package_relative_label(hint) for hint in hints]:
+        hints.append(_GO_DIRECTORY)
+    kwargs["aspect_hints"] = hints
+    return kwargs
+
 def go_library(**kwargs):
     all_files()
-    _go_library(**kwargs)
+    _go_library(**_with_go_directory(kwargs))
 
 def go_binary(**kwargs):
     all_files()
-    _go_binary(**kwargs)
+    _go_binary(**_with_go_directory(kwargs))
 
 def go_test(name, data = [], tools = None, env = {}, **kwargs):
     all_files()
@@ -92,7 +119,7 @@ def go_test(name, data = [], tools = None, env = {}, **kwargs):
         name = name,
         data = data + [":all_files", "//:bazel_pins"] + held.data + fetch_marker(name),
         env = env | held.env if held.env else env,
-        **kwargs
+        **_with_go_directory(kwargs)
     )
 
 def anchored(names):
@@ -116,13 +143,21 @@ def go_test_part(name, of, args, data = None, **kwargs):
     all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
     size, timeout and tags, unless the part gives its own. It also holds its own fetch marker
     (bazel/fetch/defs.bzl), beside `of`'s where it takes `of`'s data: a select in that data cannot
-    be taken apart, and the drill counts a target forced by its own marker alone."""
+    be taken apart, and the drill counts a target forced by its own marker alone. Its sources are
+    `of`'s, so it names `of`'s aspect hints, its package's go_directory among them, after its own."""
     base = native.existing_rule(of)
     if not base:
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+    hints = list(kwargs.get("aspect_hints", []))
+    named = [native.package_relative_label(hint) for hint in hints]
+    for hint in base.get("aspect_hints") or []:
+        if native.package_relative_label(hint) not in named:
+            hints.append(hint)
+    kwargs["aspect_hints"] = hints
+    _with_go_directory(kwargs)
     common = dict(
         name = name,
         srcs = base["srcs"],

@@ -733,22 +733,22 @@ STEP_TRANSITIVE_READS = [
     (
         "//docs/site:build",
         "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipherd (config.go, brokerMain) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
+        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipherd (config.go, brokerMain) whatever its build constraint, and Gazelle reads this one's tag as false, so it is in no go_library (the commands' go_srcs hold it as a file of cmd/cipherd's directory, bazel/go/srcs.bzl, and packages/envoy's go_tree holds it)",
     ),
     (
         "//docs/site:build",
         "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipher (codes.go, cliDir) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
+        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipher (codes.go, cliDir) whatever its build constraint, and Gazelle reads this one's tag as false, so it is in no go_library (the commands' go_srcs hold it as a file of cmd/cipher's directory, bazel/go/srcs.bzl, and packages/envoy's go_tree holds it)",
     ),
     (
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_source_guards_test",
         "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's go_tree holds it)",
+        "readBrokerReference, which TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers runs there, runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's tree holds it)",
     ),
     (
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_source_guards_test",
         "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipher whatever its build constraint (packages/envoy's go_tree holds it)",
+        "readBrokerReference, which TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers runs there, runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipher whatever its build constraint (packages/envoy's tree holds it)",
     ),
     (
         "//packages/envoy/cmd/cipher-refgen:cipher-refgen_test",
@@ -763,7 +763,7 @@ STEP_TRANSITIVE_READS = [
     (
         "//packages/envoy/cmd/cipherd:cipherd_test",
         "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "buildAgentSecretsWithTestTimeUnit (outage_test.go) builds cmd/cipher with -tags cipher_test_time_unit, which takes this file, and the go_srcs of cmd/cipher leave it out (cmd/cipher's go_files hold it)",
+        "buildAgentSecretsWithTestTimeUnit (outage_test.go) builds cmd/cipher with -tags cipher_test_time_unit, which takes this file, a file of no go_library (cipherd's go_srcs of cmd/cipher hold it as a file of its directory, bazel/go/srcs.bzl, and cmd/cipher's go_files hold it)",
     ),
     (
         "//packages/envoy/scripts:dispatch_head_build",

@@ -1321,10 +1321,13 @@ go_srcs(
 )
 
 # The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
-# the image, so Bazel compiles nothing of it on the host).
+# the image, so Bazel compiles nothing of it on the host). The root .dockerignore drops every
+# _test.go file of packages/envoy from that build's context, so no Go loader there opens one, and
+# the go_srcs holds none (test_files, bazel/go/srcs.bzl).
 # keep
 go_srcs(
     name = "merge_window_go_srcs",
+    test_files = False,
     deps = ["//packages/envoy/cmd/merge-window"],
 )
 

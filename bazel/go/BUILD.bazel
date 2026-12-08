@@ -5,6 +5,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The race build of a Go rule: the race configuration of .bazelrc (build:race), or a go_test whose
+# race attribute is "on" (rules_go's transition sets the flag for the target itself). A target
+# whose reads differ in that build selects on it.
+config_setting(
+    name = "race",
+    flag_values = {"@rules_go//go/config:race": "True"},
+    visibility = ["//visibility:public"],
+)
+
 # The status command of daemon-go's merge-order targets (--workspace_status_command), which the
 # flags of their configuration in .github/ci/configurations.json name, held by the step target
 # //.github/ci/jobs:daemon-go_steps.
