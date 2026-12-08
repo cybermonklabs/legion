@@ -1067,4 +1067,20 @@ SH
 run_check "$root"
 check "a here-document retained in a file passes" "$(is "$status" 0)"
 
+echo "case: a bash -c string retains or prints the stderr-only guard's stdout"
+root=$(fixture shell-string-log "$(cat <<'SH'
+bash -c '. .github/scripts/ci-log-guard.sh; echo "$(ci_log_guard_stderr curl -sS https://example.invalid)"'
+SH
+)")
+run_check "$root"
+check "a shell string printing the captured stdout fails" "$(is "$status" 1)"
+check "naming the stderr-only guard whose stdout reaches the log" \
+  "$(contains "$out" 'ci_log_guard_stderr blocks only stderr')"
+root=$(fixture shell-string-variable "$(cat <<'SH'
+bash -c '. .github/scripts/ci-log-guard.sh; value="$(ci_log_guard_stderr curl -sS https://example.invalid)"'
+SH
+)")
+run_check "$root"
+check "a shell string retaining the captured stdout passes" "$(is "$status" 0)"
+
 summary "check-log-guard.sh"
