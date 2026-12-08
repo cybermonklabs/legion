@@ -33,6 +33,7 @@ go_test(
     embed = [":specresults"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
