@@ -197,22 +197,32 @@ func (b *dispatchBuild) newTaskGroup() error {
 
 // peerRules registers ingressName (unset: <name>-<key>-ingress-task) on peer from the task's group,
 // and <name>-task-egress-<key> to peer, except on 443, which the task's own egress already allows.
+// Each rule joins groupRules, so a task that reaches the peer, as the bootstrap reaches the
+// database on 5432, starts only once both directions are open.
 func (b *dispatchBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
 	if ingressName == "" {
 		ingressName = b.s.logical(key + "-ingress-task")
 	}
-	if _, err := ec2.NewSecurityGroupRule(b.ctx, ingressName, b.ruleArgs("ingress", peer, b.taskGroup, port), b.child...); err != nil {
+	ingress, err := ec2.NewSecurityGroupRule(b.ctx, ingressName, b.ruleArgs("ingress", peer, b.taskGroup, port), b.child...)
+	if err != nil {
 		return err
 	}
+	b.groupRules = append(b.groupRules, ingress)
 	if port == 443 {
 		return nil
 	}
 	return b.groupRule("task-egress-"+key, "egress", b.taskGroup, peer, port)
 }
 
+// groupRule registers <name>-<part>, a TCP rule of direction on group for port, to or from source,
+// and adds it to groupRules.
 func (b *dispatchBuild) groupRule(part, direction string, group, source pulumi.StringInput, port int) error {
-	_, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical(part), b.ruleArgs(direction, group, source, port), b.child...)
-	return err
+	rule, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical(part), b.ruleArgs(direction, group, source, port), b.child...)
+	if err != nil {
+		return err
+	}
+	b.groupRules = append(b.groupRules, rule)
+	return nil
 }
 
 func (b *dispatchBuild) ruleArgs(direction string, group, source pulumi.StringInput, port int) *ec2.SecurityGroupRuleArgs {

@@ -45,7 +45,16 @@
     },
     "deleteBeforeReplace": false,
     "dependsOn": [
-      "dispatch-task-egress-https"
+      "dispatch-database-ingress-task",
+      "dispatch-nats-ingress-task",
+      "dispatch-shared-alb-egress-task",
+      "dispatch-task-egress-database",
+      "dispatch-task-egress-envoy-listener",
+      "dispatch-task-egress-https",
+      "dispatch-task-egress-nats",
+      "dispatch-task-ingress-shared-alb",
+      "envoy-listener-ingress-dispatch",
+      "platform-eks-cluster-ingress-dispatch"
     ],
     "ignoreChanges": [],
     "inputs": {
@@ -531,10 +540,19 @@
       "dispatch-app-pem-policy",
       "dispatch-census",
       "dispatch-database-credentials-policy",
+      "dispatch-database-ingress-task",
+      "dispatch-nats-ingress-task",
       "dispatch-service",
+      "dispatch-shared-alb-egress-task",
       "dispatch-signin-client-secret-policy",
       "dispatch-signing-key-policy",
-      "dispatch-task-egress-https"
+      "dispatch-task-egress-database",
+      "dispatch-task-egress-envoy-listener",
+      "dispatch-task-egress-https",
+      "dispatch-task-egress-nats",
+      "dispatch-task-ingress-shared-alb",
+      "envoy-listener-ingress-dispatch",
+      "platform-eks-cluster-ingress-dispatch"
     ],
     "ignoreChanges": [],
     "inputs": {
@@ -942,11 +960,20 @@
       "dispatch-app-pem-policy",
       "dispatch-database-bootstrap",
       "dispatch-database-credentials-policy",
+      "dispatch-database-ingress-task",
       "dispatch-execution-policy",
       "dispatch-execution-secrets-read",
+      "dispatch-nats-ingress-task",
+      "dispatch-shared-alb-egress-task",
       "dispatch-signin-client-secret-policy",
       "dispatch-signing-key-policy",
-      "dispatch-task-egress-https"
+      "dispatch-task-egress-database",
+      "dispatch-task-egress-envoy-listener",
+      "dispatch-task-egress-https",
+      "dispatch-task-egress-nats",
+      "dispatch-task-ingress-shared-alb",
+      "envoy-listener-ingress-dispatch",
+      "platform-eks-cluster-ingress-dispatch"
     ],
     "ignoreChanges": [],
     "inputs": {
@@ -1037,9 +1064,18 @@
       "dispatch-agent-token-policy",
       "dispatch-app-pem-policy",
       "dispatch-database-credentials-policy",
+      "dispatch-database-ingress-task",
+      "dispatch-nats-ingress-task",
+      "dispatch-shared-alb-egress-task",
       "dispatch-signin-client-secret-policy",
       "dispatch-signing-key-policy",
-      "dispatch-task-egress-https"
+      "dispatch-task-egress-database",
+      "dispatch-task-egress-envoy-listener",
+      "dispatch-task-egress-https",
+      "dispatch-task-egress-nats",
+      "dispatch-task-ingress-shared-alb",
+      "envoy-listener-ingress-dispatch",
+      "platform-eks-cluster-ingress-dispatch"
     ],
     "ignoreChanges": [],
     "inputs": {
@@ -1822,8 +1858,17 @@
       "dispatch-asset-copy-first-run",
       "dispatch-census",
       "dispatch-database-bootstrap",
+      "dispatch-database-ingress-task",
       "dispatch-listener-rule",
-      "dispatch-task-egress-https"
+      "dispatch-nats-ingress-task",
+      "dispatch-shared-alb-egress-task",
+      "dispatch-task-egress-database",
+      "dispatch-task-egress-envoy-listener",
+      "dispatch-task-egress-https",
+      "dispatch-task-egress-nats",
+      "dispatch-task-ingress-shared-alb",
+      "envoy-listener-ingress-dispatch",
+      "platform-eks-cluster-ingress-dispatch"
     ],
     "ignoreChanges": [
       "desiredCount"

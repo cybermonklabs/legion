@@ -174,7 +174,7 @@ func (b *dispatchBuild) newService() error {
 		// being, under the same name, rather than a second node that takes a suffixed name.
 		serviceArgs.DeploymentMaximumPercent = pulumi.Int(100)
 		serviceArgs.DeploymentMinimumHealthyPercent = pulumi.Int(0)
-		serviceWaits = append(serviceWaits, tailnetState.mountTargets...)
+		serviceWaits = append(serviceWaits, tailnetState.ready()...)
 	}
 	serviceWaits = append(serviceWaits, b.network.egress()...)
 	serviceWaits = append(serviceWaits, b.groupRules...)
