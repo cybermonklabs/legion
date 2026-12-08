@@ -1,0 +1,91 @@
+# Bazel's options for this repository. Every test target holds this file and .bazelversion in its
+# data (//:bazel_pins), so a change here reaches every test.
+#
+# `bazel test <target>` runs a test as a developer runs it. Add --config=ci for the CI options
+# below, and --config=<tag> or --config=race when needed: each is a configuration of the same
+# go_test target, never a second target.
+
+# No bazel-* symlinks in the workspace: the tree holds the sources only.
+build --symlink_prefix=/
+
+# The two capture fixture workspaces each have a MODULE.bazel of their own. --deleted_packages
+# makes their files plain files of the root package, so //... holds none of their targets
+# (one fails and one times out on purpose).
+common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
+
+# A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
+test --test_env=PATH
+# In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
+# the tests that drive the real gh read to find it (ghconfig, podsafety, ghroute, cmd/legion's gh
+# tests). A bare --test_env passes it only where it is set; a CI runner's gh is the real one.
+test --test_env=LEGION_GH_PATH
+# A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
+# test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
+# an absolute path, and exports it only if that HOME came in the environment, so the empty value
+# puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
+# The runner's own HOME is no answer: the sandbox mounts it read-only. A run whose tests need the
+# runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
+# sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
+test --test_env=HOME=
+test --test_output=errors
+
+# lint's Gazelle run and ci-caches.yaml's Gazelle build use --config=ci. Bazel refuses a --config
+# that no line defines for the command; run reads build lines, and test inherits them too.
+# A failed action prints its command line in the job's log.
+build:ci --verbose_failures
+# CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
+# one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
+# `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
+# so a run that would change it found a lock its change did not update.
+build:ci --lockfile_mode=error
+# `--config=ci` runs each reached test once: no result is read back from a cache.
+test:ci --nocache_test_results
+# A failing test's whole log is printed, and not only kept in test.log:
+# --test_output=errors prints the log of each test that failed and of no other, and the default
+# cap of 1 MiB prints none of a log past it.
+# Bazel 8.9.0's UiOptions takes -1 as no limit.
+test:ci --experimental_ui_max_stdouterr_bytes=-1
+# Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
+# test's events and its test.xml every test, passed and skipped ones too: go tool test2json reads
+# that test.log as the events `go test -json` writes, the run's skips and passes among them.
+test:ci --test_env=GO_TEST_WRAP_TESTV=1
+# The environment the tests read to decide whether a missing tool fails or skips the test, and
+# the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
+# only where the job sets it.
+test:ci --test_env=CI
+test:ci --test_env=GITHUB_ACTIONS
+test:ci --test_env=LEGION_TEST_OMP
+test:ci --test_env=LEGION_TEST_CLAUDE
+test:ci --test_env=LEGION_TEST_UV
+test:ci --test_env=LEGION_TEST_PG_DSN
+test:ci --test_env=DISPATCH_TEST_DATABASE_URL
+test:ci --test_env=BROKER_TEST_DATABASE_URL
+test:ci --test_env=LEGION_TEST_NATS_URL
+test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
+# The host go of a test that runs it outside the sandbox (a no-sandbox target such as
+# //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
+# cache and its proxy where the job put them.
+test:ci --test_env=GOMODCACHE
+test:ci --test_env=GOCACHE
+test:ci --test_env=GOPATH
+test:ci --test_env=GOPROXY
+# go/build, which the source importer of a type-checking test runs, finds the go command under
+# GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
+# a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
+test:ci --test_env=GOROOT
+
+# The race detector: the go_test targets of the -race jobs.
+build:race --@rules_go//go/config:race
+
+# One configuration for each Go build tag a test runs under; each builds
+# the files of that tag into the same go_test targets. A go vet target passes its tags in its own
+# args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
+# has a configuration here.
+build:e2e --@rules_go//go/config:tags=e2e
+build:memory --@rules_go//go/config:tags=memory
+build:multiprocess --@rules_go//go/config:tags=multiprocess
+build:natslive --@rules_go//go/config:tags=natslive
+build:pulumilive --@rules_go//go/config:tags=pulumilive
+build:serverchange --@rules_go//go/config:tags=serverchange
+build:smoke --@rules_go//go/config:tags=smoke
+build:twobuild --@rules_go//go/config:tags=twobuild

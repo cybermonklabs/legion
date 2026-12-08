@@ -114,8 +114,8 @@
 #      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
 #      calls a workflow with neither a self-report nor an accounted CI-only reporter
-#      (ci_filter_coverage.py#caller_reports), since a decisive failure then waits for the
-#      verdict job and every other job; a job CI_OK_EXEMPT names that reports to ci-ok, or
+#      (`.github/scripts/ci_filter_coverage.py#caller_reports`), since a decisive failure then waits
+#      for the verdict job and every other job; a job CI_OK_EXEMPT names that reports to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not
 #      the job of that name; ci-ok missing the `name:` expression that gives `ci-ok (dispatch)`
@@ -212,7 +212,14 @@
 #      directory whose family no actions/cache/save of a workflow or of a composite action of
 #      .github/actions writes (a save that names its restore's cache-primary-key writes that
 #      restore's family; one whose family cannot be read is named in the refusal, which then says
-#      that no save it can read writes the family). The fill workflows fill
+#      that no save it can read writes the family). Each call of a composite action of
+#      .github/actions that restores a family ci.yaml's run reads and a fill workflow saves, in
+#      ci.yaml's run or in any other workflow, is held on its own, by the key and the paths its own
+#      inputs make (the value its with: gives an input, else the input's default): a save serves a
+#      call when the save's key is the call's, or the call's followed by `-${{ github.sha }}`, and
+#      must name that call's paths; a call whose key or paths still read an input is refused, since
+#      no save can be held to it; and so are a call no save serves and a save that serves no call.
+#      The fill workflows fill
 #      the entries ci.yaml restores, and a key or a path that drifts apart makes every restore
 #      miss silently: nothing fails, every job just rebuilds from nothing what the fill already
 #      built. A save is matched to a restore by
