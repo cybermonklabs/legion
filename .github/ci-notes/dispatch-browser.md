@@ -194,6 +194,7 @@ The walk's result depends on the tags as well as on the target's inputs, so a re
 A failed row failed its target too, so the report gates nothing the targets do not; `ci-ok` judges the shard and browser jobs.
 Where no target's blob report is there, because every browser target of the run was served from the cache with no outputs, it says so and ends.
 The target holds the pinned Bun and `@bun_deps`' install, which the script places in the checkout through `//bazel/tools:with_tools` before the merge, so the job installs no tool.
+The merges run Playwright through that Bun, `bun x playwright merge-reports`, because the target declares the `bun` tool and no second executable: run 47964815143's report test failed at `bunx: command not found`.
 The nightly uploads the merged report as `dispatch-browser-report-<attempt>`, the name `packages/dispatch/e2e/tools/shard-weights.ts` reads main's row times from.
 
 Readings one and three of the merge job left with it.

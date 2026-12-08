@@ -40,7 +40,9 @@
 #
 # Its first line places the pinned Bun first on PATH and @bun_deps' install in the checkout
 # (//bazel/tools:with_tools, with the variables the target's env names), as a test's run-under
-# command does, and runs this script again with them in place.
+# command does, and runs this script again with them in place. Both merges run Playwright through
+# that Bun (`bun x`), since the target holds the bun tool and no bunx
+# (.github/ci-notes/dispatch-browser.md#the-report-of-a-runs-browser-targets).
 set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-$0.runfiles}
@@ -217,7 +219,7 @@ if [ "${#older[@]}" -gt 0 ]; then
   done
   (cd "$root/packages/dispatch" &&
     PLAYWRIGHT_JSON_OUTPUT_FILE="$out/older-report.json" \
-      bunx playwright merge-reports --reporter=json "$out/older-blob-report") > /dev/null || true
+      bun x playwright merge-reports --reporter=json "$out/older-blob-report") > /dev/null || true
   if [ ! -f "$out/older-report.json" ]; then
     echo "::error::merge-reports wrote no JSON report of the other runs' blob reports that the targets passed over (${older_names[*]}), so whether they hold a failed row is unknown" >&2
     exit 1
@@ -232,7 +234,7 @@ status=0
 (cd "$root/packages/dispatch" &&
   PLAYWRIGHT_HTML_OUTPUT_DIR="$out/report-html" PLAYWRIGHT_HTML_OPEN=never \
     PLAYWRIGHT_JSON_OUTPUT_FILE="$out/report.json" \
-    bunx playwright merge-reports --reporter=html,json,list "$out/blob-report") || status=$?
+    bun x playwright merge-reports --reporter=html,json,list "$out/blob-report") || status=$?
 if [ ! -f "$out/report.json" ]; then
   echo "::error::merge-reports wrote no JSON report (it exited $status), so the targets' blob" \
     "reports could not be joined" >&2
