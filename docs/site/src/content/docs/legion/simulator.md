@@ -611,7 +611,7 @@ No pass runs from a process start of the daemon to its first decision, which the
 Work already under way runs on through that span, and a fact that falls inside it waits for the first decision's pass.
 
 A child created early by its parent's work has its creation-time facts until its recorded creation.
-These facts include its priority, board rank, parent and `blocked_by` links.
+These facts include its status, priority, board rank, parent and `blocked_by` links.
 An initial link holds applicable work from the child's simulated arrival until its blocker finishes or the recorded link ends.
 Each rule keeps its link-wait policy, including main's past-review exemption.
 Changes after recorded creation keep their own moments, including links added before recorded todo.
@@ -778,6 +778,8 @@ These are the measures of the spec's R4, each over the window, in a run's output
 - **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
   A read at a conflict send-back decides that move even when the phase it leaves has no worker segment.
   The move and its read keep their recorded offset after the preceding work, rather than occurring at that work's earlier end.
+  A later send-back keeps its own read when a clean answer removes an earlier loop, even if their offsets become equal.
+  The read keeps its original recorded moment, head and base.
 
 - **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, `left_workflow`, `moved_on`, and `window_end` for a wait still standing at the window's end.
   Link waits and children waits count independently, even when they overlap.

@@ -479,6 +479,16 @@ func (r *run) dropConflictLoop(iss *issueRun, back *sendBackRead) bool {
 		from = back.at
 	}
 	r.dropLoopFacts(iss, stage, from, returned.recEnd)
+	if !sent.backAt.IsZero() {
+		// Move only the surviving send-back's placement, after removing the loop's
+		// facts. The read itself keeps the head, base and moment it originally asked.
+		for place := range stage.marks {
+			fact := &stage.marks[place]
+			if fact.ends && fact.rec.Equal(returned.backAt) {
+				fact.rec = sent.backAt
+			}
+		}
+	}
 	stage.pieces = slices.Delete(stage.pieces, place+1, last)
 	r.touch(iss)
 	return true

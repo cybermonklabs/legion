@@ -62,6 +62,8 @@ to: given apart from the slots (assumption 11).
 - **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
   A read at a conflict send-back decides that move even when the phase it leaves has no worker segment.
   The move and its read keep their recorded offset after the preceding work, rather than occurring at that work's earlier end.
+  A later send-back keeps its own read when a clean answer removes an earlier loop, even if their offsets become equal.
+  The read keeps its original recorded moment, head and base.
 
 - **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, `left_workflow`, `moved_on`, and `window_end` for a wait still standing at the window's end.
   Link waits and children waits count independently, even when they overlap.

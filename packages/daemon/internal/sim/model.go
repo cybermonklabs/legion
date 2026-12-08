@@ -881,7 +881,7 @@ func (iss *issueRun) exists(at time.Time) bool {
 
 // factsAt gives the recorded moment to read for the issue's Dispatch facts at the run's moment at.
 // A child created early by its parent's filing has its creation-time facts until its recorded
-// creation (born). These include its priority, board rank, parent and blocked_by links (R2).
+// creation (born). These include its status, priority, board rank, parent and blocked_by links (R2).
 // Later changes keep their own moments, including changes before the child's recorded arrival.
 // Every other issue, including a nil issue missing from the window, reads at at.
 func (iss *issueRun) factsAt(at time.Time) time.Time {

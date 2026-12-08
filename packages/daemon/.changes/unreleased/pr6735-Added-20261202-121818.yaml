@@ -29,12 +29,14 @@ body: |-
     reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
     Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its
     own move even without a worker segment in the phase it leaves, at the move's recorded offset.
+    Removing a conflict loop moves a later no-worker send-back's read with its move and never
+    reuses the earlier read, even at equal offsets. The read keeps its original moment, head and base.
     A run hands an issue whose work went on after it gave its slot back for a wait that slot again
     when the wait ends, whatever its tree's design gate shows. A tree that stops stops its
     members' work under the simulator's own rules, and what is left comes back through the line
     with the tree. No pass runs from a daemon process's start to its first decision, which the
     boot's reconcile line marks, or failing it the readiness line. A child created early by its
-    parent's work keeps its creation-time priority, rank, parent and blocked_by links until its
+    parent's work keeps its creation-time status, priority, rank, parent and blocked_by links until its
     recorded creation. Initial links hold applicable work from its simulated arrival, without
     moving later links, link removals or blocker completions.
     Slot-demand measurements exclude work only where its actual rule and known phase, binding,

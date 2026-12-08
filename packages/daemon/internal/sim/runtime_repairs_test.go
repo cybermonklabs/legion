@@ -214,6 +214,91 @@ func TestASendBackReadDecidesANoWorkerPhaseVisitAtItsOwnMoment(t *testing.T) {
 	}
 }
 
+// Testing ends before a reviewing visit with no worker sends the issue back. Its
+// return in reviewing ends before another no-worker visit, in accepting, sends it
+// back again. Dropping the first loop must move the second visit's read with its
+// send-back, without changing that read's recorded question or reusing the first.
+func TestConsecutiveNoWorkerSendBacksKeepTheirOwnReadsWhenALoopDisappears(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, secondAt, decided, answer, done string
+		conflict, repeatFirst                 bool
+		loop                                  LoopRounds
+	}{
+		{
+			name: "two clean answers remove both loops", secondAt: "13:00:02",
+			decided: "11:30:03", answer: "clean", done: "11:30:03",
+		},
+		{
+			name: "equal offsets keep the second head's conflicting answer", secondAt: "13:00:01",
+			decided: "11:30:02", answer: "conflict", done: "15:00:00", conflict: true,
+			loop: LoopRounds{Rounds: 1, Hours: (3*time.Hour - 2*time.Second).Hours()},
+		},
+		{
+			name: "another read of the first visit cannot decide the second", secondAt: "13:00:01",
+			decided: "11:30:02", answer: "conflict", done: "15:00:00", conflict: true, repeatFirst: true,
+			loop: LoopRounds{Rounds: 1, Hours: (3*time.Hour - 2*time.Second).Hours()},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			iss := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Testing, "10:00", "11:30"),
+				work(t, phase.Implementing, "12:00", "12:30"),
+				work(t, phase.Reviewing, "12:30", "13:00"),
+				work(t, phase.Implementing, "14:00", "14:30"),
+				work(t, phase.Accepting, "14:30", "15:00"))
+			iss.Repo = conflictRepo
+			iss.Timeline.Moves = []window.PhaseMove{
+				{At: at(t, "11:30"), From: "testing", To: "reviewing", Trigger: "tester_passed"},
+				sentBack(t, "11:30:01", phase.Reviewing, "conflict", "conflict"),
+				{At: at(t, "13:00"), From: "reviewing", To: "accepting", Trigger: "reviewer_approved"},
+				sentBack(t, row.secondAt, phase.Accepting, "conflict", "conflict"),
+			}
+			first := stateRead(t, "11:30:01", firstPull, "h1", "c0", true)
+			questions := []window.MergeStateRead{first}
+			phases := []phase.Phase{phase.Reviewing}
+			wantDecisions := []string{"11:30:01 #10 base c1 clean git-with-the-base"}
+			if row.repeatFirst {
+				questions = append(questions, first)
+				phases = append(phases, phase.Reviewing)
+				wantDecisions = append(wantDecisions, wantDecisions[0])
+			}
+			questions = append(questions, stateRead(t, row.secondAt, firstPull, "h2", "c2", true))
+			phases = append(phases, phase.Accepting)
+			wantDecisions = append(wantDecisions, row.decided+" #10 base c1 "+row.answer+" git-with-the-base")
+			reads(iss, questions...)
+			w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule),
+				pull(firstPull, iss.Key, []window.PRHead{
+					readHead(t, "h1", verdict(1, false)),
+					readHead(t, "h2", verdict(1, row.conflict)),
+				}))
+			got := runFixture(t, w, Options{Admission: recordedRule, Merge: "recorded", Priority: "rank", Seed: 1})
+			requireDecisions(t, got, wantDecisions)
+			if decisions := got.Conflicts.Decisions; len(decisions) == len(questions) {
+				for place, question := range questions {
+					decision := decisions[place]
+					if decision.Head != question.HeadSHA || decision.Phase != phases[place] || !decision.Recorded.Equal(question.At) {
+						t.Errorf("decision %d = %+v; want head %s, phase %s and original read moment %s",
+							place, decision, question.HeadSHA, phases[place], clock(question.At))
+					}
+					after := iss.Timeline.MergeStateReads[place]
+					if !after.At.Equal(question.At) || after.HeadSHA != question.HeadSHA || after.Base != question.Base || after.BaseSHA != question.BaseSHA {
+						t.Errorf("read %d = %+v; want original question %+v", place, after, question)
+					}
+				}
+			}
+			requireDone(t, got, iss.Key, row.done)
+			if loop := got.Scorecard.Loops["conflict"]; loop.Rounds != row.loop.Rounds || math.Abs(loop.Hours-row.loop.Hours) > 1e-12 {
+				t.Errorf("conflict loop = %+v; want %+v", loop, row.loop)
+			}
+			if got.Scorecard.WorkLeft != 0 {
+				t.Errorf("work left = %d; want none", got.Scorecard.WorkLeft)
+			}
+		})
+	}
+}
+
 func TestACleanGapReadDoesNotUndoAnEarlierSendBack(t *testing.T) {
 	t.Parallel()
 	iss := fixtureIssue(t, "ACME-1", "10:00",
@@ -437,6 +522,60 @@ func TestAChildFiledBeforeItsCreationStandsAsItWasCreated(t *testing.T) {
 			"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
 		})
 	})
+}
+
+// The parent's three recorded hours of planning start two hours early, so its
+// 12:30 filing creates the unworked child at 10:30. A child created in icebox or
+// done must not stop that work. A later reopening keeps its recorded moment.
+func TestAnEarlyFiledChildKeepsItsCreationStatusUntilARecordedChange(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, status string
+		reopen       bool
+		parent       IssueResult
+		wait         WaitHours
+	}{
+		{
+			name: "an icebox child holds nothing", status: "icebox",
+			parent: ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
+		},
+		{
+			name: "a done child holds nothing", status: "done",
+			parent: ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
+		},
+		{
+			name: "a later reopening keeps its own moment", status: "icebox", reopen: true,
+			parent: ran(t, "10:00", []string{"10:00-12:45", "13:15-13:30"}, "13:30"),
+			wait:   WaitHours{Count: 1, Hours: 0.5},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "12:00", "15:00"))
+			parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "12:30")}}
+			parent.Gates = openedGate(t, "09:00")
+			child := &window.Issue{
+				Key: "ACME-2", Project: "ACME",
+				Status:  []window.StatusAt{{At: at(t, "12:30"), Status: row.status}},
+				Parents: []window.ParentLink{{Parent: parent.Key, From: at(t, "12:30")}},
+			}
+			w := fixtureWindow(t, 2, parent, child)
+			if row.reopen {
+				child.Status = append(child.Status,
+					window.StatusAt{At: at(t, "12:45"), Status: "backlog"},
+					window.StatusAt{At: at(t, "13:15"), Status: "done"})
+				// Ordinary passes at both later changes observe them without
+				// turning a status observation into a new kind of admission pass.
+				w.TickInterval = window.Duration(15 * time.Minute)
+			}
+			got := runFixture(t, w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
+			requireIssues(t, got, map[string]IssueResult{
+				parent.Key: row.parent,
+				child.Key:  ran(t, "", nil, ""),
+			})
+			requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByChildrenClosed: row.wait})
+		})
+	}
 }
 
 // ACME-1's three hours of planning start at 10:00 instead of the record's 12:00, so its

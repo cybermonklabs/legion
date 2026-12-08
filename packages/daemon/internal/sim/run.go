@@ -1656,12 +1656,13 @@ func (r *run) treeStoppedAt(key string, at time.Time) bool {
 // and triage children read it too, but remain open where no record exists. Other statuses are
 // open. A simulated completion supplies the status until a later recorded status change, so
 // a child reopened without new work is not finished forever. A filing creates a child only
-// when its parent's work reaches it, whether or not the child has recorded work.
+// when its parent's work reaches it, whether or not the child has recorded work. Until its
+// recorded creation, an early-filed child has its creation-time status (issueRun.factsAt).
 func (r *run) childOpen(child *issueRun) bool {
 	if child.filed && !child.exists(r.now) {
 		return false
 	}
-	status := inForce(child.in.Status, r.now, func(s window.StatusAt) (time.Time, window.StatusAt) { return s.At, s })
+	status := inForce(child.in.Status, child.factsAt(r.now), func(s window.StatusAt) (time.Time, window.StatusAt) { return s.At, s })
 	if child.out && !child.inStage(r.now) && child.stage > 0 {
 		last := child.stages[child.stage-1]
 		if !status.At.After(last.exit) {
@@ -1983,14 +1984,23 @@ func (r *run) endSendBack(iss *issueRun, at time.Time) bool {
 	stage.pieces[place].backAt = time.Time{}
 	var held [2]*window.MergeStateRead
 	reads := held[:0]
-	for _, fact := range stage.marks {
+	// Retire these placement marks before deciding: a dropped loop can move the next
+	// send-back's reads onto this same offset, but those are a different visit's reads.
+	stage.marks = slices.DeleteFunc(stage.marks, func(fact mark) bool {
 		if fact.ends && fact.rec.Equal(at) {
 			reads = append(reads, fact.read)
+			return true
 		}
-	}
+		return false
+	})
 	moved := false
 	for _, read := range reads {
-		moved = r.decideRead(iss, read, true, &back) || moved
+		if r.decideRead(iss, read, true, &back) {
+			moved = true
+			// Further answers to this visit still count, but cannot remove the
+			// loop of a later send-back carried onto the preceding piece.
+			back.piece = -1
+		}
 	}
 	r.placeSendBack(iss, stage.pieces[place], r.now)
 	if moved {
