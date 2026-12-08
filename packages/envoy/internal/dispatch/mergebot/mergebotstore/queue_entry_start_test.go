@@ -1,0 +1,49 @@
+package mergebotstore_test
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestQueueEntryStartTracksTheCurrentContinuousEntry(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	type read struct {
+		at   time.Time
+		head string
+	}
+	for i, row := range []struct {
+		name  string
+		reads []read
+		at    time.Time
+		want  time.Time
+		found bool
+	}{
+		{name: "continuous since yesterday", reads: []read{{day.Add(-time.Hour), "h1"}, {day, "h1"}}, at: day.Add(time.Hour), want: day.Add(-time.Hour), found: true},
+		{name: "same head removed and reentered", reads: []read{{day.Add(-time.Hour), "h1"}, {day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(2 * time.Hour), want: day.Add(time.Hour), found: true},
+		{name: "head never read", reads: []read{{day, "h2"}}, at: day.Add(time.Hour)},
+		{name: "missing read between holding reads", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}, {day.Add(2 * time.Hour), "h1"}}, at: day.Add(3 * time.Hour), want: day.Add(2 * time.Hour), found: true},
+		{name: "held then absent through cutoff", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(2 * time.Hour)},
+		{name: "future absence does not break entry", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(30 * time.Minute), want: day, found: true},
+		{name: "holding read at cutoff counts", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(time.Hour), want: day.Add(time.Hour), found: true},
+		{name: "future holding read does not count", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(30 * time.Minute)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			repo := fmt.Sprintf("acme/episode-%d", i)
+			for _, read := range row.reads {
+				groups := `[]`
+				if read.head != "" {
+					groups = fmt.Sprintf(`[{"entries":[{"number":7,"head":%q,"position":1}]}]`, read.head)
+				}
+				if _, err := pool.Exec(t.Context(), `insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3::jsonb)`, repo, read.at, groups); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, found, err := s.QueueEntryStart(t.Context(), repo, 7, "h1", row.at)
+			if err != nil || found != row.found || !got.Equal(row.want) {
+				t.Fatalf("QueueEntryStart = %v, %t, %v; want %v, %t", got, found, err, row.want, row.found)
+			}
+		})
+	}
+}

@@ -364,3 +364,19 @@ test("dispatch merge-bot-shadow prints a changed base as a group-wide head diffe
     "bot verdict: not_tested (this run did not test the proposed group)"
   );
 });
+
+test("dispatch merge-bot-shadow never calls missing comparison evidence a standing day", async () => {
+  for (const kind of ["no_group", "groups_not_tested", "no_known_cause"] as const) {
+    const failing = structuredClone(report);
+    failing.groups[0].members = [];
+    failing.failures = [{ kind, detail: "the required comparison evidence is missing" }];
+    const result = await cli(
+      ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+      failing
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("The day fails as a print-only day:");
+    expect(result.output).toContain(`- ${kind}: the required comparison evidence is missing`);
+    expect(result.output).not.toContain("The day stands as a print-only day.");
+  }
+});
