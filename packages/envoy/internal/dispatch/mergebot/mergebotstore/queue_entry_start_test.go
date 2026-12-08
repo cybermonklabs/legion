@@ -18,16 +18,17 @@ func TestQueueEntryStartTracksTheCurrentContinuousEntry(t *testing.T) {
 		reads []read
 		at    time.Time
 		want  time.Time
+		after *time.Time
 		found bool
 	}{
 		{name: "continuous since yesterday", reads: []read{{day.Add(-time.Hour), "h1"}, {day, "h1"}}, at: day.Add(time.Hour), want: day.Add(-time.Hour), found: true},
-		{name: "same head removed and reentered", reads: []read{{day.Add(-time.Hour), "h1"}, {day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(2 * time.Hour), want: day.Add(time.Hour), found: true},
-		{name: "head never read", reads: []read{{day, "h2"}}, at: day.Add(time.Hour)},
-		{name: "missing read between holding reads", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}, {day.Add(2 * time.Hour), "h1"}}, at: day.Add(3 * time.Hour), want: day.Add(2 * time.Hour), found: true},
-		{name: "held then absent through cutoff", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(2 * time.Hour)},
+		{name: "same head removed and reentered", reads: []read{{day.Add(-time.Hour), "h1"}, {day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(2 * time.Hour), want: day.Add(time.Hour), after: new(day), found: true},
+		{name: "head never read", reads: []read{{day, "h2"}}, at: day.Add(time.Hour), after: new(day)},
+		{name: "missing read between holding reads", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}, {day.Add(2 * time.Hour), "h1"}}, at: day.Add(3 * time.Hour), want: day.Add(2 * time.Hour), after: new(day.Add(time.Hour)), found: true},
+		{name: "held then absent through cutoff", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(2 * time.Hour), after: new(day.Add(time.Hour))},
 		{name: "future absence does not break entry", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(30 * time.Minute), want: day, found: true},
-		{name: "holding read at cutoff counts", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(time.Hour), want: day.Add(time.Hour), found: true},
-		{name: "future holding read does not count", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(30 * time.Minute)},
+		{name: "holding read at cutoff counts", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(time.Hour), want: day.Add(time.Hour), after: new(day), found: true},
+		{name: "future holding read does not count", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(30 * time.Minute), after: new(day)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			repo := fmt.Sprintf("acme/episode-%d", i)
@@ -40,9 +41,12 @@ func TestQueueEntryStartTracksTheCurrentContinuousEntry(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, found, err := s.QueueEntryStart(t.Context(), repo, 7, "h1", row.at)
+			got, after, found, err := s.QueueEntryStart(t.Context(), repo, 7, "h1", row.at)
 			if err != nil || found != row.found || !got.Equal(row.want) {
 				t.Fatalf("QueueEntryStart = %v, %t, %v; want %v, %t", got, found, err, row.want, row.found)
+			}
+			if (after == nil) != (row.after == nil) || (after != nil && !after.Equal(*row.after)) {
+				t.Errorf("latest absent read = %v, want %v", after, row.after)
 			}
 		})
 	}

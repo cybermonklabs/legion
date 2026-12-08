@@ -21,7 +21,7 @@ func TestTemporalGroupReadsOrderByJudgementDespiteReversedClocks(t *testing.T) {
 		record(t, s, g)
 	}
 	t.Run("latest before cut", func(t *testing.T) {
-		got, held, err := s.GroupAtOrBefore(t.Context(), repo, day.Add(3*time.Hour))
+		got, held, err := s.GroupAtOrBefore(t.Context(), repo, day.Add(3*time.Hour), nil, nil)
 		if err != nil || !held || got.ID != second.ID {
 			t.Fatalf("temporal read follows pod clocks instead of judgement: %+v, %t, %v", got, held, err)
 		}

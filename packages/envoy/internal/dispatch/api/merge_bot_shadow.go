@@ -27,13 +27,13 @@ type mergeBotShadowReads interface {
 	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error)
 	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error)
-	GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (mergebot.Group, bool, error)
+	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error)
 	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
-	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, bool, error)
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, error)
 }
 
-// mergeBotShadowWorkflow is the CI workflow whose merge-group runs the report compares. Runs of
-// any event on the bot's staging branches violate the print-only requirement.
+// mergeBotShadowWorkflow is the CI workflow whose merge-group runs the report compares. Pushes
+// and manual dispatches on staging branches are the ways the bot's own CI can start.
 const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
 
 // mergeBotStagingBranches is the prefix of the bot's staging branches,
@@ -240,8 +240,12 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		if groupRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "merge_group", day, through); err != nil {
 			return mergeBotShadowV2{}, gitHubRunsUnread("merge_group", repo, err)
 		}
-		if workflowRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "", day, through); err != nil {
-			return mergeBotShadowV2{}, gitHubRunsUnread("all events", repo, err)
+		for _, event := range []string{"push", "workflow_dispatch"} {
+			runs, err := delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, event, day, through)
+			if err != nil {
+				return mergeBotShadowV2{}, gitHubRunsUnread(event, repo, err)
+			}
+			workflowRuns = append(workflowRuns, runs...)
 		}
 	}
 	heads := make([]string, len(groupRuns))
@@ -302,22 +306,29 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 			}
 		}
 		var entryAt time.Time
+		var entryAfter *time.Time
 		entryKnown := false
 		if run.MembersReadAt != nil {
 			for _, member := range run.Members {
-				at, found, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
+				at, absence, found, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
 				if err != nil {
 					return mergeBotShadowV2{}, fmt.Errorf("read queue entry for #%d in run %d: %w", member.Number, fetched.RunID, err)
 				}
 				if found && (!entryKnown || at.Before(entryAt)) {
-					entryAt, entryKnown = at, true
+					entryAt, entryAfter, entryKnown = at, absence, true
+				} else if found && at.Equal(entryAt) && absence != nil && (entryAfter == nil || absence.After(*entryAfter)) {
+					entryAfter = absence
 				}
 			}
 		}
 		var group mergebot.Group
 		var hasGroup bool
 		if entryKnown {
-			group, hasGroup, err = reads.GroupAtOrBefore(ctx, repo, entryAt)
+			memberNumbers := make([]int, len(run.Members))
+			for i, member := range run.Members {
+				memberNumbers[i] = member.Number
+			}
+			group, hasGroup, err = reads.GroupAtOrBefore(ctx, repo, entryAt, entryAfter, memberNumbers)
 			if err != nil {
 				return mergeBotShadowV2{}, fmt.Errorf("read the merge bot's group at run %d's queue entry: %w", fetched.RunID, err)
 			}
@@ -382,8 +393,8 @@ func gitHubRunsUnread(event, repo string, err error) error {
 	return &mergeBotGitHubUnread{what: fmt.Sprintf("the %s %s runs of %s", mergeBotShadowWorkflow, event, repo), err: err}
 }
 
-// shadowFailures requires nonempty proposals, actual comparisons and known failed-run causes.
-// Missing evidence, staging CI and an incomplete day cannot establish a print-only comparison.
+// shadowFailures requires nonempty proposals, known compared outcomes and known failed causes.
+// Unknown, cancelled and running matches cannot establish a print-only comparison.
 func shadowFailures(repo string, day, through, now time.Time, groups []mergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) []mergeBotShadowFailureV2 {
 	failures := []mergeBotShadowFailureV2{}
 	date := day.Format(time.DateOnly)
@@ -391,7 +402,10 @@ func shadowFailures(repo string, day, through, now time.Time, groups []mergeBotG
 	known, tested, failedCause := false, false, false
 	for _, run := range runs {
 		known = known || run.Members != nil
-		tested = tested || run.BotVerdict != "not_tested"
+		switch run.BotVerdict {
+		case "lands", "leaves", "splits", "runs_again":
+			tested = true
+		}
 		failedCause = failedCause || (mergeBotRunFailed(run.Conclusion) && run.Cause != nil && run.Cause.Known)
 	}
 	if !nonempty {

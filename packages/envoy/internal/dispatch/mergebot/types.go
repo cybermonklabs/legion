@@ -205,14 +205,15 @@ type Store interface {
 	RecordGroup(ctx context.Context, g Group) (bool, error)
 	// LastGroup answers the newest recorded judgement and its latest recheck.
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
-	// GroupAtOrBefore retains the PassAt cutoff and picks the newest judgement.
-	GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (Group, bool, error)
+	// GroupAtOrBefore keeps the inclusive upper bound, an optional strict lower bound, and no
+	// member left out for an unread queue place, then picks the newest judgement.
+	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (Group, bool, error)
 	// TestedBases answers GitHub's recorded bases for the requested group heads. A head absent
 	// from the map has no tested base; the queue reader's fallback is not evidence.
 	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
-	// QueueEntryStart answers the first read of the continuous entry holding number at head,
-	// at or before the membership read at. A missing head between reads ends an earlier entry.
-	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, bool, error)
+	// QueueEntryStart answers the first read of the continuous entry and the latest absence
+	// before it. A missing head between reads ends an earlier entry.
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, error)
 	// DayGroups answers that UTC day's groups in judgement/recheck order.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome

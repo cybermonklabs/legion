@@ -53,7 +53,7 @@ func TestChangedRecheckUsesDatabaseTimeWithoutBackdatingTheCut(t *testing.T) {
 	if err != nil || !held || latest.Judgement != first.Judgement || latest.PassAt.Before(before) || latest.PassAt.After(after) {
 		t.Fatalf("recheck was backdated or used a pod clock: %+v database bracket=[%v,%v] held=%t error=%v", latest, before, after, held, err)
 	}
-	atCut, held, err := s.GroupAtOrBefore(t.Context(), first.Repo, cut)
+	atCut, held, err := s.GroupAtOrBefore(t.Context(), first.Repo, cut, nil, nil)
 	if err != nil || !held || atCut.ID != first.ID {
 		t.Fatalf("a later recheck changed the earlier comparison: %+v, %t, %v", atCut, held, err)
 	}
