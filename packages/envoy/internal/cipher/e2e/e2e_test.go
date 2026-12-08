@@ -7,10 +7,9 @@
 // the broker's own approval page, by a browser signed in to the broker at the test's provider.
 //
 // Unlike internal/cipher/api/api_test.go's per-route unit coverage, this test's wiring mirrors
-// cmd/cipherd/main.go exactly: policy.NewCurrent runs a real policy.Loader over the memory store
-// and reloads it on a real ticker, so step 8 edits a secret's tags in that store and waits
-// for the live ticker to pick the edit up rather than standing up a second policy.Current to fake
-// "a reload happened".
+// cmd/cipherd/main.go: policy.NewCurrent runs a real, bound policy.Loader over the memory store
+// and schedules full loads on the real clock. Step 8 edits a secret's tags in that store and waits
+// for the scheduled load to publish each change before testing it through HTTP.
 //
 // Step-to-subtest map:
 //
@@ -69,7 +68,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -92,18 +90,16 @@ const (
 	// step 11.
 	otherPerson = "ben@example.com"
 
-	// reloadInterval is the policy's reload period for this test, as a deployment's: its ticker
-	// runs on the broker's reload clock, a fake that step 8 moves just past each next tick
-	// (awaitStatus), so the real reload path runs at the moments the test chooses and no real
-	// time passes for it.
-	reloadInterval = 5 * time.Minute
+	// reloadInterval is this in-process fixture's scheduled period. A short whole-second period
+	// lets step 8 wait for real loads while PostgreSQL judges claims on its own real clock.
+	reloadInterval = 5 * time.Second
 )
 
 // --- harness ---
 
 // e2eServer is a live broker HTTP server (real handlers, real Postgres) wired exactly like
-// cmd/cipherd/main.go: a real policy.Loader over Secrets, reloading on a real ticker. Log holds
-// everything the broker logged.
+// cmd/cipherd/main.go: a real, bound policy.Loader over Secrets, scheduling loads on the real clock.
+// Log holds everything the broker logged.
 type e2eServer struct {
 	URL     string
 	Store   *store.Store
@@ -117,9 +113,7 @@ type e2eServer struct {
 	uiToken string
 	// issuer is the provider people sign in to the broker's approval page at.
 	issuer *oidctest.Issuer
-	// reloads is the clock the policy's reload ticker and each reload's bound run on
-	// (policy.NewCurrentOn), which only the test moves.
-	reloads *clocktest.Fake
+	client *http.Client
 }
 
 // e2eOptions are what a test points the broker's upstreams at, each what main.go reads from a
@@ -167,6 +161,8 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
 
 	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour}, requests.PendingEnder{})
 	if err != nil {
@@ -193,16 +189,14 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		loader.Profiles = policytest.Profiles(t, o.profiles)
 	}
 	loader = policytest.Bind(loader, st)
-	reloads := clocktest.New(time.Now())
-	current, err := policy.NewCurrentOn(ctx, loader, reloadInterval, reloads)
+	current, err := policy.NewCurrent(ctx, loader, reloadInterval)
 	if err != nil {
-		t.Fatalf("policy.NewCurrentOn: %v", err)
+		t.Fatalf("policy.NewCurrent: %v", err)
 	}
 
 	reqMachine := &requests.Machine{
 		Store: st, Policy: current, Secrets: local,
 		PendingTTL: 12 * time.Hour,
-		Clock:      reloads,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay,
 		Groups:          reader,
 		AirlockProxyURL: e2eProxyURL,
@@ -249,7 +243,8 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	callerClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return &e2eServer{
 		URL: srv.URL, Store: st, Secrets: local, Log: logged, Groups: reader,
-		uiToken: issuer.Mint(t, issuerKey, callerClaims), issuer: issuer, reloads: reloads,
+		uiToken: issuer.Mint(t, issuerKey, callerClaims), issuer: issuer,
+		client: &http.Client{Transport: transport},
 	}
 }
 
@@ -295,7 +290,7 @@ func (s *e2eServer) req(t *testing.T, method, path string, headers map[string]st
 	for k, v := range headers {
 		request.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(request)
+	resp, err := s.client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -353,7 +348,7 @@ func (s *e2eServer) createPending(t *testing.T, key *ecdsa.PrivateKey, enrollmen
 // arrives from Dispatch's Inbox.
 func (s *e2eServer) signedIn(t *testing.T, person, recordID string) *ciphertest.Browser {
 	t.Helper()
-	b := ciphertest.NewBrowser(t, s.URL, http.DefaultTransport, s.issuer)
+	b := ciphertest.NewBrowser(t, s.URL, nil, s.issuer)
 	b.SignIn(t, recordID, ciphertest.Person(person))
 	return b
 }
@@ -448,8 +443,13 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 }
 
 // deviceClient is the OAuth client a machine logs in with: the broker's device authorization and
-// token endpoints, its requests carrying DPoP proofs signed by key, as the helper's are.
-func (s *e2eServer) deviceClient(key *ecdsa.PrivateKey) (*oauth2.Config, context.Context) {
+// token endpoints, its requests carrying DPoP proofs signed by key, as the helper's are. It sends
+// on a transport of its own, whose idle connections t's cleanup closes, never on
+// http.DefaultTransport, whose idle connections every test server's Close closes too
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+func (s *e2eServer) deviceClient(t *testing.T, key *ecdsa.PrivateKey) (*oauth2.Config, context.Context) {
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
 	return &oauth2.Config{
 			ClientID: oauthwire.ClientID, Scopes: []string{oauthwire.Scope},
 			Endpoint: oauth2.Endpoint{
@@ -458,7 +458,7 @@ func (s *e2eServer) deviceClient(key *ecdsa.PrivateKey) (*oauth2.Config, context
 				AuthStyle:     oauth2.AuthStyleInParams,
 			},
 		},
-		context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)})
+		context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: cipherclient.NewDPoPTransport(key, transport)})
 }
 
 // deviceLogin asks for a device code for a machine of person on host, signed by key, as the
@@ -469,7 +469,7 @@ func (s *e2eServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, person, hos
 	if err != nil {
 		t.Fatalf("thumbprint: %v", err)
 	}
-	config, ctx := s.deviceClient(key)
+	config, ctx := s.deviceClient(t, key)
 	da, err := config.DeviceAuth(ctx, oauth2.SetAuthURLParam("request", signMachineLoginRequest(t, key, s.URL, person, host)), oauth2.SetAuthURLParam("dpop_jkt", jkt))
 	if err != nil {
 		t.Fatalf("POST /v1/oauth/device_authorization (%s): %v", person, err)
@@ -552,7 +552,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		launcherCredentialID := *approved.CredentialID
 
-		config, ctx := ts.deviceClient(machineKey)
+		config, ctx := ts.deviceClient(t, machineKey)
 		tok := deviceToken(ctx, t, config, da)
 		if got, _ := tok.Extra("credential_id").(string); got != launcherCredentialID || tok.RefreshToken == "" {
 			t.Fatalf("token = credential_id %v, refresh token %t; want %s and a refresh token", tok.Extra("credential_id"), tok.RefreshToken != "", launcherCredentialID)
@@ -741,14 +741,13 @@ func TestEndToEnd(t *testing.T) {
 		linear := policytest.Secret("LINEAR_API_KEY", "sjawhar", policy.TierHuman, "linear-v1")
 		ts.Secrets.Put(linear)
 		refused := "ERROR " + policy.RefusedMessage + " name=" + policytest.ID("LINEAR_API_KEY") + " reason=owner-tag-malformed owner=\"\" first_load=false\n"
-		ts.awaitStatus(t, "LINEAR_API_KEY", http.StatusBadRequest, "UNKNOWN_SECRET")
+		ts.awaitStatus(t, "LINEAR_API_KEY", http.StatusBadRequest, "UNKNOWN_SECRET", refused)
 		ts.createPending(t, sessionKey, enrollmentID, "e2e other secrets still served", "SLACK_MCP_XOXP_TOKEN")
 
 		ts.Secrets.Put(policytest.Secret("LINEAR_API_KEY", testApprover, policy.TierHuman, "linear-v1"))
-		ts.awaitStatus(t, "LINEAR_API_KEY", http.StatusOK, "")
-		// Every reload since the edit, a reloadInterval apart, found the secret as the one before
-		// did, but the two that changed its state.
 		servable := "INFO " + policy.ServableMessage + " name=" + policytest.ID("LINEAR_API_KEY") + " reason=owner-tag-malformed owner=\"\" now=servable\n"
+		ts.awaitStatus(t, "LINEAR_API_KEY", http.StatusOK, "", servable)
+		// Repeated scheduled loads must log only the two state changes, once each and in order.
 		if log := ts.Log.String(); strings.Count(log, refused) != 1 || strings.Count(log, servable) != 1 || strings.Index(log, refused) > strings.Index(log, servable) {
 			t.Fatalf("broker log holds %d of the line %q and %d of %q, want one of each in that order:\n%s",
 				strings.Count(log, refused), refused, strings.Count(log, servable), servable, log)
@@ -830,24 +829,21 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
-// awaitStatus moves the policy's reload clock to its next tick, which reloads the policy and so
-// applies a tag edit, and asks for name from a fresh session until the create route answers status
-// (and, for an error, code). The move goes a second past the tick: the reload takes its bound
-// (reloadInterval) at the moment it took the tick, so that bound falls due a second after the
-// next tick rather than with it. awaitStatus returns once that next tick is armed, which the
-// ticker does only after the reload has returned and released its bound, so the next call's move
-// fires that tick and never the bound of a reload still running.
-func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
+// awaitStatus waits for the scheduled reload's transition before asking for name, so a request's
+// miss-path reread cannot apply the tag edit. It then asks from a fresh session until the create
+// route answers status (and, for an error, code).
+func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code, transition string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
-	tick := s.reloads.AwaitArmed(t, "the policy's next reload tick", 1)
-	s.reloads.Set(tick[0].Add(time.Second))
+	testwait.Until(t, fmt.Sprintf("the scheduled policy reload to log %q", transition), func() (string, bool) {
+		log := s.Log.String()
+		return log, strings.Contains(log, transition)
+	})
 	testwait.Until(t, fmt.Sprintf("POST /v1/requests (%s) to answer %d %s once the reload has run", name, status, code), func() (string, bool) {
 		got, body := s.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": signAgentSecretRequest(t, key, s.URL, "reload", name), "session_id": nil})
 		return fmt.Sprintf("%d %s", got, body), got == status && (code == "" || decode[wireError](t, body).Code == code)
 	})
-	s.reloads.AwaitArmedAt(t, "the policy's reload tick after this one, once the reload has returned", tick[0].Add(reloadInterval))
 }
 
 // pendingListsFor answers whether GET /v1/pending?approver=<person> lists recordID, with the
