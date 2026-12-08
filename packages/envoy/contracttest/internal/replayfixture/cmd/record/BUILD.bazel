@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "record_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/contracttest/internal/replayfixture/cmd/record",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/contracttest/internal/replayfixture"],
+)
+
+go_binary(
+    name = "record",
+    embed = [":record_lib"],
+    visibility = ["//packages/envoy/contracttest:__subpackages__"],
+)

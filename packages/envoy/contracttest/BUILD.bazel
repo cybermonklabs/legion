@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "contracttest",
+    srcs = [
+        "answer.go",
+        "cases.go",
+        "replay.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/contracttest",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema"],
+)
+
+go_test(
+    name = "contracttest_test",
+    srcs = [
+        "answer_test.go",
+        "cases_test.go",
+        "export_test.go",
+        "replay_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":contracttest"],
+    deps = [
+        "//packages/envoy/contracttest/internal/fixturedoc",
+        "//packages/envoy/contracttest/internal/replayfixture",
+        "//packages/envoy/internal/testwait",
+    ],
+)

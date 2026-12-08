@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "fixturedoc",
+    srcs = [
+        "fixturedoc.go",
+        "shapes.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/contracttest/internal/fixturedoc",
+    visibility = ["//packages/envoy/contracttest:__subpackages__"],
+    deps = [
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+        "@com_github_swaggest_openapi_go//:openapi-go",
+        "@com_github_swaggest_openapi_go//openapi31",
+    ],
+)

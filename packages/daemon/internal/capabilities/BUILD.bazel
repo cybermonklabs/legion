@@ -40,9 +40,11 @@ go_test(
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities/capabilitiestest",
+        "//packages/daemon/internal/capabilities/fixturetext",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/envoy/contracttest",
     ],
 )

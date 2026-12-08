@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "sameoutput_test",
+    srcs = [
+        "cleandetail_test.go",
+        "oldreaders_test.go",
+        "readers_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        "//packages/daemon/internal/capabilities",
+        "//packages/daemon/internal/capabilities/comparisondata",
+        "//packages/daemon/internal/capabilities/fixturetext",
+        "//packages/daemon/internal/claim",
+        "//packages/envoy/contracttest",
+    ],
+)
