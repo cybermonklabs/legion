@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -49,12 +50,21 @@ func parseTree(sql string) (*pg_query.ParseResult, error) {
 
 // parsePlpgsql reads body, a DO block's body, with PL/pgSQL's own parser into the JSON tree
 // ParsePlPgSqlToJSON gives of the function `create function pg_temp.census_do() returns void
-// language plpgsql as '<body>'`, each quote of body doubled, under the rule guarded states. The
-// tree's line numbers (lineno) count from the body's first line.
-func parsePlpgsql(body string) (string, error) {
-	return guarded(body, func(body string) (string, error) {
+// language plpgsql as '<body>'`, each quote of body doubled, under the rule guarded states, and
+// decodes it with encoding/json. The tree's line numbers (lineno) count from the body's first
+// line.
+func parsePlpgsql(body string) (any, error) {
+	text, err := guarded(body, func(body string) (string, error) {
 		return pgquery.ParsePlPgSqlToJSON("create function pg_temp.census_do() returns void language plpgsql as '" + strings.ReplaceAll(body, "'", "''") + "'")
 	})
+	if err != nil {
+		return nil, err
+	}
+	var tree any
+	if err := json.Unmarshal([]byte(text), &tree); err != nil {
+		return nil, err
+	}
+	return tree, nil
 }
 
 // keywordKind is the keyword category of ident, a word of SQL, by Postgres's own scanner
@@ -177,6 +187,19 @@ func statementsOfText(sql string) ([]statement, error) {
 	return statements, nil
 }
 
+// oneStatement is the parse node of the one statement sql holds: statementsOfText's error, or
+// errUnreadTree where sql holds another number of statements.
+func oneStatement(sql string) (*pg_query.Node, error) {
+	statements, err := statementsOfText(sql)
+	if err == nil && len(statements) != 1 {
+		err = errUnreadTree
+	}
+	if err != nil {
+		return nil, err
+	}
+	return statements[0].tree, nil
+}
+
 // parseMigration reads sql, a migration's text, with Postgres's own parser into its statements, or
 // the error that says why it cannot: the parser refuses the text or fails itself (parseTree's
 // error), or it gives a tree the census cannot read (errUnreadTree). It reads each statement's
@@ -193,11 +216,88 @@ func parseMigration(sql string) ([]statement, error) {
 	return statements, nil
 }
 
-// parseStatements is parseMigration with ok in place of the error: nil, false where sql does not
-// parse, for a caller that needs only whether it does.
-func parseStatements(sql string) ([]statement, bool) {
-	statements, err := parseMigration(sql)
-	return statements, err == nil
+// parsed is what a parser answered for one text.
+type parsed[T any] struct {
+	result T
+	err    error
+}
+
+// reparsed is what parsing a text again answers, given p, what parsing it answered before:
+// the same, as the parsers answer one text alike, but once a call of go-pgquery has panicked in
+// this process, guarded's parserTrappedError (trappedLine), as for every text.
+func reparsed[T any](p parsed[T]) (T, error) {
+	if first := trappedLine.Load(); first != nil {
+		var none T
+		return none, parserTrappedError{first: *first}
+	}
+	return p.result, p.err
+}
+
+// parseMemo holds, for one census (codeReader.memo), what the parsers answered for each DO
+// block's body (bodies) and for each SQL text of a DO block's body or of the SQL an EXECUTE runs
+// that the reader parsed (statements), by text, so the reader and the code follower parse each
+// once. Neither changes a tree it reads, but the follower marks the literals of a tree it walks
+// (codeFollower.typed): it takes the reader's statements of a text once (take), so it never walks
+// one tree nested inside itself. A nil parseMemo, a reader's with no code reader, parses each
+// text it is given.
+type parseMemo struct {
+	bodies     map[string]parsed[any]
+	statements map[string]parsed[[]statement]
+	generated  map[string]parsed[*pg_query.ParseResult]
+}
+
+func newParseMemo() *parseMemo {
+	return &parseMemo{bodies: map[string]parsed[any]{}, statements: map[string]parsed[[]statement]{}, generated: map[string]parsed[*pg_query.ParseResult]{}}
+}
+
+// plpgsql is parsePlpgsql(body), parsed once.
+func (m *parseMemo) plpgsql(body string) (any, error) {
+	if m == nil {
+		return parsePlpgsql(body)
+	}
+	if p, ok := m.bodies[body]; ok {
+		return reparsed(p)
+	}
+	tree, err := parsePlpgsql(body)
+	m.bodies[body] = parsed[any]{tree, err}
+	return tree, err
+}
+
+// read is statementsOfText(sql) for the reader, parsed once and kept for the follower (take).
+func (m *parseMemo) read(sql string) ([]statement, error) {
+	if m == nil {
+		return statementsOfText(sql)
+	}
+	if p, ok := m.statements[sql]; ok {
+		return reparsed(p)
+	}
+	statements, err := statementsOfText(sql)
+	m.statements[sql] = parsed[[]statement]{statements, err}
+	return statements, err
+}
+
+// take is statementsOfText(sql) for the follower: the statements the reader parsed, which no
+// later take answers, or else the follower's own parse, which the memo does not keep.
+func (m *parseMemo) take(sql string) ([]statement, error) {
+	if p, ok := m.statements[sql]; ok {
+		delete(m.statements, sql)
+		return reparsed(p)
+	}
+	return statementsOfText(sql)
+}
+
+// generatedTree is parseTree(sql) for generatedSQL's constant-expression reader. It only reads
+// this tree, never passing it to the follower, so every use can share it.
+func (m *parseMemo) generatedTree(sql string) (*pg_query.ParseResult, error) {
+	if m == nil {
+		return parseTree(sql)
+	}
+	if p, ok := m.generated[sql]; ok {
+		return reparsed(p)
+	}
+	tree, err := parseTree(sql)
+	m.generated[sql] = parsed[*pg_query.ParseResult]{tree, err}
+	return tree, err
 }
 
 // nodeOf reads a node of the parse tree: the member's message descriptor name, which libpg_query's

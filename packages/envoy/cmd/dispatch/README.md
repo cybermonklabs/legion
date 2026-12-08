@@ -5400,7 +5400,7 @@ Those tables are:
   Each candidate is judged or followed as a call.
   Unchanged built-ins (OID below 16384) marked stable or immutable write no table; volatile natives need an entry in `volatileNativeEffects`.
   An entry describes the built-in of its name, so a pending `create or replace`, rename or move of that built-in loses it, while an `alter` of its volatility keeps it.
-  Other natives need an explicit entry regardless of volatility; the immutable functions of `vector` 0.8.1 have one rule.
+  An entry admits only a built-in, so every other native (an extension's, or one a pending migration defines) is refused whatever its volatility, but for one rule: the immutable functions of `vector` 0.8.1.
   A literal runs the input function of the type Postgres reads it as, which the census follows as a call too, with what that function reads and calls: a domain's base type, an array's element type, a composite type's attributes, a range's subtype, canonical function and subtype comparison function (support function 1 of the subtype's B-tree operator class), and a multirange's range type.
   The composite attributes come from the catalog or from pending definitions, including each `alter type … add attribute`, `alter attribute … type` and `drop attribute` in statement order.
   For an explicit coercion (`x::t`, `cast(x as t)`, `t 'x'`) that is the input function of `t`, followed before the casts to `t`, with the checks of each domain it reads.
@@ -5464,8 +5464,8 @@ It refuses:
   The tables the census does read in such a migration are still judged;
   An unreadable code route is refused with `the census cannot read the code that statement <n> of the migration (…) runs`, the route and its reason:
   a call that cannot resolve to one body, an unknown native effect, an unreadable body or unresolved dynamic SQL, a view whose definition the census cannot read, a rule whose actions it cannot read, or a relation it reads no definition of, such as one an `execute` it cannot resolve creates, which can be a view.
-  `pg_get_expr`, `pg_get_viewdef`, `pg_get_ruledef` and `pg_get_functiondef` take ACCESS SHARE on each relation the text they print names, so behind another session's ACCESS EXCLUSIVE each waits out the census's `lock_timeout`, in a savepoint of its own;
-  the census then refuses the route it could not read, but where it refuses the locked table itself for the same wait, a refusal that names the holder.
+  `pg_get_expr`, `pg_get_viewdef`, `pg_get_ruledef` and `pg_get_functiondef` take ACCESS SHARE on each relation the text they print names, so behind another session's ACCESS EXCLUSIVE each waits out the census's `lock_timeout`, in a savepoint of its own, and the census refuses the route it could not read.
+  For the stored expressions of a table a write writes (its defaults, generation expressions, checks and policies, read through `pg_get_expr`), it refuses the route only where it does not refuse that table itself for the same wait, a refusal that names the holder.
 
 - a migration whose census answers non-zero, naming the migration, the count and the census file;
 

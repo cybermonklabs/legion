@@ -2,7 +2,6 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -177,7 +176,7 @@ func (e *UnreadError) Error() string {
 // tables of a statement of the migration, or of its whole text, CensusTables answers the tables it
 // did read with an *UnreadError that names each such statement; any other error answers no table.
 func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, error) {
-	statements, parseErr := parseMigration(sql)
+	statements, parseErr := statementsOfText(sql)
 	read, err := readParsedCode(ctx, q, nil, sql, statements, parseErr, newCodeReader(ctx, q, nil))
 	if err != nil {
 		return nil, err
@@ -207,11 +206,22 @@ func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, e
 func censusTables(ctx context.Context, q Querier, read censusReading, keys []foreignKey) ([]TouchedTable, error) {
 	writes := map[string]rowWrite{}
 	unconditional := map[string]bool{}
-	routes, vias := map[string]string{}, map[string]string{}
+	routes := map[string]touch{}
 	route := func(name string, t touch) {
-		if routes[name] == "" {
-			routes[name], vias[name] = t.route, t.via
+		if routes[name].route == "" {
+			routes[name] = t
 		}
+	}
+	indexTables := map[string]string{}
+	tableOf := func(index string) (string, error) {
+		if table, read := indexTables[index]; read {
+			return table, nil
+		}
+		table, err := indexTable(ctx, q, index)
+		if err == nil {
+			indexTables[index] = table
+		}
+		return table, err
 	}
 	for _, table := range read.tables {
 		writes[table.name] |= table.writes
@@ -227,7 +237,7 @@ func censusTables(ctx context.Context, q Querier, read censusReading, keys []for
 		route(table.name, table)
 	}
 	for _, index := range read.indexes {
-		table, err := indexTable(ctx, q, index.name)
+		table, err := tableOf(index.name)
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +252,7 @@ func censusTables(ctx context.Context, q Querier, read censusReading, keys []for
 		}
 	}
 	for _, index := range read.routeIndexes {
-		table, err := indexTable(ctx, q, index.name)
+		table, err := tableOf(index.name)
 		if err != nil {
 			return nil, err
 		}
@@ -256,7 +266,7 @@ func censusTables(ctx context.Context, q Querier, read censusReading, keys []for
 	}
 	tables := make([]TouchedTable, 0, len(writes))
 	for name := range writes {
-		tables = append(tables, TouchedTable{Name: name, Conditional: !unconditional[name], Route: routes[name], Via: vias[name]})
+		tables = append(tables, TouchedTable{Name: name, Conditional: !unconditional[name], Route: routes[name].route, Via: routes[name].via})
 	}
 	for name, through := range reachedByForeignKeys(writes, keys) {
 		if _, named := writes[name]; !named {
@@ -428,17 +438,17 @@ func (r censusReading) dropsTables() bool {
 	return slices.ContainsFunc(r.tables, func(table touch) bool { return table.writes&dropsTable != 0 })
 }
 
-// readMigrationTables reads sql, parsed once (parseMigration), through a reader on q, nil for no
-// database, with schema, current_schema() where the caller has read it already, nil for the
-// reader to read it through q the first time generated SQL needs it.
+// readMigrationTables reads sql, parsed once (statementsOfText: the reader reads no treeNames),
+// through a reader on q, nil for no database, with schema, current_schema() where the caller has
+// read it already, nil for the reader to read it through q the first time generated SQL needs it.
 func readMigrationTables(ctx context.Context, q Querier, schema *string, sql string) (censusReading, error) {
-	statements, err := parseMigration(sql)
+	statements, err := statementsOfText(sql)
 	return readParsed(ctx, q, schema, sql, statements, err)
 }
 
-// readParsed reads sql's statements as parseMigration answered them, statements or parseErr,
-// through a reader on q and schema (readMigrationTables). A text that does not parse reads no
-// table and one refusal (unparsedText).
+// readParsed reads sql's statements as statementsOfText or parseMigration answered them,
+// statements or parseErr, through a reader on q and schema (readMigrationTables). A text that does
+// not parse reads no table and one refusal (unparsedText).
 func readParsed(ctx context.Context, q Querier, schema *string, sql string, statements []statement, parseErr error) (censusReading, error) {
 	return readParsedCode(ctx, q, schema, sql, statements, parseErr, nil)
 }
@@ -452,6 +462,7 @@ func readParsedCode(ctx context.Context, q Querier, schema *string, sql string, 
 	r := &reader{ctx: ctx, q: q, schema: schema, schemaRead: schema != nil, code: code}
 	if code != nil {
 		code.start()
+		r.memo = code.memo
 	}
 	if err := r.readStatements(statements); err != nil {
 		return censusReading{}, err
@@ -467,8 +478,8 @@ func readText(sql string) censusReading {
 }
 
 // unparsedText is the refusal of a migration whose text does not parse at all, err being
-// parseMigration's error, which names no statement: at the line of the parser's cursor where the
-// parser gives one (Cursorpos, which counts characters from 1).
+// statementsOfText's error (parseMigration's), which names no statement: at the line of the
+// parser's cursor where the parser gives one (Cursorpos, which counts characters from 1).
 func unparsedText(sql string, err error) string {
 	var at string
 	var parseErr *pgqueryparser.Error
@@ -493,7 +504,8 @@ func unparsedText(sql string, err error) string {
 // from 1; whether that statement stands in a DO block's body (inDo), and the line of the body being
 // read (line, 0 outside a body); and why the census cannot read the statement, if it cannot (why,
 // found at whyLine). readStatement reads one parsed statement node, and readBody a DO block's
-// PL/pgSQL body.
+// PL/pgSQL body. memo is the code reader's (codeReader.memo), where the reader has one, so the
+// code follower parses no body or statement text the reader parsed; nil where it has none.
 type reader struct {
 	ctx         context.Context
 	q           Querier
@@ -506,12 +518,13 @@ type reader struct {
 	why         string
 	whyLine     int
 	code        *codeReader
+	memo        *parseMemo
 	resolveName func(schema, name string) (string, error)
 	resolveErr  error
 }
 
-// readStatements reads the top-level statements of a migration, as parseMigration gives them, each
-// numbered from 1. A statement whose tables the census cannot read adds one refusal to the
+// readStatements reads the top-level statements of a migration, as statementsOfText gives them,
+// each numbered from 1. A statement whose tables the census cannot read adds one refusal to the
 // reading, naming it and why, beside the tables it did read:
 //
 //	the census cannot read the tables of statement <n> of the migration (<%q of its firstLine>): <why>
@@ -712,10 +725,8 @@ func (r *reader) relationNamed(parts []*pg_query.Node) (name string, ok bool) {
 		r.cannotRead("it names a relation as " + strings.Join(strs, ".") + ", which the census cannot read")
 		return "", false
 	}
-	if len(strs) == 1 {
-		return r.name("", strs[0]), true
-	}
-	return r.name(strs[len(strs)-2], strs[len(strs)-1]), true
+	schema, name := nameParts(parts)
+	return r.name(schema, name), true
 }
 
 // addedKeys reads the foreign keys statement, a create table or an alter table of the table
@@ -741,11 +752,10 @@ func (r *reader) addedKeys(statement protoreflect.Message, relation *pg_query.Ra
 	}
 }
 
-// readDo reads a DO block: its body (the DefElem as), in the block's language (the DefElem
-// language, plpgsql where it has none). A body in PL/pgSQL is read as readBody reads it,
-// everything read in it conditional; a body in any other language is one the census cannot read.
-func (r *reader) readDo(do *pg_query.DoStmt) error {
-	body, language := "", "plpgsql"
+// doArgs are a DO block's body (the DefElem as) and its language as written (the DefElem
+// language, plpgsql where it has none).
+func doArgs(do *pg_query.DoStmt) (body, language string) {
+	language = "plpgsql"
 	for _, arg := range do.GetArgs() {
 		switch def := arg.GetDefElem(); def.GetDefname() {
 		case "as":
@@ -754,6 +764,14 @@ func (r *reader) readDo(do *pg_query.DoStmt) error {
 			language = def.GetArg().GetString_().GetSval()
 		}
 	}
+	return body, language
+}
+
+// readDo reads a DO block: its body, in the block's language (doArgs). A body in PL/pgSQL is
+// read as readBody reads it, everything read in it conditional; a body in any other language is
+// one the census cannot read.
+func (r *reader) readDo(do *pg_query.DoStmt) error {
+	body, language := doArgs(do)
 	if strings.ToLower(language) != "plpgsql" {
 		r.cannotRead(fmt.Sprintf("its DO block is in the language %s, whose body the census cannot read", language))
 		return nil
@@ -764,15 +782,11 @@ func (r *reader) readDo(do *pg_query.DoStmt) error {
 	return r.readBody(body)
 }
 
-// readBody reads a DO block's PL/pgSQL body from the tree ParsePlPgSqlToJSON gives of it
-// (parsePlpgsql), decoded with encoding/json and walked whole (readPlpgsql). A body that does not
-// parse as PL/pgSQL is one the census cannot read.
+// readBody reads a DO block's PL/pgSQL body from the tree parsePlpgsql gives of it, parsed once
+// a census (parseMemo.plpgsql), walked whole (readPlpgsql). A body that does not parse as
+// PL/pgSQL is one the census cannot read.
 func (r *reader) readBody(body string) error {
-	text, err := parsePlpgsql(body)
-	var tree any
-	if err == nil {
-		err = json.Unmarshal([]byte(text), &tree)
-	}
+	tree, err := r.memo.plpgsql(body)
 	if err != nil {
 		r.cannotRead(fmt.Sprintf("its DO block's body does not parse as PL/pgSQL (%v)", err))
 		return nil
@@ -855,16 +869,16 @@ func (r *reader) readPlpgsqlStatement(kind string, v any) error {
 }
 
 // readExpr reads a PLpgSQL_expr: one whose parseMode is 0 (or absent) holds a whole SQL statement
-// in query, read as the body's statements (readBodySQL); one of any other parseMode is an
-// expression (a condition, an assignment's value, a raise parameter), a read, which touches
-// nothing.
+// in query, read as the body's statements (readBodySQL), parsed once a census (parseMemo.read);
+// one of any other parseMode is an expression (a condition, an assignment's value, a raise
+// parameter), a read, which touches nothing.
 func (r *reader) readExpr(v any) error {
 	expr, _ := v.(map[string]any)
 	if mode, _ := expr["parseMode"].(float64); mode != 0 {
 		return nil
 	}
 	query, _ := expr["query"].(string)
-	statements, err := statementsOfText(query)
+	statements, err := r.memo.read(query)
 	if err != nil {
 		r.cannotRead(fmt.Sprintf("the statement at line %d of its DO block's body does not parse (%v)", r.line, err))
 		return nil
@@ -882,28 +896,42 @@ func (r *reader) readBodySQL(statements []statement) error {
 	return nil
 }
 
-// readGenerated reads the SQL an EXECUTE at the current line of the body runs, v being the field
-// of the statement that holds the PLpgSQL_expr of its text: where generatedSQL resolves the text,
-// and the SQL it gives parses and holds no parameter (a $n, which only a USING value fills), each
-// statement of it is read as the body's own statements are. Otherwise it is dynamic SQL the
-// census cannot read.
-func (r *reader) readGenerated(v any) error {
+// generatedStatements are the statements of the SQL an EXECUTE runs, v being the field of the
+// statement that holds the PLpgSQL_expr of its text, as parse reads them: ok where generatedSQL
+// resolves the text, and the SQL it gives parses and holds no parameter (a $n, which only a USING
+// value fills); parseErr where that SQL does not parse. readGenerated and the code follower's
+// generated both read an EXECUTE through it.
+func (r *reader) generatedStatements(v any, parse func(string) ([]statement, error)) (statements []statement, parseErr error, ok bool, err error) {
 	field, _ := v.(map[string]any)
 	expr, _ := field["PLpgSQL_expr"].(map[string]any)
 	text, _ := expr["query"].(string)
 	sql, ok, err := r.generatedSQL(text)
-	if err != nil {
+	if err != nil || !ok {
+		return nil, nil, false, err
+	}
+	if statements, parseErr = parse(sql); parseErr != nil {
+		return nil, parseErr, false, nil
+	}
+	if slices.ContainsFunc(statements, func(s statement) bool { return holdsParameter(s.tree) }) {
+		return nil, nil, false, nil
+	}
+	return statements, nil, true, nil
+}
+
+// readGenerated reads the SQL an EXECUTE at the current line of the body runs, v being the field
+// of the statement that holds the PLpgSQL_expr of its text: each statement generatedStatements
+// gives of it is read as the body's own statements are. SQL that does not parse is a statement
+// the census cannot read, and any other SQL generatedStatements does not give is dynamic SQL the
+// census cannot read.
+func (r *reader) readGenerated(v any) error {
+	statements, parseErr, ok, err := r.generatedStatements(v, r.memo.read)
+	switch {
+	case err != nil:
 		return err
-	}
-	var statements []statement
-	if ok {
-		if statements, err = statementsOfText(sql); err != nil {
-			r.cannotRead(fmt.Sprintf("the statement at line %d of its DO block's body does not parse (%v)", r.line, err))
-			return nil
-		}
-		ok = !slices.ContainsFunc(statements, func(s statement) bool { return holdsParameter(s.tree) })
-	}
-	if !ok {
+	case parseErr != nil:
+		r.cannotRead(fmt.Sprintf("the statement at line %d of its DO block's body does not parse (%v)", r.line, parseErr))
+		return nil
+	case !ok:
 		r.cannotRead(fmt.Sprintf("its DO block's body runs dynamic SQL (EXECUTE) at line %d of the body, whose tables the census cannot read", r.line))
 		return nil
 	}
@@ -924,7 +952,7 @@ func holdsParameter(n *pg_query.Node) bool {
 // makes, ok false where it cannot: the expression must be one target of a select with nothing else
 // (parsed as select <expression>), made of constants and known schema values alone (constant).
 func (r *reader) generatedSQL(expression string) (sql string, ok bool, err error) {
-	tree, err := parseTree("select " + expression)
+	tree, err := r.memo.generatedTree("select " + expression)
 	if err != nil || len(tree.GetStmts()) != 1 {
 		return "", false, nil
 	}

@@ -402,7 +402,7 @@ func (w *writeReading) referencedByItsPrimaryKey(read censusReading, table strin
 }
 
 // keyTarget is one foreign key a statement adds, as foreignKeyTargets reads it: the table it
-// references, named as the census names a touched table (keyTable), and the columns it names
+// references, named as the census names a touched table (rangeName), and the columns it names
 // there, none where it names no column and so references the table's primary key.
 type keyTarget struct {
 	table   string
@@ -427,7 +427,7 @@ func foreignKeyTargets(node *pg_query.Node) []keyTarget {
 		if !isConstraint || constraint.GetContype() != pg_query.ConstrType_CONSTR_FOREIGN || constraint.GetPktable() == nil {
 			return
 		}
-		target, ok := keyTarget{table: keyTable(rangeVarOf(constraint.GetPktable()))}, true
+		target, ok := keyTarget{table: rangeName(constraint.GetPktable())}, true
 		for _, attribute := range constraint.GetPkAttrs() {
 			part := attribute.GetString_()
 			if part == nil {
@@ -443,13 +443,6 @@ func foreignKeyTargets(node *pg_query.Node) []keyTarget {
 	return targets
 }
 
-// keyTable names the table a foreign key references as the census names a touched table, in its
-// name form (RelationName): a quoted name keeps its case, a schema other than public stays, and a
-// catalog name is dropped (rangeName).
-func keyTable(relation rangeVar) string {
-	return RelationName(relation.Schemaname, relation.Relname)
-}
-
 // writtenRelation reads the RangeVar of the table a bounded write writes: ok where it names table
 // as the census names a touched table (RelationName), so that a name the statement quotes in
 // another case is another table, and where it names no catalog; inh where Postgres writes the
@@ -459,7 +452,7 @@ func writtenRelation(relation *pg_query.RangeVar, table string) (inh bool, quali
 	if !writtenTableFields.admits(relation.ProtoReflect()) || relation.GetCatalogname() != "" {
 		return false, "", false
 	}
-	if RelationName(relation.GetSchemaname(), relation.GetRelname()) != table {
+	if rangeName(relation) != table {
 		return false, "", false
 	}
 	qualifier = relation.GetRelname()

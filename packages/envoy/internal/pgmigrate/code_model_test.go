@@ -13,6 +13,7 @@ import (
 // These cases exercise the ordered model independently of the fixed contract tests. Each SQL
 // marked runs is executed on the second fixture before the census reads it on the first.
 func TestCensusTracksPendingCodeIdentityAndTriggerState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	conn, check := codeDatabases(t, ctx, triggersFixtureSQL+`
 create schema elsewhere;
@@ -119,6 +120,7 @@ create trigger tv_ins instead of insert on tv for each row execute function tv_n
 // materialized view's query, which a select of it does not; and a view a body reads runs its
 // query. Each SQL marked runs is executed on the second fixture before the census reads it.
 func TestCensusTracksPendingStoredExpressionsRulesAndViews(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	conn, check := codeDatabases(t, ctx, storedModelFixtureSQL)
 	big := func(route ...string) []reached {
@@ -168,8 +170,9 @@ func TestCensusTracksPendingStoredExpressionsRulesAndViews(t *testing.T) {
 // refused once, for the table whose reads wait behind the same lock; a read of a view of it,
 // which the census does not size, is refused for the view's query it cannot read.
 func TestCensusRefusesCodeALockKeepsItFromReading(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	conn, _ := codeDatabases(t, ctx, `
+	conn := fixtureDatabase(t, ctx, "pgmigrate_code_locked", "code-route tests", codeBaseFixtureSQL+`
 create table held (id int, c int default 1) with (autovacuum_enabled = off);
 create view held_v as select * from held;
 `)

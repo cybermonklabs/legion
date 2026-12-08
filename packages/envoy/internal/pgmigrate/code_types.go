@@ -949,18 +949,12 @@ func insertLiterals(n *pg_query.InsertStmt) []columnLiteral {
 }
 
 // setLiterals are the untyped string literals an update's set list, or a do update's, writes,
-// each with the column it sets, a multiple-column assignment's among them.
+// each with the column it sets, a multiple-column assignment's among them (assignedValue).
 func setLiterals(targets []*pg_query.Node) []columnLiteral {
 	var literals []columnLiteral
 	for _, target := range targets {
 		t := target.GetResTarget()
-		value := t.GetVal()
-		if m := value.GetMultiAssignRef(); m != nil {
-			if row := m.GetSource().GetRowExpr(); row != nil && m.GetColno() >= 1 && int(m.GetColno()) <= len(row.GetArgs()) {
-				value = row.GetArgs()[m.GetColno()-1]
-			}
-		}
-		if a := value.GetAConst(); a.GetSval() != nil {
+		if a := assignedValue(t).GetAConst(); a.GetSval() != nil {
 			literals = append(literals, columnLiteral{value: a, column: t.GetName()})
 		}
 	}
@@ -974,15 +968,18 @@ func setLiterals(targets []*pg_query.Node) []columnLiteral {
 // The checks of a column's domain are storedCode's, which follows them for each column a write
 // writes.
 func (f *codeFollower) columnLiterals(r *codeRelation, literals []columnLiteral, route string, s codeScope) []*pg_query.A_Const {
-	if len(literals) == 0 || r.dropped || r.kind == "" {
+	if f.err != nil || len(literals) == 0 || r.dropped || r.kind == "" {
 		return nil
 	}
-	if f.err = f.c.expressions(r); f.err != nil {
+	if f.fail(f.c.expressions(r)) {
 		return nil
 	}
 	var typed []*pg_query.A_Const
 	read := map[*codeColumn]bool{}
 	for _, l := range literals {
+		if f.err != nil {
+			return nil
+		}
 		var column *codeColumn
 		switch {
 		case l.column != "":
@@ -994,8 +991,7 @@ func (f *codeFollower) columnLiterals(r *codeRelation, literals []columnLiteral,
 			continue
 		}
 		t, err := f.c.inputPart(codeInputPart{typeName: column.typeName, path: column.typePath, oid: column.typeOID})
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return nil
 		}
 		if t == nil {
@@ -1027,9 +1023,11 @@ func (f *codeFollower) childrenTyped(m protoreflect.Message, typed []*pg_query.A
 // (a coercion that runs, not one Postgres folds into a constant as it stores a definition). A type
 // the census finds no definition of is unresolvedType's.
 func (f *codeFollower) coercion(n *pg_query.TypeName, path []string, display, route string, checks bool, s codeScope) {
+	if f.err != nil {
+		return
+	}
 	t, err := f.c.inputTypeNamed(n, path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if t == nil {
@@ -1046,8 +1044,7 @@ func (f *codeFollower) namedTypmod(n *pg_query.TypeName, s codeScope) {
 	}
 	path := f.path(s)
 	_, display, err := f.c.typeOf(n, path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	f.typmod(n, path, s.step("names the type "+display), s)
@@ -1060,8 +1057,7 @@ func (f *codeFollower) typmod(n *pg_query.TypeName, path []string, route string,
 		return
 	}
 	t, err := f.c.inputTypeNamed(n, path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if t == nil {
@@ -1073,7 +1069,8 @@ func (f *codeFollower) typmod(n *pg_query.TypeName, path []string, route string,
 	}
 	fn := t.typmodFunction
 	if fn == nil && t.typmodin != 0 {
-		if fn, f.err = f.c.functionOID(t.typmodin); f.err != nil {
+		var err error
+		if fn, err = f.c.functionOID(t.typmodin); f.fail(err) {
 			return
 		}
 	}
@@ -1091,8 +1088,7 @@ func (f *codeFollower) columnLength(column *codeColumn, route string, s codeScop
 		modified = len(column.typeName.GetTypmods()) > 0
 	}
 	t, err := f.c.inputPart(codeInputPart{typeName: column.typeName, path: column.typePath, oid: column.typeOID})
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	f.lengthCoercion(t, modified, route+", which coerces the column "+namePart(column.name)+" to its type modifier", s, map[any]bool{})
@@ -1105,9 +1101,11 @@ func (f *codeFollower) lengthCoercion(t *codeInputType, modified bool, route str
 	seen[t.key] = true
 	if t.domain != nil || t.domainOID != 0 || t.input == arrayInOID {
 		for _, part := range t.parts {
+			if f.err != nil {
+				return
+			}
 			next, err := f.c.inputPart(part)
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 			f.lengthCoercion(next, modified || t.baseTypmod, route, s, seen)
@@ -1127,10 +1125,13 @@ func (f *codeFollower) lengthCoercion(t *codeInputType, modified bool, route str
 	if target == "" {
 		return
 	}
-	if f.err = f.c.loadCasts(target); f.err != nil {
+	if f.fail(f.c.loadCasts(target)) {
 		return
 	}
 	for _, cast := range f.c.casts[target] {
+		if f.err != nil {
+			return
+		}
 		if !cast.dropped && cast.source == target {
 			f.castFunction(cast, route, s)
 		}
@@ -1142,8 +1143,7 @@ func (f *codeFollower) lengthCoercion(t *codeInputType, modified bool, route str
 func (f *codeFollower) updatedType(t *codeInputType, route string) bool {
 	if t.input == arrayInOID && len(t.parts) > 0 {
 		element, err := f.c.inputPart(t.parts[0])
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return true
 		}
 		if element != nil && f.updatedType(element, route) {
@@ -1180,7 +1180,8 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 	}
 	fn := t.function
 	if fn == nil && t.input != 0 {
-		if fn, f.err = f.c.functionOID(t.input); f.err != nil {
+		var err error
+		if fn, err = f.c.functionOID(t.input); f.fail(err) {
 			return
 		}
 	}
@@ -1191,9 +1192,11 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 	route += ", whose input function " + fn.label()
 	f.function(fn, route, s)
 	for _, p := range t.parts {
+		if f.err != nil {
+			return
+		}
 		part, err := f.c.inputPart(p)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		if part != nil {
@@ -1204,9 +1207,13 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 		}
 	}
 	for _, call := range t.calls {
+		if f.err != nil {
+			return
+		}
 		fn := call.function
 		if fn == nil && call.oid != 0 {
-			if fn, f.err = f.c.functionOID(call.oid); f.err != nil {
+			var err error
+			if fn, err = f.c.functionOID(call.oid); f.fail(err) {
 				return
 			}
 		}
@@ -1216,12 +1223,13 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 		}
 		f.function(fn, route+", which runs "+call.words+" "+fn.label(), s)
 	}
-	if !checks {
+	if !checks || f.err != nil {
 		return
 	}
 	d := t.domain
 	if d == nil && t.domainOID != 0 {
-		if d, f.err = f.c.domainOID(t.domainOID); f.err != nil {
+		var err error
+		if d, err = f.c.domainOID(t.domainOID); f.fail(err) {
 			return
 		}
 	}
@@ -1248,8 +1256,7 @@ func (f *codeFollower) literal(s codeScope, null bool) {
 	}
 	f.literals[key] = true
 	inputs, err := f.c.literalInputs()
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	route := s.step("holds an untyped literal, which Postgres can read as any type")
@@ -1258,23 +1265,27 @@ func (f *codeFollower) literal(s codeScope, null bool) {
 	}
 	var unknown []string
 	for _, in := range inputs {
+		if f.err != nil {
+			return
+		}
 		fn := in.function
 		if fn.dropped || in.def != nil && in.def.dropped || null && (fn.strict || in.words != "input function") {
 			continue
 		}
-		step := in.types + ", whose " + in.words + " " + fn.label()
 		if !fn.judgedNative() {
-			f.function(fn, route+", such as "+step, s)
+			f.function(fn, route+", such as "+in.types+", whose "+in.words+" "+fn.label(), s)
 			continue
 		}
 		why, err := f.c.nativeReason(fn)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		if why != "" {
-			unknown = append(unknown, step+": "+why)
+			unknown = append(unknown, in.types+", whose "+in.words+" "+fn.label()+": "+why)
 		}
+	}
+	if f.err != nil {
+		return
 	}
 	for _, extension := range f.c.extensions {
 		action := "create extension creates"
@@ -1288,8 +1299,7 @@ func (f *codeFollower) literal(s codeScope, null bool) {
 		f.refuse(route, strings.Join(unknown, "; "))
 	}
 	domains, err := f.c.literalDomains()
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	for _, d := range domains {
@@ -1326,8 +1336,7 @@ func (f *codeFollower) definitionLiterals(m protoreflect.Message, s codeScope) {
 	case *pg_query.TypeCast:
 		path := f.path(s)
 		_, display, err := f.c.typeOf(n.GetTypeName(), path)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		f.typmod(n.GetTypeName(), path, s.step("casts to "+display), s)
@@ -1350,37 +1359,22 @@ func (f *codeFollower) definitionLiterals(m protoreflect.Message, s codeScope) {
 }
 
 // functionLiterals are the parts of a create function whose literals Postgres reads as it stores
-// the function: its parameters' defaults, an SQL-standard body, and each statement of a string
-// body in sql, which it parses and analyzes then (check_function_bodies). A PL/pgSQL body is only
-// parsed then; its literals are read where it runs.
-func functionLiterals(n *pg_query.CreateFunctionStmt) []*pg_query.Node {
+// the function: its parameters' defaults, an SQL-standard body, and body, each statement of a
+// string body in sql, which it parses and analyzes then (check_function_bodies), as
+// createFunction parsed it. A PL/pgSQL body is only parsed then; its literals are read where it
+// runs. A body that does not parse is one Postgres refuses, so the function it defines runs
+// nothing.
+func functionLiterals(n *pg_query.CreateFunctionStmt, body []statement) []*pg_query.Node {
 	var nodes []*pg_query.Node
 	for _, parameter := range n.GetParameters() {
 		if def := parameter.GetFunctionParameter().GetDefexpr(); def != nil {
 			nodes = append(nodes, def)
 		}
 	}
-	if body := n.GetSqlBody(); body != nil {
-		return append(nodes, body)
+	if atomic := n.GetSqlBody(); atomic != nil {
+		return append(nodes, atomic)
 	}
-	language, body := "sql", ""
-	for _, option := range n.GetOptions() {
-		d := option.GetDefElem()
-		switch d.GetDefname() {
-		case "language":
-			language = strings.ToLower(d.GetArg().GetString_().GetSval())
-		case "as":
-			if parts := d.GetArg().GetList().GetItems(); len(parts) > 0 {
-				body = parts[0].GetString_().GetSval()
-			}
-		}
-	}
-	if language != "sql" {
-		return nodes
-	}
-	// A body that does not parse is one Postgres refuses, so the function it defines runs nothing.
-	statements, _ := statementsOfText(body)
-	for _, statement := range statements {
+	for _, statement := range body {
 		nodes = append(nodes, statement.tree)
 	}
 	return nodes

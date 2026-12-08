@@ -24,6 +24,13 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
+// parseStatements is parseMigration with ok in place of the error: nil, false where sql does not
+// parse, for a test that needs only whether it does.
+func parseStatements(sql string) ([]statement, bool) {
+	statements, err := parseMigration(sql)
+	return statements, err == nil
+}
+
 type allowListFixtureProbe struct {
 	label string
 	sql   string
@@ -1195,7 +1202,7 @@ func TestConstantsReadTheArmTheParserSets(t *testing.T) {
 // referencedByItsPrimaryKey compares the number of foreign-key references the census reads in a
 // migration with the number of keyTargets returned by foreignKeyTargets. So foreignKeyTargets must
 // keep duplicates (two REFERENCES clauses to one table yield two targets), preserve column lists
-// vs implicit primary-key references, name each table in the census's name form (keyTable,
+// vs implicit primary-key references, name each table in the census's name form (rangeName,
 // RelationName: public dropped, another schema kept, a quoted name kept in its case), and drop
 // only a constraint whose pk_attrs holds a non-String element while keeping its sibling. Its
 // callers read the targets' count and membership, never their order, so the rows compare them

@@ -235,11 +235,12 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     search_path, and still judges the tables it did read;
 //   - each statement that runs code the census cannot read, once, naming the route and why
 //     (codeReader.follow): a call it cannot resolve, a native function of unknown effect, a body,
-//     a view's query or a rule's actions it cannot read, a relation it reads no definition of,
-//     the input function a literal runs (an explicit coercion's type's, a written column's type's
-//     or, for an untyped literal elsewhere, every type's), or a type a pending create extension
-//     can create, and a stored expression, view or rule whose read another session's lock ends,
-//     but where it refuses the locked table itself;
+//     a view's query or a rule's actions it cannot read (another session's lock that ends the
+//     read among the causes), a relation it reads no definition of, the input function a literal
+//     runs (an explicit coercion's type's, a written column's type's or, for an untyped literal
+//     elsewhere, every type's), or a type a pending create extension can create; and the stored
+//     expressions (defaults, generation expressions, checks and policies) of a table a write
+//     writes whose read such a lock ends, but where it refuses that table itself for the lock;
 //   - a table the migration names above TableLimit, unless its statements only change the
 //     catalog or the transaction's own settings, or take a lock, and read no existing row
 //     (tableSizeExemption), or it is a marked single concurrent index build, or every statement
@@ -847,9 +848,11 @@ func someTables(names []string) string {
 // (entry.TableSizeExemption), or every statement of it that touches the table is a bounded write
 // of the table (writes.boundedWrites), and either way its rows are not counted; a refusal of a
 // migration that writes the table's rows says why its writes are not bounded. A table a foreign
-// key reaches has no limit, since the migration checks or acts on only the rows that key connects,
-// or, for a dropped table's key, changes only the catalog, and its rows are never counted. Every
-// refusal a holder causes carries that holder's diagnosis (holderDiagnosis).
+// key only reaches (TouchedTable.Through) has no limit, since the migration checks or acts on
+// only the rows that key connects, or, for a dropped table's key, changes only the catalog, and
+// its rows are never counted; a table a foreign key's action writes (TouchedTable.Route, Via "a
+// key") is judged with the limit, as every table a route reaches is. Every refusal a holder
+// causes carries that holder's diagnosis (holderDiagnosis).
 func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options CensusOptions, bounds lockBounds, entry *MigrationCensus, writes *writeReading) error {
 	name := touched.Name
 	table := TableCensus{Name: name, Through: touched.Through, Route: touched.Route, Via: touched.Via}

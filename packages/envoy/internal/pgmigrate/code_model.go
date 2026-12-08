@@ -23,8 +23,15 @@ type codeReader struct {
 	functions     map[string][]*codeFunction
 	functionNames map[string]bool
 	byOID         map[uint32]*codeFunction
+	// kept holds, by oid, the catalog functions a query read beside the operators, casts and
+	// stored expressions that name them, for functionOID to adopt when the census first meets
+	// each by its oid, as it would read it then.
+	kept          map[uint32]*codeFunction
 	relations     map[string]*codeRelation
 	relationNames map[string]bool
+	// keptRelations holds, by name, the catalog's relations of names a query read ahead of
+	// loadRelations (incomingKeys), for loadRelations to take in place of its own query.
+	keptRelations map[string][]*codeRelation
 	// deferred holds, by relation name, the pending changes of relations the census has not read
 	// yet (onRelation).
 	deferred      map[string][]func() error
@@ -51,11 +58,16 @@ type codeReader struct {
 	// cannot read. updatedExtensions also invalidates catalog types and the vector native rule.
 	extensions        []string
 	updatedExtensions map[string]bool
-	// vectorMembers says, by oid, whether a function is an immutable member of vector 0.8.1, read
-	// once for each (nativeReason).
+	// vectorMembers holds the immutable members of vector 0.8.1, read once, in one query, where
+	// vectorRead (nativeReason).
 	vectorMembers map[uint32]bool
-	prepared      map[string]*pg_query.Node
-	generation    uint64
+	vectorRead    bool
+	// pathSchemas holds, by search path, the current_schema() of a body whose search path it is,
+	// read once for each (schemaOf).
+	pathSchemas map[string]*string
+	memo        *parseMemo
+	prepared    map[string]*pg_query.Node
+	generation  uint64
 }
 
 type codeFunction struct {
@@ -78,6 +90,9 @@ type codeFunction struct {
 	bodyStatements []statement
 	plpgsql        any
 	bodyWhy        string
+	// parsedBody is what parsing a pending function's string body in sql answered when the
+	// function was created (createFunction), which body reads in place of parsing it again.
+	parsedBody *parsed[[]statement]
 	// strict says Postgres does not call the function for a null argument (proisstrict), as it
 	// does not call a strict input function for a null literal.
 	strict bool
@@ -88,10 +103,14 @@ func (f *codeFunction) label() string {
 }
 func (f *codeFunction) native() bool { return f.language == "internal" || f.language == "c" }
 
+// builtin says f is a function initdb made: one the catalog holds below the first oid it gives
+// a user's object (16384).
+func (f *codeFunction) builtin() bool { return f.oid > 0 && f.oid < 16384 }
+
 // judgedNative says the census judges f by the native rule (nativeReason) rather than read its
 // body: a native, or a built-in no pending statement changed.
 func (f *codeFunction) judgedNative() bool {
-	return f.native() || f.oid > 0 && f.oid < 16384 && !f.changed
+	return f.native() || f.builtin() && !f.changed
 }
 
 func (f *codeFunction) signature() string { return strings.Join(f.args, ",") }
@@ -164,36 +183,36 @@ type codeKey struct {
 }
 
 type codeOperator struct {
-	schema, name, signature string
-	functionOID             uint32
-	function                *pg_query.ObjectWithArgs
-	path                    []string
-	dropped                 bool
+	schema, signature string
+	functionOID       uint32
+	function          *pg_query.ObjectWithArgs
+	path              []string
+	dropped           bool
 }
 
 type codeCast struct {
-	source, target string
-	functionOID    uint32
-	function       *pg_query.ObjectWithArgs
-	path           []string
-	dropped        bool
+	source      string
+	functionOID uint32
+	function    *pg_query.ObjectWithArgs
+	path        []string
+	dropped     bool
 }
 
 type codeType struct {
-	schema, name, display string
-	oid, array            uint32
+	schema, display string
+	oid, array      uint32
 }
 
 func newCodeReader(ctx context.Context, q Querier, schema *string) *codeReader {
 	return &codeReader{ctx: ctx, q: q, schema: schema,
-		functions: map[string][]*codeFunction{}, functionNames: map[string]bool{}, byOID: map[uint32]*codeFunction{},
-		relations: map[string]*codeRelation{}, relationNames: map[string]bool{},
+		functions: map[string][]*codeFunction{}, functionNames: map[string]bool{}, byOID: map[uint32]*codeFunction{}, kept: map[uint32]*codeFunction{},
+		relations: map[string]*codeRelation{}, relationNames: map[string]bool{}, keptRelations: map[string][]*codeRelation{},
 		operators: map[string][]*codeOperator{}, operatorNames: map[string]bool{},
 		casts: map[string][]*codeCast{}, castTargets: map[string]bool{},
 		types: map[string][]codeType{}, typeNames: map[string]bool{},
 		domains: map[uint32]*codeDomain{}, domainNames: map[string]*codeDomain{}, typeDomains: map[uint32][]uint32{},
-		typeDefs: map[string]*codeTypeDef{}, inputTypes: map[uint32]*codeInputType{}, vectorMembers: map[uint32]bool{},
-		updatedExtensions: map[string]bool{}, deferred: map[string][]func() error{}}
+		typeDefs: map[string]*codeTypeDef{}, inputTypes: map[uint32]*codeInputType{},
+		updatedExtensions: map[string]bool{}, deferred: map[string][]func() error{}, pathSchemas: map[string]*string{}, memo: newParseMemo()}
 }
 
 // loadTypes reads every type of the catalog named name, once.
@@ -208,7 +227,7 @@ func (c *codeReader) loadTypes(name string) error {
 	defer rows.Close()
 	for rows.Next() {
 		var t codeType
-		if err := rows.Scan(&t.schema, &t.name, &t.oid, &t.array, &t.display); err != nil {
+		if err := rows.Scan(&t.schema, nil, &t.oid, &t.array, &t.display); err != nil {
 			return err
 		}
 		c.types[name] = append(c.types[name], t)
@@ -235,6 +254,22 @@ func (c *codeReader) searchPath() ([]string, error) {
 		c.ready = true
 	}
 	return c.path, nil
+}
+
+// schemaOf is the current_schema() of a body whose search path, as written, is path: the first
+// schema of it the catalog holds, nil for none, read once for each path (pathSchemas). A pending
+// statement changes no schema the census reads.
+func (c *codeReader) schemaOf(path []string) (*string, error) {
+	key := strings.Join(path, "\x00")
+	if schema, read := c.pathSchemas[key]; read {
+		return schema, nil
+	}
+	var schema *string
+	if err := c.q.QueryRow(c.ctx, `select (select n.nspname::text from unnest($1::text[]) with ordinality p(name,ord) join pg_namespace n on n.nspname=p.name order by p.ord limit 1)`, path).Scan(&schema); err != nil {
+		return nil, err
+	}
+	c.pathSchemas[key] = schema
+	return schema, nil
 }
 
 func codePath(path []string) []string {
@@ -313,6 +348,12 @@ const codeFunctionColumns = `p.oid, n.nspname::text, p.proname::text, l.lanname:
 	p.provariadic <> 0, coalesce(p.proconfig, '{}'), p.proisstrict`
 const codeFunctionFrom = ` from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang `
 
+// codeFunctionOf joins, for codeFunctionColumns, the function whose oid the query's expression
+// oid gives.
+func codeFunctionOf(oid string) string {
+	return ` join pg_proc p on p.oid=` + oid + ` join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang `
+}
+
 // scanCodeFunction scans a row of codeFunctionColumns, then the row's further columns into extra.
 func scanCodeFunction(row pgx.Row, extra ...any) (*codeFunction, error) {
 	f := &codeFunction{}
@@ -341,6 +382,14 @@ func (c *codeReader) adopt(f *codeFunction) *codeFunction {
 	return f
 }
 
+// keep holds f, a catalog function a query read beside an operator, a cast or a stored
+// expression, for functionOID to adopt (kept), unless the census has adopted its oid already.
+func (c *codeReader) keep(f *codeFunction) {
+	if c.byOID[f.oid] == nil {
+		c.kept[f.oid] = f
+	}
+}
+
 func (c *codeReader) loadFunctions(name string) error {
 	if c.functionNames[name] {
 		return nil
@@ -364,9 +413,15 @@ func (c *codeReader) loadFunctions(name string) error {
 	return nil
 }
 
+// functionOID is the catalog's function oid as the census reads it now: the one it adopted, else
+// the one a query kept for it, else the catalog's, read now; each is adopted.
 func (c *codeReader) functionOID(oid uint32) (*codeFunction, error) {
 	if f := c.byOID[oid]; f != nil {
 		return f, nil
+	}
+	if f := c.kept[oid]; f != nil {
+		delete(c.kept, oid)
+		return c.adopt(f), nil
 	}
 	f, err := scanCodeFunction(c.q.QueryRow(c.ctx, "select "+codeFunctionColumns+codeFunctionFrom+"where p.oid=$1", oid))
 	if err != nil {
@@ -461,13 +516,31 @@ func (c *codeReader) objectFunctions(o *pg_query.ObjectWithArgs, path []string) 
 	return nil, nil
 }
 
-func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string, path []string) error {
+// objectFunction is the function of an operator or a cast: the catalog's of oid, where it is the
+// catalog's operator or cast, or else the one function o, a pending definition's, names under
+// path; nil where o names none, or more than one.
+func (c *codeReader) objectFunction(oid uint32, o *pg_query.ObjectWithArgs, path []string) (*codeFunction, error) {
+	if oid != 0 {
+		return c.functionOID(oid)
+	}
+	found, err := c.objectFunctions(o, path)
+	if err != nil || len(found) != 1 {
+		return nil, err
+	}
+	return found[0], nil
+}
+
+// createFunction reads a pending create function into the model, and answers the statements of
+// its string body in sql, which Postgres parses and analyzes as it stores the function
+// (functionLiterals), and which the function keeps for its calls (parsedBody): nil for a body in
+// another language, an SQL-standard body and a body that does not parse.
+func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string, path []string) ([]statement, error) {
 	schema, name := nameParts(n.GetFuncname())
 	if schema == "" {
 		schema = creationSchema(path)
 	}
 	if err := c.loadFunctions(name); err != nil {
-		return err
+		return nil, err
 	}
 	f := &codeFunction{schema: schema, name: name, language: "sql", volatility: "v", kind: "f", node: n, definition: text, boundPath: slices.Clone(path)}
 	if n.GetIsProcedure() {
@@ -480,7 +553,7 @@ func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string,
 		}
 		key, display, err := c.typeOf(p.GetArgType(), path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		f.args = append(f.args, key)
 		f.argNames = append(f.argNames, display)
@@ -509,6 +582,12 @@ func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string,
 			}
 		}
 	}
+	var body []statement
+	if f.language == "sql" && n.GetSqlBody() == nil {
+		var err error
+		body, err = statementsOfText(functionBody(n))
+		f.parsedBody = &parsed[[]statement]{body, err}
+	}
 	key := codeName(schema, name)
 	for _, old := range c.functions[key] {
 		if !old.dropped && slices.Equal(old.args, f.args) {
@@ -517,11 +596,26 @@ func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string,
 			old.oid = oid
 			old.changed = true
 			old.replaced = true
-			return nil
+			return body, nil
 		}
 	}
 	c.functions[key] = append(c.functions[key], f)
-	return nil
+	return body, nil
+}
+
+// functionBody is the string body a create function's as option gives (its first part, the one
+// of a body in sql or PL/pgSQL), "" where it gives none.
+func functionBody(n *pg_query.CreateFunctionStmt) string {
+	var body string
+	for _, option := range n.GetOptions() {
+		d := option.GetDefElem()
+		if d.GetDefname() == "as" {
+			if parts := d.GetArg().GetList().GetItems(); len(parts) > 0 {
+				body = parts[0].GetString_().GetSval()
+			}
+		}
+	}
+	return body
 }
 
 func codeSetPath(set *pg_query.VariableSetStmt, current []string) []string {
@@ -593,28 +687,28 @@ func (c *codeReader) moveFunction(o *pg_query.ObjectWithArgs, newSchema, newName
 	return nil
 }
 
+// loadRelations reads, once, the catalog's relations named name: those a query read ahead of it
+// kept (keptRelations), or else read now (readRelations); then it applies the pending changes of
+// that name it deferred (onRelation).
 func (c *codeReader) loadRelations(name string) error {
 	if c.relationNames[name] {
 		return nil
 	}
-	rows, err := c.q.Query(c.ctx, `select c.oid,n.nspname::text,c.relname::text,c.relkind::text,pg_table_is_visible(c.oid),c.reltype from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relname=$1 order by n.nspname`, name)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		r := &codeRelation{}
-		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &r.visible, &r.rowType); err != nil {
-			rows.Close()
+	read, kept := c.keptRelations[name]
+	if kept {
+		delete(c.keptRelations, name)
+	} else {
+		byName, err := c.readRelations([]string{name})
+		if err != nil {
 			return err
 		}
+		read = byName[name]
+	}
+	for _, r := range read {
 		key := codeName(r.schema, r.name)
 		if c.relations[key] == nil {
 			c.relations[key] = r
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	c.relationNames[name] = true
 	changes := c.deferred[name]
@@ -625,6 +719,25 @@ func (c *codeReader) loadRelations(name string) error {
 		}
 	}
 	return nil
+}
+
+// readRelations reads the catalog's relations of each of names, by name, each name's in the order
+// of their schemas.
+func (c *codeReader) readRelations(names []string) (map[string][]*codeRelation, error) {
+	rows, err := c.q.Query(c.ctx, `select c.oid,n.nspname::text,c.relname::text,c.relkind::text,pg_table_is_visible(c.oid),c.reltype from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relname=any($1) order by n.nspname`, names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	read := map[string][]*codeRelation{}
+	for rows.Next() {
+		r := &codeRelation{}
+		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &r.visible, &r.rowType); err != nil {
+			return nil, err
+		}
+		read[r.name] = append(read[r.name], r)
+	}
+	return read, rows.Err()
 }
 
 // onRelation applies change, a pending statement's change of the relation schema.name names
@@ -738,7 +851,9 @@ func (c *codeReader) triggerFunction(t *codeTrigger) (*codeFunction, error) {
 
 // incomingKeys reads the catalog's foreign keys that reference r, once, each with the relation
 // that holds it as the census reads that relation now (found by its oid, so a pending rename keeps
-// it, and a relation a pending statement dropped and made again holds none of them).
+// it, and a relation a pending statement dropped and made again holds none of them). The
+// relations of the names the census has not loaded are read in one query, which loadRelations
+// then takes in place of its own.
 func (c *codeReader) incomingKeys(r *codeRelation) error {
 	if r.keysRead || r.oid == 0 || r.dropped {
 		return nil
@@ -775,6 +890,21 @@ func (c *codeReader) incomingKeys(r *codeRelation) error {
 		return err
 	}
 	r.keysRead = true
+	var unread []string
+	for _, k := range keys {
+		if _, kept := c.keptRelations[k.name]; !c.relationNames[k.name] && !kept && !slices.Contains(unread, k.name) {
+			unread = append(unread, k.name)
+		}
+	}
+	if len(unread) > 0 {
+		read, err := c.readRelations(unread)
+		if err != nil {
+			return err
+		}
+		for _, name := range unread {
+			c.keptRelations[name] = read[name]
+		}
+	}
 	for _, k := range keys {
 		if err := c.loadRelations(k.name); err != nil {
 			return err
@@ -855,20 +985,26 @@ func (c *codeReader) addKeys(n *pg_query.Node, from *codeRelation, path []string
 	return add(n, "")
 }
 
+// loadOperators reads, once, the catalog's operators named name, each with its function, which
+// it keeps for functionOID.
 func (c *codeReader) loadOperators(name string) error {
 	if c.operatorNames[name] {
 		return nil
 	}
-	rows, err := c.q.Query(c.ctx, `select n.nspname::text,o.oprname::text,o.oprcode::oid,'#'||o.oprleft::text||',#'||o.oprright::text from pg_operator o join pg_namespace n on n.oid=o.oprnamespace where o.oprname=$1 and o.oprcode<>0 order by n.nspname,o.oid`, name)
+	rows, err := c.q.Query(c.ctx, "select "+codeFunctionColumns+`, o_n.nspname::text,o.oprname::text,'#'||o.oprleft::text||',#'||o.oprright::text
+		from pg_operator o join pg_namespace o_n on o_n.oid=o.oprnamespace`+codeFunctionOf("o.oprcode")+`where o.oprname=$1 and o.oprcode<>0 order by o_n.nspname,o.oid`, name)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		o := &codeOperator{}
-		if err := rows.Scan(&o.schema, &o.name, &o.functionOID, &o.signature); err != nil {
+		fn, err := scanCodeFunction(rows, &o.schema, nil, &o.signature)
+		if err != nil {
 			return err
 		}
+		o.functionOID = fn.oid
+		c.keep(fn)
 		c.operators[name] = append(c.operators[name], o)
 	}
 	if err := rows.Err(); err != nil {
@@ -919,10 +1055,12 @@ func (c *codeReader) operator(n *pg_query.DefineStmt, path []string) error {
 			old.dropped = true
 		}
 	}
-	c.operators[name] = append(c.operators[name], &codeOperator{schema: schema, name: name, signature: sig, function: &pg_query.ObjectWithArgs{Objname: fn, Objargs: args}, path: slices.Clone(path)})
+	c.operators[name] = append(c.operators[name], &codeOperator{schema: schema, signature: sig, function: &pg_query.ObjectWithArgs{Objname: fn, Objargs: args}, path: slices.Clone(path)})
 	return nil
 }
 
+// loadCasts reads, once, the catalog's casts to target, each with its function, which it keeps
+// for functionOID.
 func (c *codeReader) loadCasts(target string) error {
 	if c.castTargets[target] {
 		return nil
@@ -931,16 +1069,19 @@ func (c *codeReader) loadCasts(target string) error {
 	if !strings.HasPrefix(target, "#") {
 		return nil
 	}
-	rows, err := c.q.Query(c.ctx, `select c.castsource::text,c.castfunc::oid from pg_cast c where c.casttarget=$1::oid and c.castfunc<>0 order by c.oid`, strings.TrimPrefix(target, "#"))
+	rows, err := c.q.Query(c.ctx, "select "+codeFunctionColumns+", c.castsource::text from pg_cast c"+codeFunctionOf("c.castfunc")+"where c.casttarget=$1::oid and c.castfunc<>0 order by c.oid", strings.TrimPrefix(target, "#"))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		cast := &codeCast{target: target}
-		if err := rows.Scan(&cast.source, &cast.functionOID); err != nil {
+		cast := &codeCast{}
+		fn, err := scanCodeFunction(rows, &cast.source)
+		if err != nil {
 			return err
 		}
+		cast.functionOID = fn.oid
+		c.keep(fn)
 		cast.source = "#" + cast.source
 		c.casts[target] = append(c.casts[target], cast)
 	}
@@ -955,28 +1096,32 @@ func (c *codeReader) loadCasts(target string) error {
 // rename or set schema gave it another implementation or name (replaced), since create or
 // replace keeps the oid and can name another C symbol or language. An alter of the built-in's
 // volatility or settings keeps the entry, as the implementation it describes is unchanged.
-// Whether a function is a member of vector 0.8.1 is read once for each function (vectorMembers),
-// so an untyped literal, which judges the input function of every type, reads it once a census.
+// The immutable members of vector 0.8.1 are read once a census, in one query (vectorMembers), the
+// first time the census judges an unchanged immutable function of the catalog that is no built-in.
 func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
-	if f.oid > 0 && f.oid < 16384 && !f.changed && (f.volatility == "i" || f.volatility == "s") {
+	if f.builtin() && !f.changed && (f.volatility == "i" || f.volatility == "s") {
 		return "", nil
 	}
 	key := f.name
 	if f.schema != "pg_catalog" {
 		key = f.schema + "." + f.name
 	}
-	if _, ok := volatileNativeEffects[key]; ok && f.oid > 0 && f.oid < 16384 && !f.replaced {
+	if _, ok := volatileNativeEffects[key]; ok && f.builtin() && !f.replaced {
 		return "", nil
 	}
 	if f.oid >= 16384 && !f.changed && f.volatility == "i" {
-		vector, read := c.vectorMembers[f.oid]
-		if !read {
-			if err := c.q.QueryRow(c.ctx, `select exists(select from pg_depend d join pg_extension e on e.oid=d.refobjid where d.classid='pg_proc'::regclass and d.objid=$1 and d.refclassid='pg_extension'::regclass and d.deptype='e' and e.extname='vector' and e.extversion='0.8.1')`, f.oid).Scan(&vector); err != nil {
+		if !c.vectorRead {
+			var members []uint32
+			if err := c.q.QueryRow(c.ctx, `select coalesce(array_agg(d.objid), '{}') from pg_depend d join pg_extension e on e.oid=d.refobjid where d.classid='pg_proc'::regclass and d.refclassid='pg_extension'::regclass and d.deptype='e' and e.extname='vector' and e.extversion='0.8.1'`).Scan(&members); err != nil {
 				return "", err
 			}
-			c.vectorMembers[f.oid] = vector
+			c.vectorMembers = map[uint32]bool{}
+			for _, oid := range members {
+				c.vectorMembers[oid] = true
+			}
+			c.vectorRead = true
 		}
-		if vector && !c.updatedExtensions["vector"] {
+		if c.vectorMembers[f.oid] && !c.updatedExtensions["vector"] {
 			return "", nil
 		}
 	}

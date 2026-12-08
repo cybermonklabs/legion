@@ -29,14 +29,11 @@ type codeExpr struct {
 // the one target of a select; why says why the text does not parse.
 func (e *codeExpr) tree() (*pg_query.Node, string) {
 	if e.node == nil && e.why == "" {
-		statements, err := statementsOfText("select " + e.text)
-		if err == nil && len(statements) != 1 {
-			err = errUnreadTree
-		}
+		node, err := oneStatement("select " + e.text)
 		if err != nil {
 			e.why = fmt.Sprintf("its expression does not parse (%v)", err)
 		} else {
-			e.node = statements[0].tree
+			e.node = node
 		}
 	}
 	return e.node, e.why
@@ -116,7 +113,7 @@ type codeObject struct {
 // dependedCalls reads the functions outside pg_catalog that pg_depend records each of objects
 // depends on: a call pg_get_expr does not print, such as an implicit cast's function, is among
 // them. pg_depend records no dependency on a pinned function of pg_catalog, so those come from the
-// text alone.
+// text alone. It keeps each function it reads for functionOID.
 func (c *codeReader) dependedCalls(objects []codeObject) (map[codeObject][]uint32, error) {
 	if len(objects) == 0 {
 		return nil, nil
@@ -125,13 +122,11 @@ func (c *codeReader) dependedCalls(objects []codeObject) (map[codeObject][]uint3
 	for i, o := range objects {
 		classes[i], oids[i] = o.class, o.oid
 	}
-	rows, err := c.q.Query(c.ctx, `select o.class, o.objid, d.refobjid
+	rows, err := c.q.Query(c.ctx, "select "+codeFunctionColumns+`, o.class, o.objid
 		from unnest($1::text[], $2::oid[]) o(class, objid)
-			join pg_depend d on d.classid = o.class::regclass and d.objid = o.objid and d.refclassid = 'pg_proc'::regclass
-			join pg_proc p on p.oid = d.refobjid
-			join pg_namespace n on n.oid = p.pronamespace
+			join pg_depend d on d.classid = o.class::regclass and d.objid = o.objid and d.refclassid = 'pg_proc'::regclass`+codeFunctionOf("d.refobjid")+`
 		where n.nspname <> 'pg_catalog'
-		order by 1, 2, 3`, classes, oids)
+		order by o.class, o.objid, d.refobjid`, classes, oids)
 	if err != nil {
 		return nil, fmt.Errorf("read the functions stored expressions call: %w", err)
 	}
@@ -139,11 +134,12 @@ func (c *codeReader) dependedCalls(objects []codeObject) (map[codeObject][]uint3
 	calls := map[codeObject][]uint32{}
 	for rows.Next() {
 		var o codeObject
-		var function uint32
-		if err := rows.Scan(&o.class, &o.oid, &function); err != nil {
+		function, err := scanCodeFunction(rows, &o.class, &o.oid)
+		if err != nil {
 			return nil, err
 		}
-		calls[o] = append(calls[o], function)
+		c.keep(function)
+		calls[o] = append(calls[o], function.oid)
 	}
 	return calls, rows.Err()
 }
@@ -152,21 +148,19 @@ func (c *codeReader) dependedCalls(objects []codeObject) (map[codeObject][]uint3
 // relation's expression, pg_get_viewdef, pg_get_ruledef, pg_get_functiondef), each of which opens
 // the relations the tree names, taking ACCESS SHARE on each for as long as it reads their column
 // names. Behind another session's ACCESS EXCLUSIVE such a read waits, until the census's
-// lock_timeout (55P03) or statement_timeout (57014) ends it: where q is a transaction, the reads
-// run in a savepoint, so that end leaves the transaction usable, and it answers the SQLSTATE as
-// locked, for the caller to refuse the code it could not read.
-func (c *codeReader) deparsed(read func(q Querier) error) (locked string, err error) {
-	q := c.q
+// lock_timeout (55P03) or statement_timeout (57014) ends it: where c.q is a transaction, the reads
+// run in a savepoint, which it rolls back to and releases, so that end leaves the transaction
+// usable, the locks the reads took released and no savepoint left behind, and it answers the
+// SQLSTATE as locked, for the caller to refuse the code it could not read.
+func (c *codeReader) deparsed(read func() error) (locked string, err error) {
 	if tx, ok := c.q.(pgx.Tx); ok {
-		nested, err := tx.Begin(c.ctx)
-		if err != nil {
+		if _, err := tx.Exec(c.ctx, "savepoint census_deparse"); err != nil {
 			return "", fmt.Errorf("savepoint: %w", err)
 		}
-		defer nested.Rollback(c.ctx)
-		q = nested
+		defer tx.Exec(c.ctx, "rollback to savepoint census_deparse; release savepoint census_deparse")
 	}
 	var pgErr *pgconn.PgError
-	if err := read(q); errors.As(err, &pgErr) && (pgErr.Code == lockNotAvailable || pgErr.Code == queryCanceled) {
+	if err := read(); errors.As(err, &pgErr) && (pgErr.Code == lockNotAvailable || pgErr.Code == queryCanceled) {
 		return pgErr.Code, nil
 	} else if err != nil {
 		return "", err
@@ -240,8 +234,8 @@ func (c *codeReader) expressions(r *codeRelation) error {
 	defaults := map[uint32]*codeExpr{}
 	var checks []*codeCheck
 	var policies []*codePolicy
-	r.exprsLocked, err = c.deparsed(func(q Querier) error {
-		rows, err := q.Query(c.ctx, `select oid, pg_get_expr(adbin, adrelid) from pg_attrdef where adrelid = $1 order by adnum`, r.oid)
+	r.exprsLocked, err = c.deparsed(func() error {
+		rows, err := c.q.Query(c.ctx, `select oid, pg_get_expr(adbin, adrelid) from pg_attrdef where adrelid = $1 order by adnum`, r.oid)
 		if err != nil {
 			return err
 		}
@@ -258,7 +252,7 @@ func (c *codeReader) expressions(r *codeRelation) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if rows, err = q.Query(c.ctx, `select oid, conname::text, pg_get_expr(conbin, conrelid) from pg_constraint where conrelid = $1 and contype = 'c' order by conname`, r.oid); err != nil {
+		if rows, err = c.q.Query(c.ctx, `select oid, conname::text, pg_get_expr(conbin, conrelid) from pg_constraint where conrelid = $1 and contype = 'c' order by conname`, r.oid); err != nil {
 			return err
 		}
 		for rows.Next() {
@@ -277,7 +271,7 @@ func (c *codeReader) expressions(r *codeRelation) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if rows, err = q.Query(c.ctx, `select oid, polname::text, polcmd::text, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid) from pg_policy where polrelid = $1 order by polname`, r.oid); err != nil {
+		if rows, err = c.q.Query(c.ctx, `select oid, polname::text, polcmd::text, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid) from pg_policy where polrelid = $1 order by polname`, r.oid); err != nil {
 			return err
 		}
 		for rows.Next() {
@@ -358,8 +352,8 @@ func (c *codeReader) loadRules(r *codeRelation) error {
 	}
 	for i, rule := range r.rules {
 		var definition string
-		locked, err := c.deparsed(func(q Querier) error {
-			return q.QueryRow(c.ctx, `select pg_get_ruledef($1::oid)`, objects[i].oid).Scan(&definition)
+		locked, err := c.deparsed(func() error {
+			return c.q.QueryRow(c.ctx, `select pg_get_ruledef($1::oid)`, objects[i].oid).Scan(&definition)
 		})
 		if err != nil {
 			return fmt.Errorf("read the rule %s of %s: %w", rule.name, r.name, err)
@@ -405,8 +399,8 @@ func (c *codeReader) viewDefinition(r *codeRelation) (*codeView, error) {
 	}
 	var definition string
 	var rule uint32
-	locked, err := c.deparsed(func(q Querier) error {
-		return q.QueryRow(c.ctx, `select pg_get_viewdef($1::oid), coalesce((select oid from pg_rewrite where ev_class = $1 and rulename = '_RETURN'), 0)`, r.oid).Scan(&definition, &rule)
+	locked, err := c.deparsed(func() error {
+		return c.q.QueryRow(c.ctx, `select pg_get_viewdef($1::oid), coalesce((select oid from pg_rewrite where ev_class = $1 and rulename = '_RETURN'), 0)`, r.oid).Scan(&definition, &rule)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the definition of the view %s: %w", r.name, err)
@@ -416,15 +410,15 @@ func (c *codeReader) viewDefinition(r *codeRelation) (*codeView, error) {
 		r.view.why = "the view " + c.relationName(r) + " has no definition the census can read: " + lockedWords(locked)
 		return r.view, nil
 	}
-	statements, err := statementsOfText(definition)
-	if err == nil && (len(statements) != 1 || statements[0].tree.GetSelectStmt() == nil) {
+	query, err := oneStatement(definition)
+	if err == nil && query.GetSelectStmt() == nil {
 		err = errUnreadTree
 	}
 	if err != nil {
 		r.view.why = fmt.Sprintf("the view %s has no definition the census can read (%v)", c.relationName(r), err)
 		return r.view, nil
 	}
-	r.view.query = statements[0].tree
+	r.view.query = query
 	calls, err := c.dependedCalls([]codeObject{{class: "pg_rewrite", oid: rule}})
 	if err != nil {
 		return nil, err

@@ -58,7 +58,7 @@ type codeViewVisit struct {
 
 // codeFollower reads the code one statement runs. typed holds the literals whose column's type it
 // reads (columnLiterals), not as untyped ones, and literals the generations and paths it has read
-// an untyped literal under (literal).
+// an untyped literal under (literal). err is its first fatal error (fail).
 type codeFollower struct {
 	c        *codeReader
 	read     *censusReading
@@ -74,8 +74,9 @@ type codeFollower struct {
 }
 
 // follow reads the code statement number runs into read: its routes, the refusal of the first
-// route it cannot read (unread), and each route whose code another session's lock kept it from
-// reading (locked), which Census refuses only where it does not refuse the table for that lock.
+// route it cannot read (unread), and each route whose stored expressions another session's lock
+// kept it from reading (locked), which Census refuses only where it does not refuse the table for
+// that lock.
 func (c *codeReader) follow(s statement, number int, read *censusReading) error {
 	f := &codeFollower{c: c, read: read, seen: map[codeVisit]bool{}, active: map[codeVisit]uint64{}, writes: map[codeWriteVisit]*writeSeen{}, views: map[codeViewVisit]bool{},
 		typed: map[*pg_query.A_Const]bool{}, literals: map[string]bool{}}
@@ -95,6 +96,15 @@ func (c *codeReader) follow(s statement, number int, read *censusReading) error 
 	return nil
 }
 
+// fail records err as the follower's fatal error where it has none yet, so the first error stands
+// and no later step's error or nil replaces it; it says whether the follower has one.
+func (f *codeFollower) fail(err error) bool {
+	if f.err == nil {
+		f.err = err
+	}
+	return f.err != nil
+}
+
 func (f *codeFollower) refuse(route, why string) {
 	if f.why == "" {
 		f.why = route + ": " + why
@@ -105,9 +115,7 @@ func (f *codeFollower) path(s codeScope) []string {
 		return s.path
 	}
 	path, err := f.c.searchPath()
-	if err != nil {
-		f.err = err
-	}
+	f.fail(err)
 	return path
 }
 
@@ -177,11 +185,12 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.node(n, s, text)
 		return
 	case *pg_query.CreateFunctionStmt:
-		f.err = f.c.createFunction(n, text, f.path(s))
-		f.definition(s, functionLiterals(n)...)
+		body, err := f.c.createFunction(n, text, f.path(s))
+		f.fail(err)
+		f.definition(s, functionLiterals(n, body)...)
 		return
 	case *pg_query.AlterFunctionStmt:
-		f.err = f.c.alterFunction(n, f.path(s))
+		f.fail(f.c.alterFunction(n, f.path(s)))
 		return
 	case *pg_query.FuncCall:
 		f.call(n, false, s)
@@ -198,14 +207,14 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		}
 		if n.GetKind() >= pg_query.A_Expr_Kind_AEXPR_BETWEEN && n.GetKind() <= pg_query.A_Expr_Kind_AEXPR_NOT_BETWEEN_SYM {
 			for _, name := range []string{"<", ">", "=", "<=", ">="} {
-				f.operator([]*pg_query.Node{stringNode(name)}, s)
+				f.operator([]*pg_query.Node{pg_query.MakeStrNode(name)}, s)
 			}
 		}
 	case *pg_query.SubLink:
 		if len(n.GetOperName()) > 0 {
 			f.operator(n.GetOperName(), s)
 		} else if n.GetSubLinkType() == pg_query.SubLinkType_ANY_SUBLINK {
-			f.operator([]*pg_query.Node{stringNode("=")}, s)
+			f.operator([]*pg_query.Node{pg_query.MakeStrNode("=")}, s)
 		}
 	case *pg_query.SortBy:
 		if len(n.GetUseOp()) > 0 {
@@ -320,23 +329,23 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.alterTable(n, s)
 		return
 	case *pg_query.ViewStmt:
-		f.err = f.c.createView(n.GetView(), "v", n.GetReplace(), n.GetQuery(), f.path(s))
+		f.fail(f.c.createView(n.GetView(), "v", n.GetReplace(), n.GetQuery(), f.path(s)))
 		f.definition(s, n.GetQuery())
 		return
 	case *pg_query.RuleStmt:
-		f.err = f.c.createRule(n, f.path(s))
+		f.fail(f.c.createRule(n, f.path(s)))
 		f.definition(s, append([]*pg_query.Node{n.GetWhereClause()}, n.GetActions()...)...)
 		return
 	case *pg_query.CreatePolicyStmt:
-		f.err = f.c.createPolicy(n, f.path(s))
+		f.fail(f.c.createPolicy(n, f.path(s)))
 		f.definition(s, n.GetQual(), n.GetWithCheck())
 		return
 	case *pg_query.AlterPolicyStmt:
-		f.err = f.c.alterPolicy(n, f.path(s))
+		f.fail(f.c.alterPolicy(n, f.path(s)))
 		f.definition(s, n.GetQual(), n.GetWithCheck())
 		return
 	case *pg_query.CreateDomainStmt:
-		f.err = f.c.createDomain(n, f.path(s))
+		f.fail(f.c.createDomain(n, f.path(s)))
 		f.namedTypmod(n.GetTypeName(), s)
 		f.definition(s, n.GetConstraints()...)
 		return
@@ -346,9 +355,9 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 	case *pg_query.DefineStmt:
 		switch n.GetKind() {
 		case pg_query.ObjectType_OBJECT_OPERATOR:
-			f.err = f.c.operator(n, f.path(s))
+			f.fail(f.c.operator(n, f.path(s)))
 		case pg_query.ObjectType_OBJECT_TYPE:
-			f.err = f.c.defineType(n, f.path(s))
+			f.fail(f.c.defineType(n, f.path(s)))
 		}
 		return
 	case *pg_query.CompositeTypeStmt:
@@ -359,10 +368,10 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.c.createEnum(n, f.path(s))
 		return
 	case *pg_query.CreateRangeStmt:
-		f.err = f.c.createRange(n, f.path(s))
+		f.fail(f.c.createRange(n, f.path(s)))
 		return
 	case *pg_query.CreateExtensionStmt:
-		f.err = f.c.createExtension(n)
+		f.fail(f.c.createExtension(n))
 		return
 	case *pg_query.AlterExtensionStmt:
 		f.c.updateExtension(n.GetExtname())
@@ -370,21 +379,18 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 	case *pg_query.CreateCastStmt:
 		path := f.path(s)
 		source, _, err := f.c.typeOf(n.GetSourcetype(), path)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		target, _, err := f.c.typeOf(n.GetTargettype(), path)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
-		if err = f.c.loadCasts(target); err != nil {
-			f.err = err
+		if f.fail(f.c.loadCasts(target)) {
 			return
 		}
 		if n.GetFunc() != nil {
-			f.c.casts[target] = append(f.c.casts[target], &codeCast{source: source, target: target, function: n.GetFunc(), path: slices.Clone(path)})
+			f.c.casts[target] = append(f.c.casts[target], &codeCast{source: source, function: n.GetFunc(), path: slices.Clone(path)})
 		}
 		return
 	case *pg_query.CreateTableAsStmt:
@@ -431,27 +437,30 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 	f.children(m, s)
 }
 
-func stringNode(s string) *pg_query.Node {
-	return &pg_query.Node{Node: &pg_query.Node_String_{String_: &pg_query.String{Sval: s}}}
-}
-
 // setColumns reads an update's set list (or a do update's): the columns it sets, and those it sets
 // to DEFAULT, whose defaults it runs, a multiple-column assignment's DEFAULT among them.
 func setColumns(targets []*pg_query.Node) (set, defaults columnSet) {
 	for _, target := range targets {
 		t := target.GetResTarget()
 		set.names = append(set.names, t.GetName())
-		value := t.GetVal()
-		if m := value.GetMultiAssignRef(); m != nil {
-			if row := m.GetSource().GetRowExpr(); row != nil && m.GetColno() >= 1 && int(m.GetColno()) <= len(row.GetArgs()) {
-				value = row.GetArgs()[m.GetColno()-1]
-			}
-		}
-		if value.GetSetToDefault() != nil {
+		if assignedValue(t).GetSetToDefault() != nil {
 			defaults.names = append(defaults.names, t.GetName())
 		}
 	}
 	return set, defaults
+}
+
+// assignedValue is the value a set list's target gives its column: a multiple-column
+// assignment's value for the column, (a, b) = (1, DEFAULT) giving b its DEFAULT, where its source
+// is a row of values; its own value otherwise.
+func assignedValue(t *pg_query.ResTarget) *pg_query.Node {
+	value := t.GetVal()
+	if m := value.GetMultiAssignRef(); m != nil {
+		if row := m.GetSource().GetRowExpr(); row != nil && m.GetColno() >= 1 && int(m.GetColno()) <= len(row.GetArgs()) {
+			value = row.GetArgs()[m.GetColno()-1]
+		}
+	}
+	return value
 }
 
 func (f *codeFollower) call(call *pg_query.FuncCall, procedure bool, s codeScope) {
@@ -460,8 +469,7 @@ func (f *codeFollower) call(call *pg_query.FuncCall, procedure bool, s codeScope
 		return
 	}
 	found, err := f.c.candidates(call.GetFuncname(), len(call.GetArgs()), procedure, path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	_, name := nameParts(call.GetFuncname())
@@ -479,6 +487,9 @@ func (f *codeFollower) call(call *pg_query.FuncCall, procedure bool, s codeScope
 		}
 		for _, candidate := range found {
 			f.function(candidate, s.step("calls "+candidate.label()), s)
+			if f.err != nil {
+				return
+			}
 		}
 		return
 	}
@@ -486,8 +497,7 @@ func (f *codeFollower) call(call *pg_query.FuncCall, procedure bool, s codeScope
 	// They run in the caller only for arguments it leaves out.
 	fn := found[0]
 	if fn.defaults > 0 && len(call.GetArgs()) < len(fn.args) && (fn.language == "sql" || fn.language == "plpgsql") {
-		if err := f.c.body(fn); err != nil {
-			f.err = err
+		if f.fail(f.c.body(fn)) {
 			return
 		}
 	}
@@ -526,8 +536,7 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 	}
 	if fn.judgedNative() {
 		why, err := f.c.nativeReason(fn)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		if why != "" {
@@ -543,8 +552,7 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 		f.refuse(route, fmt.Sprintf("its body is in the language %s, which the census cannot read", fn.language))
 		return
 	}
-	if err := f.c.body(fn); err != nil {
-		f.err = err
+	if f.fail(f.c.body(fn)) {
 		return
 	}
 	if fn.bodyWhy != "" {
@@ -599,7 +607,8 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 
 // body memoizes parsing, not a partial reachable set. A fresh graph walk per statement follows
 // each body once for its effective path; a back edge skips only that edge, never the rest of the
-// caller's body. Mutual recursion therefore contributes the whole reachable union.
+// caller's body. Mutual recursion therefore contributes the whole reachable union. A pending
+// function's string body in sql is the one createFunction parsed (parsedBody).
 func (c *codeReader) body(fn *codeFunction) error {
 	if fn.bodyRead {
 		return nil
@@ -607,8 +616,8 @@ func (c *codeReader) body(fn *codeFunction) error {
 	fn.bodyRead = true
 	if fn.node == nil {
 		// An SQL-standard body is a stored tree, which pg_get_functiondef deparses (deparsed).
-		locked, err := c.deparsed(func(q Querier) error {
-			return q.QueryRow(c.ctx, "select pg_get_functiondef($1::oid)", fn.oid).Scan(&fn.definition)
+		locked, err := c.deparsed(func() error {
+			return c.q.QueryRow(c.ctx, "select pg_get_functiondef($1::oid)", fn.oid).Scan(&fn.definition)
 		})
 		if err != nil {
 			return err
@@ -617,12 +626,12 @@ func (c *codeReader) body(fn *codeFunction) error {
 			fn.bodyWhy = lockedWords(locked)
 			return nil
 		}
-		parsed, err := statementsOfText(fn.definition)
-		if err != nil || len(parsed) != 1 || parsed[0].tree.GetCreateFunctionStmt() == nil {
+		statements, err := statementsOfText(fn.definition)
+		if err != nil || len(statements) != 1 || statements[0].tree.GetCreateFunctionStmt() == nil {
 			fn.bodyWhy = fmt.Sprintf("its body does not parse (%v)", err)
 			return nil
 		}
-		fn.node = parsed[0].tree.GetCreateFunctionStmt()
+		fn.node = statements[0].tree.GetCreateFunctionStmt()
 		fn.boundPath, err = c.searchPath()
 		if err != nil {
 			return err
@@ -650,18 +659,12 @@ func (c *codeReader) body(fn *codeFunction) error {
 	if fn.node.GetSqlBody() != nil {
 		return nil
 	}
-	var body string
-	for _, option := range fn.node.GetOptions() {
-		d := option.GetDefElem()
-		if d.GetDefname() == "as" {
-			parts := d.GetArg().GetList().GetItems()
-			if len(parts) > 0 {
-				body = parts[0].GetString_().GetSval()
-			}
-		}
-	}
 	var err error
-	fn.bodyStatements, err = statementsOfText(body)
+	if fn.parsedBody != nil {
+		fn.bodyStatements, err = reparsed(*fn.parsedBody)
+	} else {
+		fn.bodyStatements, err = statementsOfText(functionBody(fn.node))
+	}
 	if err != nil {
 		fn.bodyWhy = fmt.Sprintf("its body does not parse (%v)", err)
 	}
@@ -680,9 +683,11 @@ func (f *codeFollower) bodySQLNode(n *pg_query.Node, s codeScope) {
 }
 
 func (f *codeFollower) bodySQL(statement statement, s codeScope) {
-	r := &reader{ctx: f.c.ctx, q: f.c.q, inDo: true, resolveName: func(schema, name string) (string, error) { return f.c.resolveName(schema, name, f.path(s)) }}
-	if err := r.readStatement(statement.tree); err != nil {
-		f.err = err
+	if f.err != nil {
+		return
+	}
+	r := &reader{ctx: f.c.ctx, q: f.c.q, inDo: true, memo: f.c.memo, resolveName: func(schema, name string) (string, error) { return f.c.resolveName(schema, name, f.path(s)) }}
+	if f.fail(r.readStatement(statement.tree)) {
 		return
 	}
 	if r.why != "" {
@@ -723,26 +728,13 @@ func writeWords(writes rowWrite) string {
 	}
 }
 
+// do follows a DO block in PL/pgSQL (doArgs), whose body the reader parsed (parseMemo.plpgsql).
 func (f *codeFollower) do(n *pg_query.DoStmt, s codeScope) {
-	var body string
-	language := "plpgsql"
-	for _, arg := range n.GetArgs() {
-		d := arg.GetDefElem()
-		switch d.GetDefname() {
-		case "as":
-			body = d.GetArg().GetString_().GetSval()
-		case "language":
-			language = strings.ToLower(d.GetArg().GetString_().GetSval())
-		}
-	}
-	if language != "plpgsql" {
+	body, language := doArgs(n)
+	if strings.ToLower(language) != "plpgsql" {
 		return
 	}
-	text, err := parsePlpgsql(body)
-	var tree any
-	if err == nil {
-		err = json.Unmarshal([]byte(text), &tree)
-	}
+	tree, err := f.c.memo.plpgsql(body)
 	if err != nil {
 		if s.body {
 			f.refuse(s.route, fmt.Sprintf("its body does not parse (%v)", err))
@@ -805,7 +797,12 @@ func (f *codeFollower) plpgsql(v any, s codeScope) {
 	}
 }
 
+// expression follows a PLpgSQL_expr: a whole SQL statement, which the reader parsed
+// (parseMemo.take), or an expression, read as the one target of a select.
 func (f *codeFollower) expression(v any, s codeScope) {
+	if f.err != nil {
+		return
+	}
 	expr, _ := v.(map[string]any)
 	query, _ := expr["query"].(string)
 	mode, _ := expr["parseMode"].(float64)
@@ -815,7 +812,7 @@ func (f *codeFollower) expression(v any, s codeScope) {
 		}
 		query = "select " + query
 	}
-	statements, err := statementsOfText(query)
+	statements, err := f.c.memo.take(query)
 	if err != nil {
 		f.refuse(s.route, fmt.Sprintf("its body does not parse (%v)", err))
 		return
@@ -829,27 +826,23 @@ func (f *codeFollower) expression(v any, s codeScope) {
 	}
 }
 
+// generated follows the SQL an EXECUTE runs (reader.generatedStatements), under the current
+// schema of the body's search path where the body has one (schemaOf).
 func (f *codeFollower) generated(v any, s codeScope) {
-	field, _ := v.(map[string]any)
-	expr, _ := field["PLpgSQL_expr"].(map[string]any)
-	text, _ := expr["query"].(string)
-	r := &reader{ctx: f.c.ctx, q: f.c.q, schema: f.c.schema, schemaRead: f.c.ready || f.c.schema != nil}
-	if s.schemaPath != nil {
-		if err := f.c.q.QueryRow(f.c.ctx, `select (select n.nspname::text from unnest($1::text[]) with ordinality p(name,ord) join pg_namespace n on n.nspname=p.name order by p.ord limit 1)`, s.schemaPath).Scan(&r.schema); err != nil {
-			f.err = err
-			return
-		}
-		r.schemaRead = true
-	}
-	sql, ok, err := r.generatedSQL(text)
-	if err != nil {
-		f.err = err
+	if f.err != nil {
 		return
 	}
-	var statements []statement
-	if ok {
-		statements, err = statementsOfText(sql)
-		ok = err == nil && !slices.ContainsFunc(statements, func(s statement) bool { return holdsParameter(s.tree) })
+	r := &reader{ctx: f.c.ctx, q: f.c.q, schema: f.c.schema, schemaRead: f.c.ready || f.c.schema != nil, memo: f.c.memo}
+	if s.schemaPath != nil {
+		schema, err := f.c.schemaOf(s.schemaPath)
+		if f.fail(err) {
+			return
+		}
+		r.schema, r.schemaRead = schema, true
+	}
+	statements, _, ok, err := r.generatedStatements(v, f.c.memo.take)
+	if f.fail(err) {
+		return
 	}
 	if !ok {
 		if s.body {
@@ -875,8 +868,7 @@ func (f *codeFollower) write(r *pg_query.RangeVar, w codeWrite, literals []colum
 	}
 	path := f.path(s)
 	relation, err := f.c.relation(r.GetSchemaname(), r.GetRelname(), path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return nil
 	}
 	name := rangeName(r)
@@ -890,21 +882,15 @@ func (f *codeFollower) write(r *pg_query.RangeVar, w codeWrite, literals []colum
 }
 
 func triggerEvent(events int32, writes rowWrite) bool {
-	const (
-		insert   = 4
-		delete   = 8
-		update   = 16
-		truncate = 32
-	)
 	switch writes {
 	case insertsRows:
-		return events&insert != 0
+		return events&triggerInsert != 0
 	case updatesRows:
-		return events&update != 0
+		return events&triggerUpdate != 0
 	case deletesRows:
-		return events&delete != 0
+		return events&triggerDelete != 0
 	case truncatesRows:
-		return events&truncate != 0
+		return events&triggerTruncate != 0
 	}
 	return false
 }
@@ -912,12 +898,10 @@ func triggerEvent(events int32, writes rowWrite) bool {
 func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 	path := f.path(s)
 	r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
-	if err = f.c.triggers(r); err != nil {
-		f.err = err
+	if f.fail(f.c.triggers(r)) {
 		return
 	}
 	// tgtype's bits: the events, the timing (before or instead of) and, for a row trigger, 1.
@@ -927,8 +911,7 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 	}
 	t := &codeTrigger{name: n.GetTrigname(), enabled: "O", events: events, columns: names(n.GetColumns()), functionName: n.GetFuncname(), path: slices.Clone(path)}
 	found, err := f.c.candidates(n.GetFuncname(), 0, false, path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if len(found) == 1 {
@@ -947,7 +930,7 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 // to run, but for the literals Postgres reads as it stores them (definition).
 func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 	if n.GetObjtype() == pg_query.ObjectType_OBJECT_TYPE {
-		f.err = f.c.alterTypeAttributes(n, f.path(s))
+		f.fail(f.c.alterTypeAttributes(n, f.path(s)))
 		for _, cmd := range n.GetCmds() {
 			f.definition(s, cmd.GetAlterTableCmd().GetDef())
 		}
@@ -957,7 +940,9 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 	var r *codeRelation
 	relation := func() *codeRelation {
 		if path := f.path(s); r == nil && f.err == nil {
-			r, f.err = f.c.relation(schema, name, path)
+			var err error
+			r, err = f.c.relation(schema, name, path)
+			f.fail(err)
 		}
 		return r
 	}
@@ -972,7 +957,7 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 			if r == nil {
 				return
 			}
-			if f.err = f.c.triggers(r); f.err != nil {
+			if f.fail(f.c.triggers(r)) {
 				return
 			}
 			enabled := "O"
@@ -1005,8 +990,11 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 		default:
 			f.node(a.GetDef(), s, "")
 		}
+		if f.err != nil {
+			return
+		}
 		if alterColumnsSubtypes[a.GetSubtype()] {
-			f.err = f.c.onRelation(schema, name, s.path, func(r *codeRelation, path []string) error { return f.c.alterColumns(r, a, path) })
+			f.fail(f.c.onRelation(schema, name, s.path, func(r *codeRelation, path []string) error { return f.c.alterColumns(r, a, path) }))
 		}
 		hasKey := false
 		if a.GetDef() != nil {
@@ -1020,7 +1008,7 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 			continue
 		}
 		if r := relation(); r != nil {
-			f.err = f.c.addKeys(a.GetDef(), r, f.path(s))
+			f.fail(f.c.addKeys(a.GetDef(), r, f.path(s)))
 		}
 	}
 }
@@ -1039,7 +1027,7 @@ var alterColumnsSubtypes = map[pg_query.AlterTableType]bool{
 // validate reads the code a validate constraint of r's check name runs now: its expression, for
 // each row the table holds. A foreign key it validates runs no code the census reads.
 func (f *codeFollower) validate(r *codeRelation, name string, s codeScope) {
-	if f.err = f.c.expressions(r); f.err != nil {
+	if f.fail(f.c.expressions(r)) {
 		return
 	}
 	for _, check := range r.checks {
@@ -1056,8 +1044,7 @@ func (f *codeFollower) validate(r *codeRelation, name string, s codeScope) {
 func (f *codeFollower) createTable(n *pg_query.CreateStmt, s codeScope) {
 	path := f.path(s)
 	r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if n.GetIfNotExists() && r.exists() {
@@ -1074,15 +1061,14 @@ func (f *codeFollower) createTable(n *pg_query.CreateStmt, s codeScope) {
 		if err == nil {
 			err = f.c.inherit(r, p)
 		}
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 	}
-	if f.err = f.c.tableElements(r, n.GetTableElts(), path); f.err != nil {
+	if f.fail(f.c.tableElements(r, n.GetTableElts(), path)) {
 		return
 	}
-	f.err = f.c.addKeys(&pg_query.Node{Node: &pg_query.Node_CreateStmt{CreateStmt: n}}, r, path)
+	f.fail(f.c.addKeys(&pg_query.Node{Node: &pg_query.Node_CreateStmt{CreateStmt: n}}, r, path))
 }
 
 // createTableAs reads a create table as, a select into or a create materialized view into the
@@ -1092,15 +1078,14 @@ func (f *codeFollower) createTableAs(n *pg_query.CreateTableAsStmt, s codeScope)
 	path := f.path(s)
 	into := n.GetInto().GetRel()
 	r, err := f.c.relation(into.GetSchemaname(), into.GetRelname(), path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if n.GetIfNotExists() && r.exists() {
 		return
 	}
 	if n.GetObjtype() == pg_query.ObjectType_OBJECT_MATVIEW {
-		f.err = f.c.createView(into, "m", false, n.GetQuery(), path)
+		f.fail(f.c.createView(into, "m", false, n.GetQuery(), path))
 		return
 	}
 	r.fresh("r")
@@ -1113,8 +1098,7 @@ func (f *codeFollower) createTableAs(n *pg_query.CreateTableAsStmt, s codeScope)
 func (f *codeFollower) alterDomain(n *pg_query.AlterDomainStmt, s codeScope) {
 	path := f.path(s)
 	d, err := f.c.domainNamed(n.GetTypeName(), path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	switch n.GetSubtype() {
@@ -1157,8 +1141,7 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
 		for _, o := range n.GetObjects() {
 			found, err := f.c.objectFunctions(o.GetObjectWithArgs(), f.path(s))
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 			for _, fn := range found {
@@ -1167,29 +1150,23 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 		}
 	case pg_query.ObjectType_OBJECT_TRIGGER:
 		for _, o := range n.GetObjects() {
-			parts := o.GetList().GetItems()
-			if len(parts) < 2 {
+			r, trigger, err := f.c.relationNamedBy(o.GetList().GetItems(), f.path(s))
+			if f.fail(err) {
+				return
+			}
+			if r == nil {
 				continue
 			}
-			schema, name := nameParts(parts[:len(parts)-1])
-			r, err := f.c.relation(schema, name, f.path(s))
-			if err != nil {
-				f.err = err
+			if f.fail(f.c.triggers(r)) {
 				return
 			}
-			if err = f.c.triggers(r); err != nil {
-				f.err = err
-				return
-			}
-			trigger := parts[len(parts)-1].GetString_().GetSval()
 			r.triggers = slices.DeleteFunc(r.triggers, func(t *codeTrigger) bool { return t.name == trigger })
 		}
 	case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW:
 		for _, o := range n.GetObjects() {
 			schema, name := nameParts(o.GetList().GetItems())
 			r, err := f.c.relation(schema, name, f.path(s))
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 			r.dropped = true
@@ -1208,16 +1185,14 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 					r.policies = slices.DeleteFunc(r.policies, func(p *codePolicy) bool { return p.name == name })
 				}
 			}
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 		}
 	case pg_query.ObjectType_OBJECT_DOMAIN:
 		for _, o := range n.GetObjects() {
 			d, err := f.c.domainNamed(o.GetTypeName().GetNames(), f.path(s))
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 			if d != nil {
@@ -1243,15 +1218,13 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 				}
 				if arg.GetTypeName() != nil {
 					key, _, err := f.c.typeOf(arg.GetTypeName(), f.path(s))
-					if err != nil {
-						f.err = err
+					if f.fail(err) {
 						return
 					}
 					signature[i] = key
 				}
 			}
-			if err := f.c.loadOperators(name); err != nil {
-				f.err = err
+			if f.fail(f.c.loadOperators(name)) {
 				return
 			}
 			for _, schema := range path {
@@ -1274,17 +1247,14 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 				continue
 			}
 			target, _, err := f.c.typeOf(parts[1].GetTypeName(), f.path(s))
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 			source, _, err := f.c.typeOf(parts[0].GetTypeName(), f.path(s))
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
-			if err = f.c.loadCasts(target); err != nil {
-				f.err = err
+			if f.fail(f.c.loadCasts(target)) {
 				return
 			}
 			for _, cast := range f.c.casts[target] {
@@ -1299,17 +1269,15 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 func (f *codeFollower) rename(n *pg_query.RenameStmt, s codeScope) {
 	switch n.GetRenameType() {
 	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
-		f.err = f.c.moveFunction(n.GetObject().GetObjectWithArgs(), "", n.GetNewname(), f.path(s))
+		f.fail(f.c.moveFunction(n.GetObject().GetObjectWithArgs(), "", n.GetNewname(), f.path(s)))
 	case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW:
 		f.moveRelation(n.GetRelation(), "", n.GetNewname(), s)
 	case pg_query.ObjectType_OBJECT_TRIGGER:
 		r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), f.path(s))
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
-		if err = f.c.triggers(r); err != nil {
-			f.err = err
+		if f.fail(f.c.triggers(r)) {
 			return
 		}
 		for _, t := range r.triggers {
@@ -1319,18 +1287,17 @@ func (f *codeFollower) rename(n *pg_query.RenameStmt, s codeScope) {
 		}
 	case pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_RULE, pg_query.ObjectType_OBJECT_POLICY:
 		r, err := f.c.relation(n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname(), f.path(s))
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		old, name := n.GetSubname(), n.GetNewname()
 		switch n.GetRenameType() {
 		case pg_query.ObjectType_OBJECT_COLUMN:
-			f.err = f.c.renameColumn(r, old, name)
+			f.fail(f.c.renameColumn(r, old, name))
 		case pg_query.ObjectType_OBJECT_TABCONSTRAINT:
-			f.err = f.c.renameConstraint(r, old, name)
+			f.fail(f.c.renameConstraint(r, old, name))
 		case pg_query.ObjectType_OBJECT_RULE:
-			if f.err = f.c.loadRules(r); f.err == nil {
+			if !f.fail(f.c.loadRules(r)) {
 				for _, rule := range r.rules {
 					if rule.name == old {
 						rule.name = name
@@ -1338,7 +1305,7 @@ func (f *codeFollower) rename(n *pg_query.RenameStmt, s codeScope) {
 				}
 			}
 		case pg_query.ObjectType_OBJECT_POLICY:
-			if f.err = f.c.expressions(r); f.err == nil {
+			if !f.fail(f.c.expressions(r)) {
 				for _, p := range r.policies {
 					if p.name == old {
 						p.name = name
@@ -1356,12 +1323,11 @@ func (f *codeFollower) rename(n *pg_query.RenameStmt, s codeScope) {
 func (f *codeFollower) moveType(parts []*pg_query.Node, schema, name string, s codeScope) {
 	path := f.path(s)
 	d, err := f.c.domainNamed(parts, path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if d == nil {
-		f.err = f.c.moveType(parts, schema, name, path)
+		f.fail(f.c.moveType(parts, schema, name, path))
 		return
 	}
 	delete(f.c.domainNames, codeName(d.schema, d.name))
@@ -1376,7 +1342,7 @@ func (f *codeFollower) moveType(parts []*pg_query.Node, schema, name string, s c
 func (f *codeFollower) setSchema(n *pg_query.AlterObjectSchemaStmt, s codeScope) {
 	switch n.GetObjectType() {
 	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
-		f.err = f.c.moveFunction(n.GetObject().GetObjectWithArgs(), n.GetNewschema(), "", f.path(s))
+		f.fail(f.c.moveFunction(n.GetObject().GetObjectWithArgs(), n.GetNewschema(), "", f.path(s)))
 	case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW:
 		f.moveRelation(n.GetRelation(), n.GetNewschema(), "", s)
 	case pg_query.ObjectType_OBJECT_DOMAIN, pg_query.ObjectType_OBJECT_TYPE:
@@ -1385,13 +1351,11 @@ func (f *codeFollower) setSchema(n *pg_query.AlterObjectSchemaStmt, s codeScope)
 }
 func (f *codeFollower) moveRelation(n *pg_query.RangeVar, schema, name string, s codeScope) {
 	r, err := f.c.relation(n.GetSchemaname(), n.GetRelname(), f.path(s))
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	old := codeName(r.schema, r.name)
-	if err = f.c.loadRelations(name); err != nil {
-		f.err = err
+	if f.fail(f.c.loadRelations(name)) {
 		return
 	}
 	delete(f.c.relations, old)
@@ -1405,11 +1369,16 @@ func (f *codeFollower) moveRelation(n *pg_query.RangeVar, schema, name string, s
 	f.c.relations[codeName(r.schema, r.name)] = r
 }
 
+// operator follows every candidate of the operator parts names: each visible on the search path,
+// or in the schema parts names, once for each signature, its function judged or followed as a
+// call (objectFunction).
 func (f *codeFollower) operator(parts []*pg_query.Node, s codeScope) {
+	if f.err != nil {
+		return
+	}
 	schema, name := nameParts(parts)
 	path := f.path(s)
-	if err := f.c.loadOperators(name); err != nil {
-		f.err = err
+	if f.fail(f.c.loadOperators(name)) {
 		return
 	}
 	seen := map[string]bool{}
@@ -1425,26 +1394,15 @@ func (f *codeFollower) operator(parts []*pg_query.Node, s codeScope) {
 			}
 		}
 	}
+	route := s.step("runs the operator " + strings.Join(names(parts), "."))
 	for _, op := range candidates {
-		var fn *codeFunction
-		if op.functionOID != 0 {
-			var err error
-			fn, err = f.c.functionOID(op.functionOID)
-			if err != nil {
-				f.err = err
-				return
-			}
-		} else {
-			found, err := f.c.objectFunctions(op.function, op.path)
-			if err != nil {
-				f.err = err
-				return
-			}
-			if len(found) == 1 {
-				fn = found[0]
-			}
+		if f.err != nil {
+			return
 		}
-		route := s.step("runs the operator " + strings.Join(names(parts), "."))
+		fn, err := f.c.objectFunction(op.functionOID, op.function, op.path)
+		if f.fail(err) {
+			return
+		}
 		if fn == nil {
 			f.refuse(route, "a call it cannot resolve to one body")
 			continue
@@ -1457,10 +1415,12 @@ func (f *codeFollower) operator(parts []*pg_query.Node, s codeScope) {
 // what that reads and calls (coercion), then every cast function to the type, without types to
 // tell which one runs.
 func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
+	if f.err != nil {
+		return
+	}
 	path := f.path(s)
 	target, display, err := f.c.typeOf(n, path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	route := s.step("casts to " + display)
@@ -1469,11 +1429,13 @@ func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 	if f.err != nil {
 		return
 	}
-	if err = f.c.loadCasts(target); err != nil {
-		f.err = err
+	if f.fail(f.c.loadCasts(target)) {
 		return
 	}
 	for _, cast := range f.c.casts[target] {
+		if f.err != nil {
+			return
+		}
 		if cast.dropped {
 			continue
 		}
@@ -1482,24 +1444,13 @@ func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 }
 
 // castFunction resolves a catalog or pending cast's function by the same identity used for
-// ordinary casts and column length coercions.
+// ordinary casts and column length coercions (objectFunction).
 func (f *codeFollower) castFunction(cast *codeCast, route string, s codeScope) {
 	if f.err != nil {
 		return
 	}
-	var fn *codeFunction
-	var err error
-	if cast.functionOID != 0 {
-		fn, err = f.c.functionOID(cast.functionOID)
-	} else {
-		var found []*codeFunction
-		found, err = f.c.objectFunctions(cast.function, cast.path)
-		if len(found) == 1 {
-			fn = found[0]
-		}
-	}
-	if err != nil {
-		f.err = err
+	fn, err := f.c.objectFunction(cast.functionOID, cast.function, cast.path)
+	if f.fail(err) {
 		return
 	}
 	if fn == nil {

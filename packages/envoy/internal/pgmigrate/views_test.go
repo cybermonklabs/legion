@@ -108,8 +108,6 @@ func TestCensusReadsAWriteThroughAViewAsAWriteOfItsBaseTable(t *testing.T) {
 			reaches: []reached{{table: "big", route: []string{"(statement 2 updates v"}, view: true}}, runs: true},
 		{name: "an insert through a view of a table within the limit", migrations: []string{"insert into sv (id, note) values (1, 1);"},
 			reaches: []reached{{table: "small", route: []string{"(statement 1 inserts into sv"}, view: true}}, refusesNothing: true, runs: true},
-		{name: "control: an insert through a view of a table within the limit is admitted", migrations: []string{"insert into sv (id, note) values (1, 1);"},
-			refusesNothing: true, runs: true},
 	}, nil)
 }
 

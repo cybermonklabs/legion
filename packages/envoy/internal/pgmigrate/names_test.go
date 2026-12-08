@@ -413,10 +413,9 @@ func TestCensusReadsAQuotedNameAsWrittenAndAnUnquotedNameFolded(t *testing.T) {
 			if other, ok := tableNamed(entry, row.other); ok {
 				t.Errorf("the census of %q read %s too, as %+v", row.sql, row.other, other)
 			}
-			var out strings.Builder
-			(&Report{VersionTable: "schema_migrations", SchemaVersion: 1, TableLimit: 1, LongTransaction: CensusLongTransaction, Pending: pending}).Write(&out)
-			if !strings.Contains(out.String(), "touches "+row.reads+": ") {
-				t.Errorf("the report of %q names no line touches %s:\n%s", row.sql, row.reads, out.String())
+			out := reportOf(pending)
+			if !strings.Contains(out, "touches "+row.reads+": ") {
+				t.Errorf("the report of %q names no line touches %s:\n%s", row.sql, row.reads, out)
 			}
 		})
 	}

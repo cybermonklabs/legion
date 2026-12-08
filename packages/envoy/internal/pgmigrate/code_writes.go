@@ -14,11 +14,16 @@ type lockedRoute struct {
 	table, route, why string
 }
 
-// The bits of pg_trigger.tgtype beside the events triggerEvent reads.
+// The bits of pg_trigger.tgtype: a row trigger, its timing (before, instead of) and its events,
+// which triggerEvent reads.
 const (
-	triggerRow     = 1
-	triggerBefore  = 2
-	triggerInstead = 64
+	triggerRow      = 1
+	triggerBefore   = 2
+	triggerInsert   = 4
+	triggerDelete   = 8
+	triggerUpdate   = 16
+	triggerTruncate = 32
+	triggerInstead  = 64
 )
 
 // columnSet is a set of a relation's columns; all stands for every column, ones the census cannot
@@ -189,13 +194,13 @@ func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s c
 		f.refuse(route, "the census reads no definition of "+f.c.relationName(r)+", so it cannot read what a write to it runs, nor, where it is a view, which tables the write writes")
 		return
 	}
-	if f.err = f.c.triggers(r); f.err != nil {
+	if f.fail(f.c.triggers(r)) {
 		return
 	}
-	if f.err = f.c.expressions(r); f.err != nil {
+	if f.fail(f.c.expressions(r)) {
 		return
 	}
-	if f.err = f.c.loadRules(r); f.err != nil {
+	if f.fail(f.c.loadRules(r)) {
 		return
 	}
 	for _, event := range []rowWrite{insertsRows, updatesRows, deletesRows, truncatesRows} {
@@ -241,6 +246,9 @@ func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, seen writeSeen
 	}
 	instead := false
 	for _, trigger := range r.triggers {
+		if f.err != nil {
+			return
+		}
 		if trigger.enabled != "O" && trigger.enabled != "A" || !triggerEvent(trigger.events, event) {
 			continue
 		}
@@ -256,8 +264,7 @@ func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, seen writeSeen
 			changed = columnSet{all: true}
 		}
 		fn, err := f.c.triggerFunction(trigger)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		if fn == nil {
@@ -267,6 +274,9 @@ func (f *codeFollower) eventCode(r *codeRelation, event rowWrite, seen writeSeen
 		f.function(fn, route+", whose trigger "+namePart(trigger.name)+" runs "+fn.label(), s)
 	}
 	for _, rule := range r.rules {
+		if f.err != nil {
+			return
+		}
 		if rule.enabled != "O" && rule.enabled != "A" || !ruleEvent(rule.event, event) {
 			continue
 		}
@@ -340,9 +350,11 @@ func (f *codeFollower) storedExpression(e *codeExpr, route string, s codeScope) 
 // dependedCalls follows each function of oids as a call in s.
 func (f *codeFollower) dependedCalls(oids []uint32, s codeScope) {
 	for _, oid := range oids {
+		if f.err != nil {
+			return
+		}
 		fn, err := f.c.functionOID(oid)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		f.function(fn, s.step("calls "+fn.label()), s)
@@ -358,6 +370,9 @@ func (f *codeFollower) dependedCalls(oids []uint32, s codeScope) {
 // session's lock on r ended the read of its expressions (codeRelation.exprsLocked), the route is
 // one the census cannot read (lockedRoute).
 func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSeen, route string, s codeScope) {
+	if f.err != nil {
+		return
+	}
 	if r.exprsLocked != "" && event != truncatesRows {
 		f.locked = append(f.locked, lockedRoute{table: f.c.relationName(r), route: route,
 			why: fmt.Sprintf("the census cannot read its stored expressions within the lock and statement timeouts (SQLSTATE %s), since another session holds a lock on %s", r.exprsLocked, f.c.relationName(r))})
@@ -365,6 +380,9 @@ func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSee
 	}
 	if event == insertsRows || event == updatesRows {
 		for _, column := range r.columns {
+			if f.err != nil {
+				return
+			}
 			if !seen.defaults.has(column.name) {
 				continue
 			}
@@ -373,8 +391,7 @@ func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSee
 				continue
 			}
 			domains, err := f.c.columnDomains(column)
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 			for _, d := range domains {
@@ -388,13 +405,18 @@ func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSee
 			f.storedExpression(check.expr, route+", which checks the constraint "+namePart(check.name), s)
 		}
 		for _, column := range r.columns {
+			if f.err != nil {
+				return
+			}
 			if event == updatesRows && !seen.set.has(column.name) && column.generated == nil {
 				continue
 			}
 			f.columnLength(column, route, s)
+			if f.err != nil {
+				return
+			}
 			domains, err := f.c.columnDomains(column)
-			if err != nil {
-				f.err = err
+			if f.fail(err) {
 				return
 			}
 			for _, d := range domains {
@@ -424,9 +446,11 @@ func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSee
 // writes no base table, and the census still reads each, reading more tables than Postgres
 // writes, never fewer, but as Conditional. A view whose query the census cannot read is refused.
 func (f *codeFollower) throughView(r *codeRelation, event rowWrite, instead bool, route string, s codeScope) {
+	if f.err != nil {
+		return
+	}
 	view, err := f.c.viewDefinition(r)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if view.why != "" {
@@ -436,9 +460,11 @@ func (f *codeFollower) throughView(r *codeRelation, event rowWrite, instead bool
 	f.viewQuery(r, route+", which runs the view's query", s)
 	conditional := s.conditional || s.body || instead
 	for _, rv := range fromRelations(view.query.GetSelectStmt()) {
+		if f.err != nil {
+			return
+		}
 		base, err := f.c.relation(rv.GetSchemaname(), rv.GetRelname(), view.path)
-		if err != nil {
-			f.err = err
+		if f.fail(err) {
 			return
 		}
 		name := f.c.relationName(base)
@@ -447,9 +473,6 @@ func (f *codeFollower) throughView(r *codeRelation, event rowWrite, instead bool
 		inner := s
 		inner.conditional = conditional
 		f.writeCode(base, codeWrite{events: event, set: columnSet{all: true}}, baseRoute, inner)
-		if f.err != nil {
-			return
-		}
 	}
 }
 
@@ -500,8 +523,7 @@ func (f *codeFollower) readView(rv *pg_query.RangeVar, refresh bool, s codeScope
 	}
 	path := f.path(s)
 	r, err := f.c.lookupRelation(rv.GetSchemaname(), rv.GetRelname(), path)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if r == nil || r.kind != "v" && (!refresh || r.kind != "m") {
@@ -527,8 +549,7 @@ func (f *codeFollower) viewQuery(r *codeRelation, route string, s codeScope) {
 	}
 	f.views[key] = true
 	view, err := f.c.viewDefinition(r)
-	if err != nil {
-		f.err = err
+	if f.fail(err) {
 		return
 	}
 	if view.why != "" {
@@ -554,13 +575,16 @@ func (f *codeFollower) viewQuery(r *codeRelation, route string, s codeScope) {
 // restrict write no row. A truncate fires the truncate triggers of the tables a truncate …
 // cascade empties, whose reading stays the foreign key's (TouchedTable.Through).
 func (f *codeFollower) keyActions(r *codeRelation, event rowWrite, changed columnSet, route string, s codeScope) {
-	if event != deletesRows && event != updatesRows && event != truncatesRows {
+	if f.err != nil || event != deletesRows && event != updatesRows && event != truncatesRows {
 		return
 	}
-	if f.err = f.c.incomingKeys(r); f.err != nil {
+	if f.fail(f.c.incomingKeys(r)) {
 		return
 	}
 	for _, key := range r.keys {
+		if f.err != nil {
+			return
+		}
 		if key.from.dropped {
 			continue
 		}
