@@ -981,9 +981,6 @@ type outboxLine struct {
 	text      string
 }
 
-// logAttribute is one key=value of a slog text line, its value quoted or bare.
-var logAttribute = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
-
 // outboxLines is every line the process's outbox has logged, in order.
 func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 	t.Helper()
@@ -1007,16 +1004,7 @@ func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 		if !whole || !strings.Contains(text, `msg="`+outboxLogPrefix) {
 			continue
 		}
-		attributes := map[string]string{}
-		for _, match := range logAttribute.FindAllStringSubmatch(text, -1) {
-			value := match[2]
-			if unquoted, err := strconv.Unquote(value); err == nil {
-				value = unquoted
-			}
-			if _, ok := attributes[match[1]]; !ok {
-				attributes[match[1]] = value
-			}
-		}
+		attributes := logAttributes(text)
 		at, err := time.Parse(time.RFC3339Nano, attributes["time"])
 		if err != nil {
 			t.Fatalf("read the time of the line %q: %v", text, err)
@@ -4051,18 +4039,11 @@ func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) 
 // pass served (duty.Exclusive).
 func leasePeriodOf(t *testing.T, line string) string {
 	t.Helper()
-	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
-		if match[1] != "period" {
-			continue
-		}
-		value := match[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		return value
+	period, ok := logAttributes(line)["period"]
+	if !ok {
+		t.Fatalf("a leased pass line carries no period=: %s", line)
 	}
-	t.Fatalf("a leased pass line carries no period=: %s", line)
-	return ""
+	return period
 }
 
 // lockTables holds every table named in mode (`exclusive`, or `access exclusive`) in a transaction
@@ -4189,6 +4170,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
+	// Four passes are held inside their leases at once, each on a lease connection of whichever
+	// process took it, and the other process's tries for the same leases, and both processes'
+	// intakes, need lease connections beside them: production's lease pool has one per caller
+	// (store.LeasePoolSize), and one scaled below that can leave a try waiting for a connection
+	// rather than finding the lease held.
+	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
+		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
 	// The term-statistics refresh writes nothing for a database with no project, so one exists
@@ -7092,9 +7080,12 @@ func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener 
 }
 
 // processEnv is what a Dispatch process delivering through this listener is started with: the
-// listener's URL. Nothing here shortens the delivery sweep's period: it is a pass of the
-// maintenance loop and runs at production's api.MaintenanceSweepInterval (a minute). A row that
-// waits for that pass takes quickSweepEnv instead.
+// listener's URL. Its identity of Dispatch's own there, without which Dispatch refuses every send
+// (envoy.ErrNoListenerIdentity), is startDispatchProcessWith's default: a process naming ENVOY_URL
+// and no identity is given an ENVOY_ACCOUNT_TOKEN_FILE. Nothing here shortens the delivery sweep's
+// period: it is a pass of the maintenance loop and runs at production's
+// api.MaintenanceSweepInterval (a minute). A row that waits for that pass takes quickSweepEnv
+// instead.
 func (f *fakeListener) processEnv() map[string]string {
 	return map[string]string{"ENVOY_URL": f.server.URL}
 }
