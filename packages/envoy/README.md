@@ -179,6 +179,7 @@ holds; `GET /livez` answers while it serves. A request carries at most 64 questi
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
+Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
 of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a

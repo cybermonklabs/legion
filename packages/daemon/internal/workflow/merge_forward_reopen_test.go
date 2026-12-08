@@ -276,9 +276,16 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	applyRefusingNothing(t, pool, readsAfter(10*time.Minute), closedAt(conflictHead, firstConflictRead.Add(10*time.Minute)))
 	applyRefusingNothing(t, pool, readsAfter(20*time.Minute), reopensAt(forwardHead, 20*time.Minute))
 
+	got := recordedPR(t, pool, "LEGION-208").MergeForward
+	if got == nil || got.Read == nil || got.Read.ID == "" {
+		t.Fatalf("after the reopen at %s the record's merge forward is %+v, want a pending forward-merge read", forwardHead, got)
+	}
 	wantAsk := asked
 	wantAsk.Landed = forwardHead
-	if got := recordedPR(t, pool, "LEGION-208").MergeForward; got == nil || !reflect.DeepEqual(*got, wantAsk) {
+	wantAsk.Read = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{
+		ID: got.Read.ID, Generation: 1, Repo: "sjawhar/legion", Number: 42, BaseBranch: "main", Head: forwardHead,
+	}}
+	if !reflect.DeepEqual(*got, wantAsk) {
 		t.Fatalf("after the reopen at %s the record's merge forward is %+v, want %+v", forwardHead, got, wantAsk)
 	}
 	want := []record.MergeForwardMessage{{Role: claim.RoleMerger, Step: record.MergeForwardLanded,

@@ -1,0 +1,38 @@
+-- 20261208190641_forward_merge_read.up.sql — the outbox kind forward_merge_read, the daemon's
+-- bounded read through Dispatch's conflict worker of whether a head observed in merging only
+-- merges its base forward over the reviewer's approved head (record.ForwardMergeRead), which the
+-- outbox runs outside the fact transaction (the daemon's forwardMergeRead).
+--
+-- It inserts the kind's one row into outbox_kinds, the table 20261203030347_outbox_kinds holds the
+-- outbox's kinds in, and rewrites no list. The read's observation and answer are stored in the
+-- member read of pull_requests.merge_forward (record.MergeForward.Read), which needs no column
+-- migration. For a head observed with no merge forward asked, that jsonb holds read alone and
+-- names no head; an earlier release reads every non-null merge_forward as an ask, so it would take
+-- that one for an ask of no head. An earlier release also leaves a forward_merge_read row unrun:
+-- none of its outbox lanes lists the kind (record.LaneKinds), and its sweep starts no lane for a
+-- kind in no lane (record.Store.UnfinishedLanes).
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it in a rollback to a release that
+-- does not hold this migration, once for each project the rollback takes back, with that
+-- project's daemon stopped and before the earlier image is pinned, with <PROJECT> that project's
+-- key. Which ways back run depends on the release the rollback goes to: git ls-tree -r
+-- --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that release's tag,
+-- lists the migrations it holds, to compare with the versions the store recorded (select version
+-- from schema_version order by version desc). A rollback runs the way back of each migration that
+-- the store recorded and that release does not hold, newest first. Run this one after the ways
+-- back of the migrations above it that the rollback runs, and before the way back of
+-- 20261207052802_status_write_ids and every migration below it that the rollback runs.
+-- It deletes the project's queued forward_merge_read rows, takes read off each of the project's
+-- pull requests and empties a merge_forward that held nothing else, and deletes this migration's
+-- schema_version row, so the roll forward inserts the kind again with no error. It keeps the
+-- kind's row of outbox_kinds, since another project's daemon on the same database can still
+-- write the kind. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'forward_merge_read' and split_part(issue, '-', 1) = '<PROJECT>';
+-- update pull_requests set merge_forward = case when merge_forward->>'head' = '' then null else merge_forward - 'read' end
+--   where merge_forward ? 'read' and split_part(issue, '-', 1) = '<PROJECT>';
+-- delete from schema_version where version = 20261208190641;
+-- commit;
+insert into outbox_kinds (kind) values ('forward_merge_read') on conflict do nothing;

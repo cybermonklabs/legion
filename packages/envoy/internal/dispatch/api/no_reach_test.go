@@ -770,6 +770,11 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
+			"base": {"main"},
+			"from": {"1111111111111111111111111111111111111111"},
+			"to":   {"2222222222222222222222222222222222222222"},
+		}.Encode(),
 
 		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
 		// the relay, which this server has none of (routesNoSeedAnswers).

@@ -96,8 +96,10 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: asker, Phase: at, Why: why, Checks: checks, AskedAt: e.now()}
 	if before := pr.MergeForward; before != nil {
-		next.Earlier = before.Earlier
-		if before.Landed != "" {
+		// A forward read is of the head, not of the ask, so a new ask of that head keeps it and
+		// its answer still records (ForwardMergeReadAt fences a read of another head out).
+		next.Earlier, next.Read = before.Earlier, before.Read
+		if before.Asks() && before.Landed != "" {
 			// Clipped, so the append writes a new array: a copy of the pull request shares the old one.
 			next.Earlier = append(slices.Clip(before.Earlier), record.LandedMergeForward{Head: before.Head, Landed: before.Landed})
 		}
@@ -866,7 +868,7 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
-	if asked == nil || asked.Landed != "" || asked.Head == pr.HeadSHA {
+	if asked == nil || !asked.Asks() || asked.Landed != "" || asked.Head == pr.HeadSHA {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -1093,7 +1095,7 @@ func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest
 		return fmt.Sprintf("the pull request is %s", pr.State)
 	case role == claim.RoleMerger && !record.StandsIn(issue, phase.Merging):
 		return fmt.Sprintf("the issue no longer stands in merging, at phase %s", record.StandsAt(issue))
-	case pr.MergeForward == nil:
+	case pr.MergeForward == nil || !pr.MergeForward.Asks():
 		return "the record holds no merge forward"
 	case pr.MergeForward.Head != head:
 		return fmt.Sprintf("the merge forward the record holds is of head %s", pr.MergeForward.Head)
