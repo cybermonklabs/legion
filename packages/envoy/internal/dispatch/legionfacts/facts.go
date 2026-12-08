@@ -29,10 +29,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // Querier is what a read or a write in this package needs of its connection: the pool, or a

@@ -13,7 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 // A document socket whose first message names neither a document nor a message type within the

@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
-	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/internal/tlsalert"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/tlsalert"
 )
 
 // mintResponseLimit caps what a minter reads of an upstream answer. GitHub's installation pages

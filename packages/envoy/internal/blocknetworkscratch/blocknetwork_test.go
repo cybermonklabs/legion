@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // requireLoopback fails t unless host is an address of the loopback network (127.0.0.0/8, ::1).

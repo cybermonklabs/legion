@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testservicetiming"
+	"github.com/cybermonklabs/legion/packages/envoy/testservicetiming"
 )
 
 // What TestMain finds and makes once for the test binary, from which ownServer starts each server

@@ -3,7 +3,7 @@ package record
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // A child-closed or a child-status notice is about the child, and the architect above it decides

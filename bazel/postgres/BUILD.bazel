@@ -161,7 +161,7 @@ go_test(
     name = "server_test",
     size = "small",
     srcs = ["//tools/testservices:server_test.go"],
-    importpath = "github.com/sjawhar/legion/tools/testservices",
+    importpath = "github.com/cybermonklabs/legion/tools/testservices",
     services = [
         "postgres",
         "postgres_pg_stat",

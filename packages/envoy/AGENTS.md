@@ -1,6 +1,6 @@
 # Envoy
 
-The Go module `github.com/sjawhar/envoy`:
+The Go module `github.com/cybermonklabs/legion/packages/envoy`:
 Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
 It holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
 Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository root holds a note per component, and `README.md` has the commands.

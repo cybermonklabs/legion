@@ -12,7 +12,7 @@ go_library(
         "totals.go",
         "workspace_work.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/shim",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/shim",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

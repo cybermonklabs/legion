@@ -6,7 +6,7 @@ go_library(
         "loopback.go",
         "testport.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testport",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testport",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

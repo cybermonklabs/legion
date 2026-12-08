@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The failed-reconnect WARN names how many servers the client was configured with and the

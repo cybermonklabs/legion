@@ -78,7 +78,7 @@ refresh from the authoritative one, in that order.
 - A subtest pair shared one JetStream account because the test took its URL in the parent, so one
   subtest deleted the account's last stream while the other recreated the name; the fix gives each
   subtest its own account, and the proof quoted is the lane that runs `-race`
-  (`ok github.com/sjawhar/envoy/internal/bus 207.027s`, 0 `DATA RACE`), not a pod run of the
+  (`ok github.com/cybermonklabs/legion/packages/envoy/internal/bus 207.027s`, 0 `DATA RACE`), not a pod run of the
   configuration that never failed.
 - The guard that keeps one test's account non-empty is asserted by walking `js.StreamNames()`
   immediately before the delete, not by trusting the handle returned when the keeper was created:

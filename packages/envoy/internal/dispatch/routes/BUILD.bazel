@@ -13,7 +13,7 @@ go_library(
         "router.go",
         "rum.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",

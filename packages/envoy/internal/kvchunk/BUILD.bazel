@@ -7,7 +7,7 @@ go_library(
         "kvchunk.go",
         "markers.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/kvchunk",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

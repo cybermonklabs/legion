@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "liveprogram",
     srcs = ["liveprogram.go"],
-    importpath = "github.com/sjawhar/envoy/infra/gcp/internal/liveprogram",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/gcp/internal/liveprogram",
     visibility = ["//packages/envoy/infra/gcp:__subpackages__"],
 )
 

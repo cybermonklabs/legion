@@ -22,7 +22,7 @@ go_library(
         "permissions.go",
         "pyfmt.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/core",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/core",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",

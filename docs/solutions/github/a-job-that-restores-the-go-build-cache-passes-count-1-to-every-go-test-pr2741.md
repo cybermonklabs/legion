@@ -41,7 +41,7 @@ lacked it (`ci.yaml:2596`, `:2597`, `:2604`); the integration call already had i
 
 Measured in the issue's pod on go1.27.1 with `GOCACHE` and `GOMODCACHE` warm, which is the state
 the restore creates: `go test -timeout 20m ./internal/broker/config` printed
-`ok github.com/sjawhar/envoy/internal/broker/config 0.776s`, and the second call on that same
+`ok github.com/cybermonklabs/legion/packages/envoy/internal/broker/config 0.776s`, and the second call on that same
 cache printed `ok … (cached)` — the tests did not execute. With `-count=1` on the same cache, the
 two calls printed `0.636s` and `0.470s`, both executed.
 

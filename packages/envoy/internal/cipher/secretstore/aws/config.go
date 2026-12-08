@@ -5,8 +5,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/settingsfields"
 )
 
 // BROKER_SECRETS_KMS_KEY_ARN: with aws-secrets-manager, the ARN of the AWS KMS key every agent

@@ -56,5 +56,5 @@ sjawhar/legion#2516 copied the service and the variable and recorded the control
 `CGO_ENABLED=1 go test -race -v -run '^TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted$' ./internal/dispatch/docs/`
 printed `--- SKIP` with that message and the package still reported `ok`. On the job's first
 real run (run 40921821162, job 123625657214) the same package reported
-`ok  github.com/sjawhar/envoy/internal/dispatch/docs  1015.560s`, and the log held no
+`ok  github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs  1015.560s`, and the log held no
 `must be set` line.

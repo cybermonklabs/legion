@@ -34,7 +34,7 @@ go_library(
         "role_undelivered_notes.go",
         "send_answer.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/outbox",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

@@ -91,7 +91,7 @@ go_library(
         "updatestate.go",
         "version.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/api",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/api",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
@@ -401,7 +401,7 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
+    x_defs = {"github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
 # The census (PLAN_ROUTE_CENSUS), with the host go in the checkout (testcheckout), and the whole

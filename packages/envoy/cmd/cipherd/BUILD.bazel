@@ -16,7 +16,7 @@ go_library(
         "result_entry.go",
         "revoke_dispatch_signins.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipherd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",

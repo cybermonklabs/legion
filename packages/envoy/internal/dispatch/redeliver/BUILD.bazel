@@ -7,7 +7,7 @@ go_library(
         "state.go",
         "sweep.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/redeliver",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/redeliver",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

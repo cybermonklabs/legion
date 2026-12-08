@@ -35,7 +35,7 @@ go_library(
         "url_extras.go",
         "writer_hold.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/gcp",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/gcp",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",

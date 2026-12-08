@@ -20,8 +20,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/testbinary"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbinary"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers), so no

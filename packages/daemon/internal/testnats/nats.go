@@ -48,7 +48,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/testnatsinprocess"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsinprocess"
 )
 
 // readinessTimeout bounds each wait of the fixture on a server's own fact: its JetStream API

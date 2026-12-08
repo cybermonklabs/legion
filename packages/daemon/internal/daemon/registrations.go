@@ -3,9 +3,9 @@ package daemon
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/cipher"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cipher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // newRegistrar is the machines' Registrar (supervise.Deps.Registrar) for a deployment whose

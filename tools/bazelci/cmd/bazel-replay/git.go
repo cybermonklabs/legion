@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
+	"github.com/cybermonklabs/legion/tools/bazelci/internal/shell"
 )
 
 // Each run's tree and own change come from one blobless clone of the repository, with these

@@ -10,7 +10,7 @@ go_library(
         "slack.go",
         "webhook.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/webhook",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/webhook",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

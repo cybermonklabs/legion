@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testservicetiming"
+	"github.com/cybermonklabs/legion/packages/envoy/testservicetiming"
 )
 
 // line is one line of services-start.jsonl, the shape every writer of the file gives it.
