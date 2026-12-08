@@ -17,6 +17,7 @@ import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
@@ -441,7 +442,7 @@ function PaneDocument({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
 }): ReactNode {
   return (
@@ -521,7 +522,7 @@ export function DocumentPane({
   label?: string;
   /** The document the skeleton says it is opening. */
   loadingName: string;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";

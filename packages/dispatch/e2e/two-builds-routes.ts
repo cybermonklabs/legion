@@ -27,6 +27,10 @@ export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
 /** The chunks a page loads only once it needs them, each named by what shows it has run. */
 export const lazyPieces = {
+  "code-highlighting":
+    "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
+    "engine, its two themes and the grammar of each language it is asked for, which a body " +
+    "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
   echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",

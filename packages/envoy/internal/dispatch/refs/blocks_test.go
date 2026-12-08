@@ -690,7 +690,7 @@ func TestABlockWhoseFootnoteShapedTextBecomesAReferenceTakesTheNewVersion(t *tes
 
 	tree.Children[0].Children = []*pmdoc.Node{
 		{Type: "text", Text: "Opening paragraph, see "},
-		{Type: "footnote_reference", Attrs: pmdoc.Attrs{"label": "1"}},
+		{Type: "footnote_reference", Attrs: pmdoc.Attrs{Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("1")}}},
 		{Type: "text", Text: " here."},
 	}
 	markdown, blocks := renderedBlocks(t, tree)
@@ -819,7 +819,7 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 	// X keeps its id and stands alone at the top level, c's item in a new list under b.
 	x := tree.Children[0].Children[0].Children[1]
 	itemB, itemC := x.Children[0], x.Children[1]
-	itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{}, Children: []*pmdoc.Node{itemC}})
+	itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemC}})
 	x.Children = []*pmdoc.Node{itemB}
 	tree.Children = []*pmdoc.Node{x}
 	pmdoc.EnsureBlockIDs(tree)

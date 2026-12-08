@@ -88,8 +88,9 @@ func TestLoad(t *testing.T) {
 		}
 	})
 	t.Run("waiter has no order against holder with an incomparable lender", func(t *testing.T) {
-		seed(t, db, `update projects set rank_order = 'board_rank_alone' where key = 'PRIV'`)
-		defer seed(t, db, `update projects set rank_order = null where key = 'PRIV'`)
+		seed(t, db, `insert into project_rank_orders (project_key, rank_order) values ('PRIV', 'board_rank_alone')
+			on conflict (project_key) do update set rank_order = excluded.rank_order`)
+		defer seed(t, db, `delete from project_rank_orders where project_key = 'PRIV'`)
 		starting, holding := []string{"CORE-3"}, []string{"CORE-7"}
 		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, holding, nil)
 		if err != nil || loaded.Unread != nil {
@@ -135,7 +136,8 @@ func TestLoad(t *testing.T) {
 			}
 		}
 		read(tx, PriorityFirst, P0)
-		seed(t, db, `update projects set rank_order = 'board_rank_alone' where key = 'CORE'`)
+		seed(t, db, `insert into project_rank_orders (project_key, rank_order) values ('CORE', 'board_rank_alone')
+			on conflict (project_key) do update set rank_order = excluded.rank_order`)
 		read(tx, PriorityFirst, P0)
 		read(snapshot(t, db), BoardRankAlone, All)
 	})
