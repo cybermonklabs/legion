@@ -16,8 +16,8 @@ type FrontPhase = "real" | "error503" | "foreign";
 export type StopOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string };
 
 /**
- * One `docker logs <name>` of the real docker, never the wrapper, as it ended: `exit` is null when
- * the read was killed at the row's time.
+ * A captured command's complete output: `exit` is null when a logs read was killed at the row's
+ * time.
  */
 export interface ContainerRead {
   readonly command: string;
@@ -44,6 +44,8 @@ export interface StopProbeResult {
   requests: Record<FrontPhase, number>;
   /** What the real `docker port <name> 8222/tcp` printed, as the wrapper recorded it, or null. */
   monitor: string | null;
+  /** The actual monitor-port command's status and complete output, or null if it did not run. */
+  port: ContainerRead | null;
   /** The real monitor's first /connz answer the front relayed, or null. */
   connz: string | null;
   afterFirst: AfterStop;
@@ -166,6 +168,21 @@ function recordedMonitor(state: string): string | null {
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
+/** Reads the wrapper's completed port sample without running another command. */
+function recordedPort(state: string): ContainerRead | null {
+  const status = path.join(state, "port.status");
+  if (!existsSync(status)) return null;
+  const value = readFileSync(status, "utf8").trim();
+  const exit = Number(value);
+  if (value === "" || !Number.isInteger(exit) || exit < 0 || exit > 255) return null;
+  return {
+    command: readFileSync(path.join(state, "port.command"), "utf8").trimEnd(),
+    exit,
+    stdout: readFileSync(path.join(state, "port.stdout"), "utf8"),
+    stderr: readFileSync(path.join(state, "port.stderr"), "utf8"),
+  };
+}
+
 /**
  * Starts the server, stops it, reads it, stops it again and reads it again, as the scenario
  * says. It calls `stop` at most twice on every path and removes no container of its own: a
@@ -183,6 +200,7 @@ export async function runStopProbe(
   const seen = () => ({
     requests: { ...(front?.requests ?? { real: 0, error503: 0, foreign: 0 }) },
     monitor: recordedMonitor(state),
+    port: recordedPort(state),
     connz: front?.connz() ?? null,
   });
   try {

@@ -100,11 +100,15 @@ if [ -f "$state/target" ]; then
 fi
 if [ -n "$target" ]; then
   if [ "$#" -eq 3 ] && [ "$1" = port ] && [ "$2" = "$target" ] && [ "$3" = 8222/tcp ]; then
-    monitor=$("$NATS_STOP_PROBE_DOCKER" "$@")
+    printf '%s %s\\n' "$NATS_STOP_PROBE_DOCKER" "$*" > "$state/port.command"
+    "$NATS_STOP_PROBE_DOCKER" "$@" > "$state/port.stdout" 2> "$state/port.stderr"
     status=$?
+    printf '%s\\n' "$status" > "$state/port.status"
+    cat "$state/port.stderr" >&2
     if [ "$status" -ne 0 ]; then
       exit "$status"
     fi
+    monitor=$(cat "$state/port.stdout")
     printf '%s\\n' "$monitor" > "$state/monitor"
     cat "$state/front"
     exit 0
