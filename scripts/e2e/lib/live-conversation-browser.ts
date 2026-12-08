@@ -127,6 +127,13 @@ export class ConversationPage {
   readonly frames: Wire[] = [];
   readonly replies: { session: string; responding: boolean }[] = [];
   readonly errors: string[] = [];
+  /**
+   * The address of each console error that is the history support probe's own HTTP refusal
+   * (`/stream/history?before=probe`), also counted in `errors`. Only a reference run of the merge
+   * base's own Dispatch and web may hold such an error and still record its rows: that web sends
+   * the probe that answers 409 for a session with no history responder.
+   */
+  readonly historyProbeErrors: string[] = [];
   /** The history pages this document's thread read for its session, in the order they came. */
   readonly pages: HistoryRead[] = [];
   readonly page: Page;
@@ -146,7 +153,10 @@ export class ConversationPage {
     this.url = url;
     page.on("pageerror", () => this.errors.push("pageerror"));
     page.on("console", (message) => {
-      if (message.type() === "error") this.errors.push("browser console error");
+      if (message.type() !== "error") return;
+      this.errors.push("browser console error");
+      const at = message.location().url;
+      if (this.isHistoryProbe(at)) this.historyProbeErrors.push(at);
     });
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -197,6 +207,25 @@ export class ConversationPage {
         () => this.capturePage(document, session, response.status(), {})
       );
     });
+  }
+
+  /** Whether `address` is this page's history support probe for the session it shows: the web
+   *  app's own `before=probe` read of `/stream/history`, the one that answers 409 for a session
+   *  with no history responder. */
+  private isHistoryProbe(address: string): boolean {
+    let url: URL;
+    try {
+      url = new URL(address);
+    } catch {
+      return false;
+    }
+    const session = /^\/api\/v[12]\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
+    return (
+      url.origin === this.url &&
+      session !== undefined &&
+      decodeURIComponent(session) === this.session &&
+      url.searchParams.getAll("before").join("\n") === AGENT_STREAM_HISTORY_PROBE
+    );
   }
 
   private capturePage(document: number, session: string, status: number, body: Fields): void {

@@ -17,7 +17,14 @@ Its cases are each event row of the fixture, with the id, sender and words of `c
 It then writes 201 assistant rows and a turn whose card is queued at its end, which says the follower read past them, and only then opens the view, where `checkPhase` presses "Load earlier turns".
 A baseline host answers no history page, so its presses read none (`historyOffered: false`) and every case is an omission.
 
-`codexOldPluginScenario` writes half the fixture, then an assistant row of the driver's own, opens the view, waits for that row, writes the other half and a second row, and waits for that one as a live frame; a reload then asks for the replay.
+`codexOldPluginScenario` writes half the fixture and an assistant marker row, then opens the view and waits for that marker's exact words.
+Each marker uses the timestamp of the fixture line before it, not the wall clock.
+The old host ignores `payload.id` and allocates row IDs from timestamps, so both comparison runs use the same old host and fixture timeline.
+The driver writes the other half and a second marker, which must arrive as a live frame.
+After reload, the replay must contain both markers' captured wire IDs.
+Neither marker counts as the required live fixture frame.
+
 It records the host's version and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, what the transport carried by mode and kind, and the message frames that carried no `order`, of which there must be some.
 It fails on a browser error, on a `level=ERROR` line of `dispatch.log` written during the step, and on a `level=WARN` line there that names an agent, a frame or a stream.
+The one exception is a reference run's console error for the merge base's own history support probe (`historyProbeErrors` in the report, from `ConversationPage`), which that web sends and its Dispatch answers 409 for a host with no history responder.
 Run against the merge base's own Dispatch and web, it records each row that view draws, by its id and its words; run with that report, it requires each of those rows, live and after the reload.

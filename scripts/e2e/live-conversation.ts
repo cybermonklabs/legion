@@ -257,6 +257,7 @@ ordering defects proved. Exit 2: invalid proof.`);
   let webDigest: string | undefined;
   let cases: Report[] = [];
   let browserErrors: string[] = [];
+  let historyProbeErrors: string[] = [];
   let nativeInventory: NativeAttachmentInventoryEntry[] = [];
   let nativePiProvider: NativePiProviderProof | undefined;
   let nativeMentionProvider: NativeMentionAdmission | undefined;
@@ -332,6 +333,7 @@ ordering defects proved. Exit 2: invalid proof.`);
       signal,
       async (view) => {
         browserErrors = view.errors;
+        historyProbeErrors = view.historyProbeErrors;
         view.olderDispatch = values["older-dispatch"] === true;
         if (oldPlugin) return codexOldPluginScenario(view, checkedRig, reference);
         if (codexSteps.length > 0) {
@@ -479,10 +481,15 @@ ordering defects proved. Exit 2: invalid proof.`);
   ) {
     failures.push("No row was drawn above a pending Send while the reader was scrolled up");
   }
+  // The merge base's own web sends the history support probe that answers 409 for a session with
+  // no history responder, which Chromium logs as a console error, so its reference run may hold
+  // that error and still record its rows. Every other run, and every other error, stays invalid.
+  const referenceProbeOnly =
+    label === "reference" && browserErrors.length === historyProbeErrors.length;
   const valid =
     cases.length > 0 &&
     cases.every((item) => item.failures.length === 0) &&
-    browserErrors.length === 0 &&
+    (browserErrors.length === 0 || referenceProbeOnly) &&
     failures.length === 0;
   const verdict = !valid
     ? "invalid proof"
@@ -504,6 +511,7 @@ ordering defects proved. Exit 2: invalid proof.`);
     `${JSON.stringify(
       {
         browserErrors,
+        historyProbeErrors,
         cases,
         failures,
         label,

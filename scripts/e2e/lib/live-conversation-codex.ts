@@ -799,46 +799,79 @@ export async function codexOldPluginScenario(
   const fixture = await codexFixtureLines();
   const logFrom = (await stat(rig.dispatchLog)).size;
   const half = Math.floor(fixture.lines.length / 2);
-  const tag = randomUUID().slice(0, 8);
-  const opened = `msg-conversation-old-plugin-opened-${tag}`;
-  const ended = `msg-conversation-old-plugin-ended-${tag}`;
-  const own = (id: string, words: string) =>
-    rolloutLine("response_item", {
-      type: "message",
-      id,
-      role: "assistant",
-      content: [{ type: "output_text", text: words }],
+  const opened = "CONVERSATION-CODEX-OLD-PLUGIN-OPENED";
+  const ended = "CONVERSATION-CODEX-OLD-PLUGIN-ENDED";
+  // The older host allocates row IDs from timestamps, not payload.id. Keep the markers on
+  // the fixture's timeline so they cannot move later fixture IDs to the wall clock.
+  const markerLine = (after: number, words: string) => {
+    const timestamp = readObject(fixture.lines[after - 1] ?? "").timestamp;
+    return JSON.stringify({
+      timestamp,
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: `msg-conversation-old-plugin-${after}`,
+        role: "assistant",
+        content: [{ type: "output_text", text: words }],
+      },
     });
-  const frameOf = (id: string, mode?: Wire["mode"]) =>
-    view.frames.find((wire) => wireId(wire) === id && (mode === undefined || wire.mode === mode));
+  };
+  const isMarker = ({ frame }: Wire, words: string) => {
+    if (frame.kind !== "message") return false;
+    const message = fields(frame.message);
+    const parts = blocks(message.parts);
+    return (
+      message.role === "assistant" &&
+      parts.length === 1 &&
+      parts[0]?.type === "text" &&
+      parts[0].text === words
+    );
+  };
   let live: Row[] = [];
   let reload: Row[] = [];
   try {
-    await appendRollout(codex, [
-      ...fixture.lines.slice(0, half),
-      own(opened, "CONVERSATION-CODEX-OLD-PLUGIN-OPENED"),
-    ]);
+    await appendRollout(codex, [...fixture.lines.slice(0, half), markerLine(half, opened)]);
     await view.open(codex.id);
-    await waitFor("the first half's last row", async () => frameOf(opened), 60000, signal);
+    const openedId = wireId(
+      await waitFor(
+        "the first half's last row",
+        async () => view.frames.find((wire) => isMarker(wire, opened)),
+        60000,
+        signal
+      )
+    );
     // Written once the view drew the first half, so each of these rows comes as a live frame.
     await appendRollout(codex, [
       ...fixture.lines.slice(half),
-      own(ended, "CONVERSATION-CODEX-OLD-PLUGIN-ENDED"),
+      markerLine(fixture.lines.length, ended),
     ]);
-    await waitFor(
-      "the second half's last row as a live frame",
-      async () => frameOf(ended, "frame"),
-      60000,
-      signal
+    const endedId = wireId(
+      await waitFor(
+        "the second half's last row as a live frame",
+        async () => view.frames.find((wire) => wire.mode === "frame" && isMarker(wire, ended)),
+        60000,
+        signal
+      )
     );
+    const markerIds = [openedId, endedId];
     live = await settledRows(view);
     const liveWires = [...view.frames];
     await view.reload();
-    await waitFor("the replay's last row", async () => frameOf(ended, "replay"), 60000, signal);
+    await waitFor(
+      "the replay's marker rows",
+      async () =>
+        markerIds.every((id) =>
+          view.frames.some((wire) => wire.mode === "replay" && wireId(wire) === id)
+        )
+          ? true
+          : undefined,
+      60000,
+      signal
+    );
     reload = await settledRows(view);
     const transport = { live: carried(liveWires), replay: carried(view.frames) };
     const fixtureLive = liveWires.filter(
-      (wire) => wire.mode === "frame" && wireId(wire) !== opened && wireId(wire) !== ended
+      (wire) => wire.mode === "frame" && !markerIds.includes(wireId(wire))
     );
     if (fixtureLive.length === 0) failures.push("no fixture row arrived as a live frame");
     if (transport.live.unordered.length === 0 && transport.replay.unordered.length === 0) {
