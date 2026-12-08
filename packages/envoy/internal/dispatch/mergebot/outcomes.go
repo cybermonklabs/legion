@@ -220,9 +220,9 @@ const (
 	endRecordsNone
 )
 
-// decideEnd uses only the newest required-CI run (and its newest attempt). A
-// running run waits without an age-based guess; a cancelled or missing run
-// establishes no outcome. A merge at the tested head is independently conclusive.
+// decideEnd uses only the newest required-CI run and its newest attempt. An active
+// run waits; cancellation records none. A removal without a run is left_other at
+// the queue read that observed it gone. A merge at the tested head is conclusive.
 func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *outcomeState, reads map[string]groupRunRead) (Outcome, endVerdict, error) {
 	outcome := Outcome{Repo: repo, Number: h.entry.Number, Head: h.entry.Head, GroupSHA: h.group, At: h.gone}
 	pr, err := b.GitHub.PullRequest(ctx, repo, h.entry.Number)
@@ -244,7 +244,11 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *ou
 		}
 		return outcome, endRecords, nil
 	}
-	if !found || run.Conclusion == runCancelled {
+	if !found {
+		outcome.Kind = OutcomeLeftOther
+		return outcome, endRecords, nil
+	}
+	if run.Conclusion == runCancelled {
 		return Outcome{}, endRecordsNone, nil
 	}
 	if !run.Completed {
@@ -261,11 +265,8 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *ou
 		}
 		return outcome, endRecords, nil
 	}
-	if run.Conclusion == runSuccess {
-		outcome.Kind, outcome.Run = OutcomeLeftOther, run.ID
-		return outcome, endRecords, nil
-	}
-	return Outcome{}, endRecordsNone, nil
+	outcome.Kind, outcome.Run = OutcomeLeftOther, run.ID
+	return outcome, endRecords, nil
 }
 
 // groupRuns reads a group once per step, records every failed attempt before any
@@ -290,7 +291,12 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 			}
 			cause, err = b.cause(ctx, repo, run, members)
 			if err != nil {
-				break
+				if ctx.Err() != nil || b.now().Before(run.CompletedAt.Add(OutcomeReach)) {
+					break
+				}
+				cause.Unknown = "a cause read still failed when the recovery reach ended"
+				cause.Complete = false
+				err = nil
 			}
 			verdict, named := cause.Verdict()
 			record := RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group,
@@ -311,6 +317,10 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 			if _, err = b.Store.RecordRunCause(ctx, record); err != nil {
 				break
 			}
+			if cause.Unknown != "" {
+				b.log().Warn("dispatch: merge bot: a failed run's cause is unknown", "repo", repo,
+					"run", run.ID, "attempt", key.attempt, "reason", cause.Unknown)
+			}
 			state.causes[key] = cause
 		}
 	}
@@ -325,7 +335,9 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []QueueEntry) (Cause, error) {
 	failures, err := b.GitHub.FailedTargets(ctx, repo, run)
 	if err != nil {
-		return Cause{}, err
+		cause := FindCause(failures.Files, nil)
+		cause.Cancelled = failures.Cancelled
+		return cause, err
 	}
 	artifacts := failures.Files
 	if len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(file []byte) bool { return file == nil }) {
@@ -344,8 +356,9 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 		}
 		change, err := b.GitHub.Changes(ctx, repo, m.Number, m.Head)
 		if err != nil {
-			changes = append(changes, MemberChange{Number: m.Number, Truncated: true})
-			break
+			cause := FindCause(artifacts, changes)
+			cause.Cancelled = failures.Cancelled
+			return cause, err
 		}
 		changes = append(changes, change)
 	}

@@ -31,16 +31,16 @@ func (r causeReads) Changes(ctx context.Context, repo string, number int, head s
 
 func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 	for _, row := range []struct {
-		name, path, verdict                    string
-		shared, cancelled, unread, unexplained bool
-		missing                                bool
-		named                                  []int
+		name, path, verdict                       string
+		shared, cancelled, truncated, unexplained bool
+		missing                                   bool
+		named                                     []int
 	}{
 		{name: "own failure", path: "a/a.go", verdict: "leaves", named: []int{1}},
 		{name: "shared failure", path: "a/a.go", shared: true, verdict: "splits", named: []int{1, 2}},
 		{name: "unrelated failure", path: "b/b.go", verdict: "lands"},
 		{name: "cancelled sibling", path: "b/b.go", cancelled: true, verdict: "runs_again"},
-		{name: "unread changes", path: "a/a.go", unread: true, verdict: "unknown"},
+		{name: "truncated changes", path: "a/a.go", truncated: true, verdict: "unknown"},
 		{name: "unexplained job", path: "a/a.go", unexplained: true, verdict: "unknown"},
 		{name: "missing members", missing: true, verdict: "unknown"},
 	} {
@@ -50,7 +50,11 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 			s := mergebotstore.New(pool)
 			gh := newFakeReads(t)
 			members := []int{1}
-			gh.changes[1] = change(1, row.path)
+			if row.truncated {
+				gh.changes[1] = mergebot.MemberChange{Number: 1, Files: []string{row.path}, Truncated: true}
+			} else {
+				gh.changes[1] = change(1, row.path)
+			}
 			if row.shared {
 				members = append(members, 2)
 				gh.changes[2] = change(2, "a/a.go")
@@ -64,7 +68,7 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 			if row.unexplained {
 				gh.files[21] = append(gh.files[21], nil)
 			}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled, unread: row.unread}, Now: func() time.Time { return botPassAt }}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled}, Now: func() time.Time { return botPassAt }}
 			evaluate(bot)
 			bot.Step(t.Context())
 			got, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)

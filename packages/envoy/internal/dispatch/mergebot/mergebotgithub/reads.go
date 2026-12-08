@@ -5,7 +5,6 @@ package mergebotgithub
 
 import (
 	"context"
-	"errors"
 	"strconv"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -104,9 +103,9 @@ func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot
 // one that uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
 // it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
 // cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
-// beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry. An
-// artifact GitHub no longer holds, or one this read cannot take whole, is a nil entry too; any
-// other failure of a read is an error, and the bot reads the run again at its next step.
+// beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry.
+// A listed artifact that cannot be read whole is a read error, not a final unexplained
+// job: the bot retries it within its recovery reach.
 func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
@@ -137,7 +136,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	}
 	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 	if err != nil {
-		return mergebot.RunFailures{}, err
+		return failures, err
 	}
 	byName := make(map[string]delivery.FetchedArtifact, len(artifacts))
 	for _, artifact := range artifacts {
@@ -150,12 +149,8 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 			continue
 		}
 		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, artifact, mergebot.FailedTargetsName, FailedTargetsLimit)
-		switch {
-		case errors.Is(err, delivery.ErrArtifactNotFound), errors.Is(err, delivery.ErrArtifactTooLarge),
-			errors.Is(err, delivery.ErrArtifactDigestMismatch), errors.Is(err, delivery.ErrArtifactShape):
-			data = nil
-		case err != nil:
-			return mergebot.RunFailures{}, err
+		if err != nil {
+			return failures, err
 		}
 		failures.Files[k] = data
 	}
