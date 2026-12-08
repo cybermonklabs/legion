@@ -2,8 +2,9 @@ import { expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { type ReactNode, useState } from "react";
+import { type ReactNode, StrictMode, useState } from "react";
 
+import { PanelTrigger } from "../../components/PanelTrigger";
 import { KeymapProvider } from "./KeymapProvider";
 import { useDialog } from "./useDialog";
 
@@ -169,8 +170,8 @@ test("a Shift+Tab and a key in a dialog's first frame stay inside the dialog", a
 });
 
 /** Holds every animation frame the hook asks for until `run`, as a loaded machine draws its next
- *  frame late. A cancelled frame does not run. */
-function holdFrames(): { restore: () => void; run: () => void } {
+ *  frame late. A cancelled frame does not run. `pending` is how many frames it holds. */
+function holdFrames(): { pending: () => number; restore: () => void; run: () => void } {
   const held = new Map<number, FrameRequestCallback>();
   let next = 0;
   const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -182,6 +183,7 @@ function holdFrames(): { restore: () => void; run: () => void } {
     held.delete(id);
   });
   return {
+    pending: () => held.size,
     restore: () => {
       frames.mockRestore();
       cancels.mockRestore();
@@ -699,5 +701,297 @@ test("a dialog opened inside another in one commit gives the focus back into the
   } finally {
     frames.restore();
     view.unmount();
+  }
+});
+
+/** A palette with a text field first and a Filter panel of its own, from inside which a Status
+ *  list opens, as the search bar's Filter panel and its Status list do (`SearchPalette`). Each
+ *  panel is portalled to the body, outside the palette's element (`AnchoredPanel`). */
+function Palette({ onClose }: { onClose: () => void }) {
+  const [filter, setFilter] = useState(false);
+  const [status, setStatus] = useState(false);
+  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  return (
+    <div aria-label="Palette" ref={dialog.containerRef} role="dialog">
+      <input aria-label="Palette words" />
+      <PanelTrigger label="Filter" onOpenChange={setFilter} open={filter}>
+        {() => (
+          <>
+            <button type="button">Author</button>
+            <PanelTrigger label="Status" onOpenChange={setStatus} open={status}>
+              {() => <button type="button">Todo</button>}
+            </PanelTrigger>
+          </>
+        )}
+      </PanelTrigger>
+    </div>
+  );
+}
+
+/** A page whose Search opens the palette, with a control of its own beside it. */
+function PageWithPalette() {
+  const [searching, setSearching] = useState(false);
+  return (
+    <>
+      <button onClick={() => setSearching(true)} type="button">
+        Search
+      </button>
+      <button type="button">Elsewhere</button>
+      {searching ? <Palette onClose={() => setSearching(false)} /> : null}
+    </>
+  );
+}
+
+// A loaded machine draws the palette's frame late: after the reader has opened its Filter panel,
+// or the Status list inside that, and the focus is on a control there. That panel is the palette's
+// own, though it is portalled outside the palette's element, so the frame leaves the focus where
+// it is and does not put it on the palette's field.
+for (const { control, opens, where } of [
+  { control: "Author", opens: ["Filter"], where: "a panel of its own" },
+  { control: "Todo", opens: ["Filter", "Status"], where: "a panel opened inside its own panel" },
+]) {
+  test(`a dialog's late frame leaves the focus on a control of ${where}, outside the dialog's element`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <PageWithPalette />
+      </KeymapProvider>
+    );
+    const frames = holdFrames();
+    try {
+      await user.click(view.getByRole("button", { name: "Search" }));
+      const palette = view.getByRole("dialog", { name: "Palette" });
+      for (const name of opens) {
+        await user.click(view.getByRole("button", { name }));
+      }
+      const held = view.getByRole("button", { name: control });
+      act(() => held.focus());
+      expect(held.isConnected, `${control} is on no page`).toBe(true);
+      expect(document.activeElement, `${control} took no focus`).toBe(held);
+      expect(palette.contains(held), `${control} is inside the palette's element`).toBe(false);
+      expect(palette.getAttribute("tabindex"), "the palette took no focus as it opened").toBe("-1");
+      frames.run();
+      expect(palette.getAttribute("tabindex"), "the palette's frame did not run").toBeNull();
+      expect(document.activeElement, `the palette's frame took the focus from ${control}`).toBe(
+        held
+      );
+    } finally {
+      view.unmount();
+      frames.restore();
+    }
+  });
+}
+
+/** A More panel on the page, with a control of its own, a Labels list opened from inside it, and
+ *  a Search that opens the palette drawn inside the panel's element, as Request changes is drawn
+ *  among a phone reading view's More controls (`usePanelDismiss`). */
+function PaletteInsideAPanel() {
+  const [more, setMore] = useState(false);
+  const [labels, setLabels] = useState(false);
+  const [searching, setSearching] = useState(false);
+  return (
+    <PanelTrigger label="More" onOpenChange={setMore} open={more}>
+      {() => (
+        <>
+          <button type="button">Snooze</button>
+          <PanelTrigger label="Labels" onOpenChange={setLabels} open={labels}>
+            {() => <button type="button">bug</button>}
+          </PanelTrigger>
+          <button onClick={() => setSearching(true)} type="button">
+            Search
+          </button>
+          {searching ? <Palette onClose={() => setSearching(false)} /> : null}
+        </>
+      )}
+    </PanelTrigger>
+  );
+}
+
+// The panel a dialog is drawn inside, and a panel opened from inside that one, stay open under the
+// dialog, but neither is the dialog's own: a focus there when the dialog's late frame comes is
+// outside the dialog, and the frame puts it on the dialog's field.
+for (const { control, list, where } of [
+  { control: "Snooze", list: "More", where: "the panel the dialog is drawn inside" },
+  { control: "bug", list: "Labels", where: "a panel opened inside the panel it is drawn inside" },
+]) {
+  test(`a dialog's late frame takes the focus from a control of ${where} to its field`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <PaletteInsideAPanel />
+      </KeymapProvider>
+    );
+    const frames = holdFrames();
+    try {
+      await user.click(view.getByRole("button", { name: "More" }));
+      await user.click(view.getByRole("button", { name: "Search" }));
+      const palette = view.getByRole("dialog", { name: "Palette" });
+      if (list === "Labels") await user.click(view.getByRole("button", { name: "Labels" }));
+      const away = view.getByRole("button", { name: control });
+      act(() => away.focus());
+      expect(document.activeElement, `${control} took no focus`).toBe(away);
+      expect(palette.contains(away), `${control} is inside the palette's element`).toBe(false);
+      frames.run();
+      expect(view.queryByRole("dialog", { name: list }), `the ${list} panel closed`).not.toBeNull();
+      expect(document.activeElement, `the palette's frame left the focus on ${control}`).toBe(
+        view.getByRole("textbox", { name: "Palette words" })
+      );
+    } finally {
+      view.unmount();
+      frames.restore();
+    }
+  });
+}
+
+// A control of the page that holds the focus when a dialog's late frame comes is no control of the
+// dialog's: the frame puts the focus on the dialog's field.
+test("a dialog's late frame takes the focus from a control of the page to its field", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <PageWithPalette />
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Search" }));
+    const elsewhere = view.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    expect(document.activeElement, "Elsewhere took no focus").toBe(elsewhere);
+    frames.run();
+    expect(document.activeElement, "the palette's frame left the focus on the page").toBe(
+      view.getByRole("textbox", { name: "Palette words" })
+    );
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+/** A Filters panel on the page whose own Search opens the palette outside it. */
+function PanelThatOpensThePalette() {
+  const [filters, setFilters] = useState(false);
+  const [searching, setSearching] = useState(false);
+  return (
+    <>
+      <PanelTrigger label="Filters" onOpenChange={setFilters} open={filters}>
+        {() => (
+          <button onClick={() => setSearching(true)} type="button">
+            Search
+          </button>
+        )}
+      </PanelTrigger>
+      {searching ? <Palette onClose={() => setSearching(false)} /> : null}
+    </>
+  );
+}
+
+// An open panel hears a dialog open through a listener its layout effect adds and its cleanup
+// takes away (`closeUnderDialogs`). Under React's StrictMode, as the app is drawn (`main.tsx`), the
+// panel's effect runs, is cleaned up and runs again as it mounts, so the listener that hears is the
+// one the second run added: the panel closes as the palette opens outside it, and again once the
+// reader has closed the palette and opened both a second time.
+test("under StrictMode a panel closes as a dialog opens outside it, and again once both are opened again", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <StrictMode>
+      <KeymapProvider>
+        <PanelThatOpensThePalette />
+      </KeymapProvider>
+    </StrictMode>
+  );
+  try {
+    for (const round of ["first", "second"]) {
+      await user.click(view.getByRole("button", { name: "Filters" }));
+      await user.click(view.getByRole("button", { name: "Search" }));
+      expect(view.getByRole("dialog", { name: "Palette" })).toBeTruthy();
+      expect(
+        view.queryByRole("dialog", { name: "Filters" }),
+        `the palette's ${round} opening left the panel open`
+      ).toBeNull();
+      await user.keyboard("{Escape}");
+      expect(
+        view.queryByRole("dialog", { name: "Palette" }),
+        "Escape left the palette open"
+      ).toBeNull();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A sheet a press opens with its own Status list open from the commit that opens it, anchored
+ *  inside the sheet, as a page opens a panel from a choice it stored. The list's box takes the
+ *  focus as it mounts (React's `autoFocus`), in that commit's layout phase and before the sheet's
+ *  layout effect reads where the focus is; it is not the list's first control, which the list
+ *  focuses as it opens where the focus is not in it already. */
+function SheetWithAnAutofocusedList() {
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState(false);
+  const sheet = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
+  return (
+    <>
+      <button
+        onClick={() => {
+          setOpen(true);
+          setList(true);
+        }}
+        type="button"
+      >
+        Edit
+      </button>
+      {open ? (
+        <div aria-label="Sheet" ref={sheet.containerRef} role="dialog">
+          <input aria-label="Sheet words" />
+          <PanelTrigger label="Status" onOpenChange={setList} open={list}>
+            {() => (
+              <>
+                <button type="button">Open</button>
+                <input
+                  aria-label="Status words"
+                  // biome-ignore lint/a11y/noAutofocus: the box this row is about, which takes the focus as it mounts
+                  autoFocus
+                />
+              </>
+            )}
+          </PanelTrigger>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// A focus the sheet owns as it opens - on a box of its own list, which took it as it mounted, in
+// the list portalled outside the sheet's element - stays where it is: the sheet neither takes it
+// as it opens nor at its frame.
+test("a dialog opened with its own panel in one commit leaves the focus on the panel's box that took it as it mounted", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <SheetWithAnAutofocusedList />
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Edit" }));
+    const sheet = view.getByRole("dialog", { name: "Sheet" });
+    const box = view.getByRole("textbox", { name: "Status words" });
+    expect(sheet.contains(box), "the list's box is inside the sheet's element").toBe(false);
+    expect(
+      document.activeElement,
+      "the sheet took the focus from its list's box as it opened"
+    ).toBe(box);
+    expect(
+      sheet.getAttribute("tabindex"),
+      "the sheet made itself focusable as it opened"
+    ).toBeNull();
+    expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
+    frames.run();
+    expect(document.activeElement, "the sheet's frame took the focus from its list's box").toBe(
+      box
+    );
+  } finally {
+    view.unmount();
+    frames.restore();
   }
 });
