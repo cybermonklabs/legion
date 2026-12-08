@@ -69,7 +69,7 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 				gh.files[21] = append(gh.files[21], nil)
 			}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled}, Now: func() time.Time { return botPassAt }}
-			evaluate(bot)
+			evaluate(t, pool, bot)
 			bot.Step(t.Context())
 			got, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 			if err != nil || len(got) != 1 {
@@ -107,11 +107,12 @@ func TestFailedRunCauseRecordRetriesBeforeItsOutcome(t *testing.T) {
 	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 	gh.changes[1] = change(1, "a/a.go")
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: &failCauseOnce{BotStore: s, fail: true}, GitHub: gh, Now: func() time.Time { return botPassAt }}
-	evaluate(bot)
+	evaluate(t, pool, bot)
 	bot.Step(t.Context())
 	if got := recordedOutcomes(t, s); len(got) != 0 {
 		t.Fatalf("outcome recorded before cause: %v", got)
 	}
+	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 	if err != nil || len(causes) != 1 || len(recordedOutcomes(t, s)) != 1 {

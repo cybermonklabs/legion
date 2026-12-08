@@ -38,22 +38,24 @@ const (
 )
 
 // Group is the group of ready pull requests the bot chose for Repo at one pass of the merge
-// window that judged it, recorded once (Store.RecordGroup). ID is the group's own id, a UUIDv7,
-// and PassAt the time of that pass. BaseSHA is the head of the default branch the group is built
-// on, the snapshot's base. Members are the pull requests the group holds, in the order the group
-// applies them, the window's admission order. Size is the configured maximum N at that pass.
+// window that judged it, recorded once (Store.RecordGroup). Judgement is the database-issued
+// identity of that evaluation, not a pod-clock timestamp. ID is the record's UUIDv7, and
+// PassAt is database time: the initial evaluation's time, or the time a changed
+// recheck was recorded. BaseSHA is the snapshot's base.
+// Members holds the pull requests in admission order. Size is the configured maximum N.
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
 // (ModePrint).
 type Group struct {
-	Repo    string
-	ID      uuid.UUID
-	PassAt  time.Time
-	BaseSHA string
-	Members []Member
-	Size    int
-	LeftOut []LeftOut
-	Mode    string
+	Repo      string
+	ID        uuid.UUID
+	PassAt    time.Time
+	Judgement int64
+	BaseSHA   string
+	Members   []Member
+	Size      int
+	LeftOut   []LeftOut
+	Mode      string
 }
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
@@ -196,14 +198,16 @@ type QueueEntry struct {
 // the UTC day), and a read of a day answers the records whose time falls in
 // [day, day + 24 hours), oldest first.
 type Store interface {
-	// RecordGroup records g once on its repository and id, and answers whether this call recorded
-	// it: false, and no change, where a group of that repository and id is already recorded.
+	// RecordGroup locks and advances the repository's accepted judgement. Stale
+	// judgements are refused; new ones require a nonzero PassAt. Unchanged
+	// contents advance the marker without a row. A changed recheck of the
+	// held judgement takes fresh database time, ignoring the caller's PassAt.
 	RecordGroup(ctx context.Context, g Group) (bool, error)
-	// LastGroup answers repo's newest recorded group, by PassAt, and false where none is.
+	// LastGroup answers the newest recorded judgement and its latest recheck.
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
-	// GroupAtOrBefore answers repo's newest group at or before at, and false where none is.
+	// GroupAtOrBefore retains the PassAt cutoff and picks the newest judgement.
 	GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (Group, bool, error)
-	// DayGroups answers repo's groups whose PassAt falls in day.
+	// DayGroups answers that UTC day's groups in judgement/recheck order.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
 	// already recorded for them stays as it was.

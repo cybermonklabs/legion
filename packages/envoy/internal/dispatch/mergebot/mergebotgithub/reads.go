@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// GitHubCaller is the caller kind of every call the merge bot makes to GitHub
-// (githubrate.WithCaller), so Dispatch's GitHub rate reading counts them apart from every other
-// caller's.
-const GitHubCaller = "merge_bot"
-
 // FailedTargetsLimit bounds one failed-target file and its artifact's zip (delivery.ReadArtifactFile):
 // a target's inputs are about 2 MB at the whole tree of cybermonklabs/legion (mergebot's
 // FailedTargetsFile), so a file holds a dozen such targets within it, and one past it names no
@@ -29,14 +24,17 @@ const FailedTargetsLimit = 32 << 20
 // Reads is mergebot.GitHubReads on client, the App's. Each read of a page waits between its tries
 // on clock, as delivery's readers ask.
 type Reads struct {
-	client *githubapp.Client
-	clock  clock.Clock
+	client   *githubapp.Client
+	clock    clock.Clock
+	attempts *completedAttempts
 }
 
 var _ mergebot.GitHubReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
-func New(client *githubapp.Client) Reads { return Reads{client: client, clock: clock.Real()} }
+func New(client *githubapp.Client) Reads {
+	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}}
+}
 
 // PullRequest reads pull request number of repo (delivery.FetchPullRequestEnd): its head now, and
 // whether and when it merged.
@@ -45,7 +43,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	end, err := delivery.FetchPullRequestEnd(githubrate.WithCaller(ctx, GitHubCaller), r.clock, r.client, owner, name, number)
+	end, err := delivery.FetchPullRequestEnd(githubrate.WithCaller(ctx, mergebot.GitHubCaller), r.clock, r.client, owner, name, number)
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
@@ -54,35 +52,6 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 		state.MergedAt = end.MergedAt.UTC()
 	}
 	return state, nil
-}
-
-// MergeGroupRuns lists the workflow runs of repo's merge group at sha
-// (delivery.ListMergeGroupRuns), each with its attempt (1 where GitHub names none), whether it
-// completed, its conclusion and when it completed.
-func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
-	if err != nil {
-		return nil, err
-	}
-	fetched, err := delivery.ListMergeGroupRuns(githubrate.WithCaller(ctx, GitHubCaller), r.clock, r.client, owner, name, sha)
-	if err != nil {
-		return nil, err
-	}
-	runs := make([]mergebot.GroupRun, len(fetched))
-	for k, f := range fetched {
-		run := mergebot.GroupRun{ID: f.RunID, Attempt: 1, Completed: f.Status == "completed"}
-		if f.RunAttempt != nil {
-			run.Attempt = *f.RunAttempt
-		}
-		if f.Conclusion != nil {
-			run.Conclusion = *f.Conclusion
-		}
-		if f.CompletedAt != nil {
-			run.CompletedAt = f.CompletedAt.UTC()
-		}
-		runs[k] = run
-	}
-	return runs, nil
 }
 
 // FailedTargets is what the jobs of run's attempt say of its failure (mergebot.RunFailures): the
@@ -111,7 +80,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
-	ctx = githubrate.WithCaller(ctx, GitHubCaller)
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.ID, max(run.Attempt, 1))
 	if err != nil {
 		return mergebot.RunFailures{}, err
@@ -195,7 +164,7 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 	if err != nil {
 		return mergebot.MemberChange{}, err
 	}
-	ctx = githubrate.WithCaller(ctx, GitHubCaller)
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	end, err := delivery.FetchPullRequestEnd(ctx, r.clock, r.client, owner, name, number)
 	if err != nil {
 		return mergebot.MemberChange{}, err

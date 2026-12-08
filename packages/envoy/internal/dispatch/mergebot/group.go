@@ -55,7 +55,7 @@ type Input struct {
 // else, and no part of this answers for GitHub.
 func Build(in Input) Group {
 	size := in.Size
-	group := Group{Repo: in.Repo, ID: in.ID, PassAt: in.Now, BaseSHA: in.Snapshot.BaseSHA,
+	group := Group{Repo: in.Repo, ID: in.ID, PassAt: in.Now, Judgement: in.Evaluation.Judgement, BaseSHA: in.Snapshot.BaseSHA,
 		Size: size, Mode: in.Mode}
 	prs := make(map[int]mergewindow.PullRequest, len(in.Snapshot.PullRequests))
 	for _, p := range in.Snapshot.PullRequests {

@@ -29,7 +29,8 @@ func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *tes
 	requireDatabaseInCI(t)
 	for _, maximum := range []int{4, 50} {
 		t.Run(fmt.Sprintf("GitHub_maximum_%d", maximum), func(t *testing.T) {
-			s := mergebotstore.New(storetest.Open(t).Pool)
+			pool := storetest.Open(t).Pool
+			s := mergebotstore.New(pool)
 			now := &clock{now: botPassAt}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
 				GitHub: maximumEntriesReads{fakeReads: newFakeReads(t), maximum: maximum}, Now: now.Now,
@@ -51,7 +52,7 @@ func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *tes
 						if err := s.RecordOutcomes(t.Context(), outcomes); err != nil {
 							t.Fatal(err)
 						}
-						if _, err := s.RecordGroup(t.Context(), mergebot.Group{Repo: botRepo, ID: uuid.Must(uuid.NewV7()), PassAt: botPassAt.Add(-time.Hour), BaseSHA: "failed-base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1000, Head: botHead(1000)}}}); err != nil {
+						if _, err := s.RecordGroup(t.Context(), mergebot.Group{Repo: botRepo, ID: uuid.Must(uuid.NewV7()), Judgement: storetest.Judgement(t, pool, botPassAt.Add(-time.Hour)), PassAt: botPassAt.Add(-time.Hour), BaseSHA: "failed-base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1000, Head: botHead(1000)}}}); err != nil {
 							t.Fatal(err)
 						}
 						if got, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-2*time.Hour), botPassAt); err != nil || len(got) != 100 {
@@ -60,7 +61,7 @@ func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *tes
 						now.set(botPassAt.Add(time.Second))
 						in.Snapshot.BaseSHA = "next-base"
 					}
-					bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
+					deliverEvaluation(t, pool, bot, botRepo, in.Snapshot, in.Evaluation)
 					bot.Step(t.Context())
 					g, held, err := s.LastGroup(t.Context(), botRepo)
 					if err != nil || !held {

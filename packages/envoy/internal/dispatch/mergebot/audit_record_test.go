@@ -58,15 +58,16 @@ func (s *failGroupOnce) RecordGroup(ctx context.Context, g mergebot.Group) (bool
 
 func TestMergeBotKeepsEveryPendingEvaluationUntilRecorded(t *testing.T) {
 	t.Parallel()
-	s := mergebotstore.New(storetest.Open(t).Pool)
+	pool := storetest.Open(t).Pool
+	s := mergebotstore.New(pool)
 	now := &clock{now: botPassAt}
 	failing := &failGroupOnce{BotStore: s, fail: true}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: failing, GitHub: newFakeReads(t), Now: now.Now}
 	input := botInput(nil, 4)
-	bot.OnEvaluation(t.Context(), botRepo, input.Snapshot, input.Evaluation)
+	deliverEvaluation(t, pool, bot, botRepo, input.Snapshot, input.Evaluation)
 	input.Snapshot.BaseSHA = "second-base"
 	now.set(botPassAt.Add(time.Second))
-	bot.OnEvaluation(t.Context(), botRepo, input.Snapshot, input.Evaluation)
+	deliverEvaluation(t, pool, bot, botRepo, input.Snapshot, input.Evaluation)
 	bot.Step(t.Context())
 	if groups, err := s.DayGroups(t.Context(), botRepo, botPassAt); err != nil || len(groups) != 0 {
 		t.Fatalf("failed write: %+v, %v", groups, err)
@@ -102,7 +103,7 @@ func TestMergeBotNewestRunControlsOutcomeWithoutAgeGuess(t *testing.T) {
 				{ID: 1, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-8 * time.Hour)},
 				{ID: 2, Attempt: 1, Completed: conclusion != "", Conclusion: conclusion, CompletedAt: botPassAt.Add(-7 * time.Hour)},
 			}
-			evaluate(bot)
+			evaluate(t, pool, bot)
 			bot.Step(t.Context())
 			got, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-24*time.Hour), botPassAt.Add(time.Hour))
 			if err != nil {
@@ -133,8 +134,9 @@ func TestMergeBotRecordsFailedRunsWhileMembersRemainQueued(t *testing.T) {
 	}
 	gh.files[11] = [][]byte{failedTargets(t, true, aTest)}
 	gh.changes[1] = change(1, "a/a.go")
-	evaluate(bot)
+	evaluate(t, pool, bot)
 	bot.Step(t.Context())
+	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 	if err != nil || len(causes) != 3 {

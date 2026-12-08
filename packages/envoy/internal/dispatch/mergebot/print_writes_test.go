@@ -320,13 +320,14 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 				queueRead(t, pool, botRepo, botPassAt.Add(at), groups...)
 			}
 			snapshot, evaluation := row.setup(t, g, queue)
+			evaluation.PassAt = botPassAt
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: mergebotgithub.New(client),
 				Now: func() time.Time { return botPassAt },
 				Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 
-			bot.OnEvaluation(t.Context(), botRepo, snapshot, evaluation)
+			deliverEvaluation(t, pool, bot, botRepo, snapshot, evaluation)
 			bot.Step(t.Context())
 
 			reads, writes := g.requests()

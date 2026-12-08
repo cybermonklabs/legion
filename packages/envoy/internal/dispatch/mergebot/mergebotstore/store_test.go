@@ -45,11 +45,11 @@ func newID(t *testing.T) uuid.UUID {
 
 // group is a group of repo chosen at passAt, with a member of each kind of delivery rank: one
 // whose issue has a priority, one with no Dispatch issue, and one whose issue could not be read.
-func group(t *testing.T, repo string, passAt time.Time) mergebot.Group {
+func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergebot.Group {
 	t.Helper()
 	priority := 1
 	return mergebot.Group{
-		Repo: repo, ID: newID(t), PassAt: passAt, BaseSHA: "base-1",
+		Repo: repo, ID: newID(t), PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt), BaseSHA: passAt.Format(time.RFC3339Nano),
 		Members: []mergebot.Member{
 			{Number: 7, Head: "head-7", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "ACME-7", Project: "ACME", Priority: &priority, BoardRank: "a0"}},
 			{Number: 8, Head: "head-8", Rank: mergewindow.DeliveryRank{Known: true}},
@@ -106,8 +106,8 @@ func sameGroup(got, want mergebot.Group) bool {
 // group, or that answered true for it, fails the second step.
 func TestRecordGroupInsertsOnceAndAnswersWhetherTheRowIsNew(t *testing.T) {
 	t.Parallel()
-	s, _ := openStore(t)
-	first := group(t, "cybermonklabs/legion", day.Add(9*time.Hour))
+	s, pool := openStore(t)
+	first := group(t, pool, "cybermonklabs/legion", day.Add(9*time.Hour))
 	record(t, s, first)
 
 	again := first
@@ -123,7 +123,7 @@ func TestRecordGroupInsertsOnceAndAnswersWhetherTheRowIsNew(t *testing.T) {
 	elsewhere.Repo = "cybermonklabs/other"
 	record(t, s, elsewhere)
 
-	bare := group(t, "cybermonklabs/legion", day.Add(10*time.Hour))
+	bare := group(t, pool, "cybermonklabs/legion", day.Add(10*time.Hour))
 	bare.LeftOut = nil
 	record(t, s, bare)
 	if got, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || !found || !sameGroup(got, bare) {
@@ -131,19 +131,18 @@ func TestRecordGroupInsertsOnceAndAnswersWhetherTheRowIsNew(t *testing.T) {
 	}
 }
 
-// LastGroup answers a repository's newest group by its pass's time, whatever order the groups
-// were recorded in, and false for a repository with none. A read by recording order, or across
-// repositories, fails.
-func TestLastGroupAnswersTheNewestGroupByPassTime(t *testing.T) {
+// LastGroup answers the newest accepted judgement, and false where none is.
+// Reversed-clock and interleaved-write cases cover ordering independently.
+func TestLastGroupAnswersTheNewestAcceptedJudgement(t *testing.T) {
 	t.Parallel()
-	s, _ := openStore(t)
+	s, pool := openStore(t)
 	if _, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || found {
 		t.Fatalf("LastGroup with no group = %t, %v; want false", found, err)
 	}
-	newer := group(t, "cybermonklabs/legion", day.Add(11*time.Hour))
+	record(t, s, group(t, pool, "cybermonklabs/legion", day.Add(10*time.Hour)))
+	newer := group(t, pool, "cybermonklabs/legion", day.Add(11*time.Hour))
 	record(t, s, newer)
-	record(t, s, group(t, "cybermonklabs/legion", day.Add(10*time.Hour)))
-	record(t, s, group(t, "cybermonklabs/other", day.Add(12*time.Hour)))
+	record(t, s, group(t, pool, "cybermonklabs/other", day.Add(12*time.Hour)))
 	if got, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || !found || got.ID != newer.ID {
 		t.Fatalf("LastGroup = %s, %t, %v; want the group of the later pass, %s", got.ID, found, err, newer.ID)
 	}
@@ -236,26 +235,19 @@ func TestOutcomesBetweenAnswersTheRepositorysOutcomesInTheWindowOldestFirst(t *t
 	}
 }
 
-// DayGroups answers a repository's groups whose pass fell in the UTC day, oldest first, whatever
-// order they were recorded in: a pass at the day's first microsecond and at its last are in it,
-// one a microsecond before it and one at the next day's start are not, and another repository's
-// group is not. A time inside the day reads the same day. A read with no repository filter, or
-// either bound moved, or in recording order, fails.
-func TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInPassOrder(t *testing.T) {
+// DayGroups retains UTC bounds and repository isolation, returning accepted
+// judgements oldest first. Reversed-clock ordering has its own control.
+func TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInJudgementOrder(t *testing.T) {
 	t.Parallel()
-	s, _ := openStore(t)
+	s, pool := openStore(t)
 	repo := "cybermonklabs/legion"
-	last := group(t, repo, day.Add(24*time.Hour-time.Microsecond))
-	first := group(t, repo, day)
-	noon := group(t, repo, day.Add(12*time.Hour))
-	for _, g := range []mergebot.Group{
-		last,
-		group(t, repo, day.Add(-time.Microsecond)),
-		noon,
-		group(t, repo, day.Add(24*time.Hour)),
-		group(t, "cybermonklabs/other", day.Add(13*time.Hour)),
-		first,
-	} {
+	before := group(t, pool, repo, day.Add(-time.Microsecond))
+	first := group(t, pool, repo, day)
+	noon := group(t, pool, repo, day.Add(12*time.Hour))
+	last := group(t, pool, repo, day.Add(24*time.Hour-time.Microsecond))
+	after := group(t, pool, repo, day.Add(24*time.Hour))
+	foreign := group(t, pool, "cybermonklabs/other", day.Add(13*time.Hour))
+	for _, g := range []mergebot.Group{before, first, noon, last, after, foreign} {
 		record(t, s, g)
 	}
 	want := []uuid.UUID{first.ID, noon.ID, last.ID}

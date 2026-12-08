@@ -69,8 +69,9 @@ func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
 		Repo: botRepo, ID: uuid.MustParse("019404f0-0000-7000-8000-00000000007a"), Now: botPassAt, Mode: mergebot.ModePrint,
 		Snapshot: mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
 			RequiredChecks: botRequired, PullRequests: prs},
-		Results: map[int]mergebot.IssueResults{},
-		Size:    size,
+		Evaluation: mergewindow.Evaluation{PassAt: botPassAt},
+		Results:    map[int]mergebot.IssueResults{},
+		Size:       size,
 	}
 	for _, p := range prs {
 		in.Evaluation.Admissions = append(in.Evaluation.Admissions, freeAdmission(p))

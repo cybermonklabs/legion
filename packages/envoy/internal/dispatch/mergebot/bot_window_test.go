@@ -66,7 +66,11 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 // groups is every group the bot recorded of the harness's repository today, oldest first.
 func (w *botWindow) groups(t *testing.T) []mergebot.Group {
 	t.Helper()
-	groups, err := w.store.DayGroups(t.Context(), mergewindowtest.Repo, w.h.Clock.Now())
+	var day time.Time
+	if err := w.h.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&day); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := w.store.DayGroups(t.Context(), mergewindowtest.Repo, day)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -90,9 +91,55 @@ func dayBounds(day time.Time) (start, end time.Time) {
 	return start, start.AddDate(0, 0, 1)
 }
 
-// RecordGroup inserts g on its repository and id, and answers whether this call made the row: a
-// group of that repository and id already recorded stays as it was, and the call answers false.
+// RecordGroup serializes each repository's judgement marker and group decision.
+// A stale judgement records nothing; an unchanged group advances the marker
+// without inserting a row. Rechecks of the current judgement remain eligible.
 func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
+	if g.Judgement <= 0 {
+		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
+		on conflict (repo) do nothing`, g.Repo); err != nil {
+		return false, err
+	}
+	var latest int64
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
+		return false, err
+	}
+	if latest > g.Judgement {
+		return false, nil
+	}
+	isJudgedPass := latest < g.Judgement
+	if isJudgedPass && g.PassAt.IsZero() {
+		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
+	}
+	if isJudgedPass {
+		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
+			return false, err
+		}
+	}
+	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, g.Repo)
+	if err != nil {
+		return false, err
+	}
+	groups, err := pgx.CollectRows(rows, scanGroup)
+	if err != nil {
+		return false, err
+	}
+	if len(groups) != 0 && mergebot.SameGroup(groups[0], g) {
+		return false, tx.Commit(ctx)
+	}
+	if !isJudgedPass {
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&g.PassAt); err != nil {
+			return false, err
+		}
+	}
 	members := make([]memberRow, len(g.Members))
 	for k, m := range g.Members {
 		members[k] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank)}
@@ -101,18 +148,21 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	for k, l := range g.LeftOut {
 		leftOut[k] = leftOutRow{Number: l.Number, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
-	tag, err := s.pool.Exec(ctx, `
-		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)
+	tag, err := tx.Exec(ctx, `
+		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		on conflict (repo, id) do nothing`,
-		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode)
+		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement)
 	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
 }
 
-const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode`
+const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement`
 
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	var (
@@ -120,7 +170,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 		members []memberRow
 		leftOut []leftOutRow
 	)
-	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode); err != nil {
+	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement); err != nil {
 		return mergebot.Group{}, err
 	}
 	g.PassAt = g.PassAt.UTC()
@@ -135,11 +185,11 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	return g, nil
 }
 
-// LastGroup answers repo's group of the latest pass, and false where repo has none. Two groups of
-// one pass are ordered by id, which a UUIDv7 orders by when it was made.
+// LastGroup answers the newest recorded judgement, then its latest recheck.
+// Pod-clock offsets cannot put an older judgement ahead of a newer one.
 func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
 	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 order by pass_at desc, id desc limit 1`, repo)
+		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, repo)
 	if err != nil {
 		return mergebot.Group{}, false, err
 	}
@@ -150,10 +200,10 @@ func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, boo
 	return groups[0], true, nil
 }
 
-// GroupAtOrBefore answers the latest group of repo whose pass is at or before at.
+// GroupAtOrBefore filters by the database PassAt cutoff, then picks the newest judgement.
 func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (mergebot.Group, bool, error) {
 	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 and pass_at <= $2 order by pass_at desc, id desc limit 1`, repo, at)
+		where repo = $1 and pass_at <= $2 order by judgement desc, pass_at desc, id desc limit 1`, repo, at)
 	if err != nil {
 		return mergebot.Group{}, false, err
 	}
@@ -164,12 +214,12 @@ func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time) 
 	return groups[0], true, nil
 }
 
-// DayGroups answers repo's groups whose pass fell in the UTC day of day, oldest first (pass_at,
-// then id), and an empty list where there are none.
+// DayGroups answers the day's groups in judgement order, then recheck time and id,
+// retaining the UTC PassAt bounds.
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {
 	start, end := dayBounds(day)
 	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 and pass_at >= $2 and pass_at < $3 order by pass_at, id`, repo, start, end)
+		where repo = $1 and pass_at >= $2 and pass_at < $3 order by judgement, pass_at, id`, repo, start, end)
 	if err != nil {
 		return nil, err
 	}

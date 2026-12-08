@@ -46,7 +46,7 @@ func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 		Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
-	evaluate(bot)
+	evaluate(t, pool, bot)
 	bot.Step(t.Context())
 
 	want := []string{

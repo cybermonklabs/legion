@@ -183,9 +183,19 @@ func recordedOutcomes(t *testing.T, s *mergebotstore.Store) []string {
 
 // evaluate hands the bot an evaluation of botRepo that admits nothing, so its steps read the
 // repository's queue.
-func evaluate(bot *mergebot.Bot) {
-	bot.OnEvaluation(context.Background(), botRepo, mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
-		RequiredChecks: botRequired}, mergewindow.Evaluation{})
+func evaluate(t *testing.T, pool *store.Pool, bot *mergebot.Bot) {
+	deliverEvaluation(t, pool, bot, botRepo, mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
+		RequiredChecks: botRequired}, mergewindow.Evaluation{PassAt: botPassAt})
+}
+
+// deliverEvaluation models a numbered, explicitly timed judgement. The real
+// evaluator obtains both fields while it holds the window lease.
+func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
+	t.Helper()
+	if evaluation.Judgement == 0 {
+		evaluation.Judgement = storetest.Judgement(t, pool, evaluation.PassAt)
+	}
+	bot.OnEvaluation(t.Context(), repo, snapshot, evaluation)
 }
 
 // One outcome for each pull-request head when it ends, from the queue reads and the cause of the
@@ -228,7 +238,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	gh.changes[2] = change(2, "b/b.go")
 	gh.changes[3] = change(3, "a/a.go")
 
-	evaluate(bot)
+	evaluate(t, pool, bot)
 	bot.Step(t.Context())
 
 	want := []string{
@@ -244,6 +254,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	}
 
 	asked := len(gh.reads())
+	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
 		t.Fatalf("a second step recorded\n  %s\nwant what the first did\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
@@ -255,6 +266,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	gh.mu.Lock()
 	gh.runs["g5"] = []mergebot.GroupRun{{ID: 51, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-5 * time.Minute)}}
 	gh.mu.Unlock()
+	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	want = append(want, outcomeText(mergebot.Outcome{Number: 5, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-5 * time.Minute), GroupSHA: "g5", Run: 51}))
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
@@ -281,7 +293,7 @@ func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
 	gh.pulls[8] = mergebot.PullRequestState{Head: botHead(8)}
 	gh.runs["g7"] = []mergebot.GroupRun{{ID: 71, Attempt: 1}}
 	gh.runs["g8"] = []mergebot.GroupRun{{ID: 81, Attempt: 1}}
-	evaluate(bot)
+	evaluate(t, pool, bot)
 	bot.Step(t.Context())
 	if got := recordedOutcomes(t, s); len(got) != 0 {
 		t.Fatalf("with both runs running the bot recorded %v; want nothing yet", got)
@@ -292,7 +304,8 @@ func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
 	gh.runs["g7"] = []mergebot.GroupRun{{ID: 71, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-150 * time.Minute)}}
 	gh.mu.Unlock()
 	now.set(botPassAt.Add(4 * time.Hour))
-	evaluate(bot)
+	evaluate(t, pool, bot)
+	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	if got := recordedOutcomes(t, s); len(got) != 0 {
 		t.Fatalf("with #7 back in the queue and g8 still running the bot recorded %v; want none", got)
