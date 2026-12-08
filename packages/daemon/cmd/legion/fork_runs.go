@@ -217,19 +217,21 @@ func (r *forkRunsRead) passed() bool {
 // fetch makes one request, page n of the search within slice, and lists each run it holds that
 // no earlier page listed; ok is whether it took the page. The request's context ends at the
 // earlier of forkRunsRequestBound and until, the latter the time left at passed's reading of the
-// read's own clock. The relay's journal waits for its lock no longer than that context lasts
-// (ghJournal.start), so a request whose admission the deadline passes is neither journaled nor
-// sent. A request the deadline ends sets stopped, and answers ok false and no error.
-func (r *forkRunsRead) fetch(ctx context.Context, slice *forkRunsSlice, n int) (page forkRunsPage, ok bool, err error) {
+// read's own clock. The relay's journal bounds both lock waits by its request context:
+// an expired admission is neither journaled nor sent, and a lost response stays unacknowledged.
+// A request the deadline ends sets stopped, and answers ok false and no error.
+func (r *forkRunsRead) fetch(parent context.Context, slice *forkRunsSlice, n int) (page forkRunsPage, ok bool, err error) {
 	bound, cause := forkRunsRequestBound, error(nil)
 	if !r.until.IsZero() && r.left < bound {
 		bound, cause = r.left, errForkRunsUntil
 	}
-	ctx, cancel := context.WithTimeoutCause(ctx, bound, cause)
+	ctx, cancel := context.WithTimeoutCause(parent, bound, cause)
 	defer cancel()
 	r.result.Requests++
 	if page, err = r.client.page(ctx, slice, n); err != nil {
-		if errors.Is(context.Cause(ctx), errForkRunsUntil) {
+		// The relay can abort before cancellation reaches this child. Its shared root records
+		// the explicit cause first; elapsed wall time alone never classifies an error as time.
+		if errors.Is(context.Cause(ctx), errForkRunsUntil) || errors.Is(context.Cause(parent), errForkRunsUntil) {
 			r.stopped = true
 			return forkRunsPage{}, false, nil
 		}
@@ -492,10 +494,10 @@ func newForkRunsCommand(stdout, stderr io.Writer) *cobra.Command {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithDeadlineCause(ctx, deadline, errForkRunsUntil)
 			defer cancel()
+			// HTTP carries no client context. Both ends belong to this native call, so share
+			// its explicit cutoff and cause before the relay starts.
+			call.relays.base = ctx
 		}
-		// HTTP does not transmit a client's context deadline to its server.
-		// This call owns both ends, so give the relay the cutoff before it starts.
-		call.relays.until = deadline
 		var client forkRunsClient
 		stubbed := false
 		if forkRunsStub != nil {

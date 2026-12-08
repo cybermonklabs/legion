@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Run enumeration rows RE1 to RE11 use forkRunsGitHub, which answers a run search as GitHub's REST
@@ -868,8 +873,209 @@ func TestForkRunsSendsNothingWhoseJournalAdmissionOutlastsItsDeadline(t *testing
 	if shape := ghJournalShape(ghJournalRead(t, env, "fork-runs-admission")); !slices.Equal(shape, []string{"unit_open"}) {
 		t.Errorf("the journal holds %q, want the registration alone", shape)
 	}
-	if late := ended.Sub(until); late >= ghJournalLockBound {
-		t.Errorf("the command ended %s after its deadline, at the journal's lock bound (%s) rather than at its deadline", late, ghJournalLockBound)
+	dir := filepath.Dir(ghJournalPath(env, "fork-runs-admission"))
+	if seq := readRecord(t, filepath.Join(dir, ghJournalSeqFile)); seq != "0\n" {
+		t.Errorf("expired admission consumed sequence %q, want zero", seq)
+	}
+	if lost := readRecord(t, filepath.Join(dir, ghJournalLost)); lost != "" {
+		t.Errorf("expired admission fabricated unacknowledged observations: %q", lost)
+	}
+	// Allow process cleanup and scheduling, not another recorder lock wait.
+	const allowance = time.Second
+	if late := ended.Sub(until); late > allowance {
+		t.Errorf("the command ended %s after its deadline; want at most %s for cleanup", late, allowance)
+	}
+}
+
+// Hold child notification while the root records its cause, as cancellation propagation can
+// do when the relay observes the root before the native HTTP client's child is notified.
+type forkRunsHeldCancellation struct {
+	context.Context
+	done <-chan struct{}
+}
+
+func (c forkRunsHeldCancellation) Done() <-chan struct{} { return c.done }
+
+func TestForkRunsUsesTheExplicitDeadlineCauseWithoutHidingRealErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, wantError string
+		status                int
+		cause                 error
+		eof, until, complete  bool
+	}{
+		{name: "root cutoff before child notification", cause: errForkRunsUntil, eof: true, until: true},
+		{name: "genuine EOF without a cutoff", eof: true, wantError: "EOF"},
+		{name: "genuine EOF after the read clock passes until", eof: true, until: true, wantError: "EOF"},
+		{name: "another cancellation cause", cause: errors.New("signal cancellation"), eof: true, until: true, wantError: "EOF"},
+		{name: "request timeout is not until", cause: context.DeadlineExceeded, eof: true, until: true, wantError: "EOF"},
+		{name: "upstream 502", status: http.StatusBadGateway, body: `{"message":"upstream unavailable"}`, until: true, wantError: "HTTP 502: upstream unavailable"},
+		{name: "upstream 429", status: http.StatusTooManyRequests, body: `{"message":"rate limit"}`, until: true, wantError: "HTTP 429: rate limit"},
+		{name: "malformed answer", status: http.StatusOK, body: "{", until: true, wantError: "the answer is no run list"},
+		{name: "completed answer at cutoff", cause: errForkRunsUntil, until: true, status: http.StatusOK, body: `{"total_count":0,"workflow_runs":[]}`, complete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, pass, cancel := testwait.StandInDeadline(context.Background())
+			defer cancel()
+			notify := make(chan struct{})
+			defer close(notify)
+			parent := forkRunsHeldCancellation{Context: root, done: notify}
+			var late atomic.Bool
+			base := ghJournalServe(t, func(w http.ResponseWriter, _ *http.Request) {
+				late.Store(true)
+				if tc.cause != nil {
+					pass(tc.cause)
+				}
+				if tc.eof {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			repo, err := ghrepo.Parse("the test's repository", "acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := forkRunsClient{http: &http.Client{}, base: base, repo: repo, head: forkRunsTestHead}
+			read := forkRunsRead{client: client, now: func() time.Time {
+				if late.Load() {
+					return forkRunsNewest.Add(2 * time.Hour)
+				}
+				return forkRunsNewest
+			}}
+			if tc.until {
+				read.until = forkRunsNewest.Add(time.Hour)
+			}
+			result, err := read.run(parent)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || read.stopped {
+					t.Fatalf("read = %+v, %v, stopped %t; want the real error %q", result, err, read.stopped, tc.wantError)
+				}
+			} else if tc.complete {
+				if err != nil || result.Result != forkRunsComplete || result.Requests != 1 || len(result.Incomplete) != 0 {
+					t.Fatalf("completed read = %+v, %v; cleanup at the cutoff must not make it incomplete", result, err)
+				}
+			} else if err != nil || result.Result != forkRunsTime || result.Requests != 1 || len(result.Incomplete) != 1 || len(result.Runs) != 0 {
+				t.Fatalf("cutoff read = %+v, %v; want time, one local attempt and the whole range left", result, err)
+			}
+		})
+	}
+}
+
+func TestForkRunsBoundsResponseRecordingAndCompletedCacheFinalizationByUntil(t *testing.T) {
+	t.Parallel()
+	for _, cacheStore := range []bool{false, true} {
+		t.Run("cache-store="+strconv.FormatBool(cacheStore), func(t *testing.T) {
+			t.Parallel()
+			g := &forkRunsGitHub{t: t, runs: forkRunsAt(forkRunsNewest)}
+			env, proxy := forkRunsRig(t, g)
+			const unit = "fork-runs-answer-lock"
+			ghJournalOpenUnit(t, env, unit)
+			env[ghJournalUnitVar] = unit
+			reached, release := make(chan struct{}, 1), make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			body, err := json.Marshal(forkRunsPage{TotalCount: 1, Runs: g.runs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy.relayHandler(func(w http.ResponseWriter, request *http.Request) bool {
+				reached <- struct{}{}
+				select {
+				case <-release:
+				case <-request.Context().Done():
+					return true
+				}
+				if cacheStore {
+					w.Header().Set("ETag", ghRelayETag)
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+				}
+				return g.answer(w, request)
+			})
+			t.Cleanup(free)
+			until := time.Now().Add(3 * time.Second)
+			cmd := legionCommand(t, t.TempDir(), env, "fork-runs", "--repo", "acme/widgets", "--head", forkRunsTestHead,
+				"--until", until.UTC().Format(time.RFC3339Nano))
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan struct{})
+			var waited error
+			go func() { waited = cmd.Wait(); close(ended) }()
+			t.Cleanup(func() {
+				free()
+				select {
+				case <-ended:
+				default:
+					_ = cmd.Process.Kill()
+					<-ended
+				}
+			})
+			testwait.Receive(t, "the admitted request to reach upstream", reached)
+			lockDir := filepath.Dir(ghJournalPath(env, unit))
+			if cacheStore {
+				lockDir = filepath.Join(env["XDG_CACHE_HOME"], "legion-gh")
+			}
+			held := ghHoldRelayLock(t, lockDir)
+			free()
+			// One second covers teardown and scheduling, not the five- or ten-second lock wait.
+			testwait.ReceiveWithin(t, time.Until(until)+time.Second, "fork-runs to exit at --until", "recorder or cache finalization waited past the explicit cutoff", ended)
+			held.requireHeld(t)
+			if waited != nil {
+				t.Fatalf("fork-runs failed instead of printing its result: %v, stdout %q, stderr %q", waited, stdout.String(), stderr.String())
+			}
+			result := forkRunsOutput(t, 0, stdout.String(), stderr.String())
+			records := ghJournalRead(t, env, unit)
+			if result.Requests != 1 || len(g.taken()) != 1 || len(proxy.relayTake()) != 1 {
+				t.Fatalf("read made more than its one admitted page attempt: %+v", result)
+			}
+			if cacheStore {
+				if result.Result != forkRunsComplete || len(result.Runs) != 1 || result.Runs[0].ID != g.runs[0].ID || len(result.Incomplete) != 0 {
+					t.Errorf("completed run data changed during cache finalization: %+v", result)
+				}
+				if shape := ghJournalShape(records); !slices.Equal(shape, []string{"unit_open", "request_start 1", "response 1"}) {
+					t.Errorf("the completed request's journal holds %q", shape)
+				}
+				entries, err := os.ReadDir(lockDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if !strings.HasPrefix(entry.Name(), ".") {
+						t.Errorf("expired cache finalization published %q", entry.Name())
+					}
+				}
+			} else {
+				if result.Result != forkRunsTime || len(result.Runs) != 0 || len(result.Incomplete) != 1 {
+					t.Errorf("response recording past cutoff = %+v, want time and the whole range left", result)
+				}
+				if shape := ghJournalShape(records); !slices.Equal(shape, []string{"unit_open", "request_start 1", "collection_error 1"}) {
+					t.Fatalf("the journal holds %q, want a visibly lost response", shape)
+				}
+				summary, _ := records[2]["summary"].(map[string]any)
+				if summary["reason"] != "lock" || summary["failed_observation_id"] != unit+"/1/response" {
+					t.Errorf("lost response accounting = %v", records[2])
+				}
+			}
+			held.release()
+			ghJournalClose(t, env, unit)
+			responses := "0"
+			var lost []string
+			if cacheStore {
+				responses = "1"
+			} else {
+				lost = []string{unit + "/1/response"}
+			}
+			ghJournalCheckSummary(t, ghJournalSummary(t, ghJournalRead(t, env, unit), unit), "1", responses, "1", lost...)
+		})
 	}
 }
 

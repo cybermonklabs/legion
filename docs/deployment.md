@@ -352,9 +352,10 @@ Already-running cold reads still send separate upstream requests.
 Other keys, identities, caller validators and exempt paths do not wait for that publication.
 Each wait ends with its request's context, without canceling the original store or counting a budget refusal.
 Publishers release their registrations on completion, failure or abort, including answers that exceed the capture bound.
-Once an eligible body has fully streamed, its cache store uses a separate five-second deadline, independent of gh's hangup or relay shutdown.
+Once an eligible body has fully streamed, its cache store ignores gh's hangup or relay shutdown but retains any explicit request deadline, including `fork-runs --until`.
+Finalization ends at the earlier of that cutoff and five seconds after the store starts.
 This lets concurrent pod cache writers finish without waiting forever on a stuck lock.
-The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.
+The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error, without making an already-completed run read incomplete.
 Upstream work, cache invalidation and last-use updates still end with the request's context.
 Cache read or write errors do not fail the GitHub call.
 
@@ -428,6 +429,8 @@ With the variable unset, or naming no registered unit, the call records nothing 
 It records the start before curl runs and the response when the blank line ends the final, non-1xx header block, while curl may still be reading the body, and exits with curl's status.
 The header reader examines at most 1 MiB, discards the remaining bytes and finishes before the command returns, so a later `close` includes its response record and no raw header persists.
 It also refuses each long option written `--<name>=<value>`, with exit 2 before curl runs, naming the option without its value.
+It refuses `--no-suppress-connect-headers`, which could make a proxy's CONNECT answer appear to be the upstream answer, and `--follow` (added in curl 8.16.0), which could send further requests.
+It also refuses URL paths containing a literal `.` or `..` segment, which curl normally removes, so the recorded route cannot differ from the route sent.
 It reads the method and the one URL from curl's arguments, and refuses, with exit 2 and before curl runs, arguments that name no URL or more than one, a URL curl would glob (unless the last of `-g`/`--globoff` and `--no-globoff` is `-g`), an upload file (`-T`/`--upload-file`) whose name holds `{`, `}`, `[` or `]`, which curl would glob, an upload to a URL whose path is empty or ends in `/`, which curl sends to that path with the file's name added, options that ask for two different kinds of request, for which curl makes none (a HEAD with `-I`/`--head`, a GET with `--no-head`, a POST with a data option, a multipart POST with a form option and a PUT with `-T`/`--upload-file`), and the options that could make more than one request or none, send the headers elsewhere or change the route: `-L`/`--location`, `--location-trusted`, `--retry`, `--retry-all-errors`, `--retry-connrefused`, `--retry-delay`, `--retry-max-time`, `-K`/`--config`, `-:`/`--next`, `-Z`/`--parallel`, `--parallel-immediate`, `-D`/`--dump-header`, `-G`/`--get`, `--request-target`, `--url-query`, `-h`/`--help`, `-M`/`--manual`, `-V`/`--version`, every `--expand-*`, and `--anyauth`, `--digest`, `--ntlm`, `--negotiate`, `--proxy-anyauth`, `--proxy-digest`, `--proxy-ntlm` and `--proxy-negotiate`, each of which sends a request with no credential first.
 It reads no other argument's value but an upload file's name, so a token curl takes from its arguments, its standard input or its environment, as under `agent-secrets GITHUB_WRITE`, reaches curl alone.
 `legion gh-journal close --unit <id>` appends the unit's close once.
@@ -444,6 +447,9 @@ The digest is the lowercase hexadecimal SHA-256 of the RFC 8785 array of every r
 `unacknowledged_ids` lists, in UTF-8 byte order, each ID the `unacknowledged` file names and the start of each numbered request the journal lacks.
 A journal holding two different records under one ID is refused by `close`, with exit 1 and no close.
 A record the recorder cannot write, one too long for one write included, never changes or fails the request: its ID goes to `unacknowledged`, and a `collection_error` whose `summary` names it (`failed_observation_id`) and the reason (`reason`) takes its place.
+Both relay recorder lock waits end with the request's context or after ten seconds, whichever comes first.
+An expired, contended response lock wait uses this loss accounting and writes no fabricated response; a free lock may still record after cancellation, with the original header-arrival time.
+The curl recorder has no request deadline and keeps the ten-second lock bound.
 A request that got no sequence number lists its `collection_error`'s own ID instead.
 A unit is complete only with its close and an empty `unacknowledged_ids`; a unit registered and never closed stays registered and incomplete.
 No record holds a token, a cookie, a request body or an answer body.
@@ -454,7 +460,9 @@ It prints one JSON object, `{"repository", "head_sha", "result", "requests", "ru
 `requests` counts local page attempts, including an attempt canceled before journal admission or upstream transmission; only the journal and server observations establish which requests were sent upstream.
 Each request's context lasts until `--until` or the 60-second request bound, whichever comes first, including the head search's own pages.
 The read checks the clock before each request and starts none at or after `--until`; a deadline already past reads nothing.
-The relay's journal lock wait ends with the request's context: if the request expires before admission, the relay writes no start record, sends no upstream attempt and aborts the request.
+The native client and its relay share the explicit `--until` context and cause, so a relay abort at that cutoff returns `time` even before cancellation reaches the client's child context.
+The relay's journal lock waits end with that context: if the request expires before admission, the relay writes no start record, takes no sequence number, sends no upstream attempt and aborts the request.
+If the response lock wait expires after admission, the response remains unacknowledged through the journal's normal loss accounting.
 A search is short when its distinct run ids are fewer than the smaller of its `total_count` and 1,000: a page can be empty, list fewer runs than its place needs or repeat ids.
 Its slice stays in `incomplete`, the whole range for the head's own search, and the read keeps every run it listed and goes on to the next slice.
 The output removes duplicate runs across all searches, so runs the head's search and its `created` slices share leave no slice short.

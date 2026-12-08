@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -959,6 +960,8 @@ func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 		{[]string{"-F", "a=b", "--form-string", "c=d", at}, "POST", "/repos/acme/widgets/issues/1/comments"},
 		{[]string{"--no-globoff", "-g", "https://api.github.com/a[1]"}, "GET", "/a[1]"},
 		{[]string{"--basic", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"--suppress-connect-headers", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"https://api.github.com/a.../b.c?path=/../"}, "GET", "/a.../b.c?path"},
 	} {
 		method, target, err := ghJournalCurlRequest(tc.args)
 		if err != nil || method != tc.method || ghJournalRoute(target) != tc.route {
@@ -978,6 +981,9 @@ func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 		{"-T", "{a,b}", at}, {"--upload-file", "part[1-3]", at}, {"-gT", "a]", at},
 		{"-I", "--no-head", at}, {"--no-head", "-I", at}, {"-sSI", "-d", "x", at}, {"--no-head", "--json", "{}", at},
 		{"-d", "x", "-F", "a=b", at}, {"-T", "file", "-d", "x", at}, {"-F", "a=b", "-T", "file", at},
+		{"--follow", at}, {"--no-suppress-connect-headers", at},
+		{"https://api.github.com/./repos/acme/widgets"}, {"https://api.github.com/repos/../widgets"},
+		{"https://api.github.com/repos/."}, {"https://api.github.com/repos/.."},
 	} {
 		if method, target, err := ghJournalCurlRequest(args); err == nil {
 			t.Errorf("curl %q reads as %s %v, want a refusal", args, method, target)
@@ -1017,8 +1023,10 @@ func TestGhJournalStartRecordsNothingOnceItsRequestEndsInTheLockWait(t *testing.
 	if request != nil || !errors.Is(startErr, context.DeadlineExceeded) {
 		t.Errorf("start with the lock held past its request's deadline = %+v, %v; want no request and the deadline's error", request, startErr)
 	}
-	if returned.Before(deadline) || returned.Sub(deadline) >= ghJournalLockBound {
-		t.Errorf("start returned %s after its request's deadline; want at it, not at the lock's own bound %s", returned.Sub(deadline), ghJournalLockBound)
+	// A second allows scheduling after cancellation, independently of the recorder's lock bound.
+	const allowance = time.Second
+	if returned.Before(deadline) || returned.Sub(deadline) > allowance {
+		t.Errorf("start returned %s after its request's deadline; want no earlier and at most %s late", returned.Sub(deadline), allowance)
 	}
 	dir := filepath.Dir(ghJournalPath(env, "re11"))
 	if shape := ghJournalShape(ghJournalRead(t, env, "re11")); !slices.Equal(shape, []string{"unit_open"}) {
@@ -1038,6 +1046,104 @@ func TestGhJournalStartRecordsNothingOnceItsRequestEndsInTheLockWait(t *testing.
 	}
 	ghJournalClose(t, env, "re11")
 	ghJournalCheckSummary(t, ghJournalSummary(t, ghJournalRead(t, env, "re11"), "re11"), "1", "0", "1")
+}
+
+// The response retains admission's context, but never substitutes its write time for arrival.
+func TestGhJournalResponseLockWaitEndsWithItsRequest(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{"XDG_STATE_HOME": t.TempDir()}
+	ghJournalOpenUnit(t, env, "response-deadline")
+	j := ghJournalOf(env, "response-deadline")
+	target, err := url.Parse("https://api.github.com/repos/acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	request, err := j.start(ctx, "gh", "GET", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline, _ := ctx.Deadline()
+	if err := ghWithDirLock(context.Background(), j.dir, j.uid, func() error {
+		request.answered(time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC), http.StatusOK, http.Header{})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// This allowance is independent of the ten-second recorder bound.
+	if late := time.Since(deadline); late < 0 || late > time.Second {
+		t.Errorf("response recording ended %s after its deadline; want between zero and one second", late)
+	}
+	records := ghJournalRead(t, env, j.unit)
+	if shape := ghJournalShape(records); !slices.Equal(shape, []string{"unit_open", "request_start 1", "collection_error 1"}) {
+		t.Fatalf("the journal holds %q, want an admitted request and its visibly lost response", shape)
+	}
+	failed := j.unit + "/1/response"
+	failure := records[2]
+	summary, _ := failure["summary"].(map[string]any)
+	if summary["failed_observation_id"] != failed || summary["reason"] != "lock" || failure["response_at"] != nil || failure["status"] != nil {
+		t.Errorf("the response loss fabricated an answer or lost its reason: %v", failure)
+	}
+	if lost := readRecord(t, j.path(ghJournalLost)); lost != failed+"\n" {
+		t.Errorf("unacknowledged = %q, want %s", lost, failed)
+	}
+	ghJournalClose(t, env, j.unit)
+	ghJournalCheckSummary(t, ghJournalSummary(t, ghJournalRead(t, env, j.unit), j.unit), "1", "0", "1", failed)
+}
+
+func TestGhJournalResponsePreservesArrivalAfterCancellationOrLockRelease(t *testing.T) {
+	t.Parallel()
+	for _, background := range []bool{false, true} {
+		t.Run(strconv.FormatBool(background), func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{"XDG_STATE_HOME": t.TempDir()}
+			ghJournalOpenUnit(t, env, "response-arrival")
+			j := ghJournalOf(env, "response-arrival")
+			target, err := url.Parse("https://api.github.com/repos/acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			cancel := func() {}
+			if !background {
+				ctx, cancel = context.WithCancel(ctx)
+			}
+			defer cancel()
+			request, err := j.start(ctx, "curl", "GET", target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.FixedZone("offset", 3600))
+			_, header := ghJournalCaptured(t, "fx5-repos-cybermonklabs-legion-200.txt")
+			if background {
+				held := ghHoldRelayLock(t, j.dir)
+				ended := make(chan struct{})
+				go func() { request.answered(at, http.StatusOK, header); close(ended) }()
+				// The background path remains eligible while another writer holds the lock.
+				select {
+				case <-ended:
+					t.Fatal("response finished while its background lock wait was contended")
+				default:
+				}
+				held.release()
+				testwait.Receive(t, "the background response to record after lock release", ended)
+			} else {
+				cancel()
+				request.answered(at, http.StatusOK, header)
+			}
+			records := ghJournalRead(t, env, j.unit)
+			if shape := ghJournalShape(records); !slices.Equal(shape, []string{"unit_open", "request_start 1", "response 1"}) {
+				t.Fatalf("the journal holds %q, want the response", shape)
+			}
+			if got := records[2]["response_at"]; got != "2026-01-01T11:00:00.123456Z" {
+				t.Errorf("response_at = %v, want the supplied header arrival, not the lock acquisition time", got)
+			}
+			ghJournalCheckAnswer(t, records[2], ghJournalFX5)
+			ghJournalClose(t, env, j.unit)
+			ghJournalCheckSummary(t, ghJournalSummary(t, ghJournalRead(t, env, j.unit), j.unit), "1", "1", "1")
+		})
+	}
 }
 
 // ghJournalRealCurl is the environment of a `legion gh-journal curl` run whose curl is this
@@ -1112,6 +1218,47 @@ func TestGhJournalCurlRefusesALongOptionWrittenWithItsValue(t *testing.T) {
 	}
 }
 
+func TestGhJournalCurlRefusesHeaderOverridesRedirectsAndDotSegmentsBeforeAdmission(t *testing.T) {
+	t.Parallel()
+	env, argv := ghJournalRealCurl(t)
+	var requests atomic.Int32
+	base := ghJournalServe(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = io.WriteString(w, "{}")
+	})
+	ghJournalOpenUnit(t, env, "curl-canonical")
+	for _, tc := range []struct {
+		args []string
+		why  string
+	}{
+		{[]string{"--no-suppress-connect-headers", base + "/repos/acme/widgets"}, "--no-suppress-connect-headers"},
+		{[]string{"--follow", base + "/repos/acme/widgets"}, "--follow"},
+		{[]string{base + "/repos/acme/../widgets"}, "dot segments"},
+		{[]string{base + "/./repos/acme/widgets"}, "dot segments"},
+		{[]string{base + "/repos/."}, "dot segments"},
+		{[]string{base + "/repos/.."}, "dot segments"},
+	} {
+		args := append([]string{"gh-journal", "curl", "--unit", "curl-canonical", "--", "-sS"}, tc.args...)
+		code, stdout, stderr := legionIn(t, t.TempDir(), env, "", args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, tc.why) {
+			t.Errorf("curl %q = exit %d, stdout %q, stderr %q; want refusal naming %q", tc.args, code, stdout, stderr, tc.why)
+		}
+	}
+	if ran := readRecord(t, argv); ran != "" {
+		t.Errorf("curl ran with %q, want no process", ran)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("server saw %d requests, want none", got)
+	}
+	if shape := ghJournalShape(ghJournalRead(t, env, "curl-canonical")); !slices.Equal(shape, []string{"unit_open"}) {
+		t.Errorf("the journal holds %q, want no admission", shape)
+	}
+	dir := filepath.Dir(ghJournalPath(env, "curl-canonical"))
+	if seq := readRecord(t, filepath.Join(dir, ghJournalSeqFile)); seq != "0\n" {
+		t.Errorf("refused curl consumed sequence %q", seq)
+	}
+}
+
 // JR12: gh-journal curl records the answer the moment its final header block arrives, while curl
 // still reads the body. Against a server that sends the final header block and then withholds the
 // body until the test has read the journal, the journal holds the response, its status, its rate
@@ -1172,13 +1319,25 @@ func TestGhJournalCurlRecordsTheAnswerWhenItsHeadersArrive(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			ended := make(chan error, 1)
-			go func() { ended <- cmd.Wait() }()
+			ended := make(chan struct{})
+			var waited error
+			go func() { waited = cmd.Wait(); close(ended) }()
+			// Release the body before canceling this exact command. SIGTERM is forwarded to
+			// curl; join Wait on every assertion unwind, not only the successful path.
+			t.Cleanup(func() {
+				free()
+				select {
+				case <-ended:
+				default:
+					_ = cmd.Process.Signal(syscall.SIGTERM)
+					<-ended
+				}
+			})
 			sentAt := testwait.Receive(t, "the server's final header block", sent)
 			records := testwait.Until(t, "the response record while the body is withheld", func() ([]map[string]any, bool) {
 				select {
-				case err := <-ended:
-					t.Fatalf("legion gh-journal curl ended (%v) before the body was sent, stdout %q, stderr %q", err, stdout.String(), stderr.String())
+				case <-ended:
+					t.Fatalf("legion gh-journal curl ended (%v) before the body was sent, stdout %q, stderr %q", waited, stdout.String(), stderr.String())
 				default:
 				}
 				records := ghJournalRead(t, env, "jr12")
@@ -1206,8 +1365,9 @@ func TestGhJournalCurlRecordsTheAnswerWhenItsHeadersArrive(t *testing.T) {
 				t.Errorf("curl's header file %s is %v (%v), want a FIFO", args[3], info, err)
 			}
 			free()
-			if err := testwait.Receive(t, "legion gh-journal curl's end", ended); err != nil || stdout.String() != body || stderr.String() != "" {
-				t.Fatalf("legion gh-journal curl = %v, stdout %q, stderr %q; want exit 0 and the body", err, stdout.String(), stderr.String())
+			testwait.Receive(t, "legion gh-journal curl's end", ended)
+			if waited != nil || stdout.String() != body || stderr.String() != "" {
+				t.Fatalf("legion gh-journal curl = %v, stdout %q, stderr %q; want exit 0 and the body", waited, stdout.String(), stderr.String())
 			}
 			ghJournalClose(t, env, "jr12")
 			ghJournalCheckSummary(t, ghJournalSummary(t, ghJournalRead(t, env, "jr12"), "jr12"), "1", "1", "1")

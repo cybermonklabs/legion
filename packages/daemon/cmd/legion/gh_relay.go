@@ -55,8 +55,8 @@ type ghRelays struct {
 	stderr io.Writer
 	cache  *ghRelayCache
 	call   *ghCallRecord
-	// until is fork-runs' cutoff, set before any relay starts; zero leaves other calls unbounded.
-	until time.Time
+	// base is fork-runs' explicit deadline context, shared by client and relay; nil for ordinary gh.
+	base context.Context
 
 	mu       sync.Mutex
 	dir      string
@@ -118,9 +118,13 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	// gh owns its connection until it exits, including after a forwarded signal.
-	// Main's context can cancel before that signal arrives; it must not send gh EOF first.
-	ctx, cancel := context.WithCancel(context.Background())
+	// Ordinary gh owns its connection until it exits, including after a forwarded signal.
+	// Native fork-runs instead shares its explicit deadline and cause with these requests.
+	base := r.base
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{
@@ -225,13 +229,7 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 }
 
 func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
-	ctx := request.Context()
-	if !r.owner.until.IsZero() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, r.owner.until)
-		defer cancel()
-	}
-	upstream := request.Clone(ctx)
+	upstream := request.Clone(request.Context())
 	upstream.RequestURI = ""
 	upstream.URL.Scheme, upstream.URL.Host = "https", request.Host
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
@@ -254,9 +252,9 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	// The controller's journal records the attempt before it is sent and its answer's headers as
 	// they arrive, the upstream status itself: a 304 the cache answers gh with its stored 200
 	// for is recorded as the 304 GitHub sent. With no unit, journaled is nil and records nothing.
-	// Its wait for the unit's lock ends with the request's context, which ends when the client
-	// gives the request up, as `legion fork-runs` does at its --until (forkRunsRead.fetch): an
-	// attempt whose admission outlasts its client is neither recorded nor sent.
+	// Both recorder lock waits retain the request's context. Native fork-runs shares its
+	// explicit --until context with the relay; an expired admission records and sends nothing,
+	// and a response whose lock wait expires is listed as lost.
 	journaled, err := r.owner.call.journal.start(upstream.Context(), "gh", upstream.Method, upstream.URL)
 	if err != nil {
 		reservation.finish(0)
