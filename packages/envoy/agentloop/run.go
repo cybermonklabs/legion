@@ -413,10 +413,12 @@ type rawCall struct {
 // to the end whether or not the caller takes it, and after a callback has failed. The parts a
 // protocol reads its reply back out of are kept as they go by, because the stream is the only
 // place they are said.
+// The call waits for the snapshots' goroutine before returning.
 func (r *run) drain(stream *aisdk.StreamTextResult) {
-	partials := make(chan struct{})
+	var partials sync.WaitGroup
+	partials.Add(1)
 	go func() {
-		defer close(partials)
+		defer partials.Done()
 		for snapshot := range stream.PartialOutputStream() {
 			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
@@ -441,7 +443,7 @@ func (r *run) drain(stream *aisdk.StreamTextResult) {
 			}
 		}
 	}
-	<-partials
+	partials.Wait()
 }
 
 // readRaw reads one raw provider chunk of the model call the stream is in into that call's own
@@ -566,6 +568,7 @@ func (r *run) stepFinished(state aisdk.OnStepFinishState) {
 		Blocks: blocksOf(state.Content, r.kind),
 		Usage:  priced(state.Usage, r.req.Model.Price),
 		Finish: string(state.FinishReason.Unified),
+		Model:  state.Response.ModelID,
 	}
 	r.mu.Lock()
 	r.steps = append(r.steps, step)

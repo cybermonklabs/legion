@@ -20,8 +20,9 @@ type Refusal struct {
 }
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
-// {attempt} names a row Dispatch stores, and that row does not exist (dispatch://INFRA-4071/spec
-// R7).
+// {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
+// version a Define body names (POST /api/v2/definitions's version) that its document does not
+// have, which the version routes answer the same way.
 var (
 	IssueMissing             = Condition{"issue missing"}
 	ProjectMissing           = Condition{"project missing"}
@@ -791,4 +792,35 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
+	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
+	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.
+	RewriteModelUnconfigured = Condition{"model group of Rewrite unconfigured"}
+	DefineModelUnconfigured  = Condition{"model group of Define unconfigured"}
+	// TestModelUnserved is a request whose Dispatch-Test-Model header names a test model, on a
+	// Dispatch that runs without its test hooks or that lists no test model of that name
+	// (DISPATCH_TEST_MODELS).
+	TestModelUnserved = Condition{"test model not served"}
+)
+
+// The conditions of a person's Define and of the words a person asked about.
+var (
+	// DefinitionInvalid is a Define body no definition can be made of: no words, too many
+	// selections or one too long, neither or both of an ask and a document, an id of neither, a
+	// document that holds no words of an issue or a project, or a version with an ask that is no
+	// decision block's.
+	DefinitionInvalid = Condition{"definition input invalid"}
+	// DefinitionMissing is a definition's {id} (GET /api/v2/definitions/{id}) that names none of
+	// the caller's own definitions: another person's reads as none.
+	DefinitionMissing = Condition{"definition missing"}
+	// DefinedAskMissing and DefinedDocumentMissing are the ask or the document a Define body
+	// names (ask_id, document) that Dispatch does not hold.
+	DefinedAskMissing      = Condition{"ask of a definition missing"}
+	DefinedDocumentMissing = Condition{"document of a definition missing"}
+	// ReaderUnnamed is a read of a reader's words that names no reader (GET /api/v2/words with
+	// no reader).
+	ReaderUnnamed = Condition{"reader unnamed"}
+	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
+	// of another person.
+	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
 )

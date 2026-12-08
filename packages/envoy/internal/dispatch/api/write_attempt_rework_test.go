@@ -21,6 +21,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.resolveBroadcastSessions"}:      "Reads the named listener sessions and their current state before writing the broadcast.",
 	{"api", "server.roleHolderMayBe"}:               "Reads the current role holder to decide whether a delivery has reached its intended session.",
 	{"api", "server.sendResolvedDelivery"}:          "A persisted delivery is sent after its message or comment has committed, using its stable delivery key at the listener.",
+	{"api", "server.sendSystemFrame"}:               "Sends the definition's side question only after its transaction committed, using the definition's stable frame key; the commit prevents another attempt.",
+	{"api", "server.sideQuestionSession"}:           "Reads the listener's current session record and capabilities to decide whether it accepts a side question; the read changes no state.",
 	{"api", "server.approveCredentialRecord"}:       "Dispatch relays the broker's only mutation. There is no subsequent Dispatch transaction that could restart the request.",
 	{"api", "server.denyCredentialRecord"}:          "The broker alone decides the identified record and Dispatch only relays its answer; it runs no later transaction.",
 	{"api", "server.lookupMachineCredential"}:       "Looks up a machine login by code without deciding it or granting credentials.",
