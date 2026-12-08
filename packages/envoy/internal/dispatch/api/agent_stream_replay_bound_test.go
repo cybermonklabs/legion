@@ -18,26 +18,26 @@ func (withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame, 
 }
 
 // A replay whose answer never comes ends at agentStreamReplayTimeout, whatever context the
-// viewer's socket gave it, and leaves the session counted as responding, since a slow answer is
-// not a missing one (replayAgentStream). This is the bound of Dispatch's agent-stream replay that
-// internal/measurebounds' replay row cannot see: that row calls the transport's Replay under a
-// context of its own.
+// viewer's socket gave it, and answers replayUnanswered, neither replayNoResponder nor an answer,
+// since a slow answer is not a missing one (replayAgentStream). This is the bound of Dispatch's
+// agent-stream replay that internal/measurebounds' replay row cannot see: that row calls the
+// transport's Replay under a context of its own.
 //
 // The control is this row with replayAgentStream's context.WithTimeout replaced by
 // context.WithCancel: the replay is still waiting when the row's wait ends.
 func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 	t.Parallel()
 	const margin = 3 * time.Second
-	done := make(chan bool, 1)
+	done := make(chan replayAnswer, 1)
 	started := time.Now()
 	go func() {
 		replay := (&server{}).replayAgentStream(context.Background(), withheldReplay{}, "ses_withheld_replay")
-		done <- replay.responding
+		done <- replay.state
 	}()
 	select {
-	case responding := <-done:
-		if took := time.Since(started); took < agentStreamReplayTimeout-time.Second || !responding {
-			t.Fatalf("the replay answered responding=%t after %s, want responding at its bound %s", responding, took, agentStreamReplayTimeout)
+	case state := <-done:
+		if took := time.Since(started); took < agentStreamReplayTimeout-time.Second || state != replayUnanswered {
+			t.Fatalf("the replay answered state %d after %s, want replayUnanswered (%d) at its bound %s", state, took, replayUnanswered, agentStreamReplayTimeout)
 		}
 	// This span is the row's subject, not a wait for a fact: the bound under test,
 	// agentStreamReplayTimeout, plus the row's margin, past which a replay that still waits has not
