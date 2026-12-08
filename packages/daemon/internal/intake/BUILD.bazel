@@ -1,0 +1,213 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "intake",
+    srcs = [
+        "ackprogress.go",
+        "consume.go",
+        "decode.go",
+        "defects.go",
+        "event_log.go",
+        "fact_issue.go",
+        "facts.go",
+        "giveup.go",
+        "label_setter.go",
+        "position.go",
+        "rank.go",
+        "reads.go",
+        "replay.go",
+        "settle.go",
+        "status_change.go",
+        "statuses.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/intake",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghbranch",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/reviewround",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/supervise",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/steprecord",
+        "//packages/envoy/subjectforms",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "intake_test",
+    timeout = "eternal",  # keep
+    srcs = [
+        "ackprogress_test.go",
+        "ask_events_decode_test.go",
+        "auth_service_grant_test.go",
+        "backlog_test.go",
+        "checks_skipped_test.go",
+        "checks_statuses_test.go",
+        "commit_outcome_test.go",
+        "consumer_lag_test.go",
+        "cutcontext_test.go",
+        "decode_merged_test.go",
+        "decode_result_test.go",
+        "dedupe_test.go",
+        "drain_test.go",
+        "dropped_settlement_test.go",
+        "duplicate_log_test.go",
+        "envelope_role_field_test.go",
+        "event_log_test.go",
+        "fact_issue_test.go",
+        "facts_test.go",
+        "giveup_consume_test.go",
+        "giveup_inventory_test.go",
+        "giveup_records_test.go",
+        "giveup_sweep_test.go",
+        "giveup_test.go",
+        "giveup_undecodable_test.go",
+        "giveup_untrusted_text_test.go",
+        "handler_order_test.go",
+        "handlerlimit_test.go",
+        "hash_gate_test.go",
+        "head_repository_test.go",
+        "intake_test.go",
+        "label_setter_test.go",
+        "lag_test.go",
+        "legacy_subjects_test.go",
+        "main_test.go",
+        "no_transaction_test.go",
+        "nul_consume_test.go",
+        "opened_read_test.go",
+        "parallel_rule_test.go",
+        "person_actor_test.go",
+        "plan_refusals_test.go",
+        "position_test.go",
+        "previous_consumers_test.go",
+        "priority_decode_test.go",
+        "rank_test.go",
+        "reads_test.go",
+        "recorded_rename_test.go",
+        "redelivered_test.go",
+        "refused_check_report_test.go",
+        "replay_external_test.go",
+        "replay_test.go",
+        "resolved_decode_test.go",
+        "status_change_test.go",
+        "unexpected_message_test.go",
+        "version_refusal_test.go",
+        "wake_project_test.go",
+        "wake_retry_test.go",
+        "wake_test.go",
+        "withdrawn_decode_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
+        "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
+        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
+        "//packages/envoy:dispatch_listener_go_srcs",  # keep
+    ],
+    embed = [":intake"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/blockers",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/natsauth",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testnkeys",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/workflow",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/testnatscallout",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/dispatch/issue-updated.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/admit:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/github/pr-opened.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/dispatch/server-started.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/startup:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_dispatch_resolved_any",
+    srcs = glob(["testdata/dispatch-resolved/*"]),
+    visibility = [
+        "//packages/daemon/internal/admit:__pkg__",
+    ],
+)
+
+# The files the Bun tests of //packages/contracts read by relative path, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["testdata/dispatch/server-started.json"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
