@@ -22,22 +22,24 @@ type Bound struct {
 	EndDescription string
 	End            time.Time
 	Span           bool
+	// Began is the caller's clock reading when it took the bound and computed End.
+	// Using the same reading preserves the requested span. Zero makes Watch read the clock itself.
+	Began time.Time
 	// Site is the caller's source line. Empty makes Watch find its direct caller.
 	Site string
 }
 
 type observedBound struct {
 	Bound
-	started       time.Time
 	startedFailed bool
 }
 
 func (b observedBound) String() string {
-	if !b.started.Before(b.End) {
+	if !b.Began.Before(b.End) {
 		return fmt.Sprintf("testwait.%s gave an already-spent bound at %s", b.Function, clockOf(b.End))
 	}
 	return fmt.Sprintf("the bound of %s testwait.%s gave at %s at %s, which ends at %s",
-		b.End.Sub(b.started).Round(time.Millisecond), b.Function, b.Site, clockOf(b.started), clockOf(b.End))
+		b.End.Sub(b.Began).Round(time.Millisecond), b.Function, b.Site, clockOf(b.Began), clockOf(b.End))
 }
 
 // ownWait is what the wait that took b waited for, as a give-up names it.
@@ -92,13 +94,14 @@ func Watch(t testing.TB, bound Bound) {
 		}
 		w.deadlineEnds[bound.End] = true
 	}
-	started := time.Now()
+	if bound.Began.IsZero() {
+		bound.Began = time.Now()
+	}
 	if bound.Site == "" {
 		bound.Site = CallerSite(packagePrefix)
 	}
 	w.bounds = append(w.bounds, observedBound{
 		Bound:         bound,
-		started:       started,
 		startedFailed: t.Failed(),
 	})
 }
@@ -132,17 +135,17 @@ func (w *watcher) endedBound(now time.Time) *waited {
 	var longest *observedBound
 	for i := range w.bounds {
 		b := &w.bounds[i]
-		if b.Span || !b.started.Before(b.End) || now.Before(b.End) {
+		if b.Span || !b.Began.Before(b.End) || now.Before(b.End) {
 			continue
 		}
-		if longest == nil || b.End.Sub(b.started) > longest.End.Sub(longest.started) {
+		if longest == nil || b.End.Sub(b.Began) > longest.End.Sub(longest.Began) {
 			longest = b
 		}
 	}
 	if longest == nil {
 		return nil
 	}
-	return &waited{test: w.name, what: longest.ownWait(), duration: longest.End.Sub(longest.started)}
+	return &waited{test: w.name, what: longest.ownWait(), duration: longest.End.Sub(longest.Began)}
 }
 
 // MarkExplicit tells t's watch that an Until, Receive or Remaining failure will print its own
@@ -172,14 +175,14 @@ func (w *watcher) finish(t testing.TB, key any) {
 	if !failed || explicit || !ok {
 		return
 	}
-	spent := !candidate.started.Before(candidate.End)
+	spent := !candidate.Began.Before(candidate.End)
 	of := now.Sub(candidate.End).Round(time.Millisecond).String() + " after the end of " + candidate.String()
 	if spent {
 		of = "after " + candidate.String()
 	}
 	wait := Wait{
 		What:           candidate.ownWait(),
-		Began:          candidate.started,
+		Began:          candidate.Began,
 		End:            candidate.End,
 		EndDescription: candidate.EndDescription,
 		Spent:          spent,

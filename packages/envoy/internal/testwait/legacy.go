@@ -73,7 +73,8 @@ func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 			return left
 		}
 	}
-	shared.Watch(t, shared.Bound{Function: "Bounded", End: time.Now().Add(bound), Span: true, EndDescription: "the wait's own span of " + bound.String(), Site: callerSite()})
+	now := time.Now()
+	shared.Watch(t, shared.Bound{Function: "Bounded", Began: now, End: now.Add(bound), Span: true, EndDescription: "the wait's own span of " + bound.String(), Site: callerSite()})
 	return bound
 }
 
