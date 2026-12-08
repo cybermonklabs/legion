@@ -64,8 +64,9 @@ export function useIssueRead(key: string | undefined, options?: IssueReadOptions
  * (`!focusManager.isFocused()`), nothing is read: the latest frame received is held and applied
  * when the page resumes, and an entry whose read settles meanwhile is compared or read again then,
  * if it is still active, unless a later frame has arrived, which then acts for every active entry.
- * A refused view (denied/unknown issue, or an older build during a roll) leaves the page on the
- * event feed's refreshes.
+ * A view refused for an issue the reader may not read leaves the page on the event feed's
+ * refreshes. A view an older build refuses during a roll stays pending: the next socket sends it
+ * again, and until then the page is on the event feed's refreshes as well.
  */
 function useBacklinkCountNotice(issueKey: string | undefined): void {
   const queryClient = useQueryClient();

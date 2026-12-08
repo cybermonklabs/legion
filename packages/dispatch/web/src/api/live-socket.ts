@@ -216,10 +216,12 @@ export interface BacklinkCountHandlers {
    *  stored count moved), and every frame of a build that predates the count, carries none
    *  (`undefined`): the page reads the issue again for the number. */
   onFrame(count: number | null | undefined): void;
-  /** An error frame for this subscription: the issue is one the caller may not read, or the
-   *  process is of a build that serves no such view. Terminal: the page drops the subscription,
-   *  never sends it again, and keeps the socket and the event feed, whose refresh reads the issue
-   *  as it did before the view. */
+  /** An error frame that ends this subscription: the issue is one the caller may not read, or
+   *  Dispatch refuses the view for another reason. Terminal: the page drops the subscription,
+   *  unsubscribes it so Dispatch lets go of the slot it holds, never sends it again, and keeps the
+   *  socket and the event feed, whose refresh reads the issue as it did before the view. Not
+   *  called for `INVALID_FRAME`, which a process of an older build answers during a roll: the page
+   *  keeps the subscription for the next socket and sends it again there. */
   onRefused(code: string, message: string): void;
 }
 
@@ -300,6 +302,10 @@ interface BacklinkCountSubscription {
   readonly id: string;
   readonly issue: string;
   readonly handlers: BacklinkCountHandlers;
+  /** Whether the open socket's process holds this subscription: set as the page sends it, cleared
+   *  when that socket is let go and when its process refuses the view as unknown
+   *  (`INVALID_FRAME`). Leaving a view the socket does not hold sends no unsubscribe. */
+  heldBySocket: boolean;
 }
 
 type Subscription =
@@ -406,6 +412,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const sendSubscribe = (sub: Subscription) => {
     if (socket === null || !isOpen) return;
     socket.send(JSON.stringify(subscribeFrame(sub)));
+    if (sub.kind === "backlink_count") sub.heldBySocket = true;
     if (sub.kind !== "events") return;
     sub.cancelRetry?.();
     sub.cancelRetry = undefined;
@@ -556,11 +563,21 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         sub.handlers.onUnavailable(frame.code, frame.message);
         break;
       case "backlink_count":
-        // The same: the issue is one this caller may not read, or the process serves no such
-        // view, an older build's during a roll included. The page drops the subscription and
-        // stays on the event feed, which refreshes the issue as it did before the view, so the
-        // socket stays too: a reconnect would not send the dropped view again.
-        remove(sub, false);
+        if (frame.code === "INVALID_FRAME") {
+          // A process of an older build, reached during a roll, serves no such view and holds
+          // nothing of it. The page keeps the view for its next socket, which sends it again with
+          // every other subscription, and keeps this socket as it is: a reconnect now would only
+          // reach another process of the roll. The view is marked not held here, so nothing more
+          // of it goes out on this socket.
+          sub.heldBySocket = false;
+          return;
+        }
+        // Dispatch starts the view before it checks the caller's right to the issue, so this
+        // refusal follows a running subscription that holds a slot of the socket's cap until the
+        // page unsubscribes it. The page drops the view and stays on the event feed, which
+        // refreshes the issue as it did before the view, so the socket stays too: a reconnect
+        // would not send the dropped view again.
+        remove(sub, true);
         sub.handlers.onRefused(frame.code, frame.message);
         return;
       case "events":
@@ -670,10 +687,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     isOpen = false;
     roundTrip?.end();
     roundTrip = undefined;
-    // A lost socket holds no started feed: the next socket's open handler tells its listeners and
-    // `reachable` before it sends the feed again, and `eventsUp` reads the feed down until Dispatch
-    // starts it there.
-    for (const sub of subs.values()) if (sub.kind === "events") sub.started = false;
+    // A lost socket holds no started feed and no count view: the next socket's open handler tells
+    // its listeners and `reachable` before it sends them again, and `eventsUp` reads the feed down
+    // until Dispatch starts it there.
+    for (const sub of subs.values()) {
+      if (sub.kind === "events") sub.started = false;
+      if (sub.kind === "backlink_count") sub.heldBySocket = false;
+    }
     stopSilenceCheck?.();
     stopSilenceCheck = undefined;
     return detached;
@@ -852,8 +872,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     // Told even for a feed waiting out a backoff: Dispatch holds a subscription whose events
     // ended against the socket's cap of them until it is unsubscribed, and a page that never
     // said so would spend a slot of every such feed for the socket's life. An unsubscribe for a
-    // sub Dispatch does not hold - one it refused - is no error there.
-    if (unsubscribe) send({ type: "unsubscribe", sub: sub.id });
+    // sub Dispatch does not hold - one it refused - is no error there, but a count view the
+    // socket's process refused as unknown is left unsaid: it holds nothing of it.
+    if (unsubscribe && (sub.kind !== "backlink_count" || sub.heldBySocket)) {
+      send({ type: "unsubscribe", sub: sub.id });
+    }
     if (subs.size > 0 || idleClose) return;
     // A query switching keys drops its old subscription just before it adds its new one, so the
     // socket closes only if nothing subscribes again within this task.
@@ -936,6 +959,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         id: newId(),
         issue,
         handlers,
+        heldBySocket: false,
       };
       add(sub);
       return () => remove(sub, true);

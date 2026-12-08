@@ -1056,3 +1056,24 @@ func TestTheNoticeIsNoEvent(t *testing.T) {
 		t.Fatalf("%s's last_seq moved from %d to %d with the count", target, seq, got)
 	}
 }
+
+// TestAnUnsubscribeFreesTheSlotOfARefusedBacklinkCountView holds that the socket's cap of
+// subscriptions is spent by a backlink_count view the relay refused, which the socket holds until
+// its page unsubscribes it: each of one more than contracts.LiveSocketMaxSubscriptions refused
+// subscribes of a missing issue is unsubscribed once refused, and a subscribe of a real issue on
+// the same socket then gets its first frame instead of TOO_MANY_SUBSCRIPTIONS.
+func TestAnUnsubscribeFreesTheSlotOfARefusedBacklinkCountView(t *testing.T) {
+	t.Parallel()
+	rig := newBacklinkRelayRig(t, testServerOptions{})
+	createReferenceAPIProject(t, rig.handler, "ACME")
+	target := rig.issue(t, "ACME", "Counted target", nil)
+	rig.settle(t)
+	client := rig.dial(t, asUser("alice"))
+	for n := range contracts.LiveSocketMaxSubscriptions + 1 {
+		sub := "missing-" + strconv.Itoa(n)
+		client.send(t, backlinkSubscribe(t, sub, "NONE-1"))
+		client.refusal(t, sub, apicode.NotFound.V1Name())
+		client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
+	}
+	client.subscribeBacklink(t, "valid", target)
+}

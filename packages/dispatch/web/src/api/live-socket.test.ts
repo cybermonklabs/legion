@@ -1661,55 +1661,137 @@ test("a backlink_count frame calls its subscription's handler", () => {
   }
 });
 
-// A reader with no right to the issue is refused the view, and an older build that knows no
-// backlink_count view refuses it during a roll: in both, the page keeps its socket.
-for (const refusal of [
-  { code: "NOT_FOUND", message: "no issue ACME-1" },
-  { code: "INVALID_FRAME", message: "unknown view kind backlink_count" },
-] as const) {
-  test(`a refused backlink_count view leaves the page on the event feed (${refusal.code})`, () => {
-    jest.useFakeTimers();
-    const feed = eventFeed();
-    const count = backlinkCountView();
-    const stopFeed = live.subscribeEvents(feed.handlers);
-    const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
-    try {
-      const socket = sockets.latest();
-      socket.open();
-      startFeed(socket, "10");
-      const { sub } = backlinkSubscription(socket, "ACME-1");
-      socket.receive({ type: "error", sub, ...refusal });
-      expect(count.refusals).toEqual([refusal]);
-      expect(count.counts).toEqual([]);
+// Dispatch starts a backlink_count view before it checks the reader's right to the issue, so its
+// NOT_FOUND refusal follows a subscription that holds a slot of the socket's cap. The page tells
+// Dispatch to let go of it, once, tells the view's handlers, keeps its socket and the event feed,
+// and sends the view on no later socket.
+test("a backlink_count view refused NOT_FOUND is unsubscribed once, reported and never sent again", () => {
+  jest.useFakeTimers();
+  const feed = eventFeed();
+  const count = backlinkCountView();
+  const stopFeed = live.subscribeEvents(feed.handlers);
+  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
+  try {
+    const socket = sockets.latest();
+    socket.open();
+    startFeed(socket, "10");
+    const { sub } = backlinkSubscription(socket, "ACME-1");
+    const refusal = { code: "NOT_FOUND", message: "no issue ACME-1" };
+    socket.receive({ type: "error", sub, ...refusal });
+    expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub }]);
+    expect(count.refusals).toEqual([refusal]);
+    expect(count.counts).toEqual([]);
 
-      // The socket and the event feed stay: the page reads the issue as it did before the view.
-      expect(socket.closedWith).toBeUndefined();
-      const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
-      const events = socket.subscribed("events").sub;
-      socket.receive({ type: "event", sub: events, id: "11", event });
-      expect(feed.events).toEqual([{ id: "11", event }]);
+    // The socket and the event feed stay: the page reads the issue as it did before the view.
+    expect(socket.closedWith).toBeUndefined();
+    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
+    const events = socket.subscribed("events").sub;
+    socket.receive({ type: "event", sub: events, id: "11", event });
+    expect(feed.events).toEqual([{ id: "11", event }]);
 
-      // A reconnect sends the feed again and not the refused view, which the page no longer holds.
-      restart(socket);
-      sockets.latest().open();
-      const subscribedKinds = () =>
-        sockets
-          .latest()
-          .subscribes()
-          .map((frame) => frame.view.kind);
-      expect(subscribedKinds()).toEqual(["events"]);
-      // Nor later: no retry of the refused view waits to be sent on the open socket.
-      jest.advanceTimersByTime(10_000);
-      expect(subscribedKinds()).toEqual(["events"]);
-      stopCount();
-      expect(sockets.latest().unsubscribes()).toEqual([]);
-      expect(count.refusals).toHaveLength(1);
-    } finally {
-      stopCount();
-      stopFeed();
-    }
-  });
-}
+    // A reconnect sends the feed again and not the refused view, which the page no longer holds.
+    restart(socket);
+    const next = sockets.latest();
+    next.open();
+    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
+    // Nor later: no retry of the refused view waits to be sent on the open socket.
+    jest.advanceTimersByTime(10_000);
+    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
+    // Leaving the page says nothing more of it: the one unsubscribe went out on the first socket.
+    stopCount();
+    expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub }]);
+    expect(next.unsubscribes()).toEqual([]);
+    expect(count.refusals).toHaveLength(1);
+  } finally {
+    stopCount();
+    stopFeed();
+  }
+});
+
+// An older build that knows no backlink_count view refuses it with INVALID_FRAME during a roll,
+// and the page does not give the view up: the socket stays open with nothing more sent on it, and
+// the next socket the page opens for any other reason sends the view again with the event feed,
+// and its first frame reaches the view's handlers.
+test("a backlink_count view refused INVALID_FRAME is kept for the next socket, which sends it again", () => {
+  jest.useFakeTimers();
+  const feed = eventFeed();
+  const count = backlinkCountView();
+  const stopFeed = live.subscribeEvents(feed.handlers);
+  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
+  try {
+    const socket = sockets.latest();
+    socket.open();
+    startFeed(socket, "10");
+    const { sub } = backlinkSubscription(socket, "ACME-1");
+    const sent = socket.sent.length;
+    socket.receive({
+      type: "error",
+      sub,
+      code: "INVALID_FRAME",
+      message: "unknown view kind backlink_count",
+    });
+
+    // No reconnect follows, and nothing more goes out on this socket, now or later.
+    expect(socket.closedWith).toBeUndefined();
+    jest.advanceTimersByTime(10_000);
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.sent).toHaveLength(sent);
+    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
+    const events = socket.subscribed("events").sub;
+    socket.receive({ type: "event", sub: events, id: "11", event });
+    expect(feed.events).toEqual([{ id: "11", event }]);
+
+    // The socket is lost for an ordinary reason, and the next one sends the view again, under the
+    // same sub, beside the event feed.
+    restart(socket);
+    const next = sockets.latest();
+    next.open();
+    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events", "backlink_count"]);
+    expect(backlinkSubscription(next, "ACME-1")).toEqual({
+      type: "subscribe",
+      sub,
+      view: { kind: "backlink_count", issue: "ACME-1" },
+    });
+    next.receive({ type: "backlink_count", sub, issue: "ACME-1", count: 4 });
+    expect(count.counts).toEqual([4]);
+    // The view is not given up, so its handlers are never told it was refused.
+    expect(count.refusals).toEqual([]);
+  } finally {
+    stopCount();
+    stopFeed();
+  }
+});
+
+// A view the socket's process refused as unknown holds nothing there, so a page that leaves it
+// says nothing to that socket, and no socket the page opens after sends the view.
+test("leaving a backlink_count view refused INVALID_FRAME sends no unsubscribe", () => {
+  jest.useFakeTimers();
+  const count = backlinkCountView();
+  const stopFeed = live.subscribeEvents(eventFeed().handlers);
+  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
+  try {
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = backlinkSubscription(socket, "ACME-1");
+    socket.receive({
+      type: "error",
+      sub,
+      code: "INVALID_FRAME",
+      message: "unknown view kind backlink_count",
+    });
+    expect(count.refusals).toEqual([]);
+    stopCount();
+    expect(socket.unsubscribes()).toEqual([]);
+
+    restart(socket);
+    const next = sockets.latest();
+    next.open();
+    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
+  } finally {
+    stopCount();
+    stopFeed();
+  }
+});
 
 test("a handshake that never finishes is replaced after 45 s, and the event feed hears of the gap", () => {
   jest.useFakeTimers();
