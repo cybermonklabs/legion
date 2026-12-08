@@ -4,7 +4,9 @@ package daemon
 // the private PostgreSQL/JetStream services and waveRuntime. The independent ledger
 // checks GET /legion/v1/state and the daemon's JSON log, never a production pacer.
 // With noWakeJitter set, every estimate identifies the exact release turn until a
-// join, leave or message mark moves the line.
+// join, leave or message mark moves the line. A machine's wake runs on the proof's
+// clock, but a catch-up's work is its row's publish, which reads the outbox's wall
+// clock, so the ledger holds that moment to wall-clock readings around its release.
 
 import (
 	"context"
@@ -66,7 +68,10 @@ type pacingWake struct {
 	out      *pacingTurn
 }
 
-// pacingTurn records the observed let-out and the independent queue-share decision.
+// pacingTurn records the observed let-out and the independent queue-share decision. released and
+// seen bound, on the wall clock the outbox reads as a catch-up's row publishes, the moment the
+// let-out's work started: released is read before the let-out could come (before the clock moves
+// to the turn, or before the boot for the burst's), and seen once the work's line was first found.
 type pacingTurn struct {
 	index            int
 	at               time.Time
@@ -76,6 +81,7 @@ type pacingTurn struct {
 	run              int
 	nth              int
 	line             map[string]any
+	released, seen   time.Time
 }
 
 // pacingLive is one booted daemon of a proof and the rig's account of its pacing.
@@ -86,6 +92,9 @@ type pacingLive struct {
 	rt     *waveRuntime
 	o      overrides
 	origin time.Time
+	// booted is the wall clock's reading as the boot began: no publish of the outbox's starts
+	// earlier.
+	booted time.Time
 
 	turn      int
 	wakes     map[pacingKey]*pacingWake
@@ -265,10 +274,12 @@ func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority
 }
 
 // boot starts the daemon, its log written as JSON to logs beside the run's evidence file, and
-// returns once it serves and has handed the proof its supervisor (overrides.supervising).
+// returns once it serves and has handed the proof its supervisor (overrides.supervising). booted
+// is read right before the start.
 func (r *pacingLive) boot() {
 	r.t.Helper()
 	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	r.booted = time.Now()
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, log)
 	testwait.Eventually(r.t, "run to hand the proof its supervisor", func() bool {
 		r.mu.Lock()
@@ -285,7 +296,7 @@ func (r *pacingLive) supervisor() *supervisor {
 }
 
 // makeDue brings a released catch-up row due by the outbox's wall clock. Its recorded
-// let-out stays on the proof's clock, which runs ahead of that clock.
+// let-out stays on the proof's clock, which can stand ahead of that clock.
 func (r *pacingLive) makeDue(row int64) {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where id = $1 and next_at > now() and next_at < $2`,
@@ -388,10 +399,10 @@ func pacingShare(first, second, run int) string {
 }
 
 // burstOut records turn 0: the boot's first join, w, which the fresh bucket's burst let out at the
-// clock's moment of the boot, when it alone waited.
+// clock's moment of the boot, when it alone waited. Its work started after the boot began.
 func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
 	r.t.Helper()
-	turn := &pacingTurn{index: 0, at: r.origin, wake: w, queue: w.queue}
+	turn := &pacingTurn{index: 0, at: r.origin, wake: w, queue: w.queue, released: r.booted}
 	if w.queue == pacingFirst {
 		turn.first = 1
 	} else {
@@ -419,6 +430,7 @@ func (r *pacingLive) turnOut() *pacingTurn {
 	queue := pacingShare(first, second, r.run)
 	r.turn++
 	at := r.origin.Add(time.Duration(r.turn) * testWakeInterval)
+	released := time.Now()
 	r.clock.advanceTo(at)
 	key := testwait.Until(t, fmt.Sprintf("turn %d, at %s, to let exactly one waiting wake out", r.turn, at.Format(time.RFC3339Nano)),
 		func() (pacingKey, bool) {
@@ -444,10 +456,11 @@ func (r *pacingLive) turnOut() *pacingTurn {
 		})
 	w := r.wakes[key]
 	turn := &pacingTurn{index: r.turn, at: at, wake: w, queue: w.queue, wantQueue: queue,
-		first: first, second: second, run: r.run}
+		first: first, second: second, run: r.run, released: released}
 	r.letOut(turn)
-	// Wait for the work's line before another clock move, without judging its fields yet.
-	// This keeps ordering checks ahead of the log contract and fixes the work's clock moment.
+	// Wait for the work's line before another clock move, without judging its fields yet. This
+	// keeps ordering checks ahead of the log contract, fixes a machine's work at the turn's moment
+	// on the proof's clock, and bounds a catch-up's publish on the wall clock (lineOf's seen).
 	r.lineOf(turn)
 	return turn
 }
@@ -505,17 +518,22 @@ func (r *pacingLive) linesOf(key pacingKey, paced bool) []map[string]any {
 }
 
 // lineOf waits for the line turn's let-out wrote: the nth paced line of its wake's claim and kind.
-// A catch-up writes it where its row publishes.
+// A catch-up writes it where its row publishes. The first wait that finds the line reads seen,
+// the wall-clock moment by which that line's work had started.
 func (r *pacingLive) lineOf(turn *pacingTurn) map[string]any {
 	r.t.Helper()
 	w := turn.wake
-	return testwait.Until(r.t, fmt.Sprintf("the wake line of turn %d, %s (%s)", turn.index, w.name, w.key), func() (map[string]any, bool) {
+	line := testwait.Until(r.t, fmt.Sprintf("the wake line of turn %d, %s (%s)", turn.index, w.name, w.key), func() (map[string]any, bool) {
 		lines := r.linesOf(w.key, true)
 		if len(lines) < turn.nth {
 			return nil, false
 		}
 		return lines[turn.nth-1], true
 	})
+	if turn.seen.IsZero() {
+		turn.seen = time.Now()
+	}
+	return line
 }
 
 // pacingTime is field of line as a moment, failing where it is no RFC 3339 time.
@@ -533,7 +551,9 @@ func pacingTime(t *testing.T, where string, line map[string]any, field string) t
 }
 
 // judge checks the queue share, original join diagnostics, restored-place marker and
-// the fields of every paced let-out. Ordering and bound checks run before this.
+// the fields of every paced let-out. Ordering and bound checks run before this. A machine's
+// work runs at its turn on the proof's clock; a catch-up's publish reads the outbox's wall
+// clock, so its line's moment is held to the turn's wall-clock bounds instead.
 func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 	t := r.t
 	t.Helper()
@@ -573,6 +593,7 @@ func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 	if kept, named := line["keptPlace"]; named != w.kept || (named && kept != true) {
 		t.Fatalf("%s names keptPlace %v, want it named %t: %v", where, kept, w.kept, line)
 	}
+	var work time.Time
 	if waited {
 		if got := line["waitedFor"]; got != float64(turn.at.Sub(w.joinedAt)) {
 			t.Fatalf("%s names waitedFor %v, want %v: %v", where, got, turn.at.Sub(w.joinedAt), line)
@@ -583,8 +604,17 @@ func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 				t.Fatalf("%s names no nonnegative count %s: %v", where, field, line)
 			}
 		}
-		if got := line["laterThanDue"]; got != float64(turn.at.Sub(due)) {
-			t.Fatalf("%s names laterThanDue %v, want %v: %v", where, got, turn.at.Sub(due), line)
+		if w.key.kind != supervise.WakeCatchUp {
+			if got := line["laterThanDue"]; got != float64(turn.at.Sub(due)) {
+				t.Fatalf("%s names laterThanDue %v, want %v: %v", where, got, turn.at.Sub(due), line)
+			}
+		} else {
+			later, ok := line["laterThanDue"].(float64)
+			if !ok || later != float64(int64(later)) {
+				t.Fatalf("%s names no laterThanDue duration: %v", where, line)
+			}
+			work = due.Add(time.Duration(later))
+			r.publishedWithin(where, turn, line, work, "dueAtJoin plus laterThanDue")
 		}
 	} else {
 		for _, field := range []string{"waitedFor", "dueAtJoin", "passedBy", "leftAhead", "laterThanDue"} {
@@ -593,10 +623,62 @@ func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 			}
 		}
 	}
-	if _, late := line["turnLate"]; late {
+	if w.key.kind == supervise.WakeCatchUp {
+		r.catchUpLate(where, turn, line, work)
+	} else if _, late := line["turnLate"]; late {
 		t.Fatalf("%s ran late although every turn and its work had an unmoving exact clock: %v", where, line)
 	}
 	return line
+}
+
+// publishedWithin fails unless work, the moment a catch-up's line puts its publish at (read from
+// the fields from names), lies on the wall clock between turn.released and turn.seen.
+func (r *pacingLive) publishedWithin(where string, turn *pacingTurn, line map[string]any, work time.Time, from string) {
+	r.t.Helper()
+	if work.Before(turn.released) || work.After(turn.seen) {
+		r.t.Fatalf("%s puts its publish (%s) at %s, outside the wall clock's %s before its let-out and %s once its line was found: %v",
+			where, from, work.Format(time.RFC3339Nano), turn.released.Format(time.RFC3339Nano), turn.seen.Format(time.RFC3339Nano), line)
+	}
+}
+
+// catchUpLate holds a catch-up line's turnLate to the production rule (supervise.WakeWait's
+// turnLate): the turn's own lateness, zero here because the pacer lets each place out at the very
+// moment it reserved — the proof moves its clock to exactly that turn, and the burst's join
+// reserves none — plus how long after the let-out at turn.at the publish started, named only past
+// one interval of the rate. work is the publish's moment the line's laterThanDue fixes, zero for a
+// catch-up that waited nothing: that line's turnLate, where named, is the one reading of the
+// moment, and where unnamed says the publish started within an interval of the let-out.
+func (r *pacingLive) catchUpLate(where string, turn *pacingTurn, line map[string]any, work time.Time) {
+	t := r.t
+	t.Helper()
+	got, named := line["turnLate"]
+	if work.IsZero() {
+		if !named {
+			if turn.released.Sub(turn.at) > testWakeInterval {
+				t.Fatalf("%s names no turnLate, though its publish started no earlier than %s, more than %s after its let-out at %s: %v",
+					where, turn.released.Format(time.RFC3339Nano), testWakeInterval, turn.at.Format(time.RFC3339Nano), line)
+			}
+			return
+		}
+		late, ok := got.(float64)
+		if !ok || late != float64(int64(late)) {
+			t.Fatalf("%s names no turnLate duration: %v", where, line)
+		}
+		work = turn.at.Add(time.Duration(late))
+		r.publishedWithin(where, turn, line, work, "letOutAt plus turnLate")
+	}
+	want := max(work.Sub(turn.at), 0)
+	if want <= testWakeInterval {
+		if named {
+			t.Fatalf("%s names turnLate %v, though its publish at %s started within %s of its let-out at %s: %v",
+				where, got, work.Format(time.RFC3339Nano), testWakeInterval, turn.at.Format(time.RFC3339Nano), line)
+		}
+		return
+	}
+	if got != float64(want) {
+		t.Fatalf("%s names turnLate %v, want %v, from its let-out at %s to its publish at %s: %v",
+			where, got, want, turn.at.Format(time.RFC3339Nano), work.Format(time.RFC3339Nano), line)
+	}
 }
 
 // pacingBound checks a First wake from its latest join, mark or kept-place return.
