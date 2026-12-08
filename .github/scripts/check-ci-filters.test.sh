@@ -4145,6 +4145,7 @@ check "passes with the helper run claimed by its caller alone" "$(is "$status" 0
 replace "$root/.github/workflows/shared.yaml" $'  helper:\n    if: inputs.job == \'tooling-checks\'' $'  helper:\n    if: true'
 run_check "$root"
 check "a helper that can run under both callers needs both gates to claim it" "$(is "$status" 1)"
+# shellcheck disable=SC2016 # the expected text quotes `go test ./lib` as the check prints it
 check "names the unclaimed helper run under the other caller" \
   "$(has "$out" 'which job test calls step "Check the helper library" runs `go test ./lib`, which no Run of a gate')"
 
