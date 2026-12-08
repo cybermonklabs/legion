@@ -38,6 +38,8 @@ What the task must deliver.
 
 A role block is refused for a name that is not of the form `[a-z][a-z0-9-]*` with at most 32 characters.
 It is refused for a name Legion or the deployment defines already (`… which the deployment or Legion defines already; a role of a plan takes a name of its own.`), and for a `type` that is set and is not of that form (`… Dispatch's step record takes no other.`).
+Under the Kubernetes runtime, an agent's name must also end in a letter or digit.
+Legion refuses a name with a final hyphen because its physical slot's volume names and annotation keys cannot end in a hyphen (`the role <role> has the agent <agent>, whose name Kubernetes cannot use for a physical slot: …`).
 Under the Kubernetes runtime, a role is refused when an agent's slot would duplicate an operator pod volume.
 The slot uses the role's own name or a numbered name assigned from the issue's history.
 Its volumes use `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` then that agent's name (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, …`).

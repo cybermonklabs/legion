@@ -5,8 +5,9 @@ package api
 // whose `type` and `model` are the role's type and model and whose text is its prompt, and a step
 // of a task names that role as it names any other; it refuses (`PLAN_REFUSED`) a role whose name or
 // type the step record cannot hold, a name the deployment or Legion holds already, a name Legion
-// gives a second or later agent of another role, a role whose agent's slot would hold a volume of
-// the name of one of the operator's pod volumes, a name of the issue that would take the path of
+// gives a second or later agent of another role, under Kubernetes an agent whose physical slot
+// name does not end in a letter or digit or whose slot volume duplicates an operator pod volume,
+// and under tmux a name of the issue that would take the path of
 // the GitHub directory the tmux runtime keeps for another agent beside its files, a model the
 // deployment does not list, a key whose steps name roles of two models or two harnesses, a step of
 // the key owner on a model that is not the owner's, and a later version that changes a role a step
@@ -23,6 +24,9 @@ package api
 // verdict of a role of Legion's but the tester's is still refused `VERDICT_ROLE_FORBIDDEN`. No
 // other code, status or key changes, and `models` is a key a plugin's loose settings object passes
 // over, so every contract is served the same answers.
+// Kubernetes boot and `legion config check` also refuse a deployment role whose physical slot
+// name cannot end a volume name or annotation key (sandbox.CheckPod). The refusal names the role;
+// tmux keeps the shared role grammar, which permits a final hyphen.
 //
 // planRolesContract is the entry's id: `POST /legion/v1/plans/register` takes a `plan_role`
 // block, and the state's `settings` answers `models`. No answer changes its shape, so no band
