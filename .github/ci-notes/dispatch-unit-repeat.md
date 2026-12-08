@@ -33,10 +33,10 @@ web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2
 times the fastest. Taken once, those maxima would give 69, 9 and 136 minutes in place of 70, 10
 and 140. The job budget stays a backstop behind the step's, and decides no verdict.
 
-`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts`, which the dashboard job of
-`ci.yaml` runs on every change to the workflow, holds each lane's three budgets to exactly those
-rules, and holds the job and the step to the matrix's values. So a budget raised or cut with no
-new measurement fails it, and so does a measurement written with no budget set again from it.
+`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts` runs through `.github/workflows/ci.yaml#shard` in
+configuration `arm64`, group `dispatch-ui/dispatch-ui-harness`, and target `//packages/dispatch:bun_test_harness` on every change to the workflow.
+It holds each lane's three budgets to exactly those rules, and holds the job and the step to the matrix's values.
+So a budget raised or cut with no new measurement fails it, and so does a measurement written with no budget set again from it.
 Its controls plant each fault in a parsed copy of the workflow, a step above and a step below
 each budget's rule as worked out from that lane's own measurements, and name the lane and the
 rules that fail. They repeat no measured number. So a new reading changes the matrix and these

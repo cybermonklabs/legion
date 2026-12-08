@@ -613,11 +613,11 @@ test("a row that awaits a name assigned to a listing waits for that listing", ()
 
   const refused = refusedLimits([planted(149), planted(151), planted(160), planted(168)]);
   expect(refused.map((refusal) => refusal.limit.line)).toEqual([151, 168]);
-  expect(refused[0].why).toStartWith(
+  expect(refused[0]?.why).toStartWith(
     `${fixture}:151 the row "a row that awaits an assigned listing and states no limit" waits ` +
       "for `assigned` (which waits for `listing`) and states no limit"
   );
-  expect(refused[1].why).toStartWith(
+  expect(refused[1]?.why).toStartWith(
     `${fixture}:168 the row "a row that awaits an assigned listing under the short bound" stops ` +
       'at boundedBy("short"), 90000 ms, and waits for `assigned` (which waits for `listing`), ' +
       'under the `listing` bound of 360000 ms: the row needs `rowLimit("listing")`'

@@ -255,8 +255,7 @@ check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutd
 
 echo "case: a job whose continue-on-error steps failed on purpose, then the shutdown"
 # The limit of reading the exit codes rather than the steps. A step allowed to fail leaves
-# `Process completed with exit code 1.` on its job's check run although the job succeeds —
-# measured on run 43168566331, where check run 131016374047 ended `success` carrying 23 of them.
+# `Process completed with exit code 1.` on its job's check run although the job succeeds.
 # When the runner is then taken away under a job like that, those annotations are read as its
 # own fault and it stays a failure, so the error sends the author to the job's log rather than
 # naming the shutdown and its remedy. The verdict is the same either way, since a job that did

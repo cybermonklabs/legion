@@ -43,8 +43,8 @@
  * of a file the table has no entry for is placed by. Seconds are rounded to the hundredth.
  *
  * When to run it: each sharded leg prints how many of its rows were placed by their project's
- * median because their file has no entry here (`e2e/shard-reporter.ts`). Read on 2026-11-27 over
- * the 28 full-lane merge-group runs of 2026-11-26, the row-by-row placement at six legs put the
+ * median because their file has no entry here (`e2e/shard-reporter.ts`). Across
+ * 28 full-lane merge-group runs, the row-by-row placement at six legs put the
  * heaviest leg at 1.10 times the mean under a table four days old (at most 1.115) and
  * 1.04 under one seven days old (at most 1.05), against 1.04 for a fresh one; at four legs the
  * same tables gave 1.03 and 1.04, and placed by file 1.20 and 1.22, since each lacked files that
@@ -317,7 +317,8 @@ function reportArtifactName(workflows: string, upload: ReportUpload): string {
     if (said === "github.run_attempt") return "1";
     const input = /^inputs\.([A-Za-z_][\w-]*)$/.exec(said)?.[1];
     if (input !== undefined && upload.caller !== undefined) {
-      const passed = (call ??= callOf(workflows, upload.caller, upload.file));
+      if (call === undefined) call = callOf(workflows, upload.caller, upload.file);
+      const passed = call;
       const value = field(passed.inputs, input);
       if (typeof value === "string" && !value.includes("${{")) return value;
       throw new Stop(
@@ -360,9 +361,8 @@ type Artifact = {
 type ArtifactsAnswer = { readonly artifacts: readonly Artifact[] };
 
 /** How many pages of a hundred artifacts the tool reads of each name's listing at most before it
- *  gives up: a pull request's run uploads the same artifact as main's do, and those are most of a
- *  listing - on 2026-11-22 the newest hundred of the one name the tool then read held eleven of
- *  main's runs. */
+ *  gives up: a pull request's run uploads the same artifact as main's do, so a hundred-artifact
+ *  page can hold few of main's runs (eleven in one sample). */
 const pagesAtMost = 10;
 
 /** A run's merged report artifact: its id, the run that uploaded it and the commit that run ran. */
@@ -478,10 +478,13 @@ function namedArtifact(run: number, names: readonly string[], reach: Reach): Run
       ]).toString()
     ) as ArtifactsAnswer,
   ]);
-  const chosen = namedArtifactOf(run, answers, () =>
-    JSON.parse(gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
-      head_sha: string;
-    }
+  const chosen = namedArtifactOf(
+    run,
+    answers,
+    () =>
+      JSON.parse(gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
+        head_sha: string;
+      }
   );
   if ("refusal" in chosen) throw new Stop(chosen.refusal, 1);
   return chosen;

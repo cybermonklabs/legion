@@ -400,6 +400,8 @@ jobs:
           --also-reads=//.github/ci/jobs:action_setup_bazel --also-reads=//:.github/ci/configurations.json
           --also-reads=//bazel:repository_inputs --also-reads=//.github/scripts:ci_entry_history_inputs
           --also-reads=//tools/bazelci/cmd/bazel-replay
+      # Of this job's own steps, this one holds the bucket, region and setup-bazel's credential
+      # outputs in its env:.
       # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - &daily_comparison
         name: Compare the daily test results with the cache

@@ -23,8 +23,8 @@ export function shardLegs(source: string): number {
         "count is the one line `_SHARDS = <n>` there"
     );
   }
-  const value = declared[0][1].trim();
-  if (!/^[1-9][0-9]*$/u.test(value)) {
+  const value = declared[0]?.[1]?.trim();
+  if (value === undefined || !/^[1-9][0-9]*$/u.test(value)) {
     throw new Error(
       `${shardsFile}'s _SHARDS is ${JSON.stringify(value)}, not a whole number above 0: ` +
         "the full lane's leg count, which `--shard=<leg>/<legs>` numbers the legs by"
