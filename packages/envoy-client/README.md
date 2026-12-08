@@ -2116,6 +2116,79 @@ and keep their code and status: `AS_OF_NOT_SERVED`, `INVALID_AS_OF`, `AS_OF_TOKE
 `AS_OF_SEARCH_NOT_FILLED`, which names the time that the keyword table reaches where Dispatch
 sends it (`Dispatch-As-Of-Filled-Through`), and otherwise says that the table reaches no time yet.
 
+#### Real producer fixtures for omitted kinds
+
+`test/kind-at-cut/capture.sh --server <stamped-build-dir> --out <dir>` starts that directory's server and web build.
+It builds nothing and checks the running `/healthz` commit against the build's full `COMMIT`.
+It creates its own database on `DISPATCH_TEST_DATABASE_URL`, following `test/dispatch-stack.ts`.
+Never give it a live database or a session-store DSN.
+Run the builds and captures in one build Job, not in the development pod.
+The caller sets `LEGION_PROOF_DEADLINE_MS` to the Job's proof deadline in epoch milliseconds.
+Both output directories must be empty.
+
+Build each commit from a separate checkout whose history contains that commit and the build script's release-floor tag.
+The producer fixture uses `0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3`.
+The base server and base CLI use `ad514705991b18e8d0997ff5c80fca92e62a7c39`.
+From the reader checkout, with dependencies installed:
+
+```sh
+# PRODUCER_SOURCE and BASE_SOURCE name the two prepared source checkouts.
+bash "$PRODUCER_SOURCE/packages/envoy/scripts/build-dispatch-build.sh" \
+  --commit 0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3 --out "$TMPDIR/kind-at-cut-builds/producer"
+bash "$BASE_SOURCE/packages/envoy/scripts/build-dispatch-build.sh" \
+  --commit ad514705991b18e8d0997ff5c80fca92e62a7c39 --out "$TMPDIR/kind-at-cut-builds/base"
+export KIND_AT_CUT_BASE_BUILD="$TMPDIR/kind-at-cut-builds/base"
+# Set DISPATCH_TEST_DATABASE_URL and LEGION_PROOF_DEADLINE_MS for this Job.
+bash packages/envoy-client/test/kind-at-cut/capture.sh \
+  --server "$TMPDIR/kind-at-cut-builds/producer" --out "$TMPDIR/kind-at-cut-output/producer"
+bash packages/envoy-client/test/kind-at-cut/capture.sh \
+  --server "$TMPDIR/kind-at-cut-builds/base" --out "$TMPDIR/kind-at-cut-output/base"
+mkdir -p packages/envoy-client/test/kind-at-cut/captured
+cp "$TMPDIR/kind-at-cut-output/producer/capture.json" packages/envoy-client/test/kind-at-cut/captured/producer.json
+cp "$TMPDIR/kind-at-cut-output/base/capture.json" packages/envoy-client/test/kind-at-cut/captured/base.json
+```
+
+Each output directory holds `capture.json` and `server.log`.
+Install only the two `capture.json` files, without rewriting their data.
+`recordings.ts` fails with the regeneration command when an input is missing.
+It never skips a regression or substitutes a hand-authored response.
+
+The three scenarios follow `api/as_of_converted_document_test.go`: bytes-backed plan, picture-backed plan, and typeless-newest Verification document.
+The only application-state SQL writes are the legacy seeds, before conversion.
+Their SQL comes from `apitest.SeedRoleDocumentAsFile` and `seedEmptyVersion` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`.
+Each seeded artifact and version is named with its helper, statement and parameters under `seeds`.
+The seed keeps bytes inline, with no creation event, and the typeless seed adds version 2 without content or a hash.
+Project and issue creation, ordinary-file uploads, asks, gates and Markdown conversion all use real HTTP routes.
+The remaining SQL only reads the capture database's clock.
+Cleanup stops the exact owned processes, closes SQL and drops only the owned database.
+Child environments carry fixture credentials and no inherited Dispatch, Envoy or NATS settings.
+
+`capture.json` records each answer's serving commit, method, route, status, status text, HTTP version and raw header pairs.
+`body_base64` preserves the whole body, including binary bytes.
+The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as returned.
+`reads` indexes the named before-conversion, present and historical route answers.
+`runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
+Its `picture_lines` are extracted from actual CLI stdout.
+The picture calls come from versioned artifact addresses in an ask's question, not from this request's picture function.
+The test compares every current-server command's whole stdout, stderr and exit status against these base runs.
+The raw inbox gate capture uses header identity, because the shared machine credential cannot read a person's inbox.
+The CLI's own inbox invocation retains its real refusal.
+
+To replay the retained installed bundle without downloading a release, use the immutable `dispatch.js` already supplied to the Job:
+
+```sh
+LEGION_PROOF_DEADLINE_MS=<epoch-ms> bun packages/envoy-client/test/kind-at-cut/replay.ts \
+  --capture packages/envoy-client/test/kind-at-cut/captured/producer.json \
+  --bundle <retained-pi-envoy-21.89.1-dispatch.js> --out "$TMPDIR/kind-at-cut-retained-replay"
+```
+
+`replay.json` retains the bundle hash, every invocation, stdout, stderr, exit status, picture-result lines and requested route.
+An uncaptured request receives no invented HTTP answer, is recorded in `failures`, and fails the replay.
+For a live replay during capture, set `KIND_AT_CUT_REPLAY_BUNDLE=<retained-dispatch.js>` on the producer capture command.
+That run writes the extra bundle's real responses and outputs to `retained-reader.json` beside `capture.json`.
+Keep these replay reports and server logs in build storage rather than installing them as response fixtures.
+
+
 ### `dispatch proxy`
 
 `dispatch proxy --socket <path> [--dry-run] -- <command> [<argument>...]` runs `<command>` with a

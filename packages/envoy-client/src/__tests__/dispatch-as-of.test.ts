@@ -1,14 +1,23 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { dispatchToolSchema, dispatchToolSpecs, zodSchemaApi } from "@legion/contracts";
+import {
+  type Artifact,
+  dispatchToolSchema,
+  dispatchToolSpecs,
+  zodSchemaApi,
+} from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
+import { absentOf, answer, jsonBody, loadCapture } from "../../test/kind-at-cut/recordings";
 import {
   ABSENT_FIELD_WORDS,
   absentFieldWords,
   LEFT_OUT,
   ReadCut,
 } from "../dispatch-commands/as-of";
+import { documentListLines } from "../dispatch-commands/document-targets";
 import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
@@ -121,8 +130,7 @@ const ASK_WORDING_FIELDS = [
 ];
 
 /** The words for the fields the issue read leaves out at the cut: its route, its holder's
- *  liveness, its components, its place in the reference graph, its plan's kind and its open ask's
- *  wording. */
+ *  liveness, its components, its place in the reference graph and its open ask's wording. */
 const ISSUE_FIELDS = [
   "the route's state now",
   "the route's holder now",
@@ -134,7 +142,6 @@ const ISSUE_FIELDS = [
   "how many nodes reference each item now",
   "the component ids",
   "the unknown components",
-  "the kind of each document that a Markdown upload may have made of a file",
   ...ASK_WORDING_FIELDS,
 ];
 
@@ -169,7 +176,6 @@ describe("each read command with and without --as-of", () => {
         `Claimed by: ${HOLDER_TITLE} since ${AT}`,
         `Route: role:implementer (held by ${HOLDER_TITLE})`,
         "Components: cli",
-        "- plan-md (plan.md, doc)",
         "- a5c00001-0000-4000-8000-000000000001: Which way should the release go?",
       ])
     );
@@ -181,7 +187,6 @@ describe("each read command with and without --as-of", () => {
         `Route: role:implementer (whether it reaches anyone is left out at ${CUT})`,
         `Components: left out at ${CUT}`,
         `Coverage: left out at ${CUT}`,
-        `- plan-md (plan.md, left out at ${CUT})`,
         `- a5c00001-0000-4000-8000-000000000001: left out at ${CUT}`,
       ])
     );
@@ -481,6 +486,82 @@ describe("each read command with and without --as-of", () => {
     expect(pastText).toContain(
       `Whether the check's words moved is left out at ${CUT} (result version 1, check version left out at ${CUT}).`
     );
+  });
+});
+
+describe("kinds and approvals left out by the real producer at the cut", () => {
+  const producer = loadCapture("producer");
+  const makeDirectory = temporaryDirectories("real-kind-at-cut");
+
+  test("the issue's document list names the omitted kind, while the present answer still says doc", async () => {
+    const result = await runCapturedCli(producer, "bytes-issue", makeDirectory());
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(`- plan-md (plan.md, left out at ${producer.cut})`);
+    expect(result.stdout).not.toContain("undefined");
+    const now = jsonBody<{ artifacts: Artifact[] }>(answer(producer, "bytes-issue-now"));
+    expect(documentListLines(now.artifacts)).toContain("- plan-md (plan.md, doc)");
+  });
+
+  test("the issue and default project collections describe an omitted kind in words", () => {
+    for (const label of ["bytes-list", "bytes-project-list"]) {
+      const response = answer(producer, label);
+      expect(response.status).toBe(200);
+      expect(absentOf(response).some((pointer) => pointer.endsWith("/kind"))).toBe(true);
+      expect(documentListLines(jsonBody<Artifact[]>(response), producer.cut)).toContain(
+        `- plan-md (plan.md, left out at ${producer.cut})`
+      );
+    }
+  });
+
+  test("real metadata supplies the whole-approval, role and version-token omissions and their words", () => {
+    const response = answer(producer, "typeless-metadata");
+    const document = jsonBody<Record<string, unknown>>(response);
+    expect(absentOf(response)).toEqual(
+      expect.arrayContaining(["/kind", "/role", "/approval", "/versions/*/token"])
+    );
+    for (const field of ["kind", "role", "approval"])
+      expect(Object.hasOwn(document, field)).toBe(false);
+    const cut = new ReadCut(producer.cut);
+    cut.absent(absentOf(response));
+    for (const words of [
+      "the kind of each document that a Markdown upload may have made of a file",
+      "the role of each document whose kind no record gives",
+      "the approval of each document whose kind no record gives",
+      "the version tokens of each document whose kind no record gives",
+    ])
+      expect(cut.line()).toContain(words);
+  });
+
+  test("the issue reader words concrete version-token pointers rather than calling them block tokens", async () => {
+    const result = await runCapturedCli(producer, "typeless-issue", makeDirectory());
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(
+      "the version tokens of each document whose kind no record gives"
+    );
+    expect(result.stdout).not.toContain("the block tokens");
+    expect(result.stdout).not.toContain("undefined");
+  });
+
+  test("whole criteria approvals are omitted in real issue and inbox responses, not the spec approval", () => {
+    const scenario = producer.scenarios.typeless;
+    type GateLine = { artifact_id: string; approval?: unknown };
+    for (const shape of ["issue", "inbox"] as const) {
+      const response = answer(producer, `typeless-${shape}`);
+      const value = jsonBody<{ approval_gate: GateLine[] } | { approval_gate: GateLine[] }[]>(
+        response
+      );
+      const rows = Array.isArray(value) ? value : [value];
+      const lines = rows.flatMap((row) => row.approval_gate);
+      const criteria = lines.find((line) => line.artifact_id === scenario.artifact);
+      const spec = lines.find((line) => line.artifact_id === scenario.primary);
+      expect(criteria).toBeDefined();
+      expect(spec).toBeDefined();
+      expect(criteria === undefined || Object.hasOwn(criteria, "approval")).toBe(false);
+      expect(spec !== undefined && Object.hasOwn(spec, "approval")).toBe(true);
+      expect(
+        absentOf(response).some((pointer) => /\/approval_gate\/[^/]+\/approval$/.test(pointer))
+      ).toBe(true);
+    }
   });
 });
 
