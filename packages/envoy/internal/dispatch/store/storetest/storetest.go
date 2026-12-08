@@ -965,9 +965,9 @@ func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
 }
 
 // adminExecUntil runs statement on the admin pool: one a test makes (adminExec, and makeTemplate
-// for the test that asks for a template), or one RunEager makes in TestMain (makeTemplate). Its
-// wait for one of the pool's connections ends by end, the connect end of the test
-// (testdb.ConnectEnd) or of TestMain (testwait.MainGiveUpAt), or a second from now where less than
+// for the test that asks for a template), or one RunEager or RunEagerBuilt makes in TestMain
+// (makeTemplate). Its wait for one of the pool's connections ends by end, the connect end of the
+// test (testdb.ConnectEnd) or of TestMain (testwait.MainGiveUpAt), or a second from now where less than
 // one is left: testdb.TimeoutUntil, the rule each new connection's connect bound follows
 // (openAdmin). That one bound ends the wait whatever it waits for: the pool's semaphore, while
 // drops or other statements hold all four of its connections (MaxConns); a new connection's
@@ -1055,9 +1055,9 @@ func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpo
 const DefaultParallel = 4
 
 // SetDefaultParallel sets the test binary's default -parallel to DefaultParallel. A package's
-// TestMain calls it before Main, Run, MainEager or RunEager, and so before the command line is
-// parsed (by Run before the tests, where DISPATCH_TEST_DATABASE_URL is set, or by m.Run), where a
-// -parallel still wins.
+// TestMain calls it before Main, Run, MainEager, RunEager, MainEagerBuilt or RunEagerBuilt, and so
+// before the command line is parsed (by Run before the tests, where DISPATCH_TEST_DATABASE_URL
+// is set, or by m.Run), where a -parallel still wins.
 func SetDefaultParallel() {
 	if err := flag.Set("test.parallel", strconv.Itoa(DefaultParallel)); err != nil {
 		panic("storetest: set the default -parallel: " + err.Error())
@@ -1226,11 +1226,11 @@ func runPackage(run func() int, eager []eagerTemplate) int {
 	return withDropFails(code)
 }
 
-// eagerServer is the server Run resolves Open's template on, and RunEager makes its filled
-// templates on, DISPATCH_TEST_DATABASE_URL, and false where they make none: the variable is unset
-// or cannot be parsed, for which ready skips or fails each test that asks, or the command line
-// names -test.list, under which m.Run lists the tests and runs none. It parses the command line
-// when nothing has yet, as m.Run would.
+// eagerServer is the server Run resolves Open's template on, RunEager makes Filled templates on,
+// and RunEagerBuilt makes Built templates on: DISPATCH_TEST_DATABASE_URL. It answers false where
+// they make none: the variable is unset or cannot be parsed, for which ready skips or fails each
+// test that asks, or the command line names -test.list, under which m.Run lists the tests and runs
+// none. It parses the command line when nothing has yet, as m.Run would.
 func eagerServer() (string, bool) {
 	raw, set, err := serverFromEnv()
 	if !set || err != nil {
@@ -1428,11 +1428,11 @@ func dropThenForce(name, what string) string {
 // template of the binary's own is created and dropped through, and keeps raw as the server's URL
 // (shared.server), with no bound of this package's; Open's template, the server's, is made on the
 // template connection instead (templateConn). The pool outlives whoever opens it, the first test
-// that asks (ready) or RunEager where it makes filled templates, and makes connections for later
-// tests, so a connection's connect timeout is not one fixed when the pool opened: each new
-// connection a test's statement asks for takes the seconds left until end, the opener's connect
-// end, as it is made (testdb.TimeoutUntil), so one made late ends on pgx's own error with
-// testwait's margin left, not after go test's alarm.
+// that asks (ready), RunEager where it makes Filled templates, or RunEagerBuilt where it makes
+// Built templates, and makes connections for later tests, so a connection's connect timeout is
+// not one fixed when the pool opened: each new connection a test's statement asks for takes the
+// seconds left until end, the opener's connect end, as it is made (testdb.TimeoutUntil), so one
+// made late ends on pgx's own error with testwait's margin left, not after go test's alarm.
 // A connection a drop asks for (teardown) takes testdb.NoDeadlineConnectTimeout instead, as at
 // main: Run waits for the drops after the tests, when go test's alarm has stopped, and once end
 // has passed the tests' bound is a second (TimeoutUntil's floor), which a loaded server's login

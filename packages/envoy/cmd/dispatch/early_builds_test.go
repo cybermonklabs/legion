@@ -86,8 +86,8 @@ func eagerDispatchBuiltTemplates() []storetest.Built {
 	return nil
 }
 
-// selectedTopLevel decides whether to start an early build by matching the whole run and skip
-// regexps against the top-level test name, without applying testing's subtest matching rules.
+// selectedTopLevel selects early builds and fixtures by matching the whole run and skip regexps
+// against the top-level test name, without applying testing's subtest matching rules.
 func selectedTopLevel(name string) bool {
 	if flag.Lookup("test.list").Value.String() != "" || flag.Lookup("test.count").Value.String() == "0" {
 		return false

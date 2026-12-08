@@ -124,14 +124,14 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	peaks := sampleConnections(t, sampler, relays)
 	t.Logf("connection sampler and %d relays ready in %v", len(relays), time.Since(phase).Round(time.Millisecond))
 	phase = time.Now()
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	cmdtest.Build(t, "envoy-dispatch")
 	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))
 	start := func(i int, extra map[string]string) *dispatchProcess {
 		started := time.Now()
 		env := map[string]string{"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(budget)}
 		maps.Copy(env, extra)
 		process := startDispatchProcessWith(t, relays[i].url, dispatchOptions{
-			Binary: binary, NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: env,
+			NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: env,
 		})
 		t.Logf("process %d start preparation and launch took %v", i, time.Since(started).Round(time.Millisecond))
 		return process

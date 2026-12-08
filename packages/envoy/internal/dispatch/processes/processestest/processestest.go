@@ -272,22 +272,6 @@ func DeregisterMainProcess(t testing.TB, database *store.Store) {
 	}
 }
 
-// HasColumn reports whether server_processes has column.
-func HasColumn(t testing.TB, database *store.Store, column string) bool {
-	t.Helper()
-	var exists bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select exists (
-			select 1 from information_schema.columns
-			where table_schema = current_schema()
-				and table_name = 'server_processes'
-				and column_name = $1
-		)`, column).Scan(&exists); err != nil {
-		t.Fatalf("check server_processes.%s column: %v", column, err)
-	}
-	return exists
-}
-
 // ExcerptRegistrationExists reports whether server_process_excerpts_owed_by_document holds a row
 // for instance.
 func ExcerptRegistrationExists(t testing.TB, database *store.Store, instance string) bool {
@@ -311,15 +295,4 @@ func KeywordRegistration(t testing.TB, database *store.Store, instance string) (
 		t.Fatalf("read server_process_keyword_spec_vectors row for %s: %v", instance, err)
 	}
 	return exists, vectors
-}
-
-// RecordedMigration reads schema_migrations for version.
-func RecordedMigration(t testing.TB, database *store.Store, version int) (name, checksum, appliedChecksum string) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(name, ''), coalesce(checksum, ''), coalesce(applied_checksum, '') from schema_migrations where version = $1`,
-		version).Scan(&name, &checksum, &appliedChecksum); err != nil {
-		t.Fatalf("read schema_migrations row for %d: %v", version, err)
-	}
-	return name, checksum, appliedChecksum
 }

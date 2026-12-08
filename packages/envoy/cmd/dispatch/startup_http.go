@@ -288,10 +288,12 @@ func (state *startupState) serve() {
 	}
 }
 
-// startEmbeddingQueue logs the launch on the boot goroutine, so its order against
-// registration does not depend on when the queue goroutine runs.
+// startEmbeddingQueue logs a configured embedder's launch on the boot goroutine, so its order
+// against registration does not depend on when the queue goroutine runs.
 func (state *startupState) startEmbeddingQueue() {
-	slog.Info("dispatch: starting embedding queue")
+	if state.embedder != nil {
+		slog.Info("dispatch: starting embedding queue")
+	}
 	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 
