@@ -3551,8 +3551,8 @@ run the fixed seed 2471 alone, so a shard holds the same seeded orders on every 
 as the same cover orders. The daily run runs it too, then, in a second step that runs even when
 the first failed, the shard's seeded orders alone (`ATTEMPT_ORDERS_SELECTION=random`) under a new
 seed the test draws and prints, which reaches orders the fixed seed never does; the cover is the
-same on every run, so that step leaves it out and adds about a tenth to the leg. A local run draws
-a seed unless `ATTEMPT_ORDERS_SEED` names one. A failure names
+same on every run, so that step leaves it out and adds to the leg only its seeded orders' time
+again. A local run draws a seed unless `ATTEMPT_ORDERS_SEED` names one. A failure names
 its order, its seed and the call that rebuilds the order
 (`packages/pi-shared/test/attempt-orders.ts#formatSelectedOrder`), and
 `ATTEMPT_ORDERS_SHARD=<index>/<count> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>`, in
@@ -3574,17 +3574,31 @@ ci-job-pi-shared.yaml (#two-jobs-that-call-one-file) and runs on ubuntu-24.04-ar
 installs Oh My Pi or Claude Code, since the drivers stand in for each host process.
 
 A leg's `timeout-minutes` is 10, the most any leg may take. The shard counts, 6 for Claude Code,
-1 for Codex and 9 for Oh My Pi, are the matrix rows' denominators, sized on an agent pod's
-readings (gVisor, two shared CPUs) until a CI run's leg times replace them: at the model of
-b122697d the transition covers were 66,583 orders for Claude Code, 25.6 minutes there, 6,569 for
-Codex, 4.9 minutes, and 39,386 for Oh My Pi, 42.8 minutes; the seeded orders add about 8% of each
-cover's orders, and about 8% of its steps on that model, so the counts put each leg's rows at 4.6,
-5.3 and 5.1 minutes at that rate. Shards of 97b9e6e9 run later in such a pod (0/100 of Claude
-Code, 0/20 of Codex, 0/100 of Oh My Pi) took 63, 101 and 54 ms a row where those readings took
-23, 45 and 65, at which a Claude Code or Codex leg's rows take about 12 minutes, so the first CI
-run's leg times are what the counts are set from. In those shards the seeded rows took 7.1%,
-5.9% and 7.4% of the cover orders' time in the preliminary per-order-row runs. Each script's one
-guard, 8 minutes for its host's named test, leaves 2 minutes of the job for setup and reporting.
+1 for Codex and 9 for Oh My Pi, are the matrix rows' denominators, and they are provisional:
+they were sized for about 5 minutes of a leg's rows on an agent pod's readings (gVisor, two
+shared CPUs) of models before LINUX-2471's model fixes, and no pod time sets them. Shards of
+97b9e6e9 run later in such a pod (0/100 of Claude Code, 0/20 of Codex, 0/100 of Oh My Pi) took
+63, 101 and 54 ms a row where the readings the counts were sized on took 23, 45 and 65, at which
+a Claude Code or Codex leg's rows take about 12 minutes. The first CI run's leg times, not yet
+read, are what the counts are set from.
+
+At cb323824 the transition covers hold 66,727 orders for Claude Code (13,923, 24,858, 13,973
+and 13,973 for plain/bridge, plain/mod-prompt, command/bridge and command/mod-prompt), 6,535 for
+Codex (5,684 plain and 851 command) and 18,218 for Oh My Pi (11,965 plain and 6,253 command),
+fewer than half the orders Oh My Pi's count was sized on. Each variant's seeded orders are 8% of
+its cover's, rounded down to hundreds for Claude Code and Oh My Pi and to tens for Codex (each
+test file's `RANDOM_ORDERS`): 5,200, 510 and 1,400 for the three hosts. A seeded order is a full
+one, on average 1.00 to 1.13 times as long as its variant's cover orders, so the seeded orders
+add 7.6% to 8.6% of each variant's cover steps (a count, in an agent pod on 2026-12-08, of each
+variant's cover and seed 2471's orders and their mean lengths at cb323824). Those are the model's
+steps, not time, and they show nothing of the bound, which is on time: the seeded orders may add
+a tenth of the cover's time. So each leg prints, for each variant, how many of its
+transition-cover orders and of its seeded orders passed and the milliseconds each took
+(`Completed ... orders for <host>/<kind>/<mode>: <n> transition-cover orders in <ms> ms, <n>
+seeded orders in <ms> ms`); the first CI run's lines, not yet read, measure that bound. Claude
+Code's and Codex's script guard, 8 minutes for the host's one named test, leaves 2 minutes of the
+job for setup and reporting; Oh My Pi's script guards each order's row, at 60 s (the comment on
+test:orders:pi in packages/pi-envoy/package.json).
 
 ## The pi-legion plugin's suite and its build
 

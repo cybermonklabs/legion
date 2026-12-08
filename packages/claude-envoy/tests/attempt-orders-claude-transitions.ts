@@ -26,11 +26,12 @@ import {
 } from "./attempt-orders-claude-driver"
 
 /**
- * Each variant's count of seeded random orders: 8% of its transition cover's orders at the model
- * of b122697d (13 880, 24 827, 13 938 and 13 938), rounded down to hundreds. A random order is a
- * full one, on average 1.09, 1.00, 1.09 and 1.09 times as long as the variant's cover orders
- * there, so the seeded orders add about 8.2% to the cover's steps, under the tenth of its time
- * they may add.
+ * Each variant's count of seeded random orders: 8% of its transition cover's orders at cb323824
+ * (13 923, 24 858, 13 973 and 13 973), rounded down to hundreds. A random order is a full one, on
+ * average 1.09, 1.00, 1.10 and 1.10 times as long as the variant's cover orders there, so the
+ * seeded orders add 8.6%, 7.7%, 8.6% and 8.6% to the cover's steps. Steps are not time: each
+ * variant's last line prints the milliseconds its cover orders and its seeded orders took, which
+ * CI's first run reads against the tenth of the cover's time the seeded orders may add.
  */
 const RANDOM_ORDERS: Readonly<
   Record<ClaudeOrderVariant["mode"], Readonly<Record<AttemptKind, number>>>
@@ -56,7 +57,9 @@ test("Claude Code attempt-order transition cover and seeded orders", async () =>
       cover,
     )
     console.log(plan.summary)
+    const spent = { cover: { orders: 0, ms: 0 }, seeded: { orders: 0, ms: 0 } }
     for (const held of plan.orders) {
+      const started = performance.now()
       try {
         await runOrder(held.order, await ClaudeOrderDriver.start(variant, stateDirectories()))
       } catch (error) {
@@ -64,7 +67,12 @@ test("Claude Code attempt-order transition cover and seeded orders", async () =>
           cause: error,
         })
       }
+      const tally = held.selection.selection === "random" ? spent.seeded : spent.cover
+      tally.orders++
+      tally.ms += performance.now() - started
     }
-    console.log(`Completed ${plan.orders.length} orders for claude/${variant.kind}/${variant.mode}`)
+    console.log(
+      `Completed ${plan.orders.length} orders for claude/${variant.kind}/${variant.mode}: ${spent.cover.orders} transition-cover orders in ${Math.round(spent.cover.ms)} ms, ${spent.seeded.orders} seeded orders in ${Math.round(spent.seeded.ms)} ms`,
+    )
   }
 })

@@ -5,7 +5,7 @@
  * test that ran many orders would hand each order the state the one before it left.
  * Every failure names the model order and the call that rebuilds it.
  */
-import { test } from "bun:test";
+import { afterAll, test } from "bun:test";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   orderCover,
@@ -24,12 +24,14 @@ import { PI_ORDER_KINDS, PiOrderDriver } from "./attempt-orders-pi-driver";
 import { useExtensionHarness } from "./extension-harness";
 
 /**
- * Each kind's count of seeded random orders: 8% of its transition cover's orders at the model of
- * b122697d (25 752 and 13 634), rounded down to thousands. A random order is a full one, on
- * average 1.00 and 1.09 times as long as the kind's cover orders there, so the seeded orders add
- * about 7.8% to the cover's steps, under the tenth of its time they may add.
+ * Each kind's count of seeded random orders: 8% of its transition cover's orders at cb323824
+ * (11 965 and 6 253), rounded down to hundreds. A random order is a full one, on average 1.01 and
+ * 1.08 times as long as the kind's cover orders there, so the seeded orders add 7.6% and 8.6% to
+ * the cover's steps. Steps are not time: after its rows each kind prints the milliseconds its
+ * passed cover orders and seeded orders took, which CI's first run reads against the tenth of the
+ * cover's time the seeded orders may add.
  */
-const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 2000, command: 1000 };
+const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
 
 useExtensionHarness();
 const shard = orderShard();
@@ -45,14 +47,24 @@ for (const kind of PI_ORDER_KINDS) {
     cover
   );
   console.log(plan.summary);
+  const spent = { cover: { orders: 0, ms: 0 }, seeded: { orders: 0, ms: 0 } };
   for (const held of plan.orders) {
     const name = formatSelectedOrder(held.selection, held.index);
+    const tally = held.selection.selection === "random" ? spent.seeded : spent.cover;
     test(name, async () => {
+      const started = performance.now();
       try {
         await runOrder(held.order, await PiOrderDriver.start(kind, directories()));
       } catch (error) {
         throw new Error(`${name}\n${messageFor(error)}`, { cause: error });
       }
+      tally.orders++;
+      tally.ms += performance.now() - started;
     });
   }
+  afterAll(() =>
+    console.log(
+      `Completed ${spent.cover.orders + spent.seeded.orders} of ${plan.orders.length} orders for pi/${kind}/not-applicable: ${spent.cover.orders} transition-cover orders in ${Math.round(spent.cover.ms)} ms, ${spent.seeded.orders} seeded orders in ${Math.round(spent.seeded.ms)} ms`
+    )
+  );
 }
