@@ -132,6 +132,8 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	}
 }
 
+// Each move is a subtest of its own, named by the move, so that a case that fails stops only that
+// case and every later case still runs under the same fault.
 func TestAHookNamingAMoveBackOfARoleAtTwoStepsLoads(t *testing.T) {
 	d := plan.Deployment{Roles: plan.BuiltinRoles()}
 	for _, tc := range []struct{ move, steps string }{
@@ -140,25 +142,27 @@ func TestAHookNamingAMoveBackOfARoleAtTwoStepsLoads(t *testing.T) {
 		{"implementing-accepting", "implementer:a acceptance:owner implementer:a"},
 		{"implementing-implementing", "implementer:a reviewer implementer:a"},
 	} {
-		steps, err := plan.ParseSteps(tc.steps)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if refused := plan.Refusals(plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}, d); len(refused) != 0 {
-			t.Fatalf("the plan %q is refused: %+v", tc.steps, refused)
-		}
-		from, to, _ := phase.ParsePair(tc.move)
-		line := plan.Line(steps, true)
-		if at := slices.Index(line, to); at < 0 || !slices.Contains(line[at+1:], from) {
-			t.Fatalf("the line %v makes no move back %s", line, tc.move)
-		}
-		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+tc.move+"], roles: [implementer], prompt: Words.}")), noEnv)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cfg.Hooks) != 1 || !reflect.DeepEqual(cfg.Hooks[0].Moves, []string{tc.move}) {
-			t.Errorf("Hooks = %+v, want %s", cfg.Hooks, tc.move)
-		}
+		t.Run(tc.move, func(t *testing.T) {
+			steps, err := plan.ParseSteps(tc.steps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if refused := plan.Refusals(plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}, d); len(refused) != 0 {
+				t.Fatalf("the plan %q is refused: %+v", tc.steps, refused)
+			}
+			from, to, _ := phase.ParsePair(tc.move)
+			line := plan.Line(steps, true)
+			if at := slices.Index(line, to); at < 0 || !slices.Contains(line[at+1:], from) {
+				t.Fatalf("the line %v makes no move back %s", line, tc.move)
+			}
+			cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+tc.move+"], roles: [implementer], prompt: Words.}")), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Hooks) != 1 || !reflect.DeepEqual(cfg.Hooks[0].Moves, []string{tc.move}) {
+				t.Errorf("Hooks = %+v, want %s", cfg.Hooks, tc.move)
+			}
+		})
 	}
 }
 
