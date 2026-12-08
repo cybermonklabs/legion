@@ -204,9 +204,7 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 //
 //  1. The worker's completion of implementing, with no rating, is refused HANDOFF_STALE_GENERATION,
 //     naming the queued task, with nothing recorded: no fact and no processed event under the
-//     completion's key. Read as the retro's report, it was refused PLAN_RATING_REQUIRED, which
-//     asks the worker to rate a retro already rated. The step reports with t.Errorf, so the steps
-//     after it run where it fails.
+//     completion's key. The step reports with t.Errorf, so the steps after it run where it fails.
 //  2. The retro's report sent again, rated, still reaches the retro's route and is answered as
 //     already recorded, with no new fact: the marker stays for it.
 //  3. Once the queued task's turn starts, the same completion is taken as generation 2's one
