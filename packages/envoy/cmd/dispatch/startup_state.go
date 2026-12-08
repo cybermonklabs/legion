@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -59,6 +60,7 @@ type startupState struct {
 	renamesErr     error
 	renames        refs.Renames
 	mergeWindow    []string
+	approvalCheck  mergewindow.ApprovalCheck
 	attributor     *delivery.Attributor
 	webDistDir     string
 	dashboardBuild dashboard.Published

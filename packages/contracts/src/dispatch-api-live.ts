@@ -318,9 +318,13 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"responder", AgentStreamResponder>
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
-/** Dispatch ended this one subscription: it fell behind (`behind`), or the relay dropped the
- *  viewer, or a list view's reader's viewer could not be read again (`dropped`). The page
- *  subscribes it again at once. */
+/** Dispatch ended this subscription. `behind` means it fell behind or lost session frames.
+ *  An agent view loses frames when Dispatch's NATS connection drops while the view is open,
+ *  or its session stops answering while the view holds frames for replay.
+ *  `dropped` means the relay dropped the viewer, a connection to the page was lost, a relay call
+ *  failed, or `moveViewers` could not re-read a list viewer after an access or mark-feed change.
+ *  The page subscribes again at once. An agent view rebuilds from the session's replay or
+ *  reports that no responder is available. */
 export interface LiveEnded {
   readonly type: "ended";
   readonly sub: string;

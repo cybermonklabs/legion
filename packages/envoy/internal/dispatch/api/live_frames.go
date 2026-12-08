@@ -215,9 +215,13 @@ type LiveAgentFrame struct {
 	timing agentFrameTiming
 }
 
-// LiveEnded says Dispatch ended the subscription Sub: it fell behind ("behind"), or the relay
-// dropped its viewer, or a list view's reader's viewer could not be read again ("dropped"). The
-// page subscribes it again at once.
+// LiveEnded says Dispatch ended the subscription Sub. "behind" means it fell behind or lost
+// session frames. An agent view loses frames when Dispatch's NATS connection drops while the
+// view is open, or its session stops answering while the view holds frames for replay.
+// "dropped" means the relay dropped the viewer, a connection to the page was lost, a relay call
+// failed, or moveViewers could not re-read a list viewer after an access or mark-feed change.
+// The page subscribes again at once. An agent view rebuilds from the session's replay or
+// reports that no responder is available.
 type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
@@ -226,13 +230,14 @@ type LiveEnded struct {
 
 // liveEndedBehind is an ended frame's reason for a subscription that fell behind: an events
 // subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
-// agent view whose buffer filled.
+// agent view whose buffer filled, or that was open when Dispatch's connection to the sessions was
+// lost, so the frames a session published until the connection came back never reached it, or
+// whose session stopped listening while the view held its frames for a replay that cannot come.
 const liveEndedBehind = "behind"
 
-// liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a lost
-// connection does, or whose relay call failed, and for a list view whose reader's viewer a pass of
-// the list hub could not read again (moveViewers), on an access change or on a take of the mark
-// feed.
+// liveEndedDropped is an ended frame's reason when the relay drops an agent view or its relay call
+// fails. Relay drops include a lost connection on the way to the page. It also covers a list view
+// whose reader's viewer moveViewers cannot read again on an access change or a take of the mark feed.
 const liveEndedDropped = "dropped"
 
 // liveEnded is the frame ending sub, for reason.
