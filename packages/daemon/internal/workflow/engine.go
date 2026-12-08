@@ -527,6 +527,17 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	// The event of a next change's own todo write, which the outbox marked with the write's UUID,
+	// moves nothing, however far the record has moved on since the change started
+	// (ownNextChangeWrite). It is taken before the hand-over's fence and the sequence fence. Of the
+	// events the record has already applied, only a redelivery of the matched event and one whose
+	// identity the sweep retired are consumed there, so they delete no fence and queue no
+	// re-assert; where the identity is not matched yet and the record has already passed the
+	// write's own event, that event takes row 5: not matched, it takes dispatchIssue's path, as a
+	// fact with no write id does.
+	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
+		return intake.Result{}, err
+	}
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
@@ -613,18 +624,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	// A change of what Dispatch shows of an issue, its status or its parent, changes what the close
-	// of each issue above it in verifying waits for, whoever wrote it: the echo of the daemon's own
-	// status write among them, since a read made before that write reached Dispatch saw the old
-	// status (D15). The read reads the children from Dispatch after the change.
-	recordedParent := ""
-	if issue.Parent != nil {
-		recordedParent = *issue.Parent
-	}
-	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
-		if err := e.askAncestorsRead(ctx, tx, *issue); err != nil {
-			return intake.Result{}, err
-		}
+	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
+		return intake.Result{}, err
 	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
@@ -985,6 +986,23 @@ func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	return e.WriteIssue(ctx, tx, observed)
+}
+
+// askAncestorsReadOnShownChange asks each issue above issue in verifying to read its checks
+// (askAncestorsRead) where fact changes what Dispatch shows of issue, its status or its parent. A
+// change of what Dispatch shows of an issue changes what the close of each issue above it in
+// verifying waits for, whoever wrote it: the echo of the daemon's own status write among them,
+// since a read made before that write reached Dispatch saw the old status. The read reads the
+// children from Dispatch after the change.
+func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	recordedParent := ""
+	if issue.Parent != nil {
+		recordedParent = *issue.Parent
+	}
+	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
+		return e.askAncestorsRead(ctx, tx, issue)
+	}
+	return nil
 }
 
 // rejectStaleHandover consumes a daemon-authored todo that was written for a closed tree but
