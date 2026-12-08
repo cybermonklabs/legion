@@ -271,6 +271,19 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 	return caps, nil
 }
 
+// mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
+// unset, no approval check, so every repository is in review mode, and a refused pair refuses the
+// start, naming the settings.
+func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return check, nil
+}
+
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
 // slash: required when repos names a repository, since the window's verdicts need the worker's
 // answers, and an absolute http(s) URL naming no credential whenever it is set.
