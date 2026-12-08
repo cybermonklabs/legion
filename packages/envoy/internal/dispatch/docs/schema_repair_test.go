@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -253,9 +252,8 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := newSchemaRepairService(t, database)
-	// A settlement stamps the id the callout lacks, which repairs the tree, and the warmed room
-	// would arm one: it waits an hour, past the reads below that need the tree refused.
-	service.settle = time.Hour
+	// A settlement stamps the callout's missing id and repairs the tree; newSchemaRepairService's
+	// stagedAhead settle keeps it from firing before the refusal reads below.
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown render-only service: %v", err)
