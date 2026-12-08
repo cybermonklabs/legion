@@ -12366,9 +12366,9 @@ Where no reader of the pod can read it, the daemon records the decline `workspac
 That decline keeps the head, the count of commits and the change that an earlier read of the same pod found, as a read that failed keeps them, so work that a read through a role's shim found stays on record after a read that finds no reader.
 A pod with a live role is held as `workspace_no_reader` even where the decline keeps work.
 A pod no claim owns whose decline names such work is held as `unowned_unpushed_work` instead, as the release of a pod no claim owns holds every pod whose decline names work, until a start or a turn of a claim of the issue ([Idle release](#idle-release)).
-Without such work, a pod in which no role process runs is held as `unowned_workspace_no_reader`.
+Without such work, a pod with no live claim of the issue is held as `unowned_workspace_no_reader`.
 The release of a pod no claim owns has a retained-volume exception.
-Where no role process runs and the Sandbox keeps its volume for the issue's next pod, an unread or no-reader decline holds nothing.
+Where no claim of the issue is live and the Sandbox keeps its volume for the issue's next pod, an unread or no-reader decline holds nothing.
 That release keeps the volume, so it needs no confirmation for that decline.
 Known work still holds it, because `NoRoleDiskHold` checks for work before the retained volume (`internal/workflow/idle.go`).
 A close has no such exception: it deletes the Sandbox with any volume it holds.
@@ -12433,7 +12433,7 @@ A shim that refuses holds the pod again.
 Its detail starts with the first phrase above until the next pass.
 The pod's observation records that read as its newest.
 
-Where the notice names work that an earlier read found, ask nobody for a confirmation.
+The known-work step comes first: where the notice names work that an earlier read found, ask nobody for a confirmation.
 Do not infer that no work is known from `podHold.reason`.
 Have a role of the issue in the pod, other than the reviewer, push that work to `legion/<KEY>`.
 Start one first, as below, where none runs.
@@ -12449,7 +12449,7 @@ Once that role's turn ends and the pod is idle, read the pod's observation again
 The read caused by that start sends no notice.
 Wait for `lastEvidence` to record a role shim's refusal for this pod.
 Neither an unchanged observation nor a hold name shows that a shim was asked.
-After the work check above, ask a person then, or where no role of the issue can start in the pod.
+After the known-work step above, ask a person then, or where no role of the issue can start in the pod.
 Where the pod went or a later read found work, ask nobody.
 
 Outside the retained-volume exception, a pod no read can show stays until a person confirms that its workspace may go.
@@ -12473,7 +12473,7 @@ Two callers confirm, and each names the issue and the pod's uid:
 
   `--confirmed-by` and `--source` are optional here, and a confirmation with no `--confirmed-by` records `operator` as the person.
 
-After the work check above, the issue's architect asks the person in Dispatch where a role's shim refused the read.
+After the known-work step above, the issue's architect asks the person in Dispatch where a role's shim refused the read.
 The controller asks instead where the architect's copy ended with no delivery.
 It also asks where the role it started found no reader.
 The controller records each answer.
@@ -12520,13 +12520,14 @@ So a round over live roles never replaces the pod under an earlier confirmation:
 Such a pod goes at its idle release, once a confirmation given after its last turn stands.
 The controller therefore confirms once the pod is idle.
 The rule for a second confirmation uses the start and turn fence (`pods.ReleaseConfirmation.Holds`, `internal/pods/pods.go`).
-Compare each claim's `lastTurnStart` in `read_state` with the confirmation's `turnStart`.
+Compare each claim's `lastTurnStart` with the confirmation's `turnStart`.
+The controller reads `lastTurnStart` in `read_state`, and an operator reads it in `legion state --json`.
 A later `lastTurnStart` shows that the confirmation ended.
 So does a recorded `lastTurnStart` where the confirmation has no `turnStart`.
 Both fields name the same stored turn starts.
 
 The confirmation also ends when a claim starts with a start row above its `startedRow`.
-`read_state` shows no claim's start row.
+Neither `read_state` nor `legion state --json` shows a claim's start row.
 The absence of a later turn does not rule out a start that ran no turn.
 The operation's answer, described above, is authoritative for that fence.
 

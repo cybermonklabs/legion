@@ -8,9 +8,8 @@
 -- (runtime.ErrNoWorkspaceReader): no role shim answers the read and no launcher makes it. Such a
 -- decline holds the pod until a role of the issue starts a turn or a process again, the runtime holds
 -- another pod, or a person's confirmation holds, and no time ends it (pods.IdleDecline.Stands).
--- It preserves work an earlier read of the same pod found (recordDecline, keptWork).
--- Finding no reader does not show that the workspace is clean.
--- The reason check is written again whole, as
+-- It preserves work an earlier read of the same pod found (recordDecline, keptWork). Finding no
+-- reader does not show that the workspace is clean. The reason check is written again whole, as
 -- 20261123050533_idle_release_keeps_no_workspace wrote it, with the new reason added.
 --
 -- workspace_no_reader_observations is one row for each pod of an issue that no path could read

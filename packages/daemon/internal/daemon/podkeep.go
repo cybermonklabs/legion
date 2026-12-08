@@ -244,12 +244,12 @@ func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtim
 }
 
 // roundNoReaderFacts is what the two notices of a pod no path can read say of the round that kept
-// it (recordPodKept), between what the read found and what ends the keep: that the round ended
-// with no replacement and what it was opened for (keptEnded); where the read covered every head of
-// an unused disk a project's pause held (read.allHeads), that the pause held the pod; and the
-// launches that wait on the round (awaitsRoundPod), which cannot start until a replacement, in
-// place of the controller's update-stalled notice of a held pod that a waiting launch needs
-// (waitingLaunchKept). They follow ASD-STE100, as the notices do.
+// it (recordPodKept): that the round ended with no replacement and what it was opened for
+// (keptEnded); where the read covered every head of an unused disk a project's pause held
+// (read.allHeads), that the pause held the pod; and the launches that wait on the round
+// (awaitsRoundPod), which cannot start until a replacement, in place of the controller's
+// update-stalled notice of a held pod that a waiting launch needs (waitingLaunchKept). They follow
+// ASD-STE100, as the notices do.
 func roundNoReaderFacts(round, reasons string, read workspaceRead, group []supervise.Claim) []string {
 	stays := "The pod and its disk stay, and the roles keep working in the pod on its old image and settings."
 	if read.allHeads {

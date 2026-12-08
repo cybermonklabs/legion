@@ -6407,15 +6407,14 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 
 // podWaitDeclinedWords is what the controller is told of role of issue that waits on pod, the
 // issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
-// workflow.NoRoleDiskHold's answer): what the read of the workspace found, that the last read
-// failed (workflow.IdleHoldUnownedWorkspaceUnread), or that no path of the pod can read it
-// (workflow.IdleHoldUnownedWorkspaceNoReader), and what ends the wait. The words are for a wait of
-// an issue whose claims record no process in the pod and none waits on it, so no update round
-// opens, and the idle release, which reads the same decline by the same rule, holds the pod.
-// For a pod no path can read, it gives the read facts and links to the controller's and operator's
-// steps (noReaderSteps), as the notice of that pod does (record.WorkspaceNoReaderNotice).
-// The controller agent reads it in its session and people read it in its history, so it follows
-// ASD-STE100.
+// workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
+// (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found and what ends the wait.
+// For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the read's
+// facts and links to the controller's and operator's steps (noReaderSteps), as the notice of that
+// pod does (record.WorkspaceNoReaderNotice). The words are for a wait of an issue whose claims
+// record no process in the pod and none waits on it, so no update round opens, and the idle
+// release, which reads the same decline by the same rule, holds the pod. The controller agent
+// reads it in its session and people read it in its history, so it follows ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
@@ -6428,8 +6427,7 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
 	then := "Then the idle release reads the workspace again before it releases the pod. " +
 		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
-	switch hold {
-	case workflow.IdleHoldUnownedWorkspaceUnread:
+	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
 	}

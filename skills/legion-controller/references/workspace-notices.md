@@ -54,7 +54,7 @@ The records outlive the pod and decline.
 
 3. Read the observation of the notice's pod UID.
    `podHold.reason` never proves that no work is known.
-   If the notice names work, complete these steps:
+   If the notice names work, do this known-work step:
 
    - Ask nobody for a confirmation.
 
@@ -77,7 +77,7 @@ The records outlive the pod and decline.
    Then, or if no role can start there, ask as step 5 says.
    Where the pod went or a later read found work, ask nobody.
 
-5. Finish step 3's work check before asking a person.
+5. Finish step 3's known-work step first.
    Ask where step 3 sends you and a shim refused, or where step 4 says so.
    Use the ask form in `skill://legion-architect/references/wake-routing-steps.md#a-pod-no-reader-can-read` on the tree's root.
    Act on its answer as [A confirmation of a pod's release](#a-confirmation-of-a-pods-release) says.
@@ -119,7 +119,7 @@ It lets the daemon delete its disk, which can hold work nobody can trace.
 
 5. On a refusal, run it again only once its cause is gone.
    `409 POD_IN_TURN`: confirm once the pod is idle.
-   `409 POD_NOT_NO_READER`: no no-reader record, another decline, or retained work.
+   `409 POD_NOT_NO_READER`: no recorded no-reader read, another decline type, or retained work.
    `409 POD_UID_MISMATCH`: compare the UID with each claim's `locator.sandbox.podUid`.
    `503 POD_UNREAD`: the runtime cannot say which pod the issue has.
    `400 MISSING_FIELD`: give every required field.

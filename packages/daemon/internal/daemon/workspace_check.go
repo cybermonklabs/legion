@@ -548,15 +548,14 @@ func quotedEvidence(evidence []string) string {
 // kept is the work the decline on record holds for that pod (store.Store.DeclinedWorkOf), which
 // the store keeps on the row (store's recordDecline) and the notices name. It is read before the
 // decline's own transaction, so a decline written or deleted between the two can make the notices'
-// words stale; the store's
-// refusal of a confirmation (store.Store.ConfirmPodRelease, and at an act's decision
-// store.Store.PodReleaseConfirmationNow) reads the row itself. The record keeps each line of the
-// evidence as the store keeps a far side's text (storetext.FarSideErrorEnds), the bound the notices
-// quote it under (quotedEvidence), so neither the observation nor a read of the records carries
-// more of the pod's words than that. The store writes the record and queues the two notices once
-// for each pod (store's recordNoReader), so a second read of the same pod tells nobody and stands
-// as that observation's last read. role is the role the decline row names: the role read through,
-// else the issue's architect.
+// words stale; the store's refusal of a confirmation (store.Store.ConfirmPodRelease, and at an
+// act's decision store.Store.PodReleaseConfirmationNow) reads the row itself. The record keeps
+// each line of the evidence as the store keeps a far side's text (storetext.FarSideErrorEnds), the
+// bound the notices quote it under (quotedEvidence), so neither the observation nor a read of the
+// records carries more of the pod's words than that. The store writes the record and queues the
+// two notices once for each pod (store's recordNoReader), so a second read of the same pod tells
+// nobody and stands as that observation's last read. role is the role the decline row names: the
+// role read through, else the issue's architect.
 func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
 	kept store.DeclinedWork, facts ...string) (store.IdleReleaseDecline, error) {
 	reason := noReaderNotice(issue, act, noReader, kept, facts...)
