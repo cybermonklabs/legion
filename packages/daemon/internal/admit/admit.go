@@ -3493,10 +3493,11 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// row the root holds would not stop that: the line passes over a queued root
 				// holding one only where the mark is gone (record.Waiting). Nothing else reads
 				// the mark after the tree is open: a root with an opened lifecycle is no tree's
-				// to adopt whatever the mark says (workflow's RanAsRoot). The architect's first
-				// task below does not read the mark either: whether a hand-over carried the root
-				// in at its phase is the hand-over row of its generation, which the re-admission
-				// that carried it wrote (workflow.ArchitectStartOf says why the two agree here).
+				// to adopt whatever the mark says (workflow's RanAsRoot), and its own record
+				// says it is a root (record.ChildOpen). The architect's first task below does not
+				// read the mark either: whether a hand-over carried the root in at its phase is the
+				// hand-over row of its generation, which the re-admission that carried it wrote
+				// (workflow.ArchitectStartOf says why the two agree here).
 				issue.HandedOverFrom = ""
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)

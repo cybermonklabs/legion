@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -224,33 +225,35 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 // shows the child in, from the daemon's mirror of Dispatch's issues, and the daemon's own record
 // of the child, nil when it has never recorded one, as for every child of another project.
 //
-//	| Dispatch status of the child | daemon record of the child                          | open? |
-//	| ---------------------------- | --------------------------------------------------- | ----- |
-//	| done, icebox                 | any                                                 | no    |
-//	| any                          | outside the workflow (InWorkflow)                   | no    |
-//	| any                          | in verifying                                        | no    |
-//	| other than done or icebox    | none, or in the workflow and not in verifying       | yes   |
+//	| Dispatch status of the child       | daemon record of the child                                   | open? |
+//	| ---------------------------------- | ------------------------------------------------------------ | ----- |
+//	| done                               | any                                                            | no    |
+//	| icebox                             | any                                                            | no    |
+//	| backlog                            | none                                                           | yes   |
+//	| backlog                            | one whose phase is done or whose status left the workflow      | no    |
+//	| triage                             | none                                                           | yes   |
+//	| triage                             | one that left the workflow                                     | no    |
+//	| todo, in_progress, testing, …      | none, or one that is no tree of its own                        | yes   |
+//	| todo, in_progress, testing, …      | a tree of its own that has left the workflow                   | no    |
 //
 // A child the architect has filed and not released yet — backlog or triage, with no record of its
 // own — is open, because it is work of the parent that has still to happen: the parent's wait
-// therefore begins at its gate's opening, before the design-approved turn releases the wave. A
-// child the daemon records outside the workflow (InWorkflow) is closed whatever status the mirror
-// shows, an active one too: a tree ran the child and parked or finished it, so it holds nothing.
-// Which tree recorded it does not come into it.
+// therefore begins at its gate's opening, before the design-approved turn releases the wave. The
+// same two statuses on a child some tree of the daemon records are the opposite case, a child a
+// tree ran and parked or finished, which holds nothing. Which tree recorded it does not come into
+// it: a parked child holds nothing wherever it was parked, and reading it as open because another
+// tree parked it would hold its parent on work no tree will do.
 //
-// A reopened child holds the parent again once its record is back in the workflow: the mirror is
-// then read as above, so done and icebox still close it. A descendant that has become a tree of its
-// own — handed over, or recorded under its own key as its tree's root — follows the same rule.
+// A descendant that has become a tree of its own — handed over, or recorded under its own key as
+// its tree's root — is read by its own record whatever Dispatch shows: its run belongs to that
+// tree now, and it is open exactly while it is in the workflow there.
 //
-// An unknown mirror status does not close a child. Unless its record says it is outside the
-// workflow or in verifying, the safe reading is that the child still has work in it; a wait costs
-// a pass, and starting a parent too early costs its children's merges.
+// An unknown status is open. The safe reading of a status this daemon does not know is that the
+// child still has work in it; a wait costs a pass, and starting a parent too early costs its
+// children's merges.
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	switch child.Status {
 	case "done", "icebox":
-		return false
-	}
-	if recorded != nil && !InWorkflow(*recorded) {
 		return false
 	}
 	// A child whose own close waits in verifying has merged its work, which is on the base already, so
@@ -262,14 +265,37 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	if recorded != nil && recorded.Phase == phase.Verifying {
 		return false
 	}
-	return true
+	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
+		return InWorkflow(*recorded)
+	}
+	switch child.Status {
+	case "backlog", "triage":
+		return recorded == nil || InWorkflow(*recorded)
+	default:
+		return true
+	}
+}
+
+// closedByRecord says whether the daemon's own record of a child closes it before ChildOpen reads
+// the status that the mirror shows (childWaits). The record closes a child that is outside the
+// workflow (InWorkflow). The mirror can lag the daemon's own close of a child and still show an
+// active status. That close changes neither the record's Dispatch status (Issue.DispatchStatus)
+// nor its sequence (Issue.LastDispatchSeq). A mirror row that is ahead of the record
+// (Issue.Behind) and shows another status can be a reopen that intake has not applied yet. The
+// boot listing or the controller tick's re-read can write such a row before intake applies the
+// event. So the record does not close that child, and ChildOpen judges it. A row ahead of the
+// record with the same status carries no newer status, so the record still closes the child.
+func closedByRecord(row DispatchIssueRow, child *Issue) bool {
+	return child != nil && !InWorkflow(*child) && !(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
 }
 
 // childWaits is the children-first judgement of one admission pass: for each parent of children,
 // the open Dispatch children under it (ChildOpen), by parent key. A parent with none has no
 // entry, so the map is exactly the set of issues whose own first phase waits. children is what
 // the mirror says hangs under each parent (Store.DispatchChildren) and pass the records the pass
-// already holds (passChain.own) with the chain it walks.
+// already holds (passChain.own) with the chain it walks. Before ChildOpen reads a child's row,
+// childWaits skips each child that its own record closes (closedByRecord), since the mirror can
+// lag the daemon's own close of a child.
 //
 // Nothing here is stored. The wait ends when every open child is released and leaves the
 // workflow, is closed, is moved to icebox, is moved to another parent, or is moved out from
@@ -308,7 +334,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			} else if found, ok := own[row.Key]; ok {
 				child = &found
 			}
-			if !ChildOpen(row, child) {
+			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
 			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child),

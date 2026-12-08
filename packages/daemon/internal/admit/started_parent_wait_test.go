@@ -503,8 +503,10 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 }
 
 // A same-tree child's recorded close ends a started parent's wait even while the mirror still
-// shows testing. The active child is the control; a real reopen restores its workflow record in
-// the next generation and holds the parent again.
+// shows testing: the daemon's own close changes neither the record's Dispatch status nor its
+// sequence. The active child is the control. A newer mirror reading with the same status keeps the
+// parent released. A mirror reading of the reopen holds the parent again before intake applies the
+// reopen's event, and that event restores the child's workflow record in the next generation.
 func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -532,10 +534,10 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	}
 
 	closed := issue(t, pool, spChild)
-	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
-	closed.LastDispatchSeq = 2
+	closed.Phase, closed.Status = phase.Done, "done"
 	putIssue(t, pool, closed)
-	// Leave the mirror at testing: only the daemon's record has taken the close.
+	// The daemon's own close keeps the record's Dispatch status (testing) and sequence (1), and
+	// the mirror still shows testing.
 	spPass(t, pool, admission)
 
 	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil ||
@@ -548,7 +550,29 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		t.Fatalf("the parent's starts after its child's recorded close = %+v, want implementing's held task waiting for a slot", got)
 	}
 
+	// Dispatch moved on with the same status, as a comment moves it.
+	spMirror(t, pool, spChild, "testing", spParent, 2)
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+		t.Fatalf("the parent after a newer mirror reading of the same status = phase %s, held start %+v; want implementing and no held start",
+			got.Phase, got.ChildrenWait)
+	}
+	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer ||
+		got[0].task != heldTask || !got[0].needsSlot {
+		t.Fatalf("the parent's starts after a newer mirror reading of the same status = %+v, want implementing's one held task waiting for a slot", got)
+	}
+
+	// A read of Dispatch writes the reopen to the mirror before intake applies its event.
 	spMirror(t, pool, spChild, "todo", spParent, 3)
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+		t.Fatalf("the parent after the mirror showed its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
+			got.Phase, got.ChildrenWait, spChild)
+	}
+
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 3, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
 

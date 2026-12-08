@@ -4792,10 +4792,9 @@ project=$(jq -r '.daemon.project' state.json)
 curl -sSf -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues?project=$project" > issues.json
 jq -r --slurpfile listed issues.json '.issues as $I
   | def live($r): $r != null and $r.phase != "done" and (($r.status | IN("triage", "icebox", "backlog", "done")) | not);
-    def open($c): $I[$c.key] as $r
-      | if ($c.status | IN("done", "icebox")) then false
-      elif $r != null and (live($r) | not) then false
-      elif $r != null and $r.phase == "verifying" then false
+    def open($c): if ($c.status | IN("done", "icebox")) then false
+      elif $I[$c.key].tree == $c.key then live($I[$c.key])
+      elif ($c.status | IN("backlog", "triage")) then $I[$c.key] == null or live($I[$c.key])
       else true end;
   (reduce ($listed[0][] | select(.parent != null and open(.))) as $c ({}; .[$c.parent] += [$c.key])) as $open
   | .issues[] | $I[.tree // ""] as $root
@@ -4804,9 +4803,6 @@ jq -r --slurpfile listed issues.json '.issues as $I
       and $open[.key] != null)
   | "\(.key) \(.phase) tree=\(.tree) open=\($open[.key] | join(","))"' state.json
 ```
-
-Any recorded child outside `live` or in `verifying` is closed despite an open Dispatch status, including one handed over to another tree.
-A reopened child whose record is back in the workflow follows Dispatch's status again.
 
 The read takes each child's status from Dispatch, where the pass takes it from the daemon's copy of Dispatch's issues (`record.Store.DispatchChildren`), which a boot's listing of the project refreshes: a child filed since the daemon last listed is in the read, and reaches the pass once the deploy's boot has listed it.
 
