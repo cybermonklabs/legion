@@ -342,7 +342,7 @@ func holdsMark(tree *pmdoc.Node, kind MarkKind, id string) bool {
 	found := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		for _, mark := range node.Marks {
-			if mark.Type == string(kind) && mark.Attrs["id"] == id {
+			if markID, held := mark.Attrs.ID().Get(); mark.Type == string(kind) && held && markID == id {
 				found = true
 			}
 		}

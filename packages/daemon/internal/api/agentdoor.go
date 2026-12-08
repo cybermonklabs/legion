@@ -13,11 +13,19 @@ import (
 // Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
 // project controller is no role here, so the controller's own agent cannot be named at all
 // (claim.IsBuiltin, whose six roles the controller is not one of). The six actions take the same
-// three members, so they take one type.
+// members, so they take one type.
+//
+// Claim, from the agent-door-claim contract entry, names the agent by its claim token: two claims
+// of one issue can hold one role (record.WorkerClaim), and the issue and the role reach the one
+// that works the role's step, while a notice of provider errors can name the other
+// (record.Notice.Claim). It
+// must be a claim of Issue that holds Role. Without it the request reaches the worker on the role's
+// step, as it did before that entry; a daemon below it refuses the member as unknown.
 type ClaimRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Role    string `json:"role"`
+	Claim   string `json:"claim,omitempty"`
 }
 
 // agentAction is one of the six agent actions in the words its own refusals name it by, which
@@ -90,15 +98,18 @@ type agentAction struct {
 
 // claimTarget is the claim of the agent an action of the agent door named, read and
 // authenticated: the machine to run the effect on, the issue and role the caller spelled, which
-// the route logs as the caller named them, and by, who the caller is — the project's controller,
+// the route logs as the caller named them, by, who the caller is — the project's controller,
 // supervise.SuspendedByController — which is the source its suspension records and what decides
-// which suspensions refuse it (supervise.Claim.HeldAgainst).
+// which suspensions refuse it (supervise.Claim.HeldAgainst), and request, the caller's request
+// carrying the step's standing, which the two recoveries run on (agentDoor, claimFreshSession,
+// claimCompact).
 type claimTarget struct {
 	machine *supervise.Machine
 	token   claim.Token
 	issue   string
 	role    claim.Role
 	by      supervise.SuspendSource
+	request *http.Request
 }
 
 // agentDoor is the door all six agent actions come through — the two recoveries
@@ -126,10 +137,18 @@ type claimTarget struct {
 // a suspension at this door (agentAction.controllerPassesHold).
 //
 // The controller is refused its own agent here and nowhere else: the token is the claim of the
-// agent that works the role's step of the issue (workerToken), which the issue's role names, and
-// no issue's role spells the controller's token (claim.ControllerToken), so a role this check
-// takes can never name it. That claim is read from the record once the grant is the
-// controller's, so nothing of any claim is read for another grant.
+// agent that works the role's step of the issue (workerToken), which the issue's role names, or
+// the claim the body names, which must be an agent's claim of the issue (claim.AgentToken refuses
+// the controller's name); no issue's role spells the controller's token (claim.ControllerToken),
+// so neither can name it. That claim is read from the record once the grant is the controller's,
+// so nothing of any claim is read for another grant.
+//
+// For the step's worker, compaction and fresh session check that the claim still works the
+// step (worksStep, supervise.Standing). The machine checks under its lock before acting,
+// except that a fresh session's suspension checks before cancelling a start in flight.
+// If the step moved, the check refuses with ErrStepLeft.
+// A claim the body names must hold the role the body names (409 CLAIM_NOT_OF_ROLE). One
+// that is not the step's worker does not depend on which claim works the step.
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
 	var req ClaimRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -147,6 +166,17 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 			roleList(), op.invalidRole))
 		return claimTarget{}, false
 	}
+	// The claim the body names is judged by its form here, with the body's other fields: that form
+	// reads nothing of any claim. The record is read only below the controller's grant.
+	if req.Claim != "" {
+		_, agent, cut := claim.Token(req.Claim).Cut()
+		if of, err := claim.AgentToken(s.project, req.Issue, agent); !cut || err != nil || of != claim.Token(req.Claim) {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_CLAIM", fmt.Sprintf(
+				"claim %s is no claim of %s: name the token of an agent of the issue, as a notice names it, or leave claim out to reach the claim that works the %s's step",
+				req.Claim, req.Issue, role))
+			return claimTarget{}, false
+		}
+	}
 	grant, ok := s.redeem(w, r, req.GrantID)
 	if !ok {
 		return claimTarget{}, false
@@ -155,11 +185,15 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", op.name+" requires a controller grant")
 		return claimTarget{}, false
 	}
-	token, err := s.workerToken(r.Context(), req.Issue, role)
+	worker, err := s.workerToken(r.Context(), req.Issue, role)
 	if err != nil {
 		s.logFailure("api: build the claim token of "+op.name, "issue", req.Issue, "role", req.Role, "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_TOKEN_FAILED", err.Error())
 		return claimTarget{}, false
+	}
+	token := worker
+	if req.Claim != "" {
+		token = claim.Token(req.Claim)
 	}
 	by := supervise.SuspendedByController
 	m, supervised := s.supervisor.Machine(token)
@@ -167,13 +201,25 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
-	if !op.controllerPassesHold {
-		if err := m.View().HeldAgainst(by); err != nil {
-			s.refuseHold(w, r, token, op, by, err, nothingChanged)
+	if req.Claim != "" || !op.controllerPassesHold {
+		view := m.View()
+		if req.Claim != "" && view.Claim.Role != role {
+			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Claim.Role, req.Issue, role))
 			return claimTarget{}, false
 		}
+		if !op.controllerPassesHold {
+			if err := view.HeldAgainst(by); err != nil {
+				s.refuseHold(w, r, token, op, by, err, nothingChanged)
+				return claimTarget{}, false
+			}
+		}
 	}
-	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by}, true
+	request := r
+	if token == worker {
+		request = r.WithContext(supervise.Standing(r.Context(), s.worksStep(req.Issue, role, token)))
+	}
+	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }
 
 // roleList names Legion's six roles, in claim.Roles' order: the roles this door and the operator's
