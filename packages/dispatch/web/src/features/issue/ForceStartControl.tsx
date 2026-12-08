@@ -6,7 +6,7 @@ import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
-import { FORCE_START, whoAmIScopesQueryKey } from "../settings/dispatch-scope-choices";
+import { FORCE_START, READ_ONLY, whoAmIScopesQueryKey } from "../settings/dispatch-scope-choices";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -19,7 +19,7 @@ export function ForceStartControl({ issueKey }: { issueKey: string }): ReactNode
   if (
     !callerScopes.isSuccess ||
     !callerScopes.data.includes(FORCE_START.id) ||
-    callerScopes.data.includes("read")
+    callerScopes.data.includes(READ_ONLY.id)
   )
     return null;
   return <ForceStartAction issueKey={issueKey} key={issueKey} />;

@@ -365,7 +365,11 @@ export class OneRequestPerWriteError extends Error {
 
 /**
  * Makes `attempt` under `key`, the person's action's name, until Dispatch decides it. Each attempt
- * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict - the
+ * is held to `first.deadlineMs` of silence, the budget of the write's first request as known when
+ * the attempt starts (`planned`, else the request the first attempt told), or to
+ * `KEYED_SEND_ATTEMPT_MS` where no such request names one, an unplanned write's first attempt
+ * among them. The bound is on silence, not on the attempt's total time: a transfer that keeps
+ * moving is never cut off. An attempt that ends without Dispatch's verdict - the
  * connection failed (`NetworkError`), the attempt went silent (`RequestTimeoutError`), a 2xx was
  * not JSON (`UnreadableAnswerError`), the person's session lapsed (`401`, told to `unauthorized`),
  * or Dispatch answered a 5xx, a 408, a 429 or `409 KEY_IN_FLIGHT` (`retriesUnderKey`) - is made

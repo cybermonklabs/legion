@@ -17,6 +17,7 @@ import { gatedWrite } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
+import { DispatchClient } from "../dispatch-http";
 
 const ID = "01234567-0000-4000-8000-000000000001";
 const PATH = "/api/v2/issues/CORE-1/force-start-requests";
@@ -148,6 +149,69 @@ function execute(
     },
     fetchImpl,
     signal: extra.signal,
+  });
+}
+
+for (const outcome of outcomes) {
+  test(`the command exposes only declared ${outcome.state} create fields from a newer server`, async () => {
+    const dispatch = fakeDispatchFetch({
+      handler: (call) =>
+        Response.json(
+          {
+            ...outcome,
+            outcome: "invented",
+            ...(outcome.state === "pending"
+              ? { generation: 99, code: "INVENTED", message: "Not a decision." }
+              : {}),
+          },
+          {
+            status: 201,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: call.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "" },
+          }
+        ),
+    });
+    const result = await execute(dispatch.fetchImpl);
+    expect(result.details).toEqual(outcome);
+    expect(result.refused).toBe(outcome.state !== "started");
+  });
+
+  test(`recovery preserves the request and act while normalizing its ${outcome.state} result`, async () => {
+    const authorized: ForceStartRequest = {
+      ...request,
+      actor: {
+        kind: "user",
+        id: "operator@example.com",
+        proven: true,
+        act: {
+          session: "operator-session",
+          session_proven: true,
+          token_id: ID,
+          token_name: "Force start operator",
+          scopes: ["person", "approve", "p0"],
+        },
+      },
+    };
+    const dispatch = fakeDispatchFetch({
+      handler: () =>
+        Response.json({
+          request: authorized,
+          result: outcome.state === "pending" ? null : { ...outcome, outcome: "invented" },
+          outcome: "started",
+          generation: 99,
+        }),
+    });
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential(fixtureSecret("dsp")),
+      dispatch.fetchImpl
+    );
+    expect(await client.forceStartRequest("CORE-1", ID)).toEqual({
+      request: authorized,
+      result: outcome.state === "pending" ? null : outcome,
+    });
+    const result = await execute(dispatch.fetchImpl, { args: { issue: "CORE-1", request: ID } });
+    expect(result.details).toEqual(outcome);
+    expect(result.refused).toBe(outcome.state !== "started");
   });
 }
 

@@ -11,6 +11,7 @@ import type { GraphNode, NodeStateInput, PointerInput } from "./dispatch-api.gen
 import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_ISSUE_READ_EVENTS,
+  FORCE_START_REQUEST_WINDOW_MS,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
   MARKDOWN_DOCUMENT_MAX_BYTES,
@@ -1368,7 +1369,7 @@ export const dispatchToolSpecs = [
     description:
       "Request Force start for one eligible run using the explicit force-start scope. " +
       "Bypasses only the admission ceiling and measured capacity signals, not design approval, dependencies or other prerequisites. " +
-      "Changes neither board rank nor merge preference. Waits up to 60 seconds for the daemon. " +
+      `Changes neither board rank nor merge preference. Waits up to ${FORCE_START_REQUEST_WINDOW_MS / 1000} seconds for the daemon. ` +
       "Prints the request id and state. Exits 0 only on started. Refused prints its code and prerequisite. " +
       "Pending reports no outcome and prints the recovery command. " +
       "Use --request to read an existing request without creating another. " +

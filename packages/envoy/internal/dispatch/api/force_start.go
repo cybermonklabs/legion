@@ -156,6 +156,10 @@ func (s *server) recordForceStart(ctx context.Context, key string, caller, actor
 	return request, nil
 }
 
+func errForceStartRequestNotFound() error {
+	return errorf(apicode.ForceStartRequestNotFound, "Force start request not found for this issue")
+}
+
 func readForceStart(ctx context.Context, q queryer, key, id string) (model.ForceStartRequestState, error) {
 	var state model.ForceStartRequestState
 	var actorJSON []byte
@@ -173,7 +177,7 @@ func readForceStart(ctx context.Context, q queryer, key, id string) (model.Force
 		&request.Labels, &actorJSON, &request.CredentialKind, &request.Scopes, &request.CreatedAt, &request.Deadline,
 		&decisionState, &generation, &code, &message)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return state, errorf(apicode.ForceStartRequestNotFound, "Force start request not found for this issue")
+		return state, errForceStartRequestNotFound()
 	}
 	if err != nil {
 		return state, fmt.Errorf("read Force start request: %w", err)
@@ -195,7 +199,7 @@ func (s *server) forceStartForRequest(r *http.Request, id string) (model.ForceSt
 	}
 	// A malformed opaque id is absent, never a PostgreSQL input error.
 	if _, err := uuid.Parse(id); err != nil {
-		return model.ForceStartRequestState{}, errorf(apicode.ForceStartRequestNotFound, "Force start request not found for this issue")
+		return model.ForceStartRequestState{}, errForceStartRequestNotFound()
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -324,7 +328,7 @@ func (s *server) replayForceStartDecision(w http.ResponseWriter, r *http.Request
 	// The publisher is authorized above by its own-project daemon credential, not by person
 	// visibility, so the replay reads the stored result as the first publication wrote it.
 	if _, err := uuid.Parse(point.RequestID); err != nil {
-		writeError(w, r, apicode.ForceStartRequestNotFound, "Force start request not found for this issue")
+		s.writeHandlerError(w, r, errForceStartRequestNotFound())
 		return
 	}
 	state, err := readForceStart(r.Context(), s.deps.Store.Pool, r.PathValue("key"), point.RequestID)
@@ -371,7 +375,7 @@ func (s *server) putForceStartDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("request_id")
 	if _, err := uuid.Parse(id); err != nil {
-		writeError(w, r, apicode.ForceStartRequestNotFound, "Force start request not found for this issue")
+		s.writeHandlerError(w, r, errForceStartRequestNotFound())
 		return
 	}
 	result, err := s.storeForceStartDecision(r.Context(), r.PathValue("key"), id, writer, input)

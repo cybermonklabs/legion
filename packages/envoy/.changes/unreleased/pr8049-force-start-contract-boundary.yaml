@@ -4,3 +4,5 @@ body: |-
   Refusals require a prerequisite code and message. Pending reports no outcome.
   Keep explicit grant persistence independent of the HTTP domain model without changing its audit response or seed outcomes.
 time: 2026-12-08T12:18:53Z
+custom:
+    Issue: pr8049

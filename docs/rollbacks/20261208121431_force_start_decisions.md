@@ -1,4 +1,4 @@
-20261208121431_force_start_decisions adds the table `force_start_decisions`, with one immutable decision per Dispatch Force start request id, and the outbox kind `force_start_publish`, which publishes that decision to Dispatch.
+20261208121431_force_start_decisions adds the table `force_start_decisions`, with one immutable decision per Dispatch Force start request id, and the outbox kind `force_start_publish`, which publishes that decision to Dispatch ([Rolling back Force start decisions](#rolling-back-force-start-decisions)).
 The table's checks refuse a decision whose request id, project or issue in its JSON is absent, null or different from the row's columns, whose action is not `force-start`, or whose result state is not `started` or `refused`.
 A trigger refuses every update and delete of a decision.
 The migration does not change the run-permit columns.

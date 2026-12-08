@@ -4,3 +4,5 @@ body: |-
   AskGate reviews creates and keyed retries, but not request recovery reads.
   The Dispatch skill describes the explicit grant and capacity-only exception.
 time: 2026-12-08T12:18:53Z
+custom:
+    Issue: pr8049

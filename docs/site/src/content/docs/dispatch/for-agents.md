@@ -86,7 +86,7 @@ The person ends a sign-in in the list on the same page.
 
 `force-start` is the independent capacity-override permission for one eligible run.
 It grants neither `person` nor `p0`, and requires neither.
-The scope alone adds no start operation.
+The scope alone authorizes creating a Force start request; only the project's daemon decides whether the run starts.
 A read-only credential cannot hold it.
 No generic browser, broker or personal-token default grants it.
 

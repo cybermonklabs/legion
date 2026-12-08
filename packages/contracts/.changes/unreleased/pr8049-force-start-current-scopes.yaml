@@ -4,3 +4,5 @@ body: |-
   grants, separate from historical act.scopes. Describe the configured owner seed and holder-only
   delegation without adding force-start to any default grant set.
 time: 2026-12-08T09:34:14Z
+custom:
+    Issue: pr8049

@@ -4,3 +4,5 @@ body: |-
   Only a current holder can delegate it. Browser, broker and personal-token defaults do not grant it,
   read-only credentials cannot hold it, and historical act.scopes stays unchanged.
 time: 2026-12-08T09:34:14Z
+custom:
+    Issue: pr8049

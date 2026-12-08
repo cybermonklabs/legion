@@ -230,6 +230,52 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 	})
 }
 
+func TestCookieForceStartGrantIsConsistentWithinARequestAndFreshOnTheNext(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	if _, err := database.SeedForceStartOwner(t.Context(), forceStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	// Revoke between the route's authentication and its real me response. This
+	// request keeps its authorization snapshot; the next one must see revocation.
+	mux := http.NewServeMux()
+	found := false
+	for _, route := range served.routes() {
+		if route.Method != http.MethodGet || route.Pattern != "/api/v2/me" {
+			continue
+		}
+		found = true
+		me := route.Handler
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			if !served.requireAuthenticated(w, r) {
+				return
+			}
+			if _, err := database.Pool.Exec(r.Context(), `delete from explicit_scope_grants where person = $1`, forceStartOwner); err != nil {
+				t.Fatal(err)
+			}
+			me(w, r)
+		}
+		mux.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
+	}
+	if !found {
+		t.Fatal("GET /api/v2/me is not mounted")
+	}
+	first := dispatchRequest(t, mux, http.MethodGet, "/api/v2/me", nil, forceStartOwner)
+	requireTaken(t, "read the already-authenticated request", first, http.StatusOK)
+	snapshot := decodeBody[meV2](t, first)
+	if snapshot.Kind != "user" || snapshot.Person == nil || *snapshot.Person != forceStartOwner ||
+		!slices.Contains(snapshot.Scopes, model.ScopeForceStart) {
+		t.Fatalf("the request lost its authenticated person or grant after revocation: %+v", snapshot)
+	}
+	next := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me", nil, forceStartOwner)
+	requireTaken(t, "read a fresh request after revocation", next, http.StatusOK)
+	current := decodeBody[meV2](t, next)
+	if current.Kind != "user" || current.Person == nil || *current.Person != forceStartOwner ||
+		slices.Contains(current.Scopes, model.ScopeForceStart) {
+		t.Fatalf("the next request lost its person or retained the revoked grant: %+v", current)
+	}
+}
+
 func forceStartState(t *testing.T, rig *brokerTokenRig) string {
 	t.Helper()
 	var state string

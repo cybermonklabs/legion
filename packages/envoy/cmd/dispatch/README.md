@@ -7817,7 +7817,6 @@ The request and decision tables are additive.
 An image rollback leaves them and their stored decisions in place, although an older server has no recovery endpoint.
 A pre-feature daemon may ignore the additive request event, but Dispatch never reports that acknowledgement as a start.
 Successful starts require a daemon that implements the durable decision protocol.
-This server transport adds no daemon admission implementation, command or browser Force start action.
 Clients of this protocol must treat pending and refused as non-success, and retain a pending request's id for recovery.
 
 **Stopping an agent turn.**

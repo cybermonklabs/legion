@@ -16,4 +16,4 @@ body: |-
   follow docs/rollbacks/20261208121431_force_start_decisions.md and keep committed decisions.
 time: 2026-12-08T12:18:22Z
 custom:
-    Issue: force-start
+    Issue: pr8049

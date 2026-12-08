@@ -9,4 +9,7 @@ The architect and the planner write an estimate on each plan task they write, it
 
 `legion-controller/references/admission.md` says that Dispatch orders the waiting line, returned work first in each band, and that `admission.rank.unread` says why the daemon starts nothing from the line when it has no current decision.
 
-The Dispatch skill defines Force start's explicit scope, configured-owner seed, delegation and outcome recovery. Legion's admission and prioritization references and the controller role prompt point to that rule instead of treating P0 as capacity permission. The concepts guide describes persistent run permits and the scoped operation. Force start bypasses only the ceiling and measured signals, not design approval, dependencies, project pauses or other prerequisites, and changes neither board rank nor merge preference.
+The Dispatch skill defines Force start's explicit scope, configured-owner seed, delegation and outcome recovery.
+Legion's admission and prioritization references and the controller role prompt point to that rule instead of treating P0 as capacity permission.
+The concepts guide describes persistent run permits and the scoped operation.
+Force start bypasses only the ceiling and measured signals, not design approval, dependencies, project pauses or other prerequisites, and changes neither board rank nor merge preference.

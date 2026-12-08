@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -103,11 +104,7 @@ func TestForceStartGrantsListsEveryStoredHolderWithOnlyAuditFields(t *testing.T)
 
 func requireJSONFields(t *testing.T, got map[string]json.RawMessage, fields ...string) {
 	t.Helper()
-	keys := make([]string, 0, len(got))
-	for key := range got {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(got))
 	slices.Sort(fields)
 	if !slices.Equal(keys, fields) {
 		t.Fatalf("wire fields=%v, want exactly %v", keys, fields)

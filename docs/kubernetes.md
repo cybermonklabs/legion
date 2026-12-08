@@ -14504,6 +14504,31 @@ A daemon on `dispatch_token_file` publishes nothing, so there the key changes no
 Turning it off takes effect at the next boot, whose publication clears the session.
 A release before the key refuses it (`unknown key controller_p0`), so a rollback to such a release takes the key out of `legion.yaml` first.
 
+#### Force start
+
+`legion issue force-start <KEY>` requests a new run outside capacity.
+The command invokes `dispatch force-start --issue <KEY>`, so it runs on any host whose `dispatch` command reaches Dispatch.
+The caller must hold the explicit `force-start` scope.
+An operator bearer or worker grant does not replace that scope.
+Refused and pending requests exit nonzero.
+Keep the printed request id and use the printed Dispatch recovery command when the result is pending.
+
+Only the project's daemon decides whether the run starts.
+The project must name its daemon in Dispatch.
+The daemon must use `dispatch_token_broker` with its own `legion-daemon:<PROJECT>` session and `legion-status`.
+Shared-token mode (`dispatch_token_file`) cannot start or publish a new Force start decision.
+Force start bypasses the ceiling and measured signals only.
+Pause, workflow membership, dependencies, the applicable design gate, tree lifecycle and intake holds still apply.
+The operation changes no board rank, numeric classification or merge preference.
+A root's architect can start to produce its design.
+A member's first phase still waits for its tree's required design gate.
+An already-started run is not a new Force start.
+
+A decision committed within the request window remains valid after its deadline.
+Retries and restarts return that decision without starting another run.
+Publication can continue through a later project pause.
+Before rollback, follow [the decision migration's guide](rollbacks/20261208121431_force_start_decisions.md).
+
 #### The daemon's own Envoy credential: no `envoy_token_file`
 
 A daemon under `runtime: kubernetes` may leave `envoy_token_file` out where `runtime.kubernetes.agent_secrets.exchange_audience` is set (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`).

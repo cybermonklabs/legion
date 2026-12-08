@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -97,7 +96,7 @@ func TestForceStartRollsBackPermitTaskDecisionAndPublicationOnFailure(t *testing
 func forceLostPlan(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		version := record.PlanVersion{Issue: forceTarget, Generation: 1, Version: 1, ArtifactID: "lost-role-plan", Source: record.PlanSourceOwner, GivenBy: claim.Token("legion-legion-legion-940-architect"), GivenAt: fixedNow}
+		version := record.PlanVersion{Issue: forceTarget, Generation: 1, Version: 1, ArtifactID: "lost-role-plan", Source: record.PlanSourceOwner, GivenBy: architectClaim(t, forceRoot), GivenAt: fixedNow}
 		tasks := []record.PlanTask{{Issue: forceTarget, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}}
 		steps := []record.PlanStep{{Issue: forceTarget, Generation: 1, Task: "a", Position: 1, Role: "checker", Type: "testing"}, {Issue: forceTarget, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation"}}
 		if err := record.NewStore().PutPlan(t.Context(), tx, version, tasks, steps); err != nil {

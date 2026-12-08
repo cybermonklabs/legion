@@ -1232,8 +1232,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
+	// The row's request context is made once, with lazy cookie-caller resolution, transaction
+	// tracking and its calls to GitHub tagged as the API's (routeContext).
 	handler = s.decideBrokerToken(routeContext(handler))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
@@ -1307,11 +1307,17 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it.
+// request: transaction tracking, GitHub's API caller tag, and a lazy cookie-caller cell.
+// Only absent or blank Authorization gets a cookie-caller cell; resolution stays lazy.
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
+		ctx := githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)
+		if _, decided := ctx.Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			if _, present := auth.BearerToken(r); !present {
+				ctx = context.WithValue(ctx, resolvedCallerKey{}, new(cookieCaller))
+			}
+		}
+		handler(w, r.WithContext(ctx))
 	}
 }
 
@@ -1545,6 +1551,13 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// cookieCaller is one request's lazy resolution, including an identity or store error.
+// It uses the existing caller context key without replacing an already-decided caller.
+type cookieCaller struct {
+	once sync.Once
+	resolvedCaller
+}
+
 // optionalActor resolves the request's caller. The authentication scheme decides the credential
 // before anything reads a token: RFC 9449 Section 7.2 refuses a DPoP-bound token presented under
 // any other scheme, so a broker-issued token reaches Dispatch under DPoP alone and a DPoP
@@ -1558,6 +1571,12 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// resolve it (decideBrokerToken), which is why a refusal rides along — a proof spent on
 	// the first resolution cannot answer the second.
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
+		return caller.actor, caller.human, caller.err
+	}
+	if caller, ok := r.Context().Value(resolvedCallerKey{}).(*cookieCaller); ok {
+		caller.once.Do(func() {
+			caller.actor, caller.human, caller.err = s.cookieActor(r)
+		})
 		return caller.actor, caller.human, caller.err
 	}
 	presented, token := s.credentialOf(r)
@@ -1584,6 +1603,12 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		accesslog.Note(r.Context(), accesslog.KindToken, *actor.Owner)
 		return actor, false, nil
 	}
+	return s.cookieActor(r)
+}
+
+// cookieActor resolves a sign-in and its live grant. routeContext memoizes this on the
+// request only when optionalActor first needs it; the next request reads the grant anew.
+func (s *server) cookieActor(r *http.Request) (model.Actor, bool, error) {
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
 	if s.deps.Identity == nil {
 		return model.Actor{}, false, errorf(apicode.IdentityError, "identity service unavailable")
@@ -2028,14 +2053,13 @@ func resultsOnlyRequest(r *http.Request) bool {
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method). It is built once, at its first refusal, from the declarations themselves, which
-// are all in routeRegistry before any request: so it names every such route a running Dispatch
-// declares, and no other. Only a route file states ResultsScope, so every route it names is a
-// /api/v1 route, and no /api/v2 route serves a results token.
+// the ResultsScope routes, in mount order, and the authenticated Force start grant inventory.
+// The results list is built once from the declarations, which are whole before any request.
+// The inventory is a separate audit-read exception, not a route on the results list.
 var resultsOnlyRefusal = sync.OnceValue(func() string {
 	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
-		strings.Join(declaredRouteNames(func(route routeDecl) bool { return route.ResultsScope }), ", ") + "): nothing ran"
+		strings.Join(declaredRouteNames(func(route routeDecl) bool { return route.ResultsScope }), ", ") +
+		") and GET /api/v2/force-start-grants: nothing ran"
 })
 
 // declaredRouteNames is "<method> <pattern>" of every declared route that states, by pattern and

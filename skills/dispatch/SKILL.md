@@ -173,5 +173,7 @@ Write ids whole.
 
 - A person signs a session in (`dispatch login --help`); else a personal token from **Settings → Agent tokens**, as `DISPATCH_TOKEN` or `dispatch.token` in the session's `envoy.json`.
 
-- `GET /api/v1` lists every route; never guess one.
+- `GET /api/v2` lists that version's routes; `GET /api/v1` lists the older version's routes.
+  Never guess a route.
+  The raw `dispatch api` command accepts only `/api/v1` paths; use a named command for a v2-only operation.
   Branch on an error's `code`, not its text.

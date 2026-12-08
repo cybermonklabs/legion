@@ -6,3 +6,5 @@ body: |-
   resolution, explicit delegation, the absence of default and read-only grants, and the distinction
   from historical act.scopes. Boot logs whether an owner is configured without logging its identity.
 time: 2026-12-08T09:34:14Z
+custom:
+    Issue: pr8049

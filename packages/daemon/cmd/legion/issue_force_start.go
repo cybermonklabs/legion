@@ -23,14 +23,14 @@ func newIssueForceStartCommand(stdout, stderr io.Writer) *cobra.Command {
 			child := exec.CommandContext(cmd.Context(), "dispatch", "force-start", "--issue", args[0])
 			child.Stdin, child.Stdout, child.Stderr = os.Stdin, stdout, stderr
 			procgroup.Configure(child)
-			err := procgroup.Run(child, procgroup.NoReaper)
-			if child.ProcessState != nil {
-				if code := procgroup.ExitStatus(child.ProcessState); code != 0 {
-					return exitCode(code)
-				}
-				return nil
+			status, err := ghRunStatus("dispatch", procgroup.Run(child, procgroup.NoReaper))
+			if err != nil {
+				return err
 			}
-			return err
+			if status != 0 {
+				return exitCode(status)
+			}
+			return nil
 		},
 	}
 }

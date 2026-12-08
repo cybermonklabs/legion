@@ -55,7 +55,7 @@ func (s *server) forceStartRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if decision == nil || decision.Result.Issue != key || decision.Request.Project != s.dispatchProject {
 		if applied.Refusal != nil {
-			s.writeFailure(w, r, applied.Refusal.Status, applied.Refusal.Code, applied.Refusal.Message)
+			s.writeRefusal(w, r, applied.Refusal)
 			return
 		}
 		s.writeFailure(w, r, http.StatusConflict, "FORCE_START_UNAVAILABLE", "no authoritative Force start decision was recorded")

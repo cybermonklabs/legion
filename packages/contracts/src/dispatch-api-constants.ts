@@ -37,6 +37,9 @@ import { outage } from "./http-status";
  * server reads this as contracts.ForceStartRequestWindow. */
 export const FORCE_START_REQUEST_WINDOW_MS = 60_000;
 
+/** The Force start server window plus the client's transport margin. */
+export const FORCE_START_CLIENT_DEADLINE_MS = FORCE_START_REQUEST_WINDOW_MS + 15_000;
+
 /** The supported OAuth vocabulary for Dispatch's person and personal-token credentials.
  *  Go's `model.Scopes` names the same words. This is not a default grant set.
  *  `person` acts as the credential's own person on every route a person reaches through the
@@ -93,7 +96,7 @@ export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
  *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
  *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
  *  records it either, and no personal token can hold it. */
-export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "force-start", "read"] as const;
+export const DISPATCH_TOKEN_SCOPES = [...DISPATCH_SCOPES, "read"] as const;
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a

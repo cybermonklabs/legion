@@ -96,10 +96,7 @@ const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [
 
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
-  ACT_AS_YOU,
-  APPROVE,
-  SET_P0,
-  FORCE_START,
+  ...WRITING_SCOPES,
   READ_ONLY,
 ];
 
@@ -110,7 +107,7 @@ function scopesCallerMayGive<Id extends DispatchTokenScope>(
   held: readonly string[] | undefined
 ): readonly DispatchScopeChoice<Id>[] {
   return offered.filter(
-    ({ id }) => (id !== "p0" && id !== "force-start") || held?.includes(id) === true
+    ({ id }) => (id !== SET_P0.id && id !== FORCE_START.id) || held?.includes(id) === true
   );
 }
 
@@ -141,13 +138,13 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
     next.add(scope);
     if (scope === "approve") {
       next.add("person");
-      next.delete("read");
+      next.delete(READ_ONLY.id);
     }
-    if (scope === "p0" || scope === "force-start") next.delete("read");
-    if (scope === "read") {
+    if (scope === SET_P0.id || scope === FORCE_START.id) next.delete(READ_ONLY.id);
+    if (scope === READ_ONLY.id) {
       next.delete("approve");
-      next.delete("p0");
-      next.delete("force-start");
+      next.delete(SET_P0.id);
+      next.delete(FORCE_START.id);
     }
   } else {
     next.delete(scope);

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,7 +58,7 @@ func forceQueued(t *testing.T, pool *pgxpool.Pool, key, tree, rank string) {
 func forceRig(t *testing.T, child bool) (*pgxpool.Pool, *Admission, *forceDispatch) {
 	t.Helper()
 	pool := migratedPool(t)
-	a := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a := quiet(t, 1)
 	a.UseForceStart(true)
 	a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
 		return killsSnapshot(2, 2), true, nil
@@ -301,7 +299,7 @@ func TestForceStartReplaySurvivesDeliveriesRestartExpiryAndLaterGeneration(t *te
 	changed.Generation++
 	changed.Status = "todo"
 	putIssue(t, pool, changed)
-	restarted := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	restarted := quiet(t, 1)
 	restarted.now = func() time.Time { return fixedNow.Add(time.Hour) }
 	restarted.UseForceStart(false)
 	d.err = errors.New("Dispatch is unreachable")

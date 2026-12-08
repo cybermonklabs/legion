@@ -13,7 +13,7 @@ import {
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
   everyBuildReadsSearch,
-  FORCE_START_REQUEST_WINDOW_MS,
+  FORCE_START_CLIENT_DEADLINE_MS,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -726,7 +726,7 @@ export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}
 export function forceStartRequest(key: string) {
   return {
     ...writeRequest("post", "/api/v2/issues/{key}/force-start-requests", { key }, {}),
-    deadlineMs: FORCE_START_REQUEST_WINDOW_MS + 15_000,
+    deadlineMs: FORCE_START_CLIENT_DEADLINE_MS,
   };
 }
 

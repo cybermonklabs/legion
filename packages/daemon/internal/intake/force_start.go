@@ -46,10 +46,7 @@ func ForceStartFenceOf(issue *record.Issue) ForceStartFence {
 	if issue == nil {
 		return ForceStartFence{}
 	}
-	parent := ""
-	if issue.Parent != nil {
-		parent = *issue.Parent
-	}
+	parent := ParentKey(issue.Parent)
 	return ForceStartFence{true, issue.Key, issue.Generation, issue.TreeRun(), issue.Tree, parent}
 }
 
@@ -188,7 +185,6 @@ func ForceStartLifecycleChanged(events []json.RawMessage, after, through int64, 
 		if slices.Contains(payload.Changed, "parent") || next != handedOver {
 			return true, nil
 		}
-		handedOver = next
 	}
 	return false, nil
 }

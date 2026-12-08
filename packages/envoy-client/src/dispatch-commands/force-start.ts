@@ -1,5 +1,5 @@
 import type { ForceStartResponse } from "@legion/contracts";
-import { FORCE_START_REQUEST_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import { FORCE_START_CLIENT_DEADLINE_MS } from "@legion/contracts/dispatch-api-constants";
 import { commandLine } from "../dispatch-command";
 import {
   DISPATCH_WRITE_RETRY,
@@ -16,7 +16,7 @@ export async function forceStartCommand(context: SessionContext): Promise<Dispat
     request === undefined
       ? (optionalString(context.args, "key") ?? crypto.randomUUID())
       : undefined;
-  const deadlineMs = FORCE_START_REQUEST_WINDOW_MS + 15_000;
+  const deadlineMs = FORCE_START_CLIENT_DEADLINE_MS;
   const client = context.newClient({
     deadlineMs,
     writeRetry: {
