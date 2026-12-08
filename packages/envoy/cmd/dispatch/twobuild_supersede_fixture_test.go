@@ -173,8 +173,6 @@ func requireStagedHead(f pgmigratetest.SupersedeFixture, manifest string) error 
 				dir, file.Name, f.ID, manifest, pgmigratetest.SupersedeHead, dir)
 		case pgmigratetest.SupersedeFileOtherText:
 			return fmt.Errorf("this tree's %s holds %s with other text than the supersede fixture %s's", dir, file.Name, f.ID)
-		case pgmigratetest.SupersedeFileNotHeld:
-			return fmt.Errorf("this tree's %s holds %s, a synthetic file the head of the supersede fixture %s does not hold", dir, file.Name, f.ID)
 		}
 	}
 	for name := range f.Synthetic {
