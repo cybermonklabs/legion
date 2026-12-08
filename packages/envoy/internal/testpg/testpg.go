@@ -23,11 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// Image is the pgvector server image CI uses for Dispatch's Postgres service: pgvector 0.8.7 on
-// PostgreSQL 18 (tag 0.8.7-pg18), as ghcr.io/cybermonklabs/legion/ci holds it, the copy of
-// pgvector/pgvector (.github/ci-images.yaml). The envoy-infra-go job pulls it before the natslive
-// tests run, so a test does not fetch it in the middle of a lane.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+// Image is CI's Postgres service: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.3.1
+// preloaded (.github/ci-images.yaml's pgvector-textsearch row). The envoy-infra-go job pulls it
+// before the natslive tests run, so a test does not fetch it in the middle of a lane.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2"
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
 // spelled here rather than taken from internal/dispatch/store/storetest, which declares the same
@@ -74,9 +73,10 @@ func databaseOn(t testing.TB, raw string) string {
 }
 
 // containerURL is Server's URL for URL's caller, failing t when the container does not start.
-func containerURL(t testing.TB) string {
+// command, where given, replaces the image's own command, as Server's does.
+func containerURL(t testing.TB, command ...string) string {
 	t.Helper()
-	server, err := Server(t)
+	server, err := Server(t, command...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,13 +87,16 @@ func containerURL(t testing.TB) string {
 // initialization and be ready again, and returns its postgres database's loopback connection URL,
 // to hand testdb.DatabaseOn. It reads no variable: DISPATCH_TEST_DATABASE_URL never stands in for
 // it. The container ends with t. An error says what did not start, so a caller that must not fail
-// t, such as a runtime proof that records a missing server as unknown, can report it.
-func Server(t testing.TB) (string, error) {
+// t, such as a runtime proof that records a missing server as unknown, can report it. command,
+// where given, replaces the image's own command, as a CI service's `command:` line does
+// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way).
+func Server(t testing.TB, command ...string) (string, error) {
 	t.Helper()
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:        Image,
+			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
 			// The data directory's parent on tmpfs leaves no anonymous volume behind (the image
