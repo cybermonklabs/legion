@@ -85,10 +85,6 @@ const (
 //     wrapper; and the files of the runner of every group (bazel-shards, the wrapper .bazelrc runs
 //     each test under, setup-bazel and the configurations file), since a change there changes how
 //     the target runs.
-//
-// A file of 27,000 inputs, as the whole tree of cybermonklabs/legion was in December 2026, is
-// about 2 MB of a target's inputs; the caller's limit on the download bounds how many such targets
-// a file can hold, and a file past it names no cause.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`

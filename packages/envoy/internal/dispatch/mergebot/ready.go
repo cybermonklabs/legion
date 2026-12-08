@@ -118,7 +118,13 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	case pr.ChecksHead != pr.Head:
 		return notRead(LeftOutFactChecks)
 	}
-	for _, name := range requiredSuccesses(required) {
+	if !slices.Contains(pr.SuccessfulChecks, CIOKCheck) {
+		return notPassed(CIOKCheck)
+	}
+	for _, name := range required {
+		if name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck {
+			continue
+		}
 		if !slices.Contains(pr.SuccessfulChecks, name) {
 			return notPassed(name)
 		}
@@ -129,21 +135,6 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	return Readiness{Ready: true}
 }
 
-// requiredSuccesses are the checks a success must stand for at the head: ci-ok, which the cutover
-// keeps as a fact and not as a required check, and each of the repository's required checks but
-// the window's own and the bot's own.
-func requiredSuccesses(required []string) []string {
-	names := []string{CIOKCheck}
-	for _, name := range required {
-		if name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck {
-			continue
-		}
-		names = append(names, name)
-	}
-	return names
-}
-
-// notPassed is the answer for a head at which the check name has not passed.
 func notPassed(name string) Readiness {
 	if name == CIOKCheck {
 		return Readiness{Reason: LeftOutCIOKNotPassed}
@@ -151,8 +142,6 @@ func notPassed(name string) Readiness {
 	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}
 }
 
-// notRead is the answer for a pull request whose fact, one of the LeftOutFact names, was not
-// read.
 func notRead(fact string) Readiness {
 	return Readiness{Reason: LeftOutFactNotRead, Fact: fact}
 }

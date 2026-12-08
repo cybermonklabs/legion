@@ -82,8 +82,6 @@ func Build(in Input) Group {
 			group.LeftOut = append(group.LeftOut, out)
 		}
 		if !held {
-			// The admission list and the snapshot are one pass's, so this is a caller that
-			// mixed two passes: no fact of the pull request was judged.
 			left(LeftOut{Reason: LeftOutNotJudged})
 			return
 		}
@@ -114,8 +112,6 @@ func Build(in Input) Group {
 			left(LeftOut{Reason: LeftOutBeyondSize})
 			return
 		}
-		// The head the facts were judged at, which is the head the window admitted: both come
-		// from this pass's one snapshot.
 		member[pr.Number] = true
 		group.Members = append(group.Members, Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank})
 	}
@@ -145,8 +141,6 @@ func headRefs(prs []mergewindow.PullRequest) map[string]int {
 	return byHeadRef
 }
 
-// lowerLayers is, for each pull request the window's verdict makes wait for a lower layer of its
-// stack (mergewindow.WaitsForLayer), the number of that layer (PullRequestVerdict.LowerLayer).
 func lowerLayers(e mergewindow.Evaluation) map[int]int {
 	lowers := map[int]int{}
 	for _, h := range e.Heads {

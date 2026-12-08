@@ -50,9 +50,7 @@ func newMergeBot(modes mergebot.Modes, sizes mergebot.GroupSizes, pool *store.Po
 		GroupSizes: sizes,
 		Store:      mergebotstore.New(pool),
 		GitHub:     mergebotgithub.New(gitHub),
-		Results: func(ctx context.Context, issueKey, head string) (mergebot.IssueResults, error) {
-			return gate.ResultsAt(ctx, issueKey, head)
-		},
-		Log: slog.Default(),
+		Results:    gate.ResultsAt,
+		Log:        slog.Default(),
 	}
 }

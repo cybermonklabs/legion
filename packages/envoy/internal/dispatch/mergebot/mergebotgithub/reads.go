@@ -221,11 +221,9 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 		switch f.Status {
 		case "removed":
 			change.Removed = append(change.Removed, f.Filename)
-		case "added", "copied":
+		case "added", "copied", "renamed":
 			change.Files, change.Added = append(change.Files, f.Filename), append(change.Added, f.Filename)
-		case "renamed":
-			change.Files, change.Added = append(change.Files, f.Filename), append(change.Added, f.Filename)
-			if f.PreviousFilename != "" {
+			if f.Status == "renamed" && f.PreviousFilename != "" {
 				change.Removed = append(change.Removed, f.PreviousFilename)
 			}
 		default:

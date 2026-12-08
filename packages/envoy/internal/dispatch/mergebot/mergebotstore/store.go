@@ -41,7 +41,6 @@ type rankRow struct {
 	BoardRank string `json:"board_rank,omitempty"`
 }
 
-// rankRowOf is rank as a rankRow.
 func rankRowOf(rank mergewindow.DeliveryRank) rankRow {
 	return rankRow{
 		Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
@@ -49,7 +48,6 @@ func rankRowOf(rank mergewindow.DeliveryRank) rankRow {
 	}
 }
 
-// rank is the mergewindow.DeliveryRank the row keeps.
 func (r rankRow) rank() mergewindow.DeliveryRank {
 	return mergewindow.DeliveryRank{
 		Known: r.Known, Unread: r.Unread, HasIssue: r.HasIssue, IssueKey: r.IssueKey,
@@ -78,7 +76,6 @@ type queueGroupRow struct {
 	Entries  []queueEntryRow `json:"entries"`
 }
 
-// queueEntryRow is one mergebot.QueueEntry as merge_bot_queue_reads.groups keeps it.
 type queueEntryRow struct {
 	Number   int    `json:"number,omitempty"`
 	Head     string `json:"head,omitempty"`
@@ -115,10 +112,8 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	return tag.RowsAffected() == 1, nil
 }
 
-// groupColumns are the columns scanGroup reads, in its order.
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode`
 
-// scanGroup reads one row of groupColumns.
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	var (
 		g       mergebot.Group
@@ -226,7 +221,6 @@ const outcomeSelect = `select repo, number, head, kind, ended_at, coalesce(group
 	coalesce(group_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(run, 0), coalesce(test, '')
 	from merge_bot_outcomes`
 
-// collectOutcomes reads every row of outcomeSelect, and an empty list for none.
 func collectOutcomes(rows pgx.Rows, err error) ([]mergebot.Outcome, error) {
 	if err != nil {
 		return nil, err
@@ -273,7 +267,6 @@ func (s *Store) QueueReadsAfter(ctx context.Context, repo string, after time.Tim
 	return collectQueueReads(repo, rows, err)
 }
 
-// collectQueueReads reads every row of repo's read_at and groups, and an empty list for none.
 func collectQueueReads(repo string, rows pgx.Rows, err error) ([]mergebot.QueueRead, error) {
 	if err != nil {
 		return nil, err

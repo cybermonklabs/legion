@@ -334,16 +334,11 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 // whatever the members changed, so their changes are not read.
 func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []QueueEntry) (Cause, error) {
 	failures, err := b.GitHub.FailedTargets(ctx, repo, run)
-	if err != nil {
-		cause := FindCause(failures.Files, nil)
-		cause.Cancelled = failures.Cancelled
-		return cause, err
-	}
 	artifacts := failures.Files
-	if len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(file []byte) bool { return file == nil }) {
+	if err != nil || len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(file []byte) bool { return file == nil }) {
 		cause := FindCause(artifacts, nil)
 		cause.Cancelled = failures.Cancelled
-		return cause, nil
+		return cause, err
 	}
 	changes := make([]MemberChange, 0, len(members))
 	if len(members) == 0 {
