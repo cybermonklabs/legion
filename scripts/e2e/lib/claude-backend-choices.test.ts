@@ -107,7 +107,7 @@ const globals = [
   scriptAssignments(workflow)("proof_human_login"),
 ].join("\n");
 
-// What the docker branch runs: the pgvector image with pg_textsearch 1.3.1 preloaded, and the NATS
+// What the docker branch runs: the pgvector image with pg_textsearch 1.5.1 preloaded, and the NATS
 // image lib/nats-image.sh reads from testnats.HubImage. The Postgres image is read from the script's
 // own docker run, so no registry name is written here (.github/scripts/check-ci-images.sh refuses
 // one outside CI's images).
