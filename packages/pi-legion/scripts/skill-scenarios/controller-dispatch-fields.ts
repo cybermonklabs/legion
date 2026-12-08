@@ -52,6 +52,7 @@ const BODY = exclusions(
     "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
     "state or routing tags",
   ],
+  ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
   [
     "design_gates.[].step gated_steps.[] gates.[].step result source steps.[]",
     "enum choices for workflow steps, results or plan source",

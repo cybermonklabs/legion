@@ -1739,7 +1739,7 @@ type issueRead struct {
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
 // loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, queryOwnerAsks with
-// issueOpenAsksOf, issueChildrenStatement with scanIssueChildren, issueCommentCountStatement and
+// issueOpenAsksOf, issueChildrenStatementAt with scanIssueChildren, issueCommentCountStatement and
 // refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
 // for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
 // texts and the attachment's reason for touching no component, which only the dashboard reads.
@@ -2208,7 +2208,16 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over
 // its whole subtree (the child itself included, every status): done/total counts and the newest
 // updated_at. The recursive walk uses `union` with parentDepthCap, so it terminates even if a
-// raced reparent ever commits a cycle. scanIssueChildren decodes its rows.
+// raced reparent ever commits a cycle. scanIssueChildren decodes its rows. It is the read at the
+// present: a read at a cut runs issueChildrenStatementAtCut (issueChildrenStatementAt), which
+// reads each walked issue's children from their candidates instead.
+//
+// The walk finds each walked issue's children in a `lateral` fenced with `offset 0`, which keeps
+// every read of issues keyed by issues_parent_key: the fence stops Postgres from flattening the
+// lookup into a join with the work table, so the lookup stays parameterized by `s.key` and the
+// index finds that parent's children directly. Flattened, the lookup read issues with no index
+// condition: in the unanalyzed fixture with `fillfactor = 80` the plan used a hash join over a
+// bitmap index scan of issues that carried no index condition.
 //
 // The walk reads each subtree issue's row already, so it carries that row's status and
 // updated_at and the rollup counts them where it stands. Joining the walk's keys back to issues
@@ -2227,13 +2236,18 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already
 // reads, so it costs no join at all.
-var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `issues i join subtree s on i.parent_key = s.key`,
+var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
+			join lateral (
+				select key, status, updated_at
+				from issues where parent_key = s.key
+				offset 0
+			) i on true`,
 	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
 // filter on it to an index, so issueChildrenStatement's filters build the state of every issue in
-// the database, once for the children and once for each step of the walk. So each read by
+// the database, once for the children and once for each issue the walk reaches. So each read by
 // parent_key reads the parent's children from their candidates (issueCandidateChildren), and
 // builds the state of those issues alone; the shadow's own parent_key still decides the answer.
 // The walk takes each walked issue's candidates in a lateral keyed by that issue, and the
