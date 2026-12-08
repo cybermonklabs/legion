@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,21 +10,31 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -32,7 +43,15 @@ func pendingCorpus(t *testing.T, ts *testServer, count int) []string {
 	if count == 0 {
 		return []string{}
 	}
-	_, first, _ := ts.secretRequestOnBox(t, "pending-pages")
+	return corpusOnBox(t, ts, "pending-pages", count)
+}
+
+// corpusOnBox is count records of DEEL_API_KEY, testApprover's, asked by a session of
+// testApprover's on box and cloned (storetest.ClonePendingRecords), in page order. Each box of a
+// test is a session of its own, so a test asks for several corpora by naming several boxes.
+func corpusOnBox(t *testing.T, ts *testServer, box string, count int) []string {
+	t.Helper()
+	_, first, _ := ts.secretRequestOnBox(t, box)
 	return storetest.ClonePendingRecords(t, ts.Store, first, count)
 }
 
@@ -78,6 +97,13 @@ func pendingAnswer(t *testing.T, ts *testServer, approver, query string) (int, [
 func requireCompleteUnmarked(t *testing.T, ts *testServer, approver, query string, want []string) {
 	t.Helper()
 	status, body := pendingAnswer(t, ts, approver, query)
+	requireCompleteAnswer(t, approver, query, status, body, want)
+}
+
+// requireCompleteAnswer is requireCompleteUnmarked's check of an answer already read: status and
+// body, the answer of approver's list with query.
+func requireCompleteAnswer(t *testing.T, approver, query string, status int, body []byte, want []string) {
+	t.Helper()
 	if status != http.StatusOK {
 		t.Fatalf("unmarked %q for %s = %d %s, want 200", query, approver, status, body)
 	}
@@ -93,6 +119,13 @@ func requireCompleteUnmarked(t *testing.T, ts *testServer, approver, query strin
 func requirePagingRequired(t *testing.T, ts *testServer, approver, query string) {
 	t.Helper()
 	status, body := pendingAnswer(t, ts, approver, query)
+	requirePagingRequiredAnswer(t, approver, query, status, body)
+}
+
+// requirePagingRequiredAnswer is requirePagingRequired's check of an answer already read: status
+// and body, the answer of approver's list with query.
+func requirePagingRequiredAnswer(t *testing.T, approver, query string, status int, body []byte) {
+	t.Helper()
 	_, listed := decode[map[string]json.RawMessage](t, body)["pending"]
 	if status != http.StatusConflict || decode[wireError](t, body).Code != "PENDING_PAGING_REQUIRED" || listed {
 		t.Fatalf("unmarked %q for %s = %d %s, want 409 PENDING_PAGING_REQUIRED and no pending member", query, approver, status, body)
@@ -482,4 +515,372 @@ func TestDispatchClientPendingFollowsEveryContinuation(t *testing.T) {
 			}
 		}
 	}
+}
+
+// probeVisible is one more than a page: the limit of the probe's first list statement, the page
+// and its one lookahead, and how many records each subtest of
+// TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe that overflows keeps visible to testApprover;
+// probeHidden is how many newer candidates a subtest adds that the probe must read past, more than
+// one batch of them.
+const (
+	probeVisible = requests.MaxPendingPage + 1
+	probeHidden  = 151
+)
+
+// pendingProbeTracer records each statement the store it is attached to runs while it is armed:
+// its SQL text and its arguments as pgx executes them, and the rows it answered. It traces the
+// request machine's own pool, so what TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe measures
+// is what the route ran, with the values it ran it with, and no copy of its SQL.
+type pendingProbeTracer struct {
+	armed      atomic.Bool
+	mu         sync.Mutex
+	statements []*tracedStatement
+}
+
+// tracedStatement is one statement pendingProbeTracer recorded: its SQL and its arguments, the
+// rows its command tag says it answered (-1 until it ended), and the error it ended with.
+type tracedStatement struct {
+	sql  string
+	args []any
+	rows int64
+	err  error
+}
+
+// tracedStatementKey carries a statement's record from its start to its end.
+type tracedStatementKey struct{}
+
+func (tr *pendingProbeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !tr.armed.Load() {
+		return ctx
+	}
+	statement := &tracedStatement{sql: data.SQL, args: slices.Clone(data.Args), rows: -1}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.statements = append(tr.statements, statement)
+	return context.WithValue(ctx, tracedStatementKey{}, statement)
+}
+
+func (tr *pendingProbeTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	statement, ok := ctx.Value(tracedStatementKey{}).(*tracedStatement)
+	if !ok {
+		return
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	statement.rows, statement.err = data.CommandTag.RowsAffected(), data.Err
+}
+
+// trace runs call with tr armed and answers the statements that started while it ran, in the
+// order they started.
+func (tr *pendingProbeTracer) trace(call func()) []tracedStatement {
+	tr.mu.Lock()
+	tr.statements = nil
+	tr.mu.Unlock()
+	func() {
+		tr.armed.Store(true)
+		defer tr.armed.Store(false)
+		call()
+	}()
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	statements := make([]tracedStatement, len(tr.statements))
+	for i, statement := range tr.statements {
+		statements[i] = *statement
+	}
+	return statements
+}
+
+// overflowProbe is TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe's broker: the test server
+// with its request machine's store traced, the Swappable it reads Dispatch through, and priv, the
+// stand-in it serves outside a subtest that swaps another in.
+type overflowProbe struct {
+	ts     *testServer
+	access *projectaccesstest.Swappable
+	priv   *projectaccesstest.Server
+	tracer *pendingProbeTracer
+	// logged holds the sha256 of each statement whose SQL text the test has logged, so the log
+	// prints each statement's text once and its hash at each run of it.
+	logged map[[sha256.Size]byte]bool
+}
+
+// listStatement matches a statement that reads credential_requests, the table the pending list
+// reads its candidates from.
+var listStatement = regexp.MustCompile(`(?i)\b(from|join)\s+credential_requests\b`)
+
+// listLimit matches the limit parameter a bounded list statement ends with, and captures its
+// number. The complete list's statement has none.
+var listLimit = regexp.MustCompile(`(?i)\blimit\s+\$(\d+)\s*$`)
+
+// rowCount matches a statement that counts rows.
+var rowCount = regexp.MustCompile(`(?i)\bcount\s*\(`)
+
+// probeCall is one unmarked GET /v1/pending of testApprover's list as overflowProbe traced it:
+// the answer's status and body, and the list statements it ran, in the order they started.
+type probeCall struct {
+	status int
+	body   []byte
+	lists  []probedStatement
+}
+
+// probedStatement is one list statement of a probeCall: the value of its limit parameter, the
+// candidate rows it answered, and the shared buffers its top plan node hit and read where it was
+// explained with the same arguments.
+type probedStatement struct {
+	limit  int
+	rows   int64
+	blocks float64
+}
+
+// unmarked sends GET /v1/pending for testApprover with query, which sends no limit, traced, and
+// runs EXPLAIN (ANALYZE, BUFFERS) of each list statement it ran, the same SQL with the same
+// arguments on the same database. It logs each one's sha256, its plan, its candidate rows and the
+// shared hit and read blocks of its top plan node, and the total of those blocks over the call. It
+// fails t for a list statement whose top node read 50 blocks or more, for one with no limit
+// parameter, which is the complete list's statement, for one whose limit is above the page and its
+// one lookahead or that answered more rows than its limit, and for any statement that counts rows.
+func (p *overflowProbe) unmarked(t *testing.T, query string) probeCall {
+	t.Helper()
+	route := "GET /v1/pending?approver=" + testApprover + query
+	var call probeCall
+	statements := p.tracer.trace(func() { call.status, call.body = pendingAnswer(t, p.ts, testApprover, query) })
+	total := 0.0
+	for _, statement := range statements {
+		if rowCount.MatchString(statement.sql) {
+			t.Errorf("%s ran a statement that counts rows, where the probe stops at the 101st visible record:\n%s", route, statement.sql)
+		}
+		if !listStatement.MatchString(statement.sql) {
+			continue
+		}
+		label := fmt.Sprintf("%s list statement %d", route, len(call.lists)+1)
+		if statement.err != nil || statement.rows < 0 {
+			t.Fatalf("%s ended with %v, having answered %d rows", label, statement.err, statement.rows)
+		}
+		parameter := listLimit.FindStringSubmatch(statement.sql)
+		if parameter == nil {
+			t.Fatalf("%s has no limit parameter: it is the complete list's statement, where the route may run only the bounded probe:\n%s", label, statement.sql)
+		}
+		at, err := strconv.Atoi(parameter[1])
+		if err != nil || at < 1 || at > len(statement.args) {
+			t.Fatalf("%s's limit is $%s of its %d arguments", label, parameter[1], len(statement.args))
+		}
+		limit, err := strconv.Atoi(fmt.Sprint(statement.args[at-1]))
+		if err != nil {
+			t.Fatalf("%s's limit argument is %T %v, want a whole number", label, statement.args[at-1], statement.args[at-1])
+		}
+		hash := sha256.Sum256([]byte(statement.sql))
+		if !p.logged[hash] {
+			p.logged[hash] = true
+			t.Logf("statement sha256=%x:\n%s", hash, statement.sql)
+		}
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), p.ts.Store.Pool, statement.sql, nil, statement.args...)
+		top := explaintest.Nodes(t, plan)[0]
+		blocks := top.SharedHitBlocks + top.SharedReadBlocks
+		t.Logf("%s: sha256=%x limit=%d candidates=%d blocks=%.0f arguments=%v", label, hash, limit, statement.rows, blocks, statement.args)
+		explaintest.LogPlan(t, label, plan)
+		t.Logf("%s raw EXPLAIN=%s", label, plan)
+		if blocks >= 50 {
+			t.Errorf("%s read %.0f shared hit+read blocks at its top plan node, want fewer than 50", label, blocks)
+		}
+		if limit > probeVisible || statement.rows > int64(limit) {
+			t.Errorf("%s has limit %d and answered %d candidates; want a limit of at most %d, the page and its one lookahead, and no more candidates than its limit", label, limit, statement.rows, probeVisible)
+		}
+		total += blocks
+		call.lists = append(call.lists, probedStatement{limit: limit, rows: statement.rows, blocks: blocks})
+	}
+	t.Logf("%s ran %d list statements, whose top plan nodes read %.0f shared hit+read blocks in all", route, len(call.lists), total)
+	return call
+}
+
+// serve points the broker's Dispatch at stand until the subtest t ends, and back at p.priv then.
+func (p *overflowProbe) serve(t *testing.T, stand *projectaccesstest.Server) {
+	t.Helper()
+	p.access.Serve(stand)
+	t.Cleanup(func() { p.access.Serve(p.priv) })
+}
+
+// requireOverflow fails t unless call, the unmarked list with query, is refused 409
+// PENDING_PAGING_REQUIRED with no pending member, and the explicit first page of the same query
+// holds the first 100 of want, in page order, with a continuation: the refusal is of more than 100
+// visible records, and the newest of them are the ones the subtest kept visible.
+func (p *overflowProbe) requireOverflow(t *testing.T, query string, call probeCall, want []string) {
+	t.Helper()
+	requirePagingRequiredAnswer(t, testApprover, query, call.status, call.body)
+	page := pendingPage(t, p.ts, "&limit=100"+query)
+	if got := pendingIDs(page.Pending); !slices.Equal(got, want[:requests.MaxPendingPage]) || page.NextAfter == nil || *page.NextAfter == "" {
+		t.Fatalf("explicit first page %q = %d records %v, next_after %v; want the 100 newest visible records %v and a continuation",
+			query, len(got), got, page.NextAfter, want[:requests.MaxPendingPage])
+	}
+}
+
+// requireReadPast fails t unless call, the unmarked list with query, ran more than one list
+// statement: the newest candidates were hidden from the reader, so the probe read past them to
+// find its visible records.
+func requireReadPast(t *testing.T, query string, call probeCall) {
+	t.Helper()
+	if len(call.lists) < 2 {
+		t.Errorf("unmarked %q ran %d list statements; want more than one, reading past the %d newest candidates, which the reader may not see", query, len(call.lists), probeHidden)
+	}
+}
+
+// TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe: on the bulk history
+// (storetest.SeedBulkHistory), which gives testApprover 100,000 decided records behind the
+// records it waits on, GET /v1/pending with no limit reads its answer by the bounded probe alone:
+// the complete list where at most 100 records are visible, and 409 PENDING_PAGING_REQUIRED where
+// more are. The broker's store is traced (pendingProbeTracer), and each statement the route ran
+// over credential_requests is explained with the arguments it ran with, on the same database: each
+// one's top plan node reads fewer than 50 shared blocks, whatever the answer, and each carries a
+// limit of at most 101 and answers no more rows than its limit; no statement reads the complete
+// list or counts rows.
+//
+// complete_at_most_100 reads testApprover's 100 records, all visible, with one list statement of
+// limit 101 that answers them alone, so it reads on through the decided history to the end of the
+// approver's records. all_visible adds one newer visible record and reads 101, with one list
+// statement of limit 101. Each other subtest asks for records newer than everything before it,
+// 101 that stay visible and then newer candidates the probe must get past: a private project's
+// requests the reader may not see (private_project), shared requests whose responsible person is
+// someone else, who may see them (responsible_person), secret requests while Dispatch calls the
+// reader a restricted member, whose own machine logins stay listed (restricted_member), bodies
+// that do not verify (unverifiable), and requests the model judge holds and expired records
+// somebody dismissed, which the statement's own filters leave out, so one list statement serves
+// (judge_and_dismissed). A credential request is never deleted (the table's append-only trigger),
+// so each subtest's records stay behind it. The subtests disturb each other nowhere all the same:
+// each one after complete_at_most_100 stops at visible records newer than every earlier
+// subtest's, and each subtest that swaps Dispatch's answers swaps them back. So
+// complete_at_most_100, which reads every record of testApprover's, runs first, all_visible second,
+// and the subtests run in sequence on one database, whose million-row history is seeded once.
+// Never run it on a developer pod's small PostgreSQL.
+func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
+	t.Parallel()
+	tracer := &pendingProbeTracer{}
+	ts, access := hiddenServer(t, func(d *api.Deps) {
+		traced, err := store.Open(t.Context(), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
+		if err != nil {
+			t.Fatalf("open a traced store on the test database: %v", err)
+		}
+		t.Cleanup(traced.Close)
+		d.Machine.Store = traced
+	})
+	probe := &overflowProbe{ts: ts, access: access, priv: privDispatch(t), tracer: tracer, logged: map[[sha256.Size]byte]bool{}}
+	access.Serve(probe.priv)
+	base := pendingCorpus(t, ts, requests.MaxPendingPage)
+	storetest.SeedBulkHistory(t, ts.Store)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals`); err != nil {
+		t.Fatal(err)
+	}
+	var grants, enrollments, history int
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select (select count(*) from grants),(select count(*) from enrollments),
+		(select count(*) from credential_requests where approver=$1 and body='historical')`, testApprover).Scan(&grants, &enrollments, &history); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("corpus: %d grants and %d enrollments; %s waits on %d records and has %d decided historical ones", grants, enrollments, testApprover, len(base), history)
+
+	t.Run("complete_at_most_100", func(t *testing.T) {
+		for _, query := range pendingStateShapes {
+			call := probe.unmarked(t, query)
+			requireCompleteAnswer(t, testApprover, query, call.status, call.body, base)
+			if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows > requests.MaxPendingPage {
+				t.Errorf("unmarked %q ran list statements %+v; want exactly one, of limit %d, answering at most %d candidates", query, call.lists, probeVisible, requests.MaxPendingPage)
+			}
+		}
+	})
+	t.Run("all_visible", func(t *testing.T) {
+		want := append(corpusOnBox(t, ts, "probe-all-visible", 1), base...)
+		for _, query := range pendingStateShapes {
+			call := probe.unmarked(t, query)
+			probe.requireOverflow(t, query, call, want)
+			if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows > probeVisible {
+				t.Errorf("unmarked %q ran list statements %+v; want exactly one, of limit %d, answering at most %d candidates", query, call.lists, probeVisible, probeVisible)
+			}
+		}
+	})
+	t.Run("private_project", func(t *testing.T) {
+		want := corpusOnBox(t, ts, "probe-private-visible", probeVisible)
+		asked := ts.askPrivate(t, "probe-private-hidden", "DEEL_API_KEY")
+		storetest.ClonePendingRecords(t, ts.Store, *asked.RecordID, probeHidden)
+		// PRIV becomes private to hiddenInsider, whose list does not name testApprover.
+		probe.serve(t, projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+			"PRIV": {Visibility: "private", Owner: hiddenInsider},
+		}, nil))
+		for _, query := range pendingStateShapes {
+			call := probe.unmarked(t, query)
+			probe.requireOverflow(t, query, call, want)
+			requireReadPast(t, query, call)
+		}
+	})
+	t.Run("responsible_person", func(t *testing.T) {
+		want := corpusOnBox(t, ts, "probe-responsible-visible", probeVisible)
+		session, key := ts.newSessionEnrollment(t, "session-probe-responsible-"+t.Name(), hiddenInsider)
+		asked := ts.ask(t, key, session, "SHARED_KEY")
+		if asked.State != "pending" || asked.RecordID == nil || string(asked.Approver) != approverJSON(record.AnyoneApprover) {
+			t.Fatalf("POST /v1/requests SHARED_KEY for %s = %+v; want it pending on %s", hiddenInsider, asked, record.AnyoneApprover)
+		}
+		storetest.ClonePendingRecords(t, ts.Store, *asked.RecordID, probeHidden)
+		for _, query := range pendingStateShapes {
+			call := probe.unmarked(t, query)
+			probe.requireOverflow(t, query, call, want)
+			requireReadPast(t, query, call)
+		}
+	})
+	t.Run("restricted_member", func(t *testing.T) {
+		login, _ := ts.pendingMachineLogin(t, testApprover, "probe-restricted.example")
+		want := storetest.ClonePendingRecords(t, ts.Store, login, probeVisible)
+		corpusOnBox(t, ts, "probe-restricted-hidden", probeHidden)
+		probe.serve(t, projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberRestricted}))
+		for _, query := range pendingStateShapes {
+			call := probe.unmarked(t, query)
+			probe.requireOverflow(t, query, call, want)
+			requireReadPast(t, query, call)
+		}
+	})
+	t.Run("unverifiable", func(t *testing.T) {
+		want := corpusOnBox(t, ts, "probe-unverifiable-visible", probeVisible)
+		if _, err := ts.Store.Pool.Exec(t.Context(), `insert into credential_requests (id,body,kind,approver,expires_at,created_at)
+			select lpad(i::text,64,'0'),'unverifiable','launcher_credential',$1,now()+interval '1 hour',now()
+			from generate_series(1,$2::int) i`, testApprover, probeHidden); err != nil {
+			t.Fatal(err)
+		}
+		for _, query := range pendingStateShapes {
+			call := probe.unmarked(t, query)
+			probe.requireOverflow(t, query, call, want)
+			requireReadPast(t, query, call)
+		}
+	})
+	t.Run("judge_and_dismissed", func(t *testing.T) {
+		pending := corpusOnBox(t, ts, "probe-judge-pending", probeVisible)
+		expired := corpusOnBox(t, ts, "probe-judge-expired", probeVisible)
+		dismissed := corpusOnBox(t, ts, "probe-judge-dismissed", probeHidden)
+		held := corpusOnBox(t, ts, "probe-judge-held", probeHidden)
+		for _, step := range []struct {
+			sql  string
+			args []any
+		}{
+			// Past their deadline, and the newer of the two sets dismissed by testApprover.
+			{`update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, []any{slices.Concat(expired, dismissed)}},
+			{`insert into credential_request_dismissals (record_id,dismissed_by) select unnest($1::text[]),$2`, []any{dismissed, testApprover}},
+			// Held by the model judge for the next hour, as its hold writes judge_until.
+			{`update requests set judge_until=now()+interval '1 hour' where record_id=any($1::text[])`, []any{held}},
+		} {
+			if _, err := ts.Store.Pool.Exec(t.Context(), step.sql, step.args...); err != nil {
+				t.Fatalf("%s: %v", step.sql, err)
+			}
+		}
+		for _, c := range []struct {
+			query string
+			want  []string
+		}{
+			// With no state, a record past its deadline is listed until the sweep ends it,
+			// dismissed or not; the held records, newer, are left out.
+			{"", dismissed},
+			// The pending first, where a held record is neither pending nor expired.
+			{"&state=pending&state=expired", pending},
+			// The dismissed records, newer, are left out.
+			{"&state=expired", expired},
+		} {
+			call := probe.unmarked(t, c.query)
+			probe.requireOverflow(t, c.query, call, c.want)
+			if len(call.lists) != 1 {
+				t.Errorf("unmarked %q ran %d list statements; want one, since the statement's own filters keep the held and the dismissed records out of its candidates", c.query, len(call.lists))
+			}
+		}
+	})
 }

@@ -46,6 +46,7 @@ var pendingReaderContracts = []callerRow{
 			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingLimitCannotExceedOneHundred"),
 			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingPagesAndLegacyResponseRemainComplete"),
 			goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters"),
+			goTest("packages/envoy/internal/cipher/api", "TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe"),
 			goTest("packages/envoy/internal/cipher/requests", "TestTheNewQueriesAnswerWhatTodaysAnswer"),
 		},
 		why: "reader/producer: complete in-process method, unmarked route complete at most 100 and 409 PENDING_PAGING_REQUIRED past it, and bounded explicit response; preserve visibility, state order and string terminal cursor",
@@ -277,6 +278,10 @@ var pendingWriterContracts = []callerRow{
 	{
 		files: []string{"packages/envoy/internal/cipher/store/storetest/pending.go::ClonePendingRecords::insert requests"},
 		why:   "test fixture only: inserts fresh synthetic request IDs for the real signed-corpus API, approval-page and query tests, copying visibility facts; updates, adopts, reuses and ends no existing held request",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/store/storetest/bulk_history.go::SeedBulkHistory::insert requests"},
+		why:   "test fixture only: inserts a million fresh, already-granted synthetic requests as the decided history the read-plan tests measure their block bounds on; updates, adopts, reuses and ends no existing held request",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/store/migrations/0012_one_session_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update requests"},
