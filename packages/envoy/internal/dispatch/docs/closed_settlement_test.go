@@ -258,15 +258,15 @@ func (f closedSettlementFixture) waitFor(t *testing.T, description string, condi
 }
 
 // requireEnds is requireEnds, failing with the document's settlement state (settlementState). It
-// reads roomWait once: read again for the failure text, it fails the test itself once the test
-// binary's deadline is what bounds the wait, and the state is not reported.
+// waits for the socket's end through the shared wait's bound (testwait.Context, 30 s before the
+// test binary's deadline) rather than testwait.Receive, whose give-up fails the test itself, so the
+// state is read and reported when the wait gives up.
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	wait := roomWait(t)
 	select {
 	case <-peer.Ended:
-	case <-time.After(wait):
-		t.Fatalf("%s: the browser's socket was still open after %v\n%s", what, wait, f.settlementState())
+	case <-testwait.Context(t).Done():
+		t.Fatalf("%s: the browser's socket was still open 30 s before the test binary's deadline\n%s", what, f.settlementState())
 	}
 }
 

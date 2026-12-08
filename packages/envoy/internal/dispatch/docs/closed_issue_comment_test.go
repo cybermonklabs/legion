@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A closed issue still takes a comment, so its document still takes that comment's anchor under
@@ -487,14 +488,11 @@ func closedIssueRoomService(t *testing.T, database *store.Store, artifactID stri
 
 // holdOneRoomUpdate runs write, a browser's change straight into the room, with the store holding
 // the room's own append of it: from the moment it returns, that update is the room's and no
-// stored row holds it.
+// stored row holds it. It waits for the append to reach the store's hold (heldStore.entered)
+// through the shared wait.
 func holdOneRoomUpdate(t *testing.T, held *heldStore, write func()) {
 	t.Helper()
 	held.armed.Store(true)
 	write()
-	select {
-	case <-held.entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's own append of the browser's update never reached the store")
-	}
+	testwait.Receive(t, "the room's own append of the browser's update to reach the store", held.entered)
 }

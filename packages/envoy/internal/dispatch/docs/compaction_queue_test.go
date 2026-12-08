@@ -468,13 +468,8 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 		_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{Kind: "session", ID: "agent"})
 		wrote <- err
 	}()
-	select {
-	case err := <-wrote:
-		if err != nil {
-			t.Fatalf("the joined write: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the joined write did not return while the queue's compaction was inside its fold")
+	if err := testwait.Receive(t, "the joined write to return while the queue's compaction was inside its fold", wrote); err != nil {
+		t.Fatalf("the joined write: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "After.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -495,7 +490,9 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 }
 
 // Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
-// once it has begun, and returns only once the queue's worker has.
+// once it has begun, and returns only once the queue's worker has. That it waits is read from where
+// it waits: Shutdown reaches its join on the queue's worker (compactionQueue.joining, in
+// awaitStopped) while the compaction is still inside its fold, and has not returned by then.
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -507,6 +504,9 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
 	untouched := storedRows(t, database, later)
 	held, release := holdCompactionFold(t, persist, compacting)
+	joining := make(chan struct{})
+	// Once: the test's cleanup shuts the service down again.
+	service.compactions.joining = sync.OnceFunc(func() { close(joining) })
 
 	if _, err := persist.Load(context.Background(), compacting); err != nil {
 		t.Fatalf("load the document: %v", err)
@@ -528,17 +528,14 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	select {
 	case err := <-shutdown:
 		t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
-	case <-time.After(200 * time.Millisecond):
+	case <-joining:
+	case <-testwait.Context(t).Done():
+		t.Fatal("Shutdown had not begun to wait for the queue's worker, with its compaction inside its fold, 30 s before the test binary's deadline")
 	}
 
 	release()
-	select {
-	case err := <-shutdown:
-		if err != nil {
-			t.Fatalf("shutdown: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Shutdown did not return once the queue's compaction was released")
+	if err := testwait.Receive(t, "Shutdown to return once the queue's compaction was released", shutdown); err != nil {
+		t.Fatalf("shutdown: %v", err)
 	}
 	select {
 	case <-service.compactions.done:

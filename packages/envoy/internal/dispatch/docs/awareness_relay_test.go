@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Awareness - readers' cursors and presence - crosses processes through the awareness relay
@@ -255,11 +256,7 @@ func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T
 	if err := pair.taskA.srv.CloseRoom(pair.artifactID, true); err != nil {
 		t.Fatalf("close task A's room: %v", err)
 	}
-	select {
-	case <-alice.Ended:
-	case <-time.After(roomWait(t)):
-		t.Fatal("alice's socket outlived the close of her room")
-	}
+	testwait.Receive(t, "alice's socket to end with the close of her room", alice.Ended)
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "task A closing alice's room removing her from bob's reader on task B")
 }
 

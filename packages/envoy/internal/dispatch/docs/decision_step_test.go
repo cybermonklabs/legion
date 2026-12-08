@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // catchUpCommit is the commit the step of these tests serves. No process is registered, so
@@ -110,10 +111,16 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 // Run ticks on an empty database until its catch-up's final pass is behind it and its ticks find
 // nothing to do. It is still running after many such ticks, and once a project stores a list of
 // gated steps that holds `decisions`, with the event its write appends, a later tick counts it.
+// The ticks are read from the step's own statements, which a tracer on its pool records: a tick
+// that finds its count standing at zero, with no phase run since it was counted, opens with the
+// retirement probe (recountOwed, retiredDecisionsOwed), so each probe is a tick Run went on to
+// after a tick that found nothing to do, whatever the machine's load.
 func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	step := NewDecisionStep(database, catchUpCommit, nil)
+	recorder := &storetest.StatementRecorder{}
+	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
+	step := NewDecisionStep(traced, catchUpCommit, nil)
 	step.interval = 20 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -132,11 +139,20 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	select {
-	case <-stopped:
-		t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
-	case <-time.After(50 * step.interval):
-	}
+	testwait.Until(t, "three ticks of Run, each after a tick that found nothing to do (the retirement probes the step sent)", func() (int, bool) {
+		select {
+		case <-stopped:
+			t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
+		default:
+		}
+		probes := 0
+		for _, statement := range recorder.Statements() {
+			if statement == retiredDecisionsOwed {
+				probes++
+			}
+		}
+		return probes, probes >= 3
+	})
 	storeGatedProject(t, database, "GATE")
 	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if owed := step.Owed(); owed.GatedStepsLists == 1 && owed.Total == 1 {
@@ -341,13 +357,8 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the issue go: %v", err)
 	}
-	select {
-	case err := <-ticked:
-		if err != nil {
-			t.Fatalf("the tick answered %v", err)
-		}
-	case <-time.After(60 * time.Second):
-		t.Fatal("the tick answered nothing 60s after the issue was let go")
+	if err := testwait.Receive(t, "the tick to answer once the issue was let go", ticked); err != nil {
+		t.Fatalf("the tick answered %v", err)
 	}
 	if spec := issue.latest(issue.spec); !strings.Contains(spec, "#q-boot urgency=") {
 		t.Fatalf("the pass restored no ask once the issue was let go:\n%s", spec)
@@ -362,8 +373,9 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 //
 // A second connection takes the step's lock and keeps it, as a stalled tick would. With nothing
 // owed, a boot answers nil within ten seconds. An ask then stands as the release before writes it,
-// naming no node. A boot has not answered two seconds later, and waits behind the holder: its own
-// backend, the one its context names on a pool whose tracer names it (storetest.NewRunningCall).
+// naming no node. A boot waits behind the holder without answering: its own backend, the one its
+// context names on a pool whose tracer names it (storetest.NewRunningCall), queues there, and a
+// boot that answers before it does fails the test.
 // Once the lock is let go, the boot answers nil, the ask names its node, and phase 1 owes nothing.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
@@ -396,17 +408,12 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed", owed, err)
 	}
-	owedCtx, cancelOwed := context.WithTimeout(ctx, time.Minute)
-	defer cancelOwed()
+	owedCtx := testwait.Context(t)
 	booting := storetest.NewRunningCall()
 	boot := NewDecisionStep(storetest.TracedStore(t, database, booting), catchUpCommit, nil)
 	booted := make(chan error, 1)
 	go func() { booted <- boot.Boot(booting.Within(owedCtx)) }()
-	select {
-	case err := <-booted:
-		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
-	case <-time.After(2 * time.Second):
-	}
+	// The boot's own backend queued behind the holder, before the boot answered.
 	if _, err, early := storetest.WaitForRunningQueuedBehind(t, holder, booting, booted); early {
 		t.Fatalf("the boot answered %v before its backend queued behind the session that holds the step's lock", err)
 	}
@@ -414,13 +421,8 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
-	select {
-	case err := <-booted:
-		if err != nil {
-			t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the boot answered nothing 30s after the step's lock was let go")
+	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
+		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
 	if !askMarked(t, database, ask) {
 		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An edit a browser makes after a settlement has read the document it versions is not in that
@@ -370,6 +371,8 @@ func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) stri
 // room - and its update observer has reached hook, one of the observer's test hooks, held there -
 // so write is in the live document but not yet reflected in the room's rendered replica or its
 // ask-block bookkeeping. release lets the held observer go on and returns once write has finished.
+// Both waits are for the fact itself, through the shared wait (testwait.Receive), so a write a
+// loaded machine applies late still reaches its hook, and one that never does fails the test by name.
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -386,21 +389,12 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	}
 	done := make(chan error, 1)
 	go func() { done <- write() }()
-	select {
-	case <-held:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the held write never reached its observer hook")
-	}
+	testwait.Receive(t, "the held write to reach its observer hook", held)
 	return func() {
 		t.Helper()
 		let()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("held write: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the held write never finished applying")
+		if err := testwait.Receive(t, "the held write to finish applying", done); err != nil {
+			t.Fatalf("held write: %v", err)
 		}
 	}
 }

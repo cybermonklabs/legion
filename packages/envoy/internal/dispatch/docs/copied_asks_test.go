@@ -1410,8 +1410,9 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 	settling := storetest.NewRunningStatements(copySettlementDeletes)
 	service, _ := newTracedTestService(t, settling)
 	service.settle = time.Hour
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	// The one bound of the waits below, closeSource's wait for its write phase to reach the gate
+	// among them, is the shared wait's: the test binary's deadline (testwait.Context).
+	ctx := testwait.Context(t)
 	shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	original := createProjectDocument(t, service.store, "# Original")
 	seedServiceText(t, service, original, "Context\n\n"+shared)
@@ -1639,8 +1640,9 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			copying := storetest.NewRunningStatements(projectCopiesLock)
 			service, _ := newTracedTestService(t, copying)
 			service.settle = time.Hour
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
+			// The one bound of the waits below, closeSource's wait for its write phase to reach the
+			// gate among them, is the shared wait's: the test binary's deadline (testwait.Context).
+			ctx := testwait.Context(t)
 			shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 			original := createProjectDocument(t, service.store, "# Original")
 			seedServiceText(t, service, original, "Context\n\n"+shared)
