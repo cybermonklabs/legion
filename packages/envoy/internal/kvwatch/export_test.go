@@ -7,7 +7,7 @@ import (
 )
 
 // AbandonedDrain is the bound on draining a discarded watcher after its stop returns.
-const AbandonedDrain = abandonedDrain
+const AbandonedDrain = bus.AbandonedWatcherDrain
 
 // WatchOn installs a new read on kv as Rewatch does once it has opened its handle. Rewatch opens
 // that handle itself (bus.OpenKeyValue), so a test that holds, times out or ends a re-read's scan

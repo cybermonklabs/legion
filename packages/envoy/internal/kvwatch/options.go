@@ -93,9 +93,9 @@ type AfterFunc func(d time.Duration, f func()) Timer
 // scheduled read (WithScheduledRead), the wait before the next stream probe, a read's scan idle
 // wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read
 // backoff, and what remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc
-// arms that one, the bound on draining a discarded watcher (abandonedDrain) and the bound of a
-// WaitCaughtUp barrier. The production waits are a minute and seconds, so a test hands in its own,
-// keeps each callback and fires it itself rather than sleeping for it.
+// arms that one, the bound on draining a discarded watcher (bus.AbandonedWatcherDrain) and the
+// bound of a WaitCaughtUp barrier. The production waits are a minute and seconds, so a test hands
+// in its own, keeps each callback and fires it itself rather than sleeping for it.
 func WithAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.after = after }
 }

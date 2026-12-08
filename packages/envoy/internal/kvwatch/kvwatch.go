@@ -504,12 +504,14 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // Each watcher lives in a context of its own (subscription): nats.go ends the subscription when
 // that context ends and parks a goroutine on it until then (bus.KeyValue.WatchKeys), so it is
 // cancelled once the watcher is stopped or has ended, never before. Its create request is bounded
-// by nats.go itself, since the context carries no deadline (WatchKeys), and by run: the stream read
-// is made under run, and a run that ends while the create is in flight cancels the watcher's
-// context, which ends the create; a watcher the create still returned then is discarded as an
-// overtaken one is. A create that fails is the watch's error, as a failed stream read is. A run that
-// ends after the create returned leaves the watcher's context alone (context.AfterFunc's stop), so
-// the watcher never ends with the hook run that installed it.
+// by the request wait of the bus client that owns kv's connection where that client set one, on
+// its clock, and otherwise by nats.go itself, since the context carries no deadline (WatchKeys);
+// that wait ends the create alone, never the watcher it built. The create is bounded by run too:
+// the stream read is made under run, and a run that ends while the create is in flight cancels
+// the watcher's context, which ends the create; a watcher the create still returned then is
+// discarded as an overtaken one is. A create that fails is the watch's error, as a failed stream
+// read is. A run that ends after the create returned leaves the watcher's context alone
+// (context.AfterFunc's stop), so the watcher never ends with the hook run that installed it.
 func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
 	w.mu.Lock()
 	stopped := w.stopped

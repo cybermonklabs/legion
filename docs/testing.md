@@ -166,6 +166,9 @@ verdict reads the wall clock:
   connection is.
   The fixture holds that clock until the shared give-up (`bustest.MovedAtTheGiveUp`)
   and has the client's requests and start wait until it (`bustest.Answered`).
+  A watch's consumer create on the connection is held to that request wait on the client's clock,
+  and the wait ends the create alone, not the watcher it built (`bus.KeyValue.WatchKeys`), so no
+  create a test needs answered ends at nats.go's own five seconds on the wall clock.
   A client whose server the test stops and starts, or a cluster's, keeps the wall clock,
   and its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).
   A test that ends what runs on the connection closes the client (`bustest.Close`):
