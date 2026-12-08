@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"

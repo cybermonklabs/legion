@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
-	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 

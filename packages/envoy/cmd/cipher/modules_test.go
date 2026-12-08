@@ -254,12 +254,12 @@ func TestTheBrokerBinaryLinksItsListedModules(t *testing.T) {
 }
 
 // The model judge's code and the store's, as the two binaries' listings name them: the judge's
-// package tree, which holds the model loop (internal/cipher/judge/internal/agentloop), the loop's
-// old path, and the modules of the model clients the loop links; and the broker's store, its
-// secret store and the Postgres driver they read through.
+// package tree, the model loop it asks its model through (agentloop), and the modules of the model
+// clients the loop links; and the broker's store, its secret store and the Postgres driver they
+// read through.
 const (
 	judgeTree      = "github.com/sjawhar/envoy/internal/cipher/judge"
-	oldLoop        = "github.com/sjawhar/envoy/agentloop"
+	modelLoop      = "github.com/sjawhar/envoy/agentloop"
 	storeTree      = "github.com/sjawhar/envoy/internal/cipher/store"
 	secretTree     = "github.com/sjawhar/envoy/internal/cipher/secretstore"
 	postgresModule = "github.com/jackc/pgx"
@@ -285,7 +285,7 @@ func TestTheBrokerBinaryLinksNoJudgeCode(t *testing.T) {
 	var judgePackages, clientModules []string
 	for _, dep := range listDeps(t, "the broker for linux", filepath.Join("..", "cipherd")) {
 		switch {
-		case isSDKModule(dep.path, []string{judgeTree, oldLoop}) || path.Base(dep.path) == "agentloop" || strings.Contains(dep.path, "/agentloop/"):
+		case isSDKModule(dep.path, []string{judgeTree, modelLoop}) || path.Base(dep.path) == "agentloop" || strings.Contains(dep.path, "/agentloop/"):
 			judgePackages = append(judgePackages, dep.path)
 		case isSDKModule(dep.module, modelModules) && !slices.Contains(clientModules, dep.module):
 			clientModules = append(clientModules, dep.module)

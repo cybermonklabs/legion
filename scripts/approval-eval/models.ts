@@ -626,10 +626,9 @@ export async function askJev(ask: JevAsk): Promise<ModelAnswer> {
   } catch {
     return { ...unreadable(sent.body, latencyMs, attempts), stateCut };
   }
-  // The answer's shape is the System One protocol's own, as
-  // `packages/envoy/internal/cipher/judge/internal/agentloop/decide.go` reads it: the answers keyed
-  // by the names the questions were asked under, each a decision whose `choice`, `confidence` and
-  // `probabilities` a choice question fills.
+  // The answer's shape is the System One protocol's own, as `packages/envoy/agentloop/decide.go`
+  // reads it: the answers keyed by the names the questions were asked under, each a decision
+  // whose `choice`, `confidence` and `probabilities` a choice question fills.
   const decision = recordOf(recordOf(recordOf(parsed)?.answers)?.[JEV_QUESTION]);
   const choice = stringOf(decision?.choice);
   const label = choice === null ? undefined : byName.get(choice);

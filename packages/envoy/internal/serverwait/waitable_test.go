@@ -66,7 +66,7 @@ const moduleRoot = "../.."
 
 // agentloopDir is the directory of the model loop's package under moduleRoot, whose transport.go
 // makes the loop's one retry. A move of the package changes it here alone.
-const agentloopDir = "internal/cipher/judge/internal/agentloop"
+const agentloopDir = "agentloop"
 
 // serverwaitImport is this package's import path, which a caller of Waitable imports.
 const serverwaitImport = "github.com/sjawhar/envoy/internal/serverwait"

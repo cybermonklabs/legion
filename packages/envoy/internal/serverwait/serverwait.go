@@ -8,7 +8,7 @@
 //
 // Its readers are Dispatch's GitHub client (internal/dispatch/githubapp, rateLimitWait), the
 // broker's mint (internal/cipher/secrets, serverWait), the model loop's one retry
-// (internal/cipher/judge/internal/agentloop, retryable), the broker helper's refresh and its
+// (agentloop, retryable), the broker helper's refresh and its
 // machine login's device code poll (internal/cipher/helper, retryAfter, which names its readers
 // there), the NATS writer hold's client (internal/holdrecord, RouteError.RetryAfter), the
 // broker's token exchange client (internal/cipherclient, UnavailableError.RetryAfter), which the
@@ -21,9 +21,8 @@
 // Waitable is the one rule for whether a caller's context has the time to wait out such a wait
 // before a retry, read at the caller's own now. Its readers are the broker's mint retry
 // (internal/cipher/secrets, mintRetry.again), which asks it for the wait and a whole attempt after
-// it on the Retry's clock, and the model loop's one retry
-// (internal/cipher/judge/internal/agentloop, runLeavesWait), which asks it on the wall clock, the
-// clock a caller's deadline is set on.
+// it on the Retry's clock, and the model loop's one retry (agentloop, runLeavesWait), which asks
+// it on the wall clock, the clock a caller's deadline is set on.
 //
 // A reader whose failures are otherwise plain errors carries the wait out in a Waited, which
 // WaitIn reads back from anywhere in an error's chain: the broker-token check's introspection and

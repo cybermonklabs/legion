@@ -8,10 +8,9 @@ import (
 
 // This file is the seam the shared model loop replaces. The loop that calls a model, hands a tool
 // call to the tool and calls the model again inside the run's bounds is agentloop
-// (dispatch://INFRA-1311), at github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop,
-// where Go's internal rule lets only the broker's judge import it. This route assembles the calls
-// here and nowhere else, in the names the agreed interface
-// (dispatch://INFRA-1311/artifact/agentloop-interface-md) gives them.
+// (dispatch://INFRA-1311), at github.com/sjawhar/envoy/agentloop, which the broker's judge and
+// Dispatch's reviewer share. This route assembles the calls here and nowhere else, in the names the
+// agreed interface (dispatch://INFRA-1311/artifact/agentloop-interface-md) gives them.
 //
 // What is mirrored, so the swap is a replacement and not a redesign: loopRequest's System, Input,
 // Tools and Bounds are agentloop.Request's own fields, each tool carries its own Run closure
@@ -24,8 +23,7 @@ import (
 //
 // The swap is: replace runLoop with agentloop.Run, convert this package's Message and ToolCall to
 // agentloop's Message, Block and ToolCall, and give agentloop an Endpoint in place of the Client.
-// It needs agentloop where this package may import it first, which is why nothing else in this
-// package assembles a model call.
+// Nothing else in this package assembles a model call, so the swap touches this file alone.
 
 // loopFault names why a run ended with no answer, in agentloop.Fault's own words. The route maps
 // them to the stream's error codes at its boundary, since the fault names are agentloop's and the

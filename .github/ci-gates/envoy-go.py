@@ -15,9 +15,8 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
              workflow=ENVOY_GO_FILE),
-    step_run(ENVOY_SKIPS_JOB, "Vet agentloop's live proof (no model call)",
-             "go vet -tags modellive ./internal/cipher/judge/internal/agentloop/", ENVOY,
-             ["./internal/cipher/judge/internal/agentloop/"], workflow=ENVOY_GO_FILE, tags="modellive", mode="vet"),
+    step_run(ENVOY_SKIPS_JOB, "Vet agentloop's live proof (no model call)", "go vet -tags modellive ./agentloop/", ENVOY,
+             ["./agentloop/"], workflow=ENVOY_GO_FILE, tags="modellive", mode="vet"),
     step_run(ENVOY_SKIPS_JOB, "Vet agent-secrets' moto run (no moto)", "go vet -tags moto ./cmd/cipher/", ENVOY,
              ["./cmd/cipher/"], workflow=ENVOY_GO_FILE, tags="moto", mode="vet"),
     # One vet per identity provider left out of the build (cipher_no_<kind>), so a deployment that

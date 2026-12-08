@@ -141,11 +141,17 @@ jobs:
           provenance: false
           tags: ${{ env.ENVOY_SMOKE_HELD_PORT_IMAGE }}
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
-      # be determined, and the listing shows the image ships both files.
+      # be determined, and the listing shows the image ships both files. The grep prints the
+      # section of the notices that holds ce-noslop's MIT license, which ships because
+      # envoy-dispatch embeds ce-noslop's plain-words rules
+      # (packages/envoy/internal/dispatch/writingcheck/plainwords/skill/LICENSE), and fails the
+      # step when no line of the notices names ce-noslop.
       - name: List the image's third-party notices
-        run: >-
-          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l
-          /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+        run: |
+          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+          docker run --rm --entrypoint grep "$ENVOY_SMOKE_IMAGE" -F -A 4 'ce-noslop' \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES
       # The image ships the model judge as cipher-judge, a program of its own beside envoy-broker
       # (packages/envoy/docker/Dockerfile): it runs in the image and prints its usage.
       - name: Run cipher-judge in the image

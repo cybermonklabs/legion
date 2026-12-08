@@ -32,7 +32,7 @@
 // (Broker.Record), which a request cipherd no longer holds ends with nothing posted, and asks the
 // model only about keys the admitted-keys file names with their guidance digest, this judge's model
 // and its prompt digest (R8, the check admitted). It puts each key it decides to one model through
-// internal/agentloop, in a call of its own (Runner.askEachKey): the call holds that key's guidance
+// agentloop, in a call of its own (Runner.askEachKey): the call holds that key's guidance
 // as the instruction to follow, no other key's, and everything an agent wrote as data to judge
 // (D15). Each call answers one of three words (R9): a request is granted only when every key's call
 // grants; one that denies refuses it; and one that answers person, gives no verdict, or grants with
@@ -60,7 +60,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock"

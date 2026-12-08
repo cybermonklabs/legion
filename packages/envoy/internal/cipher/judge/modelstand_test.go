@@ -1,8 +1,6 @@
 // packages/envoy/internal/cipher/judge/modelstand_test.go
 // The model stand-in of proxyrulestest does what it says it does, driven through agentloop, the
-// reader the judge asks its model through. These rows stood beside the other stand-ins' rows in
-// proxyrulestest's airlocktest_test.go until agentloop moved under this package, whose tree alone
-// Go's internal rule lets import it.
+// reader the judge asks its model through.
 package judge
 
 import (
@@ -13,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 

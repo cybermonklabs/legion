@@ -7,7 +7,7 @@
 // internal/googleidentity. A stand-in that quietly stopped answering as the service it stands
 // in for would leave every check that uses it passing against nothing, which is what these rows
 // are here to catch. The GitHub stand-in's rows are in github_test.go, and the model stand-in's
-// in internal/cipher/judge/modelstand_test.go, since only the judge's tree may import agentloop.
+// in internal/cipher/judge/modelstand_test.go.
 package proxyrulestest
 
 import (
