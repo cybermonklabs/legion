@@ -282,6 +282,10 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
 		{`well-known fact`, `well-known fact`, ``, []string{}},
 		{`search.go or bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
+		// A full-width space, which a Japanese input method types, is inside a word to
+		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
+		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
+		{"alpha\u2003beta", "alpha\u2003beta", ``, []string{}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)

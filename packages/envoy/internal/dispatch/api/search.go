@@ -2027,6 +2027,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
+	parameters.engine = &engine
 	response, err := s.runSearch(ctx, origin, parameters)
 	// A statement its bound ended found nothing, and a later search, or a narrower one, may
 	// answer: 503, naming the bound of the statement that ran out (endedSearchStatement) as its

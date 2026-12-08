@@ -466,12 +466,14 @@ legs as (
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
 // its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether it differs
-// from the AND of each of the query's whitespace-separated words read alone as phraseto_tsquery
-// reads it, which it does where the query writes a quoted phrase of two words or more, an
-// exclusion or an OR. A word alone that Postgres reads as a phrase of its parts - a hyphenated word,
-// an issue key, a date, a snake_case or dotted name - is the same in both, so `search_items fill`
-// and `INFRA-8556 bm25` are plain words, which match any of their words. Its columns are
-// searchEngine's: the text BM25 ranks by, the conditions, and the operator forms the tsquery holds.
+// from the AND of each of the query's words read alone as phraseto_tsquery reads it, which it does
+// where the query writes a quoted phrase of two words or more, an exclusion or an OR. A word is a
+// run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or an
+// em space is inside a word to it). A word alone that Postgres reads as a phrase of its parts - a
+// hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
+// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words. Its
+// columns are searchEngine's: the text BM25 ranks by, the conditions, and the operator forms the
+// tsquery holds.
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
 // parser splits them (ts_debug), whose lexemes meet its positive part's, each once, in the query's
 // order: the positive part's lexemes are read with the 'simple' configuration, which keeps a lexeme
@@ -496,7 +498,7 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        q.operators and position('!' in q.full::text) > 0
   from (select w.full, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
-                    from regexp_split_to_table($1, '\s+') with ordinality as t(word, at)
+                    from regexp_split_to_table($1, '[ \t\n\r\f\v]+') with ordinality as t(word, at)
                     cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery) as operators
           from (select websearch_to_tsquery('english', $1) as full) w) q`
@@ -605,9 +607,15 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	case until:
 		statement = statements.bm25ReadUntil
 	}
-	engine, err := readSearchEngine(ctx, tx, parameters.text)
-	if err != nil {
-		return searchBM25Read{}, err
+	var engine searchEngine
+	if parameters.engine != nil {
+		engine = *parameters.engine
+	} else {
+		read, err := readSearchEngine(ctx, tx, parameters.text)
+		if err != nil {
+			return searchBM25Read{}, err
+		}
+		engine = read
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		return searchBM25Read{}, err

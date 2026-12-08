@@ -79,9 +79,13 @@ type searchParameters struct {
 	ownKeys        []string
 	stopWordsOnly  bool
 	reading        *searchReading
-	versions       *store.TextVersions
-	who            model.Actor
-	logKey         string
+	// engine is Postgres's reading of the text (readSearchEngine), which searchAnswer reads before
+	// the search runs and the bm25 read takes rather than reading it again; nil where no request
+	// read it (the package's tests), and the read reads it then.
+	engine   *searchEngine
+	versions *store.TextVersions
+	who      model.Actor
+	logKey   string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
