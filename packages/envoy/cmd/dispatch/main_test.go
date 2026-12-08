@@ -3060,11 +3060,8 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 }
 
-// A server that ships no pg_textsearch, and one that ships it without loading its library, each
-// fail the extension's migration with Postgres's own words, which the boot gives with what the
-// server needs. The two messages are the ones PostgreSQL 18 answered on 2026-12-08: the
-// pgvector/pgvector:pg18 image (no pg_textsearch) and the pgvector-textsearch image started with
-// shared_preload_libraries empty.
+// A pg_textsearch migration error keeps Postgres's words and names the server setup needed
+// when the extension is unavailable or its library is not preloaded.
 func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {
 	t.Parallel()
 	for name, pgErr := range map[string]*pgconn.PgError{

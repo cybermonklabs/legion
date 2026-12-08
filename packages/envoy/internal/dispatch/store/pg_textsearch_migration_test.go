@@ -13,9 +13,8 @@ import (
 const pgTextsearchVersion = 20261208053027
 
 // Every migration, run on a new database, leaves pg_extension holding pg_textsearch, and records
-// the migration that creates it. A new database may hold it already, where its template does (an
-// issue pod's legion-testpg creates it in template1), so the test asks what the migrations leave,
-// not what they change.
+// the migration that creates it. A new database may hold it already when its template does, so the
+// test asks what the migrations leave, not what they change.
 func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -37,8 +36,7 @@ func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 }
 
 // The migration's one statement is create extension if not exists pg_textsearch, comments and
-// white space aside. A version clause would name a version that a server may not ship (Cloud SQL
-// offered 1.3.1 on 2026-11-28 and 1.5.1 on 2026-12-08, and upstream is ahead of both). A schema
+// white space aside. A version clause would name a version that a server may not ship. A schema
 // clause would name a schema of its own, where the migrations create every other object in the
 // first schema of the search_path the runner pins. Any other statement can name a table, which the
 // pre-deploy census refuses above its limit.
