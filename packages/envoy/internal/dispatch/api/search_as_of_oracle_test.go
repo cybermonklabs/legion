@@ -281,7 +281,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // one project at a past time, on newCutReadsCorpus's fixture without its tie group, to main's,
 // the frozen oracle (cutMainMeaningQuery) of the same scope with the same arguments, at the same
 // cut: its walk by rules 1 to 4 of the walk's acceptance (cutWalksHold), and its reads by rule 6,
-// no more blocks under the head's statement than under main's (cutReadsCostHolds). It reads both
+// no more blocks under the head's statement than under main's (cutReadsHold). It reads both
 // statements in the same database, in the same run and under the same scan settings
 // (cutReadsArmBlocks). Counting whole arms includes both the ordered walk and the tests of windows
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
@@ -344,7 +344,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // cut, each for every reader and for a reader who may see few.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
-// main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsCostHolds).
+// main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
 // ask and message arms keep every post in their item maps; and two searches of the project
@@ -1758,26 +1758,26 @@ func cutReadsCutNow(t *testing.T, database *store.Store, tables ...string) asof.
 // search at a cut, to the same arm's reads under main, main's statement of the same search at the
 // same cut, each measured in the same run (cutReadsArmBlocks), by rule 6 of the walk's acceptance
 // (cutWalkRules): no arm reads more blocks under the head's statement than under main's. It
-// answers a problem of rule 6 for each arm that reads more, and for each arm that either side
-// measured no blocks of, each naming the arm and both numbers, by the arm's kind, and none for an
-// arm that holds. It logs each arm both sides measured, label naming the case, and, where the
-// head's arm reads more, that arm by scan under each side's statement, so a failure shows both.
-func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label string) map[string]cutRuleProblem {
+// answers, by the arm's kind, the text of a problem of rule 6 for each arm that reads more and for
+// each arm that either side measured no blocks of, each naming the arm and both numbers, and none
+// for an arm that holds. It logs each arm both sides measured, label naming the case, and, where
+// the head's arm reads more, that arm by scan under each side's statement, so a failure shows both.
+func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label string) map[string]string {
 	t.Helper()
-	problems := make(map[string]cutRuleProblem)
+	problems := make(map[string]string)
 	for _, kind := range searchIndexedKinds {
 		headArm, mainArm := head[searchMeaningArmKinds[kind]], main[searchMeaningArmKinds[kind]]
 		if headArm.blocks == 0 || mainArm.blocks == 0 {
-			problems[kind] = cutRuleProblem{rule: 6, text: fmt.Sprintf("rule 6: the %s arm has no measured reads (main's %.0f blocks, the head's %.0f)",
-				kind, mainArm.blocks, headArm.blocks)}
+			problems[kind] = fmt.Sprintf("rule 6: the %s arm has no measured reads (main's %.0f blocks, the head's %.0f)",
+				kind, mainArm.blocks, headArm.blocks)
 			continue
 		}
 		ratio := headArm.blocks / mainArm.blocks
 		t.Logf("READ COST %s arm=%s main=%.0f head=%.0f ratio=%.3f main_walk=%.0f head_walk=%.0f checked=%.0f",
 			label, kind, mainArm.blocks, headArm.blocks, ratio, mainArm.walk, headArm.walk, headArm.checked)
 		if headArm.blocks > mainArm.blocks {
-			problems[kind] = cutRuleProblem{rule: 6, text: fmt.Sprintf("rule 6: the %s arm reads %.0f blocks under the head's statement at the cut, %.3f times the %.0f it reads under main's",
-				kind, headArm.blocks, ratio, mainArm.blocks)}
+			problems[kind] = fmt.Sprintf("rule 6: the %s arm reads %.0f blocks under the head's statement at the cut, %.3f times the %.0f it reads under main's",
+				kind, headArm.blocks, ratio, mainArm.blocks)
 			t.Logf("%s: the %s arm under the head's statement at the cut, by scan:\n%s", label, kind, headArm.reads)
 			t.Logf("%s: the %s arm under main's statement at the cut, by scan:\n%s", label, kind, mainArm.reads)
 		}
@@ -1819,28 +1819,21 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// cutReadsCostHolds fails the test on each problem rule 6 finds (cutReadsCostProblems) between
-// head and main, the reads of each meaning arm under the head's statement of a search at a cut
-// and under main's statement of the same search at the same cut, label naming the case.
-func cutReadsCostHolds(t *testing.T, head, main map[string]cutReadsArm, label string) {
-	t.Helper()
-	problems := cutReadsCostProblems(t, head, main, label)
-	for _, kind := range searchIndexedKinds {
-		if problem, found := problems[kind]; found {
-			t.Errorf("%s: %s", label, problem.text)
-		}
-	}
-}
-
 // cutReadsHold reads each meaning arm of live and of main, the head's and main's statement of
-// one search at one cut (cutReadsArmBlocks), holds them by rule 6 (cutReadsCostHolds), label
-// naming the case, and answers the head's and main's reads: the version-read check reads the
-// head's (cutReadsVersionHolds), and the controls of rule 6 read against main's.
+// one search at one cut (cutReadsArmBlocks), fails the test on each problem rule 6 finds between
+// them (cutReadsCostProblems), label naming the case, and answers the head's and main's reads:
+// the version-read check reads the head's (cutReadsVersionHolds), and the controls of rule 6
+// read against main's.
 func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
 	mainReads = cutReadsArmBlocks(t, database, main)
 	headReads = cutReadsArmBlocks(t, database, live)
-	cutReadsCostHolds(t, headReads, mainReads, label)
+	problems := cutReadsCostProblems(t, headReads, mainReads, label)
+	for _, kind := range searchIndexedKinds {
+		if problem, found := problems[kind]; found {
+			t.Errorf("%s: %s", label, problem)
+		}
+	}
 	return headReads, mainReads
 }
 
@@ -1858,7 +1851,7 @@ func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explain
 	problems := cutReadsCostProblems(t, again, mainReads, label)
 	for _, kind := range searchIndexedKinds {
 		if problem, found := problems[kind]; found {
-			t.Errorf("%s: the checker found a problem where both sides run main's statement: %s", label, problem.text)
+			t.Errorf("%s: the checker found a problem where both sides run main's statement: %s", label, problem)
 		}
 		head, mainArm := again[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
 		if head.blocks != mainArm.blocks {
@@ -2025,11 +2018,11 @@ func cutReadsPlantBeforeCheck(t *testing.T, sql, visibility, probe, label string
 // the case, fault says what the control did to the kind arm, reads is the copy's reads of each
 // meaning arm (cutReadsArmBlocks), mainReads main's reads of the same search at the same cut, and
 // problems what the checker answered for reads against mainReads.
-func cutControlReadsFound(t *testing.T, label, kind, fault string, reads, mainReads map[string]cutReadsArm, problems map[string]cutRuleProblem) {
+func cutControlReadsFound(t *testing.T, label, kind, fault string, reads, mainReads map[string]cutReadsArm, problems map[string]string) {
 	t.Helper()
 	copied, mainArm := reads[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
 	if problem, found := problems[kind]; found && copied.blocks > 0 && mainArm.blocks > 0 {
-		t.Logf("%s: the control %s, and the checker found it: %s", label, fault, problem.text)
+		t.Logf("%s: the control %s, and the checker found it: %s", label, fault, problem)
 		return
 	}
 	t.Errorf("%s: the control %s, and the checker did not find the arm reading more than main's: the copy's arm reads %.0f blocks, main's %.0f",
