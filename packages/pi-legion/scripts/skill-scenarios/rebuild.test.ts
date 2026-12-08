@@ -96,6 +96,7 @@ const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
  * by the test rather than in its source. The Shannon entropy of its characters is 3.77 bits, above
  * the rule's bound of 3 (gitleaks v8.30.1), so every scan refuses it. */
 const plantedHash = createHash("sha256").update("a token the rebuild tests plant");
+// fixture-secret-next-line: fixed above github-pat's entropy bound, since the rows "rebuild stages no case that holds a credential shape" and the other credential-scan rows of this file need the leak guard to refuse it, and a random draw can fall below that bound
 const plantedToken = `ghp_${plantedHash.digest("hex").slice(0, 36)}`;
 const escapedToken = plantedToken.replace(/^g/, "\\u0067");
 const wordBoundedPlantedShape = /\bghp_[A-Za-z0-9]{36}\b/;
@@ -4382,6 +4383,7 @@ withGo.describe("a legion built from this checkout", () => {
     // A Dispatch agent token of the shape Dispatch writes one, `dsp_` and 43 URL-safe base64
     // characters: a hash's, fixed, so that no draw decides what the scan reads.
     const agentHash = createHash("sha256").update("an agent token the rebuild tests plant");
+    // fixture-secret-next-line: fixed, since this row needs the credentials scan to refuse a Dispatch agent token past the report's 40 lines, and a random draw could decide what the scan reads
     const agentToken = `dsp_${agentHash.digest("base64url")}`;
     const lines = Array.from({ length: 41 }, (_, line) => `Line ${line}: ${plantedToken}`);
     const many = fixture([...lines, `The agent's token is ${agentToken} for now.`].join("\n"));

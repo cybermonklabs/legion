@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { DeploymentRoles, OwnerCasesLaunchRequest } from "./deployment-roles";
 import { LaunchRequest } from "./scored-runs-contracts";
 
@@ -12,7 +13,7 @@ const LAUNCH_REQUEST = {
   envoyTokenFile: "/work/envoy-token",
   natsUrls: ["nats://127.0.0.1:4222"],
   bootTokenFile: "/work/runs/0123456789abcdef/secrets/boot",
-  ghToken: "rig-gh-token",
+  ghToken: fixtureSecret("gh"),
   ghPath: "/work/replay/bin/gh",
   path: "/work/replay/bin:/usr/bin",
   claim: { tree: "INFRA-3801", issue: "INFRA-1476", role: "architect" },

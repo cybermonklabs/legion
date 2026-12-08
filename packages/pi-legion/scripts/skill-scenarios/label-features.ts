@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { LabelFeatures } from "./label-features-contracts";
@@ -173,10 +174,10 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       workspace: scratch,
       daemonUrl: "http://127.0.0.1:1",
       envoyUrl: "http://127.0.0.1:1",
-      envoyTokenFile: file("envoy-token", "rig-feature-token"),
+      envoyTokenFile: file("envoy-token", fixtureSecret("envoy")),
       natsUrls: ["nats://127.0.0.1:4222"],
-      bootTokenFile: file("boot-token", "rig-feature-boot"),
-      ghToken: "rig-feature-gh",
+      bootTokenFile: file("boot-token", fixtureSecret("boot")),
+      ghToken: fixtureSecret("gh"),
       ghPath: file("gh", "#!/bin/sh\nexit 0\n", 0o755),
       path: env.PATH ?? "/usr/bin:/bin",
       claim: { tree: "RIG-1", issue: "RIG-1", role: "architect" },
