@@ -34,7 +34,33 @@ Each file scan compares the opened descriptor's device and inode with its discov
 Cached scans retain that snapshot and verify each alias before reuse.
 Descriptors close on return or failure, with a constant bound independent of tree depth and file count; unavailable anchored operations remain `UNKNOWN` without a plain-path fallback.
 Resolved host paths, not view path text, decide whether a link stays inside the run, so an in-run relative link does not add a plugins coverage row or hit.
-The git channel copies only regular files from `HEAD`, `packed-refs`, `refs/**` and `objects/**` (excluding `objects/info/alternates` and `objects/info/http-alternates`) through the anchored walk into a reader-owned scratch bare repository and runs `git` with no repository configuration or inherited `GIT_*` variables; symlinks or non-regular entries in those paths make the repository `UNKNOWN`.
+The Git channel materializes an anchored copy in a reader-owned scratch bare repository.
+It copies only regular `HEAD`, optional `packed-refs`, files under `refs/**`, and allowlisted object files:
+
+- Loose objects: `objects/<2 lowercase hex digits>/<38 or 62 lowercase hex digits>`.
+- Packs and indexes: `objects/pack/pack-<40 or 64 lowercase hex digits>.pack` and `.idx`.
+
+It does not copy multi-pack indexes, `multi-pack-index.d`, alternates, commit graphs, configuration or other auxiliary object files.
+Symlinks, non-regular entries or changed identities on a copied path make the repository `UNKNOWN`.
+Git runs only against that copy, without repository configuration or inherited `GIT_*` variables.
+Both Git commands disable commit graphs, multi-pack indexes and signature display.
+The reader refuses repositories with any `worktrees`, `commondir` or `gitdir` entry, and refuses `.git` pointer files as `UNKNOWN`.
+It never follows the host paths those files name, so a commit reachable only from a linked worktree cannot produce a clean Git result.
+
+Each repository shares an exclusive copy budget of 268,435,456 bytes (256 MiB) and 65,536 discovered entries.
+Reaching either bound refuses the repository as `UNKNOWN` with the static reason `copy byte limit reached` or `copy entry limit reached`.
+Bytes include `HEAD`, `packed-refs`, objects and refs together.
+Entries include those file and directory roots, every traversed child, and ignored names encountered in object directories.
+Ignored auxiliary subtrees are not traversed.
+The reader checks file sizes before creating output and checks each chunk before writing it.
+It charges each entry before queuing a directory or copying a file.
+The byte limit bounds scratch data, and the entry limit bounds queued and copied work.
+The Git copy requires Python 3.7 or later with fd-based `os.scandir`.
+An isolated Python child receives the held directory as fd 3 and refuses an oversized listing before collecting every name.
+Missing Python, unsupported filename encoding or failed enumeration leaves the repository `UNKNOWN`.
+It removes scratch copies after success or refusal, never treats a truncated copy as complete, and retains hits from earlier files or repositories.
+These limits apply only to the Git copy, not to full-byte regular-file scanning.
+
 Plugin, native-module and tool binds use the same conservative safe-output mode as credentials.
 The reader inventories file identities before reading bytes, so duplicate binds, symbolic-link aliases and hard-link aliases in the run cannot enable excerpts.
 Only exact real directories at the run's `cwd`, `home`, `tmp` and `sessions` paths use ordinary tree inspection without sensitive inventory.

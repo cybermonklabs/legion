@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// deploymentRolesWayBackExtract is the copy of the outbox's way back docs/kubernetes.md gives
-// under "Rolling back the release whose deployment defines roles", which internal/textcheck's
+// deploymentRolesWayBackExtract is the copy of the outbox's way back that
+// docs/rollbacks/20261130141605_deployment_roles.md gives under
+// "Rolling back the release whose deployment defines roles", which internal/textcheck's
 // TestTheDeploymentRolesWayBackExtractIsTheGuidesBlock holds to the guide's block, byte for byte.
 // This file reads the copy beside it rather than the guide, so the guide stays out of this
 // package's CI filter: a test that read the guide would start the whole daemon Go lane on an edit

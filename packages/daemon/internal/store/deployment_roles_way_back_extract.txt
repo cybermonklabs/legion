@@ -1,5 +1,6 @@
 # A copy of the outbox's way back of the release whose deployment defines roles, as
-# docs/kubernetes.md carries it under "Rolling back the release whose deployment defines roles":
+# docs/rollbacks/20261130141605_deployment_roles.md carries it under
+# "Rolling back the release whose deployment defines roles":
 # the content of the fenced block that holds
 # `where kind = 'controller_notice' and payload->>'kind' = 'pod-wait-held'`, in the guide's own
 # bytes and none of the prose around it, `<PROJECT>` standing for the key of the project that

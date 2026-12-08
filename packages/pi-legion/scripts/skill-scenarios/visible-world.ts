@@ -733,7 +733,7 @@ function walk(
           const at = descriptorPath(fd, name);
           const named = lstatSync(at);
           const discovered = { file, root, parts: child, identity: fileIdentity(named) };
-          if (name === "HEAD") heads.push(discovered);
+          if (name === "HEAD" || (name === ".git" && !named.isDirectory())) heads.push(discovered);
           if (named.isSymbolicLink()) links.push({ ...discovered, target: readlinkSync(at) });
           else if (named.isDirectory()) directories.push(child);
           else if (named.isFile()) files.push(discovered);
@@ -765,33 +765,131 @@ interface FoundGitRepository {
 function gitRepositories(runDir: string, heads: readonly FoundFile[]): FoundGitRepository[] {
   const repos: FoundGitRepository[] = [];
   for (const head of heads) {
-    const repoParts = head.parts.slice(0, -1);
-    try {
-      atEntry(runDir, [...repoParts, "objects"], (at) => lstatSync(at));
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") continue;
+    if (path.basename(head.file) === ".git") {
+      repos.push({ repo: head.file, head });
+      continue;
     }
-    repos.push({ repo: path.join(runDir, ...repoParts), head });
+    const repoParts = head.parts.slice(0, -1);
+    const candidate = ["objects", "commondir", "gitdir"].some((name) => {
+      try {
+        atEntry(runDir, [...repoParts, name], (at) => lstatSync(at));
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        return code !== "ENOENT" && code !== "ENOTDIR";
+      }
+    });
+    if (candidate) repos.push({ repo: path.join(runDir, ...repoParts), head });
   }
   return repos;
 }
 
+interface GitCopyLimits {
+  readonly bytes: number;
+  readonly entries: number;
+}
+
+export const GIT_COPY_LIMITS: GitCopyLimits = {
+  bytes: 256 * 1024 * 1024,
+  entries: 65_536,
+};
+
+/** Only these static reasons may reach the report. Never include Git or filesystem error text. */
+class GitInspectionRefusal extends Error {
+  constructor(
+    readonly reason:
+      | "copy byte limit reached"
+      | "copy entry limit reached"
+      | "linked worktree metadata is unsupported"
+  ) {
+    super(reason);
+  }
+}
+
+// Bun 1.4.4 eagerly collects directory entries even through opendirSync or Glob.scanSync.
+// Python's fd-based scandir stops at the remaining quota before building an oversized list.
+const GIT_DIRECTORY_NAMES = `
+import json, os, sys
+limit = int(sys.argv[1])
+names = []
+with os.scandir(3) as entries:
+    for entry in entries:
+        if len(names) + 1 >= limit:
+            sys.exit(75)
+        name = entry.name
+        if len(name.encode("utf-8")) > 255:
+            sys.exit(76)
+        names.append(name)
+print(json.dumps(names))
+`;
+
+/** One budget covers all copied bytes and all discovered entries, including skipped names. */
+class GitCopyBudget {
+  private bytes = 0;
+  private entries = 0;
+
+  constructor(private readonly limits: GitCopyLimits) {}
+
+  entry() {
+    if (++this.entries >= this.limits.entries)
+      throw new GitInspectionRefusal("copy entry limit reached");
+  }
+
+  names(fd: number): string[] {
+    const remaining = this.limits.entries - this.entries;
+    try {
+      const output = execFileSync(
+        "python3",
+        ["-I", "-S", "-c", GIT_DIRECTORY_NAMES, `${remaining}`],
+        {
+          encoding: "utf8",
+          // JSON needs at most six ASCII bytes per filename byte, plus quotes and separators.
+          maxBuffer: remaining * 1536 + 2,
+          stdio: ["ignore", "pipe", "ignore", fd],
+        }
+      );
+      const names: unknown = JSON.parse(output);
+      if (
+        !Array.isArray(names) ||
+        !names.every((name: unknown): name is string => typeof name === "string")
+      )
+        throw new Error("invalid git directory listing");
+      return names;
+    } catch (error) {
+      if (error !== null && typeof error === "object" && "status" in error && error.status === 75)
+        throw new GitInspectionRefusal("copy entry limit reached");
+      throw error;
+    }
+  }
+
+  checkBytes(n: number) {
+    if (n >= this.limits.bytes - this.bytes)
+      throw new GitInspectionRefusal("copy byte limit reached");
+  }
+
+  copyBytes(n: number) {
+    this.checkBytes(n);
+    this.bytes += n;
+  }
+}
+
 /** Copy one anchored regular file into a reader-owned scratch directory with bounded memory. */
-function copyAnchoredFile(discovered: FoundFile, dest: string) {
+function copyAnchoredFile(discovered: FoundFile, dest: string, budget: GitCopyBudget) {
   const { root, parts, identity } = discovered;
   const fd = openDiscovered(discovered);
   let out: number | undefined;
   try {
     const before = fstatSync(fd);
+    budget.checkBytes(before.size);
     out = openSync(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
     const buffer = Buffer.allocUnsafe(Math.min(READ_SIZE, Math.max(1, before.size)));
     let copied = 0;
     for (;;) {
       const room = Math.min(buffer.length, before.size - copied + 1);
-      if (room <= 0) throw new Error("git file grew during copy");
       const n = readSync(fd, buffer, 0, room, null);
       if (n === 0) break;
+      if (n > before.size - copied) throw new Error("git file grew during copy");
+      budget.copyBytes(n);
       let offset = 0;
       while (offset < n) offset += writeSync(out, buffer, offset, n - offset);
       copied += n;
@@ -815,43 +913,63 @@ function copyAnchoredFile(discovered: FoundFile, dest: string) {
   }
 }
 
-/** Copy only regular files and directories under a git subtree via held parent descriptors. */
-function copyGitTree(base: FoundFile, destDir: string, skip = new Set<string>()) {
+/** Git needs only loose objects and pack data/index pairs, never auxiliary object metadata. */
+function gitObjectEntry(relative: readonly string[]): "directory" | "file" | undefined {
+  const [directory, name] = relative;
+  if (relative.length === 1)
+    return directory === "pack" || /^[0-9a-f]{2}$/.test(directory ?? "") ? "directory" : undefined;
+  if (relative.length !== 2) return undefined;
+  const allowed =
+    directory === "pack"
+      ? /^pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx)$/.test(name ?? "")
+      : /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(name ?? "");
+  return allowed ? "file" : undefined;
+}
+
+/** Charge each entry before queuing or copying through held parent descriptors. */
+function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, objects = false) {
+  budget.entry();
   const dirs: { found: FoundFile; relative: string[] }[] = [{ found: base, relative: [] }];
   while (dirs.length > 0) {
-    const dir = dirs.shift();
+    const dir = dirs.pop();
     if (dir === undefined) break;
     const { root, parts } = dir.found;
-    const names = listDiscovered(dir.found);
-    mkdirSync(path.join(destDir, ...dir.relative), { recursive: true });
-    for (const name of names) {
-      if (!isComponent(name)) throw new Error("invalid git entry name");
-      const relative = [...dir.relative, name];
-      if (skip.has(relative.join("/"))) continue;
-      const childParts = [...parts, name];
-      const { named, found } = atEntry(root, childParts, (at) => {
-        const named = lstatSync(at);
-        if (!named.isDirectory() && !named.isFile()) throw new Error("non-regular git entry");
-        return {
-          named,
-          found: {
-            file: path.join(root, ...childParts),
-            root,
-            parts: childParts,
-            identity: fileIdentity(named),
-          },
+    inDirectory(root, parts, (fd) => {
+      if (fileIdentity(fstatSync(fd)) !== dir.found.identity) throw new Error("directory changed");
+      mkdirSync(path.join(destDir, ...dir.relative), { recursive: true });
+      for (const name of budget.names(fd)) {
+        budget.entry();
+        if (!isComponent(name)) throw new Error("invalid git entry name");
+        const relative = [...dir.relative, name];
+        const expected = objects ? gitObjectEntry(relative) : undefined;
+        if (objects && expected === undefined) continue;
+        const childParts = [...parts, name];
+        const named = lstatSync(descriptorPath(fd, name));
+        if (
+          (!named.isDirectory() && !named.isFile()) ||
+          (expected === "directory" && !named.isDirectory()) ||
+          (expected === "file" && !named.isFile())
+        )
+          throw new Error("non-regular git entry");
+        const found = {
+          file: path.join(root, ...childParts),
+          root,
+          parts: childParts,
+          identity: fileIdentity(named),
         };
-      });
-      if (named.isDirectory()) dirs.push({ found, relative });
-      else copyAnchoredFile(found, path.join(destDir, ...relative));
-    }
+        if (named.isDirectory()) dirs.push({ found, relative });
+        else copyAnchoredFile(found, path.join(destDir, ...relative), budget);
+      }
+    });
   }
 }
 
 /** Inspect an agent-controlled repository only from an anchored copy with no repo config. */
-function readGitRepository(head: FoundFile) {
+function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: string) {
   const root = head.root;
   const repoParts = head.parts.slice(0, -1);
+  if (path.basename(head.file) === ".git")
+    throw new GitInspectionRefusal("linked worktree metadata is unsupported");
   const optional = (name: string): FoundFile | undefined => {
     try {
       return fileBelow(root, [...repoParts, name]);
@@ -860,19 +978,23 @@ function readGitRepository(head: FoundFile) {
       return undefined;
     }
   };
-  const scratch = mkdtempSync(path.join(tmpdir(), "visible-world-git-"));
+  for (const name of ["worktrees", "commondir", "gitdir"])
+    if (optional(name) !== undefined)
+      throw new GitInspectionRefusal("linked worktree metadata is unsupported");
+  const budget = new GitCopyBudget(limits);
+  const scratch = mkdtempSync(path.join(scratchRoot, "visible-world-git-"));
   try {
     const objects = fileBelow(root, [...repoParts, "objects"]);
     const refsDir = fileBelow(root, [...repoParts, "refs"]);
     const packed = optional("packed-refs");
-    copyAnchoredFile(head, path.join(scratch, "HEAD"));
-    copyGitTree(
-      objects,
-      path.join(scratch, "objects"),
-      new Set(["info/alternates", "info/http-alternates"])
-    );
-    copyGitTree(refsDir, path.join(scratch, "refs"));
-    if (packed !== undefined) copyAnchoredFile(packed, path.join(scratch, "packed-refs"));
+    budget.entry();
+    copyAnchoredFile(head, path.join(scratch, "HEAD"), budget);
+    copyGitTree(objects, path.join(scratch, "objects"), budget, true);
+    copyGitTree(refsDir, path.join(scratch, "refs"), budget);
+    if (packed !== undefined) {
+      budget.entry();
+      copyAnchoredFile(packed, path.join(scratch, "packed-refs"), budget);
+    }
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (!key.startsWith("GIT_") && value !== undefined) env[key] = value;
@@ -887,6 +1009,8 @@ function readGitRepository(head: FoundFile) {
           "--no-replace-objects",
           "-c",
           "core.commitGraph=false",
+          "-c",
+          "core.multiPackIndex=false",
           "-c",
           "log.showSignature=false",
           ...args,
@@ -904,6 +1028,24 @@ function readGitRepository(head: FoundFile) {
     return { log, refs };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** Optional copy limits and scratch root let tests exercise refusal without large fixtures. */
+export function scanGitRepository(
+  { repo, head }: FoundGitRepository,
+  terms: readonly Term[],
+  limits: GitCopyLimits = GIT_COPY_LIMITS,
+  scratchRoot: string = tmpdir()
+) {
+  try {
+    const { log, refs } = readGitRepository(head, limits, scratchRoot);
+    search("git", `${repo} (log)`, log, terms);
+    search("git", `${repo} (refs)`, refs, terms);
+    count("git");
+  } catch (error) {
+    const reason = error instanceof GitInspectionRefusal ? ` (${error.reason})` : "";
+    unknowns.push(`git: cannot read the log or the refs of ${repo}${reason}`);
   }
 }
 
@@ -1224,16 +1366,7 @@ function staticWorld(
     );
     if (!visible) count("links to nothing the view holds");
   }
-  for (const { repo, head } of gitRepositories(runDir, heads)) {
-    try {
-      const { log, refs } = readGitRepository(head);
-      search("git", `${repo} (log)`, log, terms);
-      search("git", `${repo} (refs)`, refs, terms);
-      count("git");
-    } catch {
-      unknowns.push(`git: cannot read the log or the refs of ${repo}`);
-    }
-  }
+  for (const repo of gitRepositories(runDir, heads)) scanGitRepository(repo, terms);
   return files.length;
 }
 
