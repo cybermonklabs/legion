@@ -17,4 +17,4 @@ body: |-
     rather than `400 PLAN_RATING_REQUIRED`.
 time: 2026-12-08T00:12:06Z
 custom:
-    Issue: LINUX-2822
+    Issue: pr7846
