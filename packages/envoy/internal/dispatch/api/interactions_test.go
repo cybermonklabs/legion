@@ -26,9 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func newInteractionHandler(t *testing.T, makeDocs func(*store.Store) docs.API) (http.Handler, *store.Store) {
+// newInteractionHandler serves the API on a database of its own; each adjust changes the Deps
+// input before the server is built (a Rewrite and Define model, for a test that presses Rewrite).
+func newInteractionHandler(t *testing.T, makeDocs func(*store.Store) docs.API, adjust ...func(*DepsInput)) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _, _ := newInteractionServer(t, makeDocs)
+	handler, database, _, _ := newInteractionServer(t, makeDocs, adjust...)
 	return handler, database
 }
 
@@ -43,7 +45,7 @@ func newInteractionDeps(t *testing.T, makeDocs func(*store.Store) docs.API) (htt
 // newInteractionServer is newInteractionDeps, answering also the server it registered, for a test
 // that waits out the writes its requests leave running past their answers (awaitBackgroundWrites).
 // A nil makeDocs serves the document service withDocumentService builds.
-func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (http.Handler, *store.Store, Deps, *server) {
+func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, adjust ...func(*DepsInput)) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	database := storetest.Open(t)
 	var docsAPI docs.API
@@ -60,6 +62,9 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (h
 	}
 	if docsAPI == nil {
 		input = withDocumentService(t, input)
+	}
+	for _, change := range adjust {
+		change(&input)
 	}
 	deps, err := NewDeps(input)
 	if err != nil {
