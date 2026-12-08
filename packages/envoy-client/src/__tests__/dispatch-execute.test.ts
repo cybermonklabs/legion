@@ -6,6 +6,8 @@ import {
   type Artifact,
   type BlockPath,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
   dispatchToolSpecs,
   type GraphEdge,
   type GraphEdgeKind,
@@ -9155,6 +9157,90 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe("# Garrett reply");
   });
 
+  // A retired document is in no list of its issue's documents, so a read finds one by the route
+  // that reads one document. Only that route's own answer says the document is retired: a
+  // document the list left out that Dispatch answers with no Dispatch-Document-Retired header (one
+  // uploaded after the list was read, or any document a Dispatch older than the header answers)
+  // reads with no retired line, and its stale approval keeps its own advice.
+  test.each([
+    {
+      answer: "with",
+      header: true,
+      approvedVersion: 2,
+    },
+    {
+      answer: "without",
+      header: false,
+      approvedVersion: 1,
+    },
+  ])(
+    "a document no list names reads as retired only $answer Dispatch's retirement header",
+    async ({ header, approvedVersion }) => {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === "/api/v1/issues/DSP-42") {
+          return response({
+            key: "DSP-42",
+            primary_artifact_id: "artifact-42",
+            artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+            open_asks: [],
+          });
+        }
+        if (target.pathname === "/api/v1/issues/DSP-42/artifacts/notes-md") {
+          const answer = response({
+            id: "artifact-43",
+            issue_key: "DSP-42",
+            slug: "notes-md",
+            name: "notes.md",
+            kind: "doc",
+            versions: [{ number: 1 }, { number: 2 }],
+            approval: {
+              state: "stale",
+              version: approvedVersion,
+              latest_version: 2,
+              by: { kind: "person", id: "alice" },
+            },
+          });
+          if (header) {
+            answer.headers.set(DISPATCH_DOCUMENT_RETIRED_HEADER, DISPATCH_DOCUMENT_RETIRED_VALUE);
+          }
+          return answer;
+        }
+        if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+          return response({ markdown: "# Notes", version: 2 });
+        }
+        if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+
+      const result = await executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { issue: "DSP-42", artifact: "notes-md" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      expect(result.text).toStartWith("# Notes");
+      const approval = result.text.split("\n").find((line) => line.startsWith("Approval:")) ?? "";
+      expect(approval).toContain(`approved v${approvedVersion} by alice`);
+      if (header) {
+        expect(result.text).toMatch(/^Retired:/m);
+        expect(result.text).toContain("dispatch://DSP-42/artifact/notes-md@v2");
+        expect(approval).toContain("superseded");
+        expect(result.text).not.toMatch(/request[ -]approval|plan-approve|doc-edit/);
+      } else {
+        expect(result.text).not.toMatch(/^Retired:/m);
+        expect(result.text).not.toContain("dispatch://DSP-42/artifact/notes-md@v2");
+        expect(approval).not.toContain("retirement");
+        expect(approval).toContain("request approval again");
+      }
+    }
+  );
+
   // The live text holds no ask's state or answer: each answered ask is named in the trailer from
   // the text's asks, its words quoted and its choice beside them. A version read prints the stored
   // bytes, the record a person approved, and names none. A Dispatch of the release before sends no
@@ -13571,6 +13657,11 @@ describe("executeDispatchTool", () => {
       if (path === "/api/v1/issues/DSP-1234") {
         return response({ key: "DSP-1234", primary_artifact_id: "artifact-42", artifacts });
       }
+      // A read asks the document's own route for a retired document of the reference's slug
+      // before it refuses one its issue does not list; Dispatch holds none.
+      if (path === "/api/v1/issues/DSP-1234/artifacts/prediction-P1-md") {
+        return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
+      }
       throw new Error(`unexpected request: ${path}`);
     };
     const notes = [9, 8, 7, 6, 5, 4, 3].map((n) => `notes-${n}-md (notes-${n}.md)`).join(", ");
@@ -13650,6 +13741,11 @@ describe("executeDispatchTool", () => {
             primary: false,
           })),
         });
+      }
+      // The document route of the reference, which a read asks for a retired document before it
+      // refuses one the issue does not list; Dispatch holds none.
+      if (path.startsWith("/api/v1/issues/DSP-7/artifacts/")) {
+        return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
       }
       throw new Error(`unexpected request: ${path}`);
     };

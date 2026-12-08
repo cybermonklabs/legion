@@ -34,7 +34,8 @@ import type { DispatchToolResult } from "./context";
  * states none prints no line: such a Dispatch takes no token on a file's upload. A file carries no
  * anchors or approval, so nothing else is read. A picture is shown whatever `shown` holds, and
  * joins it under its address, so the session's later reads name it instead of sending it. At
- * `read`'s cut, the version is the one that stood then.
+ * `read`'s cut, the version is the one that stood then. `notes` are lines the header carries after
+ * those, such as a retired document's (`retiredLine`), which its version's bytes are read of too.
  */
 export async function readUploadedFile(
   client: DispatchClient,
@@ -43,7 +44,8 @@ export async function readUploadedFile(
   requested: number | undefined,
   owner: string,
   shown: Set<string> | undefined,
-  read: AsOfRead = {}
+  read: AsOfRead = {},
+  notes: readonly string[] = []
 ): Promise<DispatchToolResult> {
   const versions = artifact.versions ?? [];
   const latest = Math.max(0, ...versions.map((version) => version.number));
@@ -53,13 +55,13 @@ export async function readUploadedFile(
   const stated = versions.find((version) => version.number === number);
   // Keep the token in the header so the file's text can be copied back byte for byte.
   const hashLine =
-    requested === undefined
+    (requested === undefined
       ? stated?.token === undefined
         ? ""
         : `\nDocument token: ${stated.token}`
       : stated?.sha256 === undefined
         ? ""
-        : `\nContent: sha256:${stated.sha256}`;
+        : `\nContent: sha256:${stated.sha256}`) + notes.map((note) => `\n${note}`).join("");
   const tooLarge = (mime: string, bytes: number): DispatchToolResult => ({
     text:
       `${oversizePictureText(artifact.name, bytes)}, so dispatch doc-read cannot show this ` +
