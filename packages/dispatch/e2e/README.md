@@ -124,6 +124,9 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
+A live document can autosave a typed query and become its own search match.
+Tests must keep the expected picker rows and permit only the named host matches, rather than hiding foreign rows or using a timing window.
+
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
 

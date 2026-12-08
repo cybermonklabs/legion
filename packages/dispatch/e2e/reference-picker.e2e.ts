@@ -12,10 +12,13 @@ import {
   createPriority,
   createProject,
   createProjectDocument,
+  getArtifact,
   getArtifactText,
+  getIssue,
   syncArchitectureSource,
 } from "./api";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
+import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -909,20 +912,39 @@ for (const trigger of ["@", "#", "[["] as const) {
       );
     }
 
+    // The live sessions list in the order they were set. A search lists equal matches newest first
+    // (`updated_at desc` in the search query's order), so the issue or document seeded last leads.
+    const expected = trigger === "@" ? [...candidates.keys()] : [...candidates.keys()].reverse();
+    // Autosave can make the typed query find this spec and its own issue, which the picker lists
+    // after the candidates: the issue, then its spec.
+    const autosaved: string[] = [];
+    if (trigger !== "@") {
+      const host = await getIssue(document.owner.issue);
+      autosaved.push(`Issues: ${host.title}`);
+      if (trigger === "[[") {
+        const spec = await getArtifact(document.id);
+        autosaved.push(`Documents: ${spec.name}`);
+      }
+    }
+
     await openSpec(page, document.owner.issue, ANCHOR);
     await placeCaret(page, "after", ANCHOR);
     await page.keyboard.press("Enter");
     await page.keyboard.type(`${trigger}Keyboard`);
     const list = refPicker(page);
     const rows = list.getByRole("option");
+    // The candidates come first in their seeded order, and only the complete host tail may follow.
     await expect
-      .poll(async () => new Set(await pickerRows(list)))
-      .toEqual(new Set(candidates.keys()));
+      .poll(async () => doorRowsFault(await pickerRows(list), expected, autosaved), {
+        message: `the ${trigger} door's rows`,
+      })
+      .toBeUndefined();
     await expect(rows.first()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
-    // One read is safe here: the poll above settled both rows, and the selection moved already.
-    const picked = candidates.get((await pickerRows(list))[1]);
+    // One read is safe here: the poll above settled the list, and the selection moved already.
+    const selected = (await pickerRows(list))[1];
+    const picked = candidates.get(selected);
     if (picked === undefined) throw new Error("The selected row was not a seeded reference");
     await page.keyboard.press("Enter");
     await expect(list).toHaveCount(0);
