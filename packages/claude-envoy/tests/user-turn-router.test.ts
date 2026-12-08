@@ -2285,6 +2285,78 @@ test("a frame of a Send that comes back while its first frame owns the handoff a
   expect(session.warnings).toEqual([])
 })
 
+// In a terminal session the mod takes a Send as the prompt of a new turn and answers with no row
+// (`../src/mod-session`, `deliver`), so the frame ends with the prompt handed over, and the Send's
+// native write is recorded only once Claude Code writes the prompt's row. A second frame of the
+// same attempt, under an Envoy event id of its own, recovers the attempt, and Dispatch answers it
+// accepted and unwritten: an answer it computed before the first frame's write receipt reached it.
+// The mod writes one event id once (`../hooks/mod-writer.ts`), which does not stop a second event
+// id. Whether Claude Code wrote the prompt before that answer comes, and its write receipt is
+// confirmed, or still has the prompt to write, the second frame hands the mod nothing: the Send is
+// written once, and its write receipt posts once.
+for (const writtenFirst of [true, false] as const) {
+  test(`a second frame of a Send the mod took as a prompt hands the mod nothing again when its recovery answers the Send unwritten ${writtenFirst ? "after Claude Code wrote the prompt" : "while Claude Code has not yet written the prompt"}`, async () => {
+    const key = `${MESSAGE}#1`
+    const recovered = Promise.withResolvers<void>()
+    const requests: string[] = []
+    const stored = { ...accepted("one write"), write_receipt: "pending" }
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => {
+            requests.push("accept")
+            return stored
+          },
+          recoverMessageDelivery: async () => {
+            requests.push("recover")
+            await recovered.promise
+            return stored
+          },
+          confirmMessageDeliveryWritten: async () => {
+            requests.push("written")
+            return { ...stored, write_receipt: "written" }
+          },
+        }) as unknown as DispatchClient,
+    })
+    /** Claude Code writes the prompt's row, which records the Send's native write. */
+    const writePrompt = () =>
+      session.observe({
+        kind: "append",
+        uuid: "row-one-write",
+        door: "prompt",
+        origin: { kind: "user" },
+        message: { type: "user", content: [{ type: "text", text: "one write" }] },
+      })
+    expect(await session.router.route(frame(personSends("one write")))).toBe(true)
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    const again = session.router.route(frame(personSends("one write", { eventId: "evt-again" })))
+    try {
+      await until("the second frame's recovery to reach Dispatch", () =>
+        requests.includes("recover"),
+      )
+      if (writtenFirst) {
+        writePrompt()
+        await until("the Send's write receipt", () => session.state.receiptConfirmed(key))
+      }
+    } finally {
+      recovered.resolve()
+    }
+    if (writtenFirst) expect(await again).toBe(true)
+    // While Claude Code still has the prompt to write, the second frame may settle as handed over
+    // or be left for a copy the listener sends later: either way it writes nothing.
+    else await again.catch(() => undefined)
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    if (!writtenFirst) {
+      writePrompt()
+      await until("the Send's write receipt", () => session.state.receiptConfirmed(key))
+    }
+    expect(requests).toEqual(["accept", "recover", "written"])
+  })
+}
+
 // A Stop that comes while a Send's accept is still open withdraws it at once: its answer names the
 // Send, the withdrawal is in the session's record on disk, and the frame settles, all while the
 // accept's answer is still held. Whatever the accept then answers, Dispatch's 200 or an answer
@@ -2539,6 +2611,124 @@ for (const [stopAnswer, dispatchHolds] of [
       expect(lines.map((line) => line.messageId)).toEqual([EARLIER_SEND])
       expect(cards).toEqual(["the queue has drained"])
       expect(requests).not.toContain(`written ${MESSAGE}`)
+      expect(resumed.state.nativeWritten(key)).toBe(false)
+    })
+  }
+}
+
+// A Stop withdrew a Send whose accept was still open: the withdrawal's record is on disk, and the
+// Stop's answer named the Send but never reached Dispatch. Then the process died with that accept
+// still on its way. After a restart the withdrawal's answer is owed at once, and the recovery of
+// the attempt, by a frame of it that comes back or by a recovery pass alone, finds no acceptance of
+// it (`409 RECOVER_NO_ACCEPTANCE`): the dead process's accept has not committed yet. It commits
+// only after that recovery has ended, and Dispatch then holds the attempt accepted. The recovery
+// takes the unaccepted path's ordinary accept, which is this session's own and so idempotent with
+// the dead process's: Dispatch answers it accepted, and the Stop's error reply follows, once. The
+// late commit leaves that stored reply final, so the Send is not left accepted with no word.
+// Where Dispatch refuses that accept for good, the attempt was never accepted and never will be,
+// and nothing is posted. Neither writes the Send or shows a card.
+for (const dispatchWill of ["accepts", "refuses"] as const) {
+  for (const after of ["a redelivered frame", "a recovery pass alone"] as const) {
+    test(`a Send a Stop withdrew while its accept was open, whose answer never reached Dispatch, gets ${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from ${after} after a restart when Dispatch finds no acceptance of it and ${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}`, async () => {
+      const key = `${MESSAGE}#1`
+      const accepting = Promise.withResolvers<void>()
+      const died = Promise.withResolvers<void>()
+      const requests: string[] = []
+      const posted: string[] = []
+      const cards: string[] = []
+      const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+      /** Whether Dispatch holds the attempt accepted, by this session's accept or by the commit of
+       *  the dead process's. */
+      let acceptedAtDispatch = false
+      const answer = () => ({
+        ...accepted("words of a withdrawn Send"),
+        write_receipt: "pending",
+        // Dispatch settles the attempt from the first reply it stores.
+        ...(posted.length > 0 ? { answered: true } : {}),
+      })
+      const client = {
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          if (requests.filter((request) => request === "accept").length === 1) {
+            accepting.resolve()
+            await died.promise
+            throw new Error("the process died before this accept answered")
+          }
+          if (dispatchWill === "refuses") {
+            throw new DispatchServiceError(
+              "ACCEPT_STALE",
+              409,
+              "the attempt can no longer be accepted",
+            )
+          }
+          acceptedAtDispatch = true
+          return answer()
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          if (!acceptedAtDispatch) {
+            throw new DispatchServiceError(
+              "RECOVER_NO_ACCEPTANCE",
+              409,
+              "this session has no accepted reservation to recover",
+            )
+          }
+          return answer()
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          return { ...answer(), write_receipt: "written" }
+        },
+      } as unknown as DispatchClient
+      const input: Parameters<typeof harness>[0] = {
+        directory: receiptDirectories(),
+        link: fakeMod({}).link,
+        dispatch: async () => client,
+        inbox: async (line) => {
+          lines.push(line)
+          return "taken"
+        },
+        posting: (result) => posted.push(result.error ?? result.body ?? ""),
+      }
+
+      const first = await harness(input)
+      const channel = paneChannel(first, cards, posted)
+      const withdrawn = sendOf(channel)
+      try {
+        await accepting.promise
+        const stop = channel.markWaitingPersonMessages()
+        expect(await stop.ids?.()).toEqual([MESSAGE])
+        expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+        expect(await withdrawn).toBe("withdrawn")
+        expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
+      } finally {
+        // No answer of the accept reaches the process, which dies with it open.
+        died.resolve()
+      }
+      // A notice queued now runs once the withdrawn frame's turn in the queue, after its accept,
+      // has ended.
+      await channel.notice("the queue has drained")
+      await first.state.idle()
+      expect(posted).toEqual([])
+
+      // The process dies here: a resumed router reads its turn state back from the file.
+      const resumed = await harness(input)
+      const again = paneChannel(resumed, cards, posted)
+      if (after === "a redelivered frame") await sendOf(again)
+      else await resumed.recover()
+      // The dead process's accept commits only now, where Dispatch takes it at all.
+      if (dispatchWill === "accepts") acceptedAtDispatch = true
+      // A later frame of the attempt and a later recovery pass.
+      if (after === "a redelivered frame") await sendOf(again)
+      await resumed.recover()
+      expect({ accepted: acceptedAtDispatch, replies: posted }).toEqual(
+        dispatchWill === "accepts"
+          ? { accepted: true, replies: [STOP_WITHDREW_SEND] }
+          : { accepted: false, replies: [] },
+      )
+      expect(lines).toEqual([])
+      expect(cards).toEqual(["the queue has drained"])
+      expect(requests).not.toContain("written")
       expect(resumed.state.nativeWritten(key)).toBe(false)
     })
   }

@@ -92,7 +92,7 @@ import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
-import { STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn";
+import { actOnAttempt, STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn";
 import {
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
@@ -2509,6 +2509,90 @@ describe("the live view's stop", () => {
     expect(written).toBe(false);
   });
 
+  // As in the row above, the Stop cannot write the withdrawal's record, and its own error reply
+  // fails too: Dispatch refuses the reply's first post and stores nothing of it. The withdrawal's
+  // answer is owed all the same while the process lives. Once the disk takes the record again, a
+  // later heartbeat posts the Stop's error reply, where Dispatch answers the attempt accepted and
+  // unsettled; once Dispatch holds that reply, no later heartbeat posts it again.
+  test("a Stop whose record of its withdrawal of a Send from Oh My Pi's queue and whose error reply both fail posts that error reply once from a later heartbeat of the live process", async () => {
+    const slug = "handled-attempt-queued-unrecorded-unanswered";
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const host = createQueuedInputHost();
+    let replies = () => 0;
+    const session = await bootStop(slug, {
+      ...host,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      dispatch: (url, init) => {
+        if (!url.pathname.endsWith("/recover")) return undefined;
+        // Dispatch settles the attempt from the first reply it stores.
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "pending",
+              ...(replies() > 0 ? { answered: true } : {}),
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    replies = () => session.replies.length;
+    const record = sendRecord();
+    const dispatchFetch = rowFetch();
+    let replyPosts = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname.endsWith("/reply")) replyPosts += 1;
+      // Dispatch refuses the first post of the Stop's error reply, and stores nothing of it.
+      if (url.pathname.endsWith("/reply") && replyPosts === 1) {
+        return Response.json(
+          { code: "INVALID_REPLY", error: "the reply was not stored" },
+          {
+            status: 400,
+            headers: {
+              "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+            },
+          }
+        );
+      }
+      return dispatchFetch(input, init);
+    });
+    /** Waits until no action holds the Send's attempt: each reply posted on it and each recovery
+     *  of it is one action on the attempt's owner, so every one queued before this has ended. */
+    const attemptFree = () => actOnAttempt(key, () => undefined);
+    await watch();
+    await session.emit("agent_start");
+    const turn = running();
+    session.agent.push(directDispatchEnvelope("steer", slug));
+    await session.delivered(1);
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    // A file cannot be renamed over a directory, so no record of the Send can be written there.
+    rmSync(record);
+    mkdirSync(join(record, "blocked"), { recursive: true });
+    await interrupt(turn, "stop-reply");
+    await session.emit("agent_end");
+    expect(answers("stop-reply")).toEqual([stopped]);
+    expect(host.queued).toEqual([]);
+    // The failed post of the Stop's error reply has ended.
+    await attemptFree();
+    expect(replyPosts).toBeGreaterThan(0);
+    // The disk takes the record again, and a later heartbeat comes.
+    rmSync(record, { recursive: true });
+    await session.heartbeat();
+    await attemptFree();
+    expect(session.replies).toEqual([stopWithdrewReply]);
+    await session.heartbeat();
+    await attemptFree();
+    expect(session.replies).toEqual([stopWithdrewReply]);
+    expect(session.inputs).toHaveLength(1);
+    expect(host.queued).toEqual([]);
+    expect(session.fixture.userMessages).toEqual([]);
+    expect(session.fixture.deliveries).toEqual([]);
+  });
+
   // With no Stop, a second frame of a Send that still waits in Oh My Pi's queue recovers its
   // attempt, and Dispatch answers the attempt accepted and unwritten. Oh My Pi has the Send
   // already, so the frame hands it nothing again, and the Send is written once.
@@ -2563,6 +2647,84 @@ describe("the live view's stop", () => {
     expect(fixture.userMessages).toEqual([]);
     expect(fixture.deliveries).toEqual([]);
   });
+
+  // As in the row above, but Oh My Pi writes the Send while the second frame's recovery is open,
+  // and Dispatch computed that recovery's answer before the Send's write receipt reached it: the
+  // attempt accepted and unwritten. Oh My Pi has written the Send by the time that answer comes,
+  // and the Send's turn has ended, so the frame hands Oh My Pi nothing again: whether the Send's
+  // write receipt is confirmed by then or still on its way, the Send is written once.
+  for (const receipt of ["confirmed", "written"] as const) {
+    test(`a second frame of a Send Oh My Pi wrote while the frame's recovery was open, with no Stop, hands Oh My Pi nothing again when its recovery answers the Send unwritten and the write receipt is ${receipt === "confirmed" ? "confirmed" : "still on its way"}`, async () => {
+      const recovering = Promise.withResolvers<void>();
+      const recovered = Promise.withResolvers<void>();
+      const confirming = Promise.withResolvers<void>();
+      const confirmed = Promise.withResolvers<void>();
+      const slug = `handled-attempt-written-${receipt}`;
+      const host = createQueuedInputHost();
+      const { agent, delivered, emit, fixture, inputs } = await bootStop(slug, {
+        ...host,
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        dispatch: async (url, init) => {
+          if (url.pathname.endsWith("/written")) {
+            confirming.resolve();
+            if (receipt === "written") await confirmed.promise;
+          } else if (url.pathname.endsWith("/recover")) {
+            recovering.resolve();
+            // Dispatch computed this answer before the Send's write receipt reached it.
+            await recovered.promise;
+          } else return undefined;
+          return keyedLayer(
+            () =>
+              acceptResponse(1, {
+                accepted: true,
+                writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+              }),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      const record = sendRecord();
+      const again = `_INBOX.${slug}.again`;
+      await watch();
+      await emit("agent_start");
+      agent.push(directDispatchEnvelope("steer", slug));
+      await delivered(1);
+      await settle();
+      expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+      agent.push(directDispatchEnvelope("steer", `${slug}-again`), again);
+      try {
+        await settled("the second frame's recovery to reach Dispatch", recovering.promise);
+        // Oh My Pi takes the Send out of its queue and writes it, and the Send's turn ends.
+        host.write(DIRECT_MESSAGE_ID);
+        await emit("message_end", {
+          message: {
+            role: "user",
+            tag: DIRECT_MESSAGE_ID,
+            timestamp: 10,
+            content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+          },
+        });
+        await settled("the Send's write receipt to reach Dispatch", confirming.promise);
+        if (receipt === "confirmed") {
+          await until(
+            "the Send's write receipt to be confirmed",
+            () => JSON.parse(readFileSync(record, "utf8")).state === "confirmed"
+          );
+        } else expect(JSON.parse(readFileSync(record, "utf8")).state).toBe("written");
+        recovered.resolve();
+        await until(
+          "the second frame to settle, or to hand the Send to Oh My Pi again",
+          () => relayAnswers(again).some((answer) => answer !== "received") || inputs.length > 1
+        );
+      } finally {
+        recovered.resolve();
+        confirmed.resolve();
+      }
+      expect(inputs).toHaveLength(1);
+      expect(fixture.userMessages).toEqual([]);
+      expect(fixture.deliveries).toEqual([]);
+    });
+  }
 
   // A Stop withdrew a Send whose accept was open: its withdrawal record is on disk, and the Stop's
   // answer named the Send, from which Dispatch marks it Not run (`withdrawn_at`). Then the process
@@ -2652,6 +2814,122 @@ describe("the live view's stop", () => {
       expect(restored.accepts).toEqual([]);
       expect(written).toBe(false);
     });
+  }
+
+  // A Stop withdrew a Send whose accept was open, and its withdrawal record is on disk; its
+  // stopped answer named the Send but never reached Dispatch. Then the process died with that
+  // accept still on its way. After a restart the withdrawal's answer is owed at once, and the
+  // recovery of the attempt, by a frame of it under a new envelope and a heartbeat or by a
+  // heartbeat alone, finds no acceptance of it (`409 RECOVER_NO_ACCEPTANCE`): the dead process's
+  // accept has not committed yet. It commits only after that recovery has ended, and Dispatch then
+  // holds the attempt accepted. The recovery takes the unaccepted path's ordinary accept, which is
+  // this session's own and so idempotent with the dead process's: Dispatch answers it accepted, and
+  // the Stop's error reply follows, once. The late commit leaves that stored reply final, so the
+  // Send is not left accepted with no word. Where Dispatch refuses that accept for good, the
+  // attempt was never accepted and never will be, and nothing is posted. Neither hands the Send to
+  // Oh My Pi or shows a card.
+  for (const dispatchWill of ["accepts", "refuses"] as const) {
+    for (const after of ["a frame and a heartbeat", "a heartbeat alone"] as const) {
+      test(`a Send a Stop withdrew whose stopped answer never reached Dispatch gets ${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from ${after} after a restart when Dispatch finds no acceptance of it and ${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}, and never reaches Oh My Pi`, async () => {
+        const accepting = Promise.withResolvers<void>();
+        const died = Promise.withResolvers<void>();
+        const slug = `stop-restart-unaccepted-${dispatchWill}-${after === "a heartbeat alone" ? "heartbeat" : "frame"}`;
+        const first = await bootStop(slug, {
+          abort: () => undefined,
+          accept: async () => {
+            accepting.resolve();
+            await died.promise;
+            // No answer of the accept reaches the process, which dies with it open: this one
+            // (Dispatch's ambiguous 404) settles nothing of it.
+            return { status: 404 };
+          },
+        });
+        const inbox = `_INBOX.${slug}`;
+        await watch();
+        await first.emit("agent_start");
+        const turn = running();
+        first.agent.push(directDispatchEnvelope("steer", slug), inbox);
+        try {
+          await settled("the Send's accept to reach Dispatch", accepting.promise);
+          await interrupt(turn, "stop-reply");
+          await first.emit("agent_end");
+          expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+          expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
+        } finally {
+          died.resolve();
+        }
+        await until("the withdrawn Send's frame to settle", () =>
+          relayAnswers(inbox).includes("done")
+        );
+        expect(first.replies).toEqual([]);
+
+        // The process dies here: a restored session reads its entries and its records back.
+        /** Whether Dispatch holds the attempt accepted, by this session's accept or by the commit
+         *  of the dead process's. */
+        let acceptedAtDispatch = false;
+        let written = false;
+        let replies = () => 0;
+        const restored = await bootDirectSession(`${slug}-restored`, {
+          entries: first.context.sessionManager.getEntries(),
+          sendUserInput: async () => ({ handled: "prompt" }),
+          accept: () => {
+            if (dispatchWill === "refuses") return { code: "ACCEPT_STALE", status: 409 };
+            acceptedAtDispatch = true;
+            return { accepted: true, writeReceipt: "pending" };
+          },
+          dispatch: (url, init) => {
+            if (url.pathname.endsWith("/written")) written = true;
+            else if (!url.pathname.endsWith("/recover")) return undefined;
+            if (!acceptedAtDispatch) {
+              return keyedLayer(
+                () => acceptResponse(1, { status: 409, code: "RECOVER_NO_ACCEPTANCE" }),
+                { judged: () => true }
+              )(url, init);
+            }
+            // Dispatch settles the attempt from the first reply it stores.
+            return keyedLayer(
+              () =>
+                Response.json({
+                  ...storedAttempt(1, "steer"),
+                  accepted_as: "user_turn",
+                  body: DIRECT_MESSAGE_BODY,
+                  write_receipt: "pending",
+                  ...(replies() > 0 ? { answered: true } : {}),
+                }),
+              { judged: () => true }
+            )(url, init);
+          },
+        });
+        replies = () => restored.replies.length;
+        /** Every recovery of the withdrawal ends with its answer recorded as finished. */
+        const answered = () => JSON.parse(readFileSync(sendRecord(), "utf8")).answered === true;
+        const frameOf = async (pass: string): Promise<void> => {
+          const claim = `${inbox}.${pass}`;
+          restored.agent.push(directDispatchEnvelope("steer", `${slug}-${pass}`), claim);
+          await until(`the ${pass} frame to settle`, () =>
+            relayAnswers(claim).some((answer) => answer !== "received")
+          );
+        };
+        if (after === "a frame and a heartbeat") await frameOf("again");
+        await restored.heartbeat();
+        await until("the recovery of the withdrawal to end", answered);
+        // The dead process's accept commits only now, where Dispatch takes it at all.
+        if (dispatchWill === "accepts") acceptedAtDispatch = true;
+        // A later frame of the attempt and a later heartbeat.
+        await frameOf("later");
+        await restored.heartbeat();
+        await until("the withdrawal's answer to be finished", answered);
+        expect({ accepted: acceptedAtDispatch, replies: restored.replies }).toEqual(
+          dispatchWill === "accepts"
+            ? { accepted: true, replies: [stopWithdrewReply] }
+            : { accepted: false, replies: [] }
+        );
+        expect(restored.sends).toEqual([]);
+        expect(restored.fixture.userMessages).toEqual([]);
+        expect(restored.fixture.deliveries).toEqual([]);
+        expect(written).toBe(false);
+      });
+    }
   }
 
   // A Stop withdrew a Send whose accept was open, and its record is on disk; its stopped answer

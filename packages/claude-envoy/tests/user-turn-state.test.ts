@@ -423,3 +423,29 @@ test("the withdrawals made before a write share it, and a write that fails takes
   await state.withdraw("first#1", "")
   expect((await readUserTurnState(file)).withdrawn).toEqual([["first#1", ""]])
 })
+
+// A withdrawal the Stop recorded itself, read back from the file, is owed its answer at once. Made
+// again, with a write that fails, it is taken back whole: its reason and the time its answer is
+// owed from. So it is still owed at once, not a Stop's answer window later.
+test("a withdrawal read back from the file and made again with a write that fails is still owed its answer at once", async () => {
+  const directory = commandState()
+  const blocker = join(directory, "turns")
+  const file = userTurnStateFile(directory, "withdrawn-again")
+  const key = "again#1"
+  const state = userTurnState(
+    file,
+    {
+      handled: [key],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "reserved"]],
+      withdrawn: [[key, ""]],
+    },
+    () => 1_000_000,
+  )
+  expect(state.withdrawalOwedFrom(key)).toBeLessThanOrEqual(state.now())
+  await writeFile(blocker, "")
+  await expect(state.withdraw(key, "")).rejects.toThrow()
+  expect(state.withdrawal(key)).toBe("")
+  expect(state.withdrawalOwedFrom(key)).toBeLessThanOrEqual(state.now())
+})

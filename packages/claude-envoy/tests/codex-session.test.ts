@@ -1986,6 +1986,100 @@ for (const evidence of ["recorded write", "transcript row"] as const) {
   })
 }
 
+// A Send whose queue call failed after Codex took it: the frame's handoff rejects, so the frame is
+// sent again, while Codex goes on to write the Send. The redelivered frame recovers the attempt,
+// and Dispatch answers it accepted and unwritten. The handoff waits for Codex's admission check,
+// which reads files and runs Codex, and meanwhile the Send's native row comes: the first frame's
+// native confirmation records the write in the turn state and posts its receipt. The handoff then
+// hands Codex nothing: the Send is queued once.
+test("a redelivered Codex frame whose handoff waits for the admission check while the Send's native write is recorded and confirmed queues nothing again", async () => {
+  const file = userTurnStateFile(directory, "written-during-admission")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = `${MESSAGE}#1`
+  const checking = Promise.withResolvers<void>()
+  const admitted = Promise.withResolvers<void>()
+  let holdAdmission = false
+  const requests: string[] = []
+  const queued: CodexInboxItem[] = []
+  let native: ((row: string) => Promise<void>) | undefined
+  const stored = {
+    body: "stored words",
+    delivery: "steer",
+    message_id: MESSAGE,
+    write_receipt: "pending",
+  }
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: {
+      ready: async () => {
+        if (holdAdmission) {
+          checking.resolve()
+          await admitted.promise
+        }
+        return true
+      },
+      held: () => false,
+    },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return stored
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return stored
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          return { ...stored, write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+    deliver: async (item) => {
+      queued.push(item)
+      if (queued.length === 1) throw new Error("the queue call's answer was lost")
+    },
+    expect: (_text, _id, receipt) => {
+      if (receipt.receipt === "unwritten") native = receipt.confirmWrite
+    },
+    reply: async () => {
+      throw new Error("a plain Send has no reply")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  const first = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  expect(first?.acceptedKind).toBe("plain")
+  await expect(first?.handoff()).rejects.toThrow("the queue call's answer was lost")
+  const confirmNative = native
+  expect(confirmNative).toBeDefined()
+  const again = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  expect(again?.acceptedKind).toBe("plain")
+  holdAdmission = true
+  const handing = again?.handoff()
+  try {
+    await checking.promise
+    await confirmNative?.("native-row")
+    expect(state.receiptConfirmed(key)).toBe(true)
+  } finally {
+    admitted.resolve()
+  }
+  await handing
+  expect(queued).toHaveLength(1)
+  expect(requests).toEqual(["accept", "recover", "written"])
+})
+
 // The admission gate refuses a fresh Send before any accept. While its refusal is on its way, a
 // recovery pass, in this process or after a restart, must find nothing to recover: a reservation
 // would let it accept the Send as a turn while the person is told it did not reach the agent.
