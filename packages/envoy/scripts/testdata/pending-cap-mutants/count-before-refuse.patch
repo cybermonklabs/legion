@@ -4,7 +4,7 @@
 # must pass: unmarked-bound
 --- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
 +++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-@@ -78,3 +78,8 @@
+@@ -79,3 +79,8 @@
  	} else {
 +		_, err = s.deps.Machine.PendingForApprover(r.Context(), approver, states)
 +		if err != nil {

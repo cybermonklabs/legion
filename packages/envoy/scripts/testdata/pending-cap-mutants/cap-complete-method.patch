@@ -5,7 +5,7 @@
 # must pass: approval-status
 --- a/packages/envoy/internal/cipher/requests/machine_read.go
 +++ b/packages/envoy/internal/cipher/requests/machine_read.go
-@@ -2218,2 +2218,6 @@
+@@ -2219,2 +2219,6 @@
 -	return m.pendingRows(ctx, login, states, query, args, nil)
 +	rows, err := m.pendingRows(ctx, login, states, query, args, nil)
 +	if len(rows) > 100 {

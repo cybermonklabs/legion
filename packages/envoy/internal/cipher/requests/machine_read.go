@@ -2163,10 +2163,11 @@ const pendingOrExpiredForApproverQuery = pendingStatesFilter + ` order by s.stat
 
 // PendingForApprover is the complete in-process operation for the approval page: it lists the
 // credential-request records — of either kind — that approver is asked to decide, and their
-// states. Transport calls use PendingPageForApprover. With no state it lists every record still
-// pending by what is stored, newest first (pendingForApproverQuery); with
-// states, the records a decision may still settle and the expired records nobody has dismissed,
-// as states asks, the pending ones first (pendingOrExpiredForApproverQuery). Either way each row
+// states. Transport calls use PendingPageForApprover and PendingProbeForApprover.
+// With no state it lists every record still pending by what is stored, newest first
+// (pendingForApproverQuery); with states, the records a decision may still settle and the expired
+// records nobody has dismissed, as states asks, the pending ones first
+// (pendingOrExpiredForApproverQuery). Either way each row
 // says whether it is pending or expired, and when its deadline is, by the one rule a decision
 // refuses an expired record by (recordStateSQL), which ReadRecord and Dismiss read as well.
 //
@@ -2225,6 +2226,11 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
 	approver := login
 	byState := states != (PendingStates{})
+	strict := scan != nil && scan.strict
+	var visibility *pendingVisibility
+	if scan != nil {
+		visibility = scan.visibility
+	}
 	rows, err := m.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -2287,8 +2293,16 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 	// nothing.
 	approves := true
 	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
-		if scan == nil || !scan.strict {
-			approves = m.listApprovesSecrets(ctx, login, "pending")
+		if !strict {
+			if visibility == nil {
+				approves = m.listApprovesSecrets(ctx, login, "pending")
+			} else {
+				if !visibility.kindRead {
+					visibility.approves = m.listApprovesSecrets(ctx, login, "pending")
+					visibility.kindRead = true
+				}
+				approves = visibility.approves
+			}
 		} else {
 			approves, err = m.approvesSecrets(ctx, login)
 			if err != nil {
@@ -2321,11 +2335,23 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 	// name, an issue key a stored reason names among them, costs the list one read. The list reads
 	// at most listRowsAtOnce rows at once, and a row whose read panics is left off and logged as
 	// one Dispatch did not answer for (readRow).
-	own, cancelOwn := m.clock().WithTimeout(ctx, listOwnRowsBound)
-	defer cancelOwn()
-	own = withAccessMemo(own)
-	fallback, cancel := m.clock().WithTimeout(own, listFallbackBound)
-	defer cancel()
+	var own, fallback context.Context
+	if visibility != nil {
+		own, fallback = visibility.own, visibility.fallback
+	}
+	if own == nil {
+		var cancelOwn, cancelFallback context.CancelFunc
+		own, cancelOwn = m.clock().WithTimeout(ctx, listOwnRowsBound)
+		own = withAccessMemo(own)
+		fallback, cancelFallback = m.clock().WithTimeout(own, listFallbackBound)
+		if visibility == nil {
+			defer cancelOwn()
+			defer cancelFallback()
+		} else {
+			visibility.own, visibility.fallback = own, fallback
+			visibility.cancelOwn, visibility.cancelFallback = cancelOwn, cancelFallback
+		}
+	}
 	insteadOf := func(i int) string {
 		if notify := reads[i].notify; notify != "" && notify != record.CanonicalLogin(approver) {
 			return notify
@@ -2353,7 +2379,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 		}
 	}
 	_ = judging.Wait()
-	if scan != nil && scan.strict && ctx.Err() != nil {
+	if strict && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	visible := out[:0]
@@ -2369,7 +2395,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 		notify := insteadOf(i)
 		instead := notify != ""
 		listed, err := verdicts[i].listed, verdicts[i].err
-		if scan != nil && scan.strict && err != nil {
+		if strict && err != nil {
 			return nil, err
 		}
 		switch {
@@ -2390,7 +2416,9 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 			visible = append(visible, p)
 		}
 	}
-	if cut > 0 {
+	if visibility != nil {
+		visibility.cut += cut
+	} else if cut > 0 {
 		m.logFallbackCut(record.CanonicalLogin(approver), cut, fallback.Err())
 	}
 	return visible, nil

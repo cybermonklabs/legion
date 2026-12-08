@@ -34,9 +34,31 @@ type pendingCursor struct {
 }
 
 type pendingScan struct {
-	last   pendingKey
-	count  int
-	strict bool
+	last       pendingKey
+	count      int
+	strict     bool
+	visibility *pendingVisibility
+}
+
+// pendingVisibility belongs to one unmarked probe, not to a candidate batch.
+// When first needed, the member kind is read before that batch's row work.
+// The clocks and their memo start only after SQL rows close and last until exit.
+type pendingVisibility struct {
+	own, fallback             context.Context
+	cancelOwn, cancelFallback context.CancelFunc
+	kindRead, approves        bool
+	cut                       int
+}
+
+func (v *pendingVisibility) close(m *Machine, ctx context.Context, login string) {
+	if v.own == nil {
+		return
+	}
+	if v.cut > 0 && !errors.Is(ctx.Err(), context.Canceled) {
+		m.logFallbackCut(login, v.cut, v.fallback.Err())
+	}
+	v.cancelFallback()
+	v.cancelOwn()
 }
 
 // Separate first/after statements keep the range predicate reachable even in a
@@ -102,8 +124,10 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 
 // PendingProbeForApprover reads the first bounded page for an unmarked list,
 // stopping at the 101st visible record to detect overflow. It follows
-// PendingForApprover's member-kind, per-row visibility and context rules so the
-// bound does not make a failed visibility read fail the whole unmarked list.
+// PendingForApprover's member-kind and per-row visibility rules, sharing one
+// visibility scope across candidate batches. Unanswered rows alone are left out.
+// SQL still runs on ctx: if it ends before remaining candidates can be read,
+// the probe fails rather than return a partial list.
 func (m *Machine) PendingProbeForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, string, error) {
 	return m.pendingPageForApprover(ctx, approver, states, MaxPendingPage, "", false)
 }
@@ -121,7 +145,10 @@ func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, s
 	}
 	groups := m.groupApprovers(login, true)
 	visible := make([]PendingSummary, 0, limit+1)
-	ctx = withAccessMemo(ctx)
+	var visibility pendingVisibility
+	if !strict {
+		defer visibility.close(m, ctx, login)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
@@ -130,6 +157,9 @@ func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, s
 		query, args := pendingPageStatement(login, groups, states, key, batchSize)
 		scan := &pendingScan{}
 		scan.strict = strict
+		if !strict {
+			scan.visibility = &visibility
+		}
 		rows, err := m.pendingRows(ctx, login, states, query, args, scan)
 		if err != nil {
 			return nil, "", err

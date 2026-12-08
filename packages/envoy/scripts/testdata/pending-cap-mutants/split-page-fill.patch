@@ -7,7 +7,7 @@
 # precondition: split-separating-preconditions
 --- a/packages/envoy/internal/cipher/requests/pending_page.go
 +++ b/packages/envoy/internal/cipher/requests/pending_page.go
-@@ -129,3 +129,3 @@
+@@ -156,3 +156,3 @@
 -		batchSize := limit + 1 - len(visible)
 +		batchSize := 1
  		query, args := pendingPageStatement(login, groups, states, key, batchSize)
