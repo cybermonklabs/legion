@@ -1,0 +1,5 @@
+kind: Added
+body: CI's new required job `dispatch-migration-locks` judges each migration a pull request adds to Dispatch's store. It builds the merge base's schema from empty with the runner, then runs each added forward migration while READ COMMITTED sessions hold ACCESS SHARE and ROW EXCLUSIVE on every existing table the migration touches and the newest release uses. It fails a transaction that takes SHARE or stronger on, or writes or locks rows of, more than one such table; ACCESS EXCLUSIVE on a table every page reads (`cmd/dispatch-migration-locks/every_page_tables.json`); a reader wait past the request's bound plus 500 ms or a lock held past 500 ms; and a writer-blocking request whose bound is unknown or above 500 ms. It also proves the runner's three bounded attempts and a fresh-process restart, and it reads nothing of a deployment. With test hooks on, `POST /api/v1/statements/_test/read` replays one GET and answers the relations its SQL reads.
+time: 2026-12-08T00:21:50.416764035Z
+custom:
+    Issue: pr7789
