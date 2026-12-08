@@ -123,6 +123,10 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 	peaks := sampleConnections(t, sampler, relays)
 	t.Logf("connection sampler and %d relays ready in %v", len(relays), time.Since(phase).Round(time.Millisecond))
+	// Every slot is reserved before the shared build, so each start takes a reserved slot and none
+	// sets requireRunsAlone's marker in the test process's environment, which cmdtest.Build's memo
+	// key holds: every start's lookup finds the binary built here.
+	dispatchSlots.reserve(t, testlimits.MaxProcessesAtOnce)
 	phase = time.Now()
 	cmdtest.Build(t, "envoy-dispatch")
 	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))

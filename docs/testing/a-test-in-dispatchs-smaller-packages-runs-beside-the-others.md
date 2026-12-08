@@ -35,6 +35,7 @@ Every test of the package runs in parallel beside the others.
 
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
+`TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 
 `TestAnOlderBuildServesOverANewerStoreSchema`, `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestMergeGroupCancelInTwoDispatchProcesses` each build a Dispatch binary of their own.
 `TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
