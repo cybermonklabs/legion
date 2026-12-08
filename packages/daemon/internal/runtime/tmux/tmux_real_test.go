@@ -1980,10 +1980,11 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ompEnv["XDG_CONFIG_HOME"], "sops", "age", "keys.txt")); !os.IsNotExist(err) {
 		t.Errorf("an age identity is readable under the pane's XDG_CONFIG_HOME (stat: %v)", err)
 	}
+	providerNeedle := "--provider-env-dir " + shellprefix.Word(dir) + " --"
 	flagged := false
 	for _, argv := range r.recorded() {
 		for _, word := range argv {
-			if strings.Contains(word, "--provider-env-dir "+dir+" --") {
+			if strings.Contains(word, providerNeedle) {
 				flagged = true
 			}
 			if strings.Contains(word, "stub-provider-value") {
