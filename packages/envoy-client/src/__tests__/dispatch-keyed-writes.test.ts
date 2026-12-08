@@ -80,7 +80,7 @@ function waitingAfterFirst(): RequestCredential {
 // under that key while an attempt gets no definitive answer, so a dropped answer never makes
 // the session's write apply twice and a short outage never fails it. A read, including delivery
 // rank's POST, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
-// Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every write route, and that
+// Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on keyed routes, and that
 // layer answers a repeat under the key from the key rather than running it again, so the write
 // asks again whatever failed, and asks nothing else first. `dispatch-keyed-resend.test.ts` uses a
 // Bun stand-in; `dispatch-keyed-resend-live.test.ts` is the real-server coverage.
@@ -452,7 +452,7 @@ describe("DispatchClient's writes", () => {
     expect(pauses).toEqual([1_000, 2_000, 4_000, 3_000]);
   });
 
-  // Dispatch's keyed layer runs on every POST and PATCH route of every Dispatch that carries
+  // Dispatch's keyed layer runs on every keyed route of every Dispatch that carries
   // `b1c42d1d7d`, and answers a repeat under the key from the key rather than running it again, so
   // a write asks again under its key after any failure that is no definitive answer: one that names
   // the key back, a gateway's page, a transport failure, and Dispatch's own refusal from outside
