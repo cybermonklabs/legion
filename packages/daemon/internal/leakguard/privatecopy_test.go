@@ -43,29 +43,31 @@ const (
 // swapInstall writes a check of launcher and program, with the README and must-pass lines its
 // manifest covers, into a directory as a pod's shared install is: one every role of the pod can
 // write, since they run as one user. It answers the launcher's path and the deployment's manifest
-// digest of the four files.
+// digest of the four files, made of the bytes it wrote: it reads nothing of the install, since a
+// row's swapper takes every close there for the guard's, and the close of a read made here can be
+// queued after the row's watch is in place (swapper).
 func swapInstall(t *testing.T, launcher, program string) (string, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{
+	files := map[string]string{
 		checkName:             launcher,
 		checkProgram:          program,
 		"README.md":           "# the check's readme\n",
 		"must-pass-lines.txt": "a line the self-test must pass\n",
-	} {
+	}
+	for name, body := range files {
 		if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check := filepath.Join(dir, checkName)
-	digest, err := manifestSHA256(check)
+	digest, err := Manifest(func(name string) ([]byte, error) { return []byte(files[name]), nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	return check, digest
+	return filepath.Join(dir, checkName), digest
 }
 
 // swapPlace puts body at dir/name the way a writer replaces a file another process may be reading:
@@ -125,22 +127,28 @@ func readClosed(t *testing.T, ctx context.Context, fd int, each func(name string
 }
 
 // swapper is that writer, reading the watch fd holds of the install dir (readClosed). Once armed,
-// the moment a reader has closed README.md and then must-pass-lines.txt — the last two files of the
-// manifest, in the order the guard reads them, so the guard's digest of the install has just held
-// — it renames its own program over public_leak_check.py, makes the file go names, counts the swap
-// and disarms. The row restores the deployment's program and removes go before it arms the next
-// round.
+// the moment README.md and must-pass-lines.txt, the two files of the manifest the guard reads
+// last, have both been closed since its last swap, so that the guard's digest of the install has
+// just held, it renames its own program over public_leak_check.py, makes the file go names, counts
+// the swap and disarms. The two closes count in either order, and with any close between them:
+// the kernel queues a file's close when the last descriptor of it goes, and a child that another
+// goroutine of this process forks while the guard holds the file open holds a copy of that
+// descriptor until its own exec closes it (Go issue 22315, as execfile's package doc tells it), so
+// the close can come after the guard's close of a later file. The guard alone reads the two files
+// there (swapInstall reads none), once a round, so the two closes counted are the round's. The row
+// restores the deployment's program and removes go before it arms the next round.
 func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
-	prev := ""
+	closed := map[string]bool{}
 	readClosed(t, ctx, fd, func(name string) bool {
-		if name == "must-pass-lines.txt" && prev == "README.md" && armed.CompareAndSwap(true, false) {
+		closed[name] = true
+		if closed["README.md"] && closed["must-pass-lines.txt"] && armed.CompareAndSwap(true, false) {
+			clear(closed)
 			swapPlace(t, dir, checkProgram, evil)
 			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
 				t.Error(err)
 			}
 			swaps.Add(1)
 		}
-		prev = name
 		return true
 	})
 }
