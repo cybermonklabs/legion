@@ -136,6 +136,25 @@ func TestAGateCloseDoesNotEndAHeldStartChildrenWait(t *testing.T) {
 	})
 }
 
+// Releasing the own hold stops the held start for children, reopening its gate-ended
+// wait without a gate opening or a change of the implementing visit's identity.
+func TestAGateEndedWaitReopensWhenAHeldStartStopsForChildren(t *testing.T) {
+	t.Parallel()
+	parent := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "09:00", "11:00"),
+		work(t, phase.Implementing, "11:00", "13:00"))
+	parent.Gates = append(openedGate(t, "09:00"),
+		window.GateEvent{At: at(t, "11:30"), Kind: "closed", Artifact: "art-1", Version: 1})
+	parent.Holds = []window.HoldSpan{{Start: at(t, "09:30"), End: at(t, "12:00")}}
+	child := waitFactIssue(t, "ACME-2", "14:00")
+	child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "10:00")}}
+	got := runFixture(t, fixtureWindow(t, 2, parent, child),
+		Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{
+		EndedByMovedOn: {Count: 1, Hours: 1}, EndedByGateClosed: {Count: 1, Hours: 0.5},
+		EndedByChildrenClosed: {Count: 1, Hours: 2},
+	})
+}
+
 func TestAnAdmittedIssueCountsItsChildrenWaitBeforeAnyWorkerStarts(t *testing.T) {
 	t.Parallel()
 	for _, noWork := range []bool{false, true} {

@@ -59,6 +59,8 @@ body: |-
     link waiters gain no exemption from their wait kind alone.
     Closing the tree's gate does not end a stopped parent's children wait. A held start that has
     run no work keeps its wait-course identity when its hold is released.
+    A gate-ended course also reopens when a held start stops for children, even while the gate
+    stays closed.
     A root's own admitted and person-wait housekeeping runs before its design gate opens;
     members' first worker starts still wait for that gate. Standing asks alone hold no work.
     Forecasts sample each ask once at its recorded opening plus the fitted response duration.

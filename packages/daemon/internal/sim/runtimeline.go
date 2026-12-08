@@ -461,14 +461,14 @@ func (r *run) recordWait(iss *issueRun) {
 		}
 	}
 	if !iss.childrenWait.open && openChildren && !r.treeStopped(tree) && r.childrenWaiting(iss, tree) {
-		// A gate-ended course can reopen only under an open gate in the same visit,
-		// as raw.childrenWaitAgain requires. A new awaiting_children visit is
-		// independent of that gate under main's StartedParents judgement. A stopped tree
-		// opens no course, as the record opens none while its tree is not live.
+		// A gate-ended course in the same visit reopens under an open gate or when the
+		// parent stops for children. That stop is independent of the gate under main's
+		// StartedParents judgement. A stopped tree opens no course, as the record opens
+		// none while its tree is not live.
 		wait := &iss.childrenWait
 		if wait.visit != visit || !wait.endedAtGate {
 			wait.begin(iss, r.now, visit, tree)
-		} else if gateOpen, _ := r.gateOf(tree); gateOpen {
+		} else if gateOpen, _ := r.gateOf(tree); gateOpen || r.stoppedForChildren(iss) {
 			wait.begin(iss, r.now, visit, tree)
 		}
 	}
