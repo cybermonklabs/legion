@@ -80,8 +80,9 @@ agents:available-then-die) echo LEGION_OMP_AGENTS=available >&2; echo "database 
 # A pass that takes its time, as Oh My Pi does on a loaded machine: longer than a budget of a
 # second or two, and far inside the rig's.
 agents:available-slowly) sleep 2; echo LEGION_OMP_AGENTS=available >&2; exit 0 ;;
-# Answers, then hangs (held), so the budget cuts it only after the answer.
-agents:missing-then-hang) echo LEGION_OMP_AGENTS=missing >&2; held; exit 0 ;;
+# Answers, then hangs (held), so the budget cuts it only after the answer. Once it has answered it
+# writes that the kind's attempt n hangs, the fact the row's budget passes at (hangsUnderFacts).
+agents:missing-then-hang) echo LEGION_OMP_AGENTS=missing >&2; : >"$dir/$kind.hanging.$n"; held; exit 0 ;;
 load:yes) printf "$legion$with_envoy" >&2; exit 0 ;;
 load:no) echo LEGION_PLUGIN_LOADED=no >&2; exit 0 ;;
 load:elsewhere) printf "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=file://$dir/elsewhere/pi-legion/dist/legion.js\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
@@ -196,8 +197,10 @@ func imageGateUnder(t *testing.T, f imageOmp, legion string, attempts int) (plug
 // loaded the machine: a pass that ran past a budget of a second or two was cut off and asked
 // again, and the probe ran once more than its case said. The slowest answering attempt measured
 // was about 8 s, at a load average of 1,200 on 288 CPUs. An attempt that answers and then hangs
-// keeps it, and its hang outlasts it, so the budget cuts it only after the answer: each such case
-// takes the budget's length. hangBudget is the budget of a case whose cut attempts answer nothing
+// keeps it, and its hang outlasts it, so the budget cuts it only after the answer: the boot gate's
+// such case (no-then-hang) takes the budget's length, on the gate's own clock, and the image
+// probe's (missing-then-hang) has its attempt's budget pass once its stand-in has answered and
+// hangs (hangsUnderFacts). hangBudget is the budget of a case whose cut attempts answer nothing
 // (hangsUnder), short so that each attempt it cuts off costs the suite little; such a case runs no
 // attempt that must answer in time, so no probe that answers runs before the one that hangs, and
 // its attempts are counted from the gate (its refusal and its transient lines), since an attempt
@@ -216,19 +219,23 @@ func hangsUnder(gate *pluginGate, plan []string, attempts int) {
 	}
 }
 
-// hangsUnderFacts bounds gate to attempts, where plan holds a step that hangs before it answers
-// anything, and has each attempt's budget pass, as the gate's own budget does
-// (testwait.StandInDeadline), once that attempt's stand-in hangs: the fake's hang step writes
-// hanging(n), for its attempt n, before it hangs, and the k-th attempt the gate runs passes once
-// hanging(k) exists. That is a fact of the run, never a time, so no load can pass a budget before
-// its stand-in has started, where the run would answer the context's error in place of a cut, and
-// the fake runs every attempt the gate counts. gate.timeout stays answerBudget, the budget the
-// gate's refusal names. An attempt that ends on its own is left to end; one whose stand-in has not
-// hung by the end of the row's bound is cancelled instead, and the row fails naming it at its
-// cleanup. A plan with no hang step leaves gate as it is.
+// hangingSteps are the fakes' steps that hang (held), each writing hanging(n), for its attempt n,
+// as it begins to: hang, before it answers anything, and missing-then-hang, once it has answered.
+var hangingSteps = []string{"hang", "missing-then-hang"}
+
+// hangsUnderFacts bounds gate to attempts, where plan holds a step that hangs (hangingSteps), and
+// has each attempt's budget pass, as the gate's own budget does (testwait.StandInDeadline), once
+// that attempt's stand-in hangs: the fake's step writes hanging(n), for its attempt n, before it
+// hangs, and the k-th attempt the gate runs passes once hanging(k) exists. That is a fact of the
+// run, never a time, so no load can pass a budget before its stand-in has started, where the run
+// would answer the context's error in place of a cut, or before a stand-in that answers has
+// answered, and the fake runs every attempt the gate counts. gate.timeout stays answerBudget, the
+// budget the gate's refusal names. An attempt that ends on its own is left to end; one whose
+// stand-in has not hung by the end of the row's bound is cancelled instead, and the row fails
+// naming it at its cleanup. A plan with no step that hangs leaves gate as it is.
 func hangsUnderFacts(t *testing.T, gate *pluginGate, plan []string, attempts int, hanging func(n int) string) {
 	t.Helper()
-	if !slices.Contains(plan, "hang") {
+	if !slices.ContainsFunc(plan, func(step string) bool { return slices.Contains(hangingSteps, step) }) {
 		return
 	}
 	gate.retry.Attempts = attempts
@@ -494,9 +501,11 @@ func TestTheImageProbeHoldsThePluginToTheContractItIsGiven(t *testing.T) {
 // refused at once; Oh My Pi dying after it answered is waited out, as is a probe the budget cut
 // off before it answered (TestTheImageProbeGivesUpAfterItsAttempts). A pass slower than a second
 // or two passes on the first attempt that answers, as it does on a loaded machine.
-// missing-then-hang answers and then hangs, and only the gate's budget ends it. Each row runs
-// under testwait.Context, so a budget that never fires fails the row by name before the test
-// binary's deadline.
+// missing-then-hang answers and then hangs, and only the gate's budget ends it: the budget passes
+// once its stand-in has answered and hangs (hangsUnderFacts), so the answer is in before the cut
+// however loaded the machine, and no clock is waited out; the boot gate's no-then-hang holds such
+// a cut on the gate's own clock. Each row runs under testwait.Context, so a budget that never fires
+// fails the row by name before the test binary's deadline.
 func TestTheAgentsProbeClassifiesWhatOhMyPiSaid(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -514,6 +523,7 @@ func TestTheAgentsProbeClassifiesWhatOhMyPiSaid(t *testing.T) {
 		t.Run(strings.Join(testCase.plan, ","), func(t *testing.T) {
 			f := newImageOmp(t, testCase.plan, []string{"yes"}, []string{"refuses"})
 			gate, logged := imageGateUnder(t, f, contractCurrent, 0)
+			hangsUnderFacts(t, &gate, testCase.plan, testCase.attempts, func(n int) string { return filepath.Join(f.dir, "agents.hanging."+strconv.Itoa(n)) })
 
 			err := gate.verifyImage(testwait.Context(t))
 

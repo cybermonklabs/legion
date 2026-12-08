@@ -439,9 +439,10 @@ func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffe
 // budget gives an attempt ends timeout after the call. Beside that clock, the rows that cut a probe
 // that hangs before it answers also pass its budget at a fact of the run (hangsUnderFacts), so no
 // load can pass it before the probe has started. This row holds the clock budget gives that end
-// from, and the rows whose fake answers and then hangs hold that clock's end on a running probe
-// (TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad's no-then-hang, and the image probe's
-// missing-then-hang): only answerBudget's clock cuts those.
+// from, and the row whose fake answers and then hangs holds that clock's end on a running probe
+// (TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad's no-then-hang): only answerBudget's clock cuts
+// it. The image probe's missing-then-hang, which answers and then hangs too, has its budget pass
+// at a fact of its run instead, once its stand-in has answered (hangsUnderFacts).
 func TestAProbeAttemptRunsUnderTheGatesTimeout(t *testing.T) {
 	t.Parallel()
 	const timeout = 7 * time.Second
