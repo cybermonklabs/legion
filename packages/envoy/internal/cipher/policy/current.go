@@ -75,6 +75,10 @@ type Current struct {
 	// wake is the head follower's one-slot wake (HeadChanged): a signal while one is pending is
 	// folded into it, so the follower reads the latest head once for any number of hints.
 	wake chan struct{}
+	// groupsDue is set by the scheduled loader's periodic head check, at each period boundary its
+	// own load did not serve (schedule): the head follower's next attempt then names base's groups
+	// to the group reader (follow). Any naming clears it (wantGroups).
+	groupsDue atomic.Bool
 	// served is broker_policy_loader_served_period_start_seconds as math.Float64bits: the Unix
 	// start of the latest period this process's own scheduled load confirmed served, NaN before;
 	// only recordServed moves it, and never back.
@@ -402,10 +406,23 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head, mode full
 		served := live.Secrets[name]
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
+	c.wantGroups()
+	return reads, first, nil
+}
+
+// wantGroups names to the group reader (Loader.Groups) every group that a secret base serves
+// names, as its owner or in its requesters, with the configured profiles applied
+// (Profiles.apply, Set.GroupNames). These are this process's own verified metadata, before any
+// value refusal (withhold), and never a head's snapshot. The reader reads at once each group no
+// read has succeeded for, one whose first read failed included, and leaves every other group to
+// its hourly read (groups.Reader.Want). A full load calls it, and so does the head follower's
+// periodic check (follow); a reread does not. It ends a pending periodic request (groupsDue).
+// The caller holds mu.
+func (c *Current) wantGroups() {
+	c.groupsDue.Store(false)
 	if c.loader.Groups != nil {
 		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames())
 	}
-	return reads, first, nil
 }
 
 // catchUpKey is the context key of one operation's catch-up budget (OneCatchUp).
@@ -1198,7 +1215,7 @@ func (c *Current) publish(next *Set, first bool) {
 		c.profilesApplied(next)
 	}
 	// Every set made live carries the loader's group reader, the reread's as much as the load's,
-	// so no decision reads another; publish names no group to it (reload does, for a full load).
+	// so no decision reads another; publish names no group to it (wantGroups does).
 	next.groups = c.loader.Groups
 	c.set.Store(next)
 }

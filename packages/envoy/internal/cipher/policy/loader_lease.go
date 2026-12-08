@@ -36,7 +36,10 @@ import (
 // scheduled load did not run, it reads the head and adopts it with no listing where its whole
 // configured candidate equals it, and only verifies it where the head is fully validated and the
 // candidate differs: one listing whose reconstruction may commit nothing but a validation of that
-// same head (fullLoad.verify).
+// same head (fullLoad.verify). At such a boundary the follower also names the groups of this
+// process's own policy to the group reader (wantGroups), as the full load it did not run would
+// have: a process that wins no claim still reads a group its policy newly names, and retries a
+// failed first read, within each period and with no listing of its own. A hint alone names none.
 
 // errViewDiffers is a head follower's verification load whose reconstructed candidate is not the
 // captured head's complete identity: it commits, publishes and validates nothing, and keeps every
@@ -111,7 +114,9 @@ func (c *Current) schedule(ctx context.Context, every time.Duration) {
 		ran, wait = c.tick(ctx, seconds, due, false)
 		if !recheck && !ran {
 			// The periodic head check: a process whose scheduled load did not run this period
-			// reads the head once, so a hint it never heard reaches it within the period.
+			// reads the head once, so a hint it never heard reaches it within the period, and
+			// names its groups to the group reader as that load would have (groupsDue).
+			c.groupsDue.Store(true)
 			c.HeadChanged()
 		}
 		if now := c.clock.Now(); !next.After(now) {
@@ -333,11 +338,19 @@ func (c *Current) followed(head policyrev.Head) (following, error) {
 // whose result alone supplies the classification again, the candidate comparison and the load's
 // Base, and the verification load from it (reloadFrom in mode verify). Head reads and adoptions
 // count no load; the verification counts one catch_up outcome from its captured head read on.
+// An attempt that takes the writer lock while the periodic head check's request stands
+// (groupsDue) names base's groups to the group reader as it ends, whatever its outcome, unless its
+// verification load has named them already (wantGroups).
 func (c *Current) follow(ctx context.Context) ([]valueRead, bool, error) {
 	if err := c.lock(ctx); err != nil {
 		return nil, false, err
 	}
 	defer c.unlock()
+	defer func() {
+		if c.groupsDue.Load() {
+			c.wantGroups()
+		}
+	}()
 	probe, err := c.loader.Revisions.PolicyIdentity(ctx)
 	if err != nil {
 		return nil, false, err

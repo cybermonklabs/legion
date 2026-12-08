@@ -34,8 +34,8 @@ type Groups interface {
 
 // Directory is Groups with what the policy and the request machine ask of the reader beside it:
 // GroupsOf, every fresh group that lists a login, sorted, which the pending list of a member
-// matches on; GroupsListing, below; and Want, the groups a full policy load names, which the
-// reader reads.
+// matches on; GroupsListing, below; and Want, the groups the policy names at a full load and at
+// a periodic head check, which the reader reads.
 type Directory interface {
 	Groups
 	GroupsOf(login string) []string

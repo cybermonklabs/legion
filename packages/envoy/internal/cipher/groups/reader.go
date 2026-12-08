@@ -95,11 +95,12 @@ func (r *Reader) Start(ctx context.Context) {
 	go r.Run(ctx)
 }
 
-// Want sets the groups to read to names, the groups a policy load names: a group no read has
-// succeeded for yet, one named for the first time or one whose reads so far failed, is read at
-// once, in a goroutine of its own, so a failed first read is tried again at the next load and not
-// an hour later; a group read once is left to the hourly read. A group names leaves out is no
-// longer read, and admits nobody. A name given twice is one group.
+// Want sets the groups to read to names, the groups the policy names at each full load and at
+// each periodic head check: a group no read has succeeded for yet, one named for the first time
+// or one whose reads so far failed, is read at once, in a goroutine of its own, so a failed first
+// read is tried again at the next such call and not an hour later; a group read once is left to
+// the hourly read. A group names leaves out is no longer read, and admits nobody. A name given
+// twice is one group.
 func (r *Reader) Want(names []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

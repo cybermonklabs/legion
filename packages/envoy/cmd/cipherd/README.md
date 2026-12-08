@@ -356,12 +356,15 @@ A group in `requesters` admits its members' sessions. A list, revoke or dismissa
 group as its approver, rather than a member, is refused `400 APPROVER_IS_GROUP`.
 
 The broker reads the members of each group a served secret names with the Directory API's
-`members.list`, nested members included (`internal/cipher/groups`): a group the five-minute policy
-load names that it has not read yet, at once, a group whose first read failed included, and every
-group once an hour after that. At start, the pod waits up to 15 seconds for its first reads before
-it serves. A reread of one secret names no group to read, so a `retag` that names a new group
-admits nobody until the next five-minute load reads it. A read that fails keeps the last good
-members. A group whose last good read is more than 2 hours old, or that was never read, admits
+`members.list`, nested members included (`internal/cipher/groups`). Each pod names the groups of
+its own policy to its group reader at each five-minute policy check: in the scheduled load when the
+pod runs that load, and otherwise in its head check at the period's boundary, with no listing for
+this. The reader reads at once a group it has not read yet, a group whose first read failed
+included, and every group once an hour after that. At start, the pod waits up to 15 seconds for its
+first reads before it serves. A reread of one secret names no group to read, so a `retag` that
+names a new group admits nobody until the pod's next five-minute policy check names it and that
+read finishes. A read that fails keeps the last good members. A group whose last good read is more
+than 2 hours old, or that was never read, admits
 nobody: no member decides, no session gets its agent-tier secret at once, and a grant a member
 approved, or an automatic grant of a member's session, releases nothing from its next release. A
 grant the model judge approved for a group's secret rests on no member, so it keeps releasing, and

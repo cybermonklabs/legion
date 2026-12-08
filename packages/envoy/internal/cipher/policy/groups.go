@@ -14,8 +14,8 @@ func (s *Set) GroupOwned(name string) bool {
 }
 
 // GroupNames is every group a served secret names, as its owner or in its requesters, by bare
-// address, each once and sorted: what a full load hands the group reader to read (Current's
-// reload).
+// address, each once and sorted: what a full load, and a head follower's periodic check, hand the
+// group reader to read (Current's wantGroups).
 func (s *Set) GroupNames() []string {
 	var names []string
 	for _, secret := range s.Secrets {
