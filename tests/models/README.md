@@ -44,7 +44,7 @@ Run the install from the repository root, and each model's commands from the dir
 
 CI runs each model's fast check in a job of its own: a job of [`ci.yaml`](../../.github/workflows/ci.yaml) named `model-<id>`, which calls [`.github/workflows/ci-job-models.yaml`](../../.github/workflows/ci-job-models.yaml) with `job: model-<id>`, where a job of the same id, with no `name:` and carrying `if: inputs.job == 'model-<id>'`, holds its steps.
 Its check run is `model-<id> / model-<id>`.
-The router's `changes` job runs it for a change to what it reads: a gate file, `.github/ci-gates/model-<id>.py`, names the model's directory, the code its README names, and every other file the job reads, and the job's Go commands add the Go packages they compile.
+The router's `changes` job runs it where Bazel reaches a target of its unit: the Go comparison targets hold the closure of the code its README names, and `//.github/ci/jobs:model-<id>_steps` holds the model's directory, its scripts, actions, tool pins and the files its reporting steps read.
 The job ends with the outcomes step and the results step below, and then the `ci-ok-report` step, as every job of `ci.yaml` does, and its `timeout-minutes` is its limit: the model's checks end within 5 minutes on the CI runner, and a model whose checks do not fit runs them as legs of a matrix, each a job within that limit.
 
 Each step of the job is one checker command and one check, with the `id:` `check-<check id>`, where the check id is `<id>-<what it shows>`, and the model's README gives the same command line; no other step's id begins `check-`:
@@ -67,7 +67,7 @@ CI runs every model's deep parts in one job, `formal-models-deep` of `ci.yaml`, 
 Each leg's check run is `formal-models-deep / formal-models-deep (<id>-<part>)`.
 It runs on the daily schedule on `main`, and on a dispatch of a branch: `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true`, with `-f formal-models-models='<id> ...'` to run the parts of those models alone.
 No pull request or merge group runs it, and no merge waits for it.
-The job's gate, `.github/ci-gates/formal-models-deep.py`, names what its legs read.
+The target `//.github/ci/jobs:formal-models-deep_steps` holds what its legs read; its own job condition, not a changed path, selects the deep run.
 Each part's check step prints the model, the commit and its bounds, and is one checker command, or one call of `quint-check.sh`, at the model's deep bounds:
 
 - a Quint model's simulator part: the `hold` kind with no `--seed`. Quint 0.35.0 prints a run's seed only where the run finds a violation, so the script draws a new seed, prints it and hands it to `--seed`, and writes it to `GITHUB_OUTPUT` with the path of the trace it keeps on a violation: `$RUNNER_TEMP/traces/<id>-hold-<property>-<seed>.itf.json` for a part of one property, and `$RUNNER_TEMP/traces/<id>-hold-<seed>.itf.json` for a part of several, since one run of several does not say which broke.
@@ -80,8 +80,17 @@ Each part's one check step has the id `check-<id>-<part>`, and is the check `<id
 The job ends with the outcomes step, which runs the script with the leg's model and `--leg <id>-<part>`, so that it takes the leg's check step alone and none of the other legs' steps, which the leg skips, and with the results step.
 
 The model's README names its kind (Quint or Lean), its protocol, its owner issue, the code paths it models, its properties with the kind of each (hold, violate, witness or temporal), its planted faults or mutants with the one property or theorem each must break, the Go tests that hold code to it, its deep parts, its bounds at each depth, and the exact commands of each step of its job.
-A model's commands and bounds are held in several places, and a change of a command or a bound changes each place that holds it: the steps of its job and its deep parts in `ci-job-models.yaml`; its README, which gives each check step line for line; each check's `procedure_text` in `.dispatch/spec/models.yaml`, which gives its bounds; its gate file, `.github/ci-gates/model-<id>.py`, and `.github/ci-gates/formal-models-deep.py`, which pin each step that runs `go test` by its exact text; and the sections of `.github/ci-notes/ci.md` on its jobs, which give its bounds.
+A model's commands and bounds are held in several places, and a change of a command or a bound changes each place that holds it: the steps of its job and its deep parts in `ci-job-models.yaml`; its README, which gives each check step line for line; each check's `procedure_text` in `.dispatch/spec/models.yaml`, which gives its bounds; the `BAZEL_TARGETS` of its units and the steps targets in `.github/ci/jobs/BUILD.bazel`, which hold what the steps read; and the sections of `.github/ci-notes/ci.md` on its jobs, which give its bounds.
 The README's "Deep parts" gives each part's check step as a block, line for line, as it gives the fast job's steps.
 
-A new model adds its job to `ci-job-models.yaml` under a `ci.yaml` job of its own in this form, with its gate file, an output of the `changes` job and a line in `ci-ok`'s `needs:` ([joining a job to the router](../../docs/solutions/github/join-a-job-to-the-ci-router.md)), its deep parts as legs of `formal-models-deep`, whose steps gate on `matrix.part`, with what they read in that job's gate and its model in the map of that job's outcomes step, its checks in `.dispatch/spec/models.yaml` in the same form, under a requirement node of its own, its README, and a line in the table above.
-A Quint model's gate reads `.github/scripts/quint-check.sh`, so a change to the script runs every Quint model's job, and `formal-models-deep`'s gate names it among what its legs read.
+A new model adds its job to `ci-job-models.yaml` under a `ci.yaml` job of its own in this form, with `BAZEL_UNIT` and `BAZEL_TARGETS`, its steps target, an output of the `changes` job and a line in `ci-ok`'s `needs:` ([joining a job to the router](../../docs/solutions/github/join-a-job-to-the-ci-router.md)), its deep parts as legs of `formal-models-deep`, whose steps gate on `matrix.part`, with what they read in that job's steps target and its model in the map of that job's outcomes step, its checks in `.dispatch/spec/models.yaml` in the same form, under a requirement node of its own, its README, and a line in the table above.
+A Quint model's steps target reads `.github/scripts/quint-check.sh`, so a change to the script runs every Quint model's job, and `formal-models-deep`'s steps target names it among what its legs read.
+
+For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
+It fails, and does not skip, when the pinned Quint is off `PATH` or the exported `QUINT_HOME` lacks its pinned evaluator.
+Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
+Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
+The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
+The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
+The [lock test's target](../../packages/envoy/modelreplay/fixturelock/BUILD.bazel) names `//tests/models:fixture/fixture.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/fixturelock`.

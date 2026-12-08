@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
@@ -47,19 +48,16 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // one rule the projections rest on: a row of one of them is written only by a transaction that
 // writes the row's node in the store first, and the two commit together or not at all.
 //
-// The source scan is coverage - it names every statement that writes a projected table, so a new
-// writer cannot arrive unnoticed, refuses one whose table is built at runtime at a site the test
-// does not name (runtimeTableSites), and holds each one that makes or unmakes a row or sets a
-// column the store states (projectedColumns, which holds every column of a projected table the
-// census compares, as graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds
-// requires) to the store writer's call path - and the Postgres halves are the proof: a
-// failure injected between the two writes leaves neither side, a row whose node was never
-// written is refused inside the statement that writes it, the real write paths leave every row
-// they insert with its node and its tuples from the transaction that inserted the row, and an
-// update of a column a tuple projects carries the transaction of the tuple it appended.
+// This test is the coverage, and it reads source alone. The scan names every statement that
+// writes a projected table, so a new writer cannot arrive unnoticed, refuses one whose table is
+// built at runtime at a site the test does not name (runtimeTableSites), and holds each one that
+// makes or unmakes a row or sets a column the store states (projectedColumns, which holds every
+// column of a projected table the census compares, as graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires) to the store writer's
+// call path; and no migration writes a projected table. TestAProjectionRowCommitsOnlyWithItsNode
+// holds the Postgres halves, which are the proof.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	sources := readProjectionWriters(t)
 	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
 		requireEveryWriteIsOnTheStorePath(t, sources)
@@ -67,7 +65,17 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Run("no migration writes a projected table", func(t *testing.T) {
 		requireNoMigrationWritesAProjection(t)
 	})
+}
 
+// TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
+// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
+// the two writes leaves neither side, a row whose node was never written is refused inside the
+// statement that writes it, the real write paths leave every row they insert with its node and
+// its tuples from the transaction that inserted the row, and an update of a column a tuple
+// projects carries the transaction of the tuple it appended.
+func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
 	run := newProjectionRun(t)
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
 		requireNoStoredFunctionWritesAProjection(t, ctx, run)
@@ -531,6 +539,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
 	// comment_deliveries or message_deliveries, neither of them projected.
 	"packages/envoy/internal/dispatch/api/post_history.go#api.queueDeletedPostSettlement: update read.table": {},
+	// The row of a project's delivery-rank setting its create writes (createProjectFrom):
+	// project_rank_orders (deliveryrank.SettingTable), not projected.
+	"packages/envoy/internal/dispatch/api/projects.go#api.*server.createProjectFrom: insert into deliveryrank.SettingTable": {},
 	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
 	// ask_block_refs, never block_refs, whose stamp is a statement of its own beside it.
 	"packages/envoy/internal/dispatch/refs/refs.go#refs.queueStamp: update tables.refs": {},
@@ -1489,7 +1500,8 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		name:  "the comment write",
 		table: "comments",
 		write: func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := commentStored(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), nil, &run.projectID, run.project, nil)
+			stored, err := commentStored(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(),
+				graphstore.VisibilityProject, nil, &run.projectID, run.project, nil)
 			if err != nil {
 				return err
 			}
@@ -1932,14 +1944,17 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 // kinds the store holds of people and agents and the two its block schema writes, which no
 // projection backs, and the four kinds whose nodes name the project a read is limited by
 // - an issue, a document, an ask and a message, each written at its own
-// create site, beside the rows it writes, which carry no node columns.
+// create site, beside the rows it writes, which carry no node columns - and the two kinds of the
+// lens catalogue its migrations seed (20261123174710), a lens kind and the constraint that holds
+// its source.
 func requireOnlyTheMovedKindsReachedTheStore(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	moved := []string{"block", "block_ref", "comment"}
 	allowed := append(slices.Clone(moved),
 		graphstore.KindPerson, graphstore.KindSession, graphstore.KindRole, graphstore.KindPage,
 		"supertag", "attribute",
-		graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage)
+		graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage,
+		graphstore.KindLensKind, graphstore.KindConstraint)
 	for _, column := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {
 		kinds, err := readStrings(ctx, run.database.Pool, column+" order by 1")
 		if err != nil {
@@ -2065,13 +2080,11 @@ func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...
 }
 
 // repositoryRoot is the directory the repository's sources start at, found by climbing out of
-// the package this test runs in.
+// the checkout's directory of the package this test runs in (testcheckout: under Bazel the
+// working directory is the runfiles tree, which is in no repository).
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	here, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("read the test's own directory: %v", err)
-	}
+	here := testcheckout.Dir(t)
 	for directory := here; ; {
 		for _, marker := range []string{".git", ".jj"} {
 			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {

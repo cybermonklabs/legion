@@ -17777,6 +17777,8 @@ describe("executeDispatchTool", () => {
       changed_at: null,
       parent: null,
       parent_version: null,
+      state: "live",
+      visibility: "project",
     });
     const edge = (
       kind: GraphEdgeKind,
@@ -18247,7 +18249,7 @@ describe("executeDispatchTool", () => {
   // `linked_from`, under `Referenced by:`, in the words of its kinds from the issue's side, and a
   // row of `links`, under `References:`, the issue's own link, in its kinds as written.
   describe("each end of an edge reads it from its own side", () => {
-    const nodes: Record<string, { kind: string; id: string; ref: string }> = {
+    const nodes: Record<string, FixtureNode> = {
       "dispatch://DSP-1": { kind: "issue", id: "DSP-1", ref: "dispatch://DSP-1" },
       "dispatch://DSP-2": { kind: "issue", id: "DSP-2", ref: "dispatch://DSP-2" },
       "dispatch://DSP-3": { kind: "issue", id: "DSP-3", ref: "dispatch://DSP-3" },
@@ -18392,7 +18394,7 @@ describe("executeDispatchTool", () => {
     // inverse and the others as written, then `from` once where one has no inverse; a row of
     // `links`, under `References:`, the issue's own link, reads its kinds as written. DSP-42 is in
     // no edge, so each section holds the one row the case gives, or says none.
-    const notes = {
+    const notes: FixtureNode = {
       kind: "artifact",
       id: "artifact-notes",
       ref: "dispatch://OPS/artifact/design-notes",

@@ -86,6 +86,10 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: model-fixture/model-fixture
+      BAZEL_TARGETS: >-
+        //packages/envoy/modelreplay/fixturelock:fixturelock_test
+        //.github/ci/jobs:model-fixture_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -188,6 +192,12 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+      BAZEL_UNIT: model-airlock/model-airlock
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
+        //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
+        //packages/envoy/internal/cipher/proxyrules:airlock_model
+        //.github/ci/jobs:model-airlock_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -350,6 +360,8 @@ jobs:
     timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] }}
     env:
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+      BAZEL_UNIT: formal-models-deep/formal-models-deep
+      BAZEL_TARGETS: //.github/ci/jobs:formal-models-deep_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

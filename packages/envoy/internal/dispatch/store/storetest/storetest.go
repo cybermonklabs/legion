@@ -59,6 +59,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -83,6 +84,14 @@ import (
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
+
+// DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
+// DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
+// //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
+// a Postgres that preloads pg_stat_statements, and CI's one bazel test passes both variables to
+// every target it runs. Where the variable it names is unset or empty, the server is
+// DatabaseURLEnv's, so a run that sets only DatabaseURLEnv still chooses the server.
+const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
@@ -116,12 +125,23 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
-// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and then
-// runs each of templateSteps on it, in order: a build of Open's template. It closes its pool
-// before it returns, so the build is left with no connection.
+// migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
+// embedded set (store.Migrations), and then runs each of templateSteps on it, in order: a build of
+// Open's template (migrateWith). It closes its pool before it returns, so the build is left with
+// no connection.
 func migrateWithThisTree(databaseURL string) error {
+	return migrateWith(databaseURL, store.Migrations())
+}
+
+// migrateWith migrates the database databaseURL names with this tree's runner over set, a
+// directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
+// templateSteps on it, in order: a build of Open's template, over the embedded set
+// (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
+// templates, over the sets of their database histories. It closes its pool before it returns, so
+// the database is left with no connection.
+func migrateWith(databaseURL string, set fs.FS) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.Migrate(ctx); err != nil {
+		if err := database.MigrateSet(ctx, set); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {
@@ -135,7 +155,7 @@ func migrateWithThisTree(databaseURL string) error {
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWithThisTree), and a Filled's Fill, which runs on a second store
+// a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store
 // opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
@@ -336,9 +356,10 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// templateSteps are the statements storetest runs on Open's template after the migrations, each
-// in turn, in this order (migrateWithThisTree). The list also names the template (templateForm),
-// so a step added here changes the template's name.
+// templateSteps are the statements migrateWith runs, each in turn and in this order, on each
+// template it builds, after the migrations. It builds Open's template and the two question revision
+// templates (question_map_revisions.go). The list also names Open's template alone (templateForm,
+// server_template.go), so a step added here changes that template's name.
 var templateSteps = []string{embeddingsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
@@ -367,7 +388,7 @@ func ready(t testing.TB) {
 	}
 	raw, set, err := serverFromEnv()
 	if !set {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -379,18 +400,28 @@ func ready(t testing.TB) {
 	}
 }
 
-// serverFromEnv reads DISPATCH_TEST_DATABASE_URL for ready, eagerServer and findOrMakeOpen: raw is
-// its value, set is whether it names one, and err, where it does not parse, is a fixed text that
-// carries nothing of the URL. url.Parse's error quotes the URL, and even the error it wraps can (an
-// invalid port's quotes what follows the authority's last colon, which for a password holding an
-// unescaped '#', '/' or '?' is the password's first part).
+// serverVariable is the variable that names the server: the one DISPATCH_TEST_DATABASE_URL_FROM
+// names where that one is set and not empty, and DISPATCH_TEST_DATABASE_URL otherwise.
+func serverVariable() string {
+	if from := os.Getenv(DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
+		return from
+	}
+	return DatabaseURLEnv
+}
+
+// serverFromEnv reads the server's variable (serverVariable) for ready, eagerServer and
+// findOrMakeOpen: raw is its value, set is whether it names one, and err, where it does not parse,
+// is a fixed text that carries nothing of the URL. url.Parse's error quotes the URL, and even the
+// error it wraps can (an invalid port's quotes what follows the authority's last colon, which for a
+// password holding an unescaped '#', '/' or '?' is the password's first part).
 func serverFromEnv() (raw string, set bool, err error) {
-	raw = os.Getenv(DatabaseURLEnv)
+	variable := serverVariable()
+	raw = os.Getenv(variable)
 	if raw == "" {
 		return "", false, nil
 	}
 	if _, err = url.Parse(raw); err != nil {
-		return "", true, errors.New(DatabaseURLEnv + " does not parse")
+		return "", true, errors.New(variable + " does not parse")
 	}
 	return raw, true, nil
 }
@@ -741,7 +772,7 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWithThisTree) or an OpenFrom
+// Only a Fill is checked. A migrate, this tree's runner (migrateWith) or an OpenFrom
 // caller's, closes connections no pool records: the runner closes the ones it takes out of its
 // pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
 // own from the URL. The check could not tell their backends, still ending, from a session left
@@ -1101,10 +1132,10 @@ func runPackage(run func() int, filled []Filled) int {
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager makes its filled
-// templates on, DISPATCH_TEST_DATABASE_URL, and false where they make none: the variable is unset
-// or cannot be parsed, for which ready skips or fails each test that asks, or the command line
-// names -test.list, under which m.Run lists the tests and runs none. It parses the command line
-// when nothing has yet, as m.Run would.
+// templates on, the one serverVariable's variable names, and false where they make none: the
+// variable is unset or cannot be parsed, for which ready skips or fails each test that asks, or
+// the command line names -test.list, under which m.Run lists the tests and runs none. It parses
+// the command line when nothing has yet, as m.Run would.
 func eagerServer() (string, bool) {
 	raw, set, err := serverFromEnv()
 	if !set || err != nil {
