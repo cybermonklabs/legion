@@ -682,8 +682,8 @@ left in one skips it with the variable set.
 BROKER_TEST_DATABASE_URL=postgres://… packages/envoy/scripts/database-skips.sh
 DISPATCH_TEST_DATABASE_URL=postgres://… BROKER_TEST_DATABASE_URL=postgres://… \
   packages/envoy/scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL \
-  --var BROKER_TEST_DATABASE_URL --race --timeout 70m '-run=^(TestA|TestB)$' ./internal/dispatch/api/
-packages/envoy/scripts/database-skips.sh --report REPORT.json [PACKAGE...]
+  --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/
+packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
 ```
 
 A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
@@ -701,16 +701,16 @@ run nor counted as a skip. `--count-table` runs every `PACKAGE` and counts the s
 default table's packages among them alone; the others' skips are not counted and they are not
 held to showing a run, but a failure of theirs fails go test and so the count. A run whose
 packages hold none of the table's prints `database_skips=NONE`, not a zero, and passes or fails
-on go test's result. `-run=PATTERN` adds go test's `-run`, in one shape only,
-`^(Name|Name|…)$`, each alternative a
-whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the
-rule the test groups list tests by. An `EXPECTED_SKIPS` line whose test the package
-still has (`go test -list .` under the run's flags) and the pattern leaves out is another leg's
-and is not held; a line whose test the package no longer has is held, and reads UNKNOWN, in every
-leg. Any other `-run` shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error
-before any test runs. `--report` reads a `go test -json` report instead and runs nothing, and
-refuses the six options that shape a run (`--var`, `--race`, `--timeout`, `--skip`,
-`--count-table`, `-run`).
+on go test's result. `--report` reads a `go test -json` report instead and runs nothing, and
+refuses the five options that shape a run of its own (`--var`, `--race`, `--timeout`, `--skip`,
+`--count-table`). Beside it, `-run=PATTERN` and `-skip=PATTERN` say which tests the run that
+wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape
+only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no
+whitespace and no regex metacharacter, the rule the test groups list tests by. Any other shape
+(`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error. An `EXPECTED_SKIPS` line whose
+test the pattern leaves out is not held, and every other line is, a line whose test the package
+no longer has among them, which reads UNKNOWN in the report whose pattern takes it. Both are
+refused without `--report`.
 On CI each test run also keeps an exact copy of its report in
 `$RUNNER_TEMP/go-test-events/database-skips-*.jsonl` for the job's artifact. Locally the
 temporary report is deleted on exit. `--report` writes no events file.
@@ -741,10 +741,6 @@ list) in `envoy-go-alone`), and
 then its downstream `envoy-go-database-skips` job downloads the legs' `bazel-bep-envoy-go-legs-*`
 artifacts, converts each reached table package's `test.log` with `go tool test2json`, and runs
 `database-skips.sh --report` over the reached table packages.
-`envoy-go-race-api` runs the Dispatch API's three legs through `.github/actions/bazel-test`, and
-its downstream `envoy-go-race-api-database-skips` job converts every leg's `internal/dispatch/api`
-`test.log` with `go tool test2json` and runs `database-skips.sh --report` over
-`./internal/dispatch/api/`.
 `database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
@@ -755,10 +751,16 @@ a skip in a package spelled other than canonically is counted;
 one `EXPECTED_SKIPS` line deleted, in a temporary checkout, counts that test's skip; with
 `--count-table` a skip planted in a package outside the table is not counted, one planted in the
 table's package among them is, a failure planted outside the table fails the count, and a run
-with no package of the table prints `database_skips=NONE`; and with `-run`, a run that leaves most
-expected tests out passes, a line for a test the package does not have reads UNKNOWN and is the
-one named, a name with a non-ASCII letter is taken, and three shapes that are no list of whole
-names are refused, as is `-run` beside `--report`. The eighth holds the test's own output: a
+with no package of the table prints `database_skips=NONE`; and beside `--report`, `-run=` and
+`-skip=` leave the lines of the tests they leave out unheld, hold the rest, a line for a test the
+report lacks reading UNKNOWN, still count a skip outside the table, refuse four shapes that are
+no list of whole names and take a name with a non-ASCII letter, and each is refused without
+`--report`; and `database-skips-targets.py`, over test logs laid out as the legs upload them and a
+stand-in Bazel answering each target's args, passes when each target's report holds its own
+expected skips, reading `-test.run` and `-test.skip` as two words or as `flag=value`, and fails,
+still counting the other targets, when one target's report lacks an expected skip its `-test.run`
+takes or one target's query fails, and on a directory with no `test.log` of the package. The
+eighth holds the test's own output: a
 control that passes prints no line that a reader or a grep of the CI log takes for a test failure
 (`--- FAIL:`, a `FAIL` or `UNFINISHED` line, a panic, a race report), since its planted tests'
 output is printed only beside a control that failed; and each test the script plants is named
@@ -1272,7 +1274,8 @@ that key, deployment `dispatch/main.go`, and the listener runs no other image), 
 `listenerImage` when the deployment declares the VM hub, `gcp:NatsHub`, whose listener is that
 pin's only reader. It judges the Dispatch server's own `envoyImage` too, under the key
 `dispatch-server` and never in the listener's place: the server connects to the hub itself
-(`cmd/dispatch` `main.go`, its intakes and its agent conversation relay), and
+(`cmd/dispatch`: its intakes in `startup_delivery.go` and its agent conversation relay in
+`startup_message_bus.go`), and
 `legacy-subjects-gate.sh`'s fact (a3) maps each user of the hub that may publish a notification
 subject to one of these keys. The VM hub's removal deletes its pin with it, so the gate decides the
 hub from the deployment's program, never from the pin: it fetches the deployment repository as one archive at

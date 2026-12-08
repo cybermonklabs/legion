@@ -1,26 +1,11 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # The directory of Dispatch's packages, a package only for the aggregates of its packages below,
 # which the tests that read the whole Dispatch tree's source, and the step that type-checks its
 # packages, hold (bazel/tree-aggregates.sh).
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
@@ -82,6 +67,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/graphcensus:all_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",
         "//packages/envoy/internal/dispatch/graphstore:all_files",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest:all_files",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest:all_files",
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
@@ -103,6 +89,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc/genviews:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
@@ -131,6 +118,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
+        "//packages/envoy/internal/dispatch/tables:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
@@ -140,122 +128,4 @@ filegroup(
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
     ],
     visibility = ["//visibility:public"],
-)
-
-# The sources of every Go package under this directory and of every package of this repository
-# they import, for the steps that type-check the directory's packages: bazel/tree-aggregates.sh
-# writes the list, and the tree-aggregates-complete case of .github/scripts/ci-bazel-jobs.test.sh
-# holds it to the go_library targets under this directory.
-# keep
-go_srcs(
-    name = "go_tree",
-    visibility = ["//visibility:public"],
-    deps = [
-        "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
-        "//packages/envoy/internal/dispatch/agentstream",
-        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
-        "//packages/envoy/internal/dispatch/answerswindow",
-        "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/api/apitest",
-        "//packages/envoy/internal/dispatch/architecture",
-        "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/benchtime",
-        "//packages/envoy/internal/dispatch/bytelru",
-        "//packages/envoy/internal/dispatch/cipher",
-        "//packages/envoy/internal/dispatch/cireconcile",
-        "//packages/envoy/internal/dispatch/config",
-        "//packages/envoy/internal/dispatch/dashboard",
-        "//packages/envoy/internal/dispatch/decisionread",
-        "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/delivery/citebody",
-        "//packages/envoy/internal/dispatch/delivery/deliveryseed",
-        "//packages/envoy/internal/dispatch/delivery/deliverytest",
-        "//packages/envoy/internal/dispatch/delivery/linearhistory",
-        "//packages/envoy/internal/dispatch/delivery/measures",
-        "//packages/envoy/internal/dispatch/deliveryaudit",
-        "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/docs/docspeer",
-        "//packages/envoy/internal/dispatch/docs/docstest",
-        "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
-        "//packages/envoy/internal/dispatch/duty",
-        "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/embed/embedtest",
-        "//packages/envoy/internal/dispatch/embedqueue",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/dispatch/evals/independent",
-        "//packages/envoy/internal/dispatch/evals/independent/cmd",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/files",
-        "//packages/envoy/internal/dispatch/files/filestest",
-        "//packages/envoy/internal/dispatch/githubapi",
-        "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
-        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
-        "//packages/envoy/internal/dispatch/githubreads",
-        "//packages/envoy/internal/dispatch/graphcensus",
-        "//packages/envoy/internal/dispatch/graphcensus/censustest",
-        "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
-        "//packages/envoy/internal/dispatch/horizontest",
-        "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/itemblocks",
-        "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/legion/legionbench",
-        "//packages/envoy/internal/dispatch/legion/legionbench/cmd",
-        "//packages/envoy/internal/dispatch/legion/legiontest",
-        "//packages/envoy/internal/dispatch/legion/metrics",
-        "//packages/envoy/internal/dispatch/legionfacts",
-        "//packages/envoy/internal/dispatch/legionfacts/independent",
-        "//packages/envoy/internal/dispatch/legionfacts/independent/cmd",
-        "//packages/envoy/internal/dispatch/mergewindow",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
-        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
-        "//packages/envoy/internal/dispatch/outbox/copyrule",
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
-        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
-        "//packages/envoy/internal/dispatch/prclose",
-        "//packages/envoy/internal/dispatch/prioritystore",
-        "//packages/envoy/internal/dispatch/processes",
-        "//packages/envoy/internal/dispatch/rank",
-        "//packages/envoy/internal/dispatch/redeliver",
-        "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/retry",
-        "//packages/envoy/internal/dispatch/routefile",
-        "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/searchorigin",
-        "//packages/envoy/internal/dispatch/sessionanswers",
-        "//packages/envoy/internal/dispatch/specform",
-        "//packages/envoy/internal/dispatch/specform/ste",
-        "//packages/envoy/internal/dispatch/specgraph",
-        "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
-        "//packages/envoy/internal/dispatch/specreport",
-        "//packages/envoy/internal/dispatch/specresults",
-        "//packages/envoy/internal/dispatch/startup",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/cmd/connections",
-        "//packages/envoy/internal/dispatch/store/searchtest",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
-        "//packages/envoy/internal/dispatch/testlimits",
-        "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/texttreefill",
-        "//packages/envoy/internal/dispatch/texttrees",
-        "//packages/envoy/internal/dispatch/textversions",
-        "//packages/envoy/internal/dispatch/textversions/textversionstest",
-        "//packages/envoy/internal/dispatch/workflowstore",
-    ],
 )

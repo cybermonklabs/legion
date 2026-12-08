@@ -157,6 +157,10 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
+        # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file
+        # :commands_go_srcs leaves out since Gazelle reads its tag as false.
+        "//packages/envoy/cmd/cipher:go_files",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
@@ -302,21 +306,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
 )
 
 # The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as

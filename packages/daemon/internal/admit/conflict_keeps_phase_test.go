@@ -30,6 +30,7 @@ import (
 // grant it a slot. None does. The active set in projection.Project's Admission.Active agrees with
 // the slot rows.
 func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,

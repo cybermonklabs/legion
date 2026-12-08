@@ -143,6 +143,9 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
+        # expects_reply_never_false_test.go walks every non-test Go file under internal/dispatch
+        # (".."), which the runfiles hold only through this tree.
+        "//packages/envoy/internal/dispatch:tree",  # keep
     ],
     embed = [":outbox"],
     services = ["postgres"],

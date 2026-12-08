@@ -5,9 +5,11 @@ go_library(
     srcs = [
         "assets.go",
         "client_address.go",
+        "csp_reports.go",
         "devsignin.go",
         "host_origins.go",
         "oauthstate.go",
+        "page_headers.go",
         "router.go",
         "rum.go",
     ],
@@ -37,9 +39,12 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/weborigin",
+        "@org_golang_x_net//html",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
+        "@org_golang_x_time//rate",
     ],
 )
 
@@ -50,6 +55,7 @@ go_test(
         "api_v1_end_test.go",
         "assets_encoding_test.go",
         "assets_test.go",
+        "csp_reports_test.go",
         "devsignin_test.go",
         "host_origins_test.go",
         "keyed_writes_test.go",
@@ -82,26 +88,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

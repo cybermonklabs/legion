@@ -30,6 +30,7 @@ import (
 var _ intake.Handler = (*Admission)(nil)
 
 func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -62,6 +63,7 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 }
 
 func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-ACTIVE-1", "A")
@@ -94,6 +96,7 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 // the one root's wait: the fact goes on and admits the next root in rank order, and intake keeps
 // flowing.
 func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&logged, nil)))
@@ -110,6 +113,7 @@ func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
 }
 
 func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-ROOT", "A")
@@ -130,6 +134,7 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 // issue under a parent of another project is no orphan: it is the top of a tree of its own, which
 // its own project's daemon runs, so it is admitted as a root and logs no orphan line.
 func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -156,6 +161,7 @@ func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 }
 
 func TestApplyFactDropsWaitingIssueWhenHumanMovesItOutOfTodo(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"triage", "icebox", "backlog", "done"} {
 		t.Run(status, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -173,6 +179,7 @@ func TestApplyFactDropsWaitingIssueWhenHumanMovesItOutOfTodo(t *testing.T) {
 }
 
 func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
@@ -192,6 +199,7 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 }
 
 func TestApplyFactReleasesSlotWhenDispatchLeavesActiveSetAndPromotesHead(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
@@ -209,6 +217,7 @@ func TestApplyFactReleasesSlotWhenDispatchLeavesActiveSetAndPromotesHead(t *test
 // engine that records the todo itself leaves admission nothing to re-admit, and the old tree's
 // linger deadline then stops the new architect.
 func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
@@ -259,6 +268,7 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 // binding, so workflow.StartOrOwe leaves its start unmarked for a slot and the row is
 // claimable at once.
 func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
@@ -298,6 +308,7 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 // (workflow.Engine.ClearTreeGeneration), so the merger refuses for want of one and the round is
 // reviewed again rather than merged on the last generation's approval.
 func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
@@ -347,6 +358,7 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 // re-admission sends it back to merging and starts its merger there, to build a READY for the new
 // run.
 func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
@@ -389,6 +401,7 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 // pull requests, gates, handoffs) and starts a role only for a phase one works, starts nobody for
 // the child, since no role works verifying.
 func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil)
@@ -454,6 +467,7 @@ func superviseOps(t *testing.T, pool *pgxpool.Pool, issue, op string) int {
 // the promotion adds: a second start would give the same task twice, and a missing one leaves the
 // child mid-phase with nobody working it once a queued stop suspends its worker.
 func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
+	t.Parallel()
 	type seed struct {
 		enqueue func(op record.SuperviseOp, generation uint64) int64
 		claim   func(state string, serving uint64, lastStart int64)
@@ -659,6 +673,7 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 // waiting line has to follow Dispatch rank order at once, not after the next boot's read. It runs
 // through the real engine, which sees every fact before admission.
 func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
@@ -680,6 +695,7 @@ func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) 
 // nothing, as it writes nothing of any title the record already holds. Compared as listed, the
 // title would differ from its own stored copy, and the record would be written again at every boot.
 func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	facts := store.NewPool(pool)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -732,13 +748,14 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 // refused goes with the rest: its packet is cleared with the handoffs, so the new gate's approval
 // neither posts a READY with no packet nor moves the child on.
 func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	// Two slots, so the cap holds nothing back here. The root, whose planning starts when its
 	// new gate opens, takes one at re-admission. The carried child resumes its merger but takes
 	// no slot because it has no live binding (record.KeepsSlot).
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-	const key, artifact = "LEGION-LINGER", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"
+	const key, artifact = "LEGION-4001", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"
 	until, approved := fixedNow.Add(time.Hour), 1
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
 	const child = "LEGION-2"
@@ -794,8 +811,8 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	}{
 		{id: "gen2-register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
 		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1}},
-		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: "planner", Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
-		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
+		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
+		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
 	} {
 		if result, err := applyRankedFact(t, context.Background(), pool, "api", step.id, step.fact, engine, admission); err != nil || result.Refusal != nil || result.Duplicate {
 			t.Fatalf("%s = %#v, %v", step.id, result, err)
@@ -826,6 +843,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 // and the start says it has begun its first phase (workflow.ChildStartedNotice). They are two
 // events now that a child starts at its slot rather than at its re-entry, and each is told once.
 func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		lingering  bool
@@ -901,6 +919,7 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 // generation (workflow's checkReported). Its live claims stay live: re-entry queues no suspension
 // for the interrupted phase worker or for an open production-check look.
 func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		phase phase.Phase
@@ -948,6 +967,7 @@ func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 // The boot read re-admits only a root: a signed-off child the human reopened while the daemon was
 // down keeps its tree and takes no slot.
 func TestReconcileNeverReadmitsAChildAsARoot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-1", "A")
@@ -967,6 +987,7 @@ func TestReconcileNeverReadmitsAChildAsARoot(t *testing.T) {
 // The boot read re-admits a lingering root the human set back to todo while the daemon was down,
 // exactly as the live event does: a new generation, admitted, its linger cleared.
 func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	until := fixedNow.Add(time.Hour)
@@ -985,6 +1006,7 @@ func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
 // that generation, as it takes the hold and the wait on a person. Left set, the record named a
 // change no merge of the new generation could end, so the close waited on it for good.
 func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	until := fixedNow.Add(time.Hour)
@@ -1004,6 +1026,7 @@ func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 // facts were cleared, so a child re-entered at the new generation still carried the last one's
 // design gate and recorded handoff — and read them as its own.
 func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	until := fixedNow.Add(time.Hour)
@@ -1074,6 +1097,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 }
 
 func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedWaiting(t, pool, "LEGION-B", "B")
@@ -1108,6 +1132,7 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 // (behind) or, level with what is already recorded, left alone (see hold_test.go's
 // TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor and applySummary).
 func TestReconcileReleasesSlotWhoseDispatchStatusLeftActiveSet(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-750", "A")
@@ -1122,6 +1147,7 @@ func TestReconcileReleasesSlotWhoseDispatchStatusLeftActiveSet(t *testing.T) {
 }
 
 func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	// The admission runs for CAPTURE, the project the captured event names, so the issue is
 	// recorded under it and holds one of CAPTURE's own slots: the state's admission.active lists

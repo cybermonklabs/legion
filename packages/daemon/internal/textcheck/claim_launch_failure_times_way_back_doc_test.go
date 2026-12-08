@@ -1,7 +1,5 @@
 package textcheck
 
-// Reads docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release that holds a claim to its failed launches within the hour stands in

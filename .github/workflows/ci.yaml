@@ -247,8 +247,8 @@ jobs:
         id: event
         timeout-minutes: 1
         run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
-      # The answer's mode: two-builds, formal-models, every-job, no-workspace, bazel-version,
-      # workflow or query; a failure means no answer. BASE is the base step's commit.
+      # The answer's mode (bazel/bazel-select.sh's plan lists them); a failure means no answer.
+      # BASE is the base step's commit.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Decide how this run answers
         id: plan

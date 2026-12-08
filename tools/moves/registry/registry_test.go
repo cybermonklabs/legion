@@ -5,10 +5,10 @@ package registry_test
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -43,29 +43,22 @@ func TestRegistryMoves(t *testing.T) {
 // has pointed origin/main at the commit the run lands onto: main's commit under the group, or the
 // manual run's migration-base.
 func registryReport(ctx context.Context) (check.Report, error) {
-	dir, err := checkoutDir()
-	if err != nil {
-		return check.Report{}, err
-	}
 	event := os.Getenv("GITHUB_EVENT_NAME")
 	if event == "merge_group" || (event == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main") {
-		r, err := gitx.Open(ctx, dir)
+		r, err := gitx.Open(ctx, ".")
 		if err != nil {
 			return check.Report{}, err
 		}
 		return check.MergedRange(ctx, r, "HEAD", main)
 	}
-	return check.Head(ctx, dir, main)
+	return check.Head(ctx, ".", main)
 }
 
-// checkoutDir is the checkout's directory of this package, whose history the test reads: the
-// working directory under go test, and under Bazel, which runs the test in its runfiles tree of
-// links to the target's files, the directory this file's link resolves to (the target runs
-// outside the sandbox, so that is the checkout).
-func checkoutDir() (string, error) {
-	self, err := filepath.EvalSymlinks("registry_test.go")
-	if err != nil {
-		return "", err
-	}
-	return filepath.Dir(self), nil
+// TestMain runs the tests in the checkout's directory of this package, whose history
+// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
+// test in its runfiles tree of links to the target's files, the directory this file's link
+// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
+// another repository's history changes into it itself (report_test.go).
+func TestMain(m *testing.M) {
+	testcheckout.Main(m, "registry_test.go")
 }

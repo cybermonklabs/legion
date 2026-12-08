@@ -16,9 +16,9 @@ A row is in one class, tested in this order:
 
 - `nested`: it has a `parent`; its CPU is already in its parent's;
 
-- `outside`: its `cwd` is outside the workspace, such as the temporary checkout of `packages/envoy/scripts/database-skips.test.sh`;
+- `outside`: its `cwd` is outside the workspace;
 
-- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/database-skips.sh` makes;
+- `list`: its arguments hold `-test.list`;
 
 - `run`: its binary does not end in `.test`: a program that `go run` started;
 

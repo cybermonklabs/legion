@@ -317,6 +317,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//tools/moves/internal/tsbridge:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
     ],
 )
@@ -532,12 +533,18 @@ filegroup(
 )
 
 # Every architecture note, which envoy-go-build's architecture-check step judges whole
-# (.github/actions/architecture-check/action.yml, inputs.path.default).
+# (.github/actions/architecture-check/action.yml, inputs.path.default), which lint's boundary step
+# reads the module notes among (//.github/ci/jobs:lint_boundary_steps), and which the tests of
+# cmd/dispatch-modules and internal/dispatch/tables read in the checkout.
 # keep
 filegroup(
     name = "dispatch_architecture",
     srcs = glob([".dispatch/architecture/**"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/dispatch-modules:__pkg__",
+        "//packages/envoy/internal/dispatch/tables:__pkg__",
+    ],
 )
 
 # Every spec file, which envoy-go-build's spec-check step judges whole
@@ -746,6 +753,7 @@ filegroup(
         "//packages/envoy/cmd/dev-oidc-issuer:all_files",
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/listener:all_files",
@@ -920,6 +928,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/graphcensus:all_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",
         "//packages/envoy/internal/dispatch/graphstore:all_files",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest:all_files",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest:all_files",
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
@@ -941,6 +950,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc/genviews:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
@@ -969,6 +979,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
+        "//packages/envoy/internal/dispatch/tables:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
@@ -1115,6 +1126,7 @@ filegroup(
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/s3record:all_files",
+        "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",
@@ -1125,7 +1137,6 @@ filegroup(
         "//tools/models/internal/selection:all_files",
         "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
-        "//tools/moves/cmd/specifier-corpus:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
         "//tools/moves/internal/gitx:all_files",
@@ -1134,6 +1145,7 @@ filegroup(
         "//tools/moves/internal/splittest:all_files",
         "//tools/moves/internal/testrepo:all_files",
         "//tools/moves/internal/transform:all_files",
+        "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",

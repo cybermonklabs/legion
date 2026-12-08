@@ -2,11 +2,8 @@
 // touch different lines: one sentence per line (R1), a blank line before each list item (R2), and
 // no list item or table row longer than one screen (R3, which counts a nested item's lines toward
 // that item, not toward its parent). The guides that
-// scripts/semantic-line-breaks.guides.test.ts checks keep this layout. In CI that test is the
-// Bazel target //scripts:bun_test_semantic_line_breaks_guides of ci.yaml's tooling-checks job,
-// which runs it when Bazel's selection reaches it: a change to the test, to this script, to a guide
-// the target declares as data (scripts/BUILD.bazel), or to //:bun_install_inputs or //:bazel_pins;
-// `--write` fixes the layout by changing only whitespace, and only where the check finds a fault:
+// scripts/semantic-line-breaks.guides.test.ts checks keep this layout. `--write` fixes the layout
+// by changing only whitespace, and only where the check finds a fault:
 // it re-lays out a paragraph in which R1 finds two sentences on one line, and adds the blank lines
 // R2 asks for. A paragraph the check accepts keeps its line breaks, so a file the check accepts
 // stays byte for byte.

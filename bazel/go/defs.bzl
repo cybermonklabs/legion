@@ -11,8 +11,14 @@ files and its testdata (CONTEXT_EXCLUDED), which the root .dockerignore drops fr
 an image build that copies packages/daemon or packages/envoy. An image target holds the
 `context_tree` of such a directory (written by bazel/tree-aggregates.sh), which lists the
 `context_files` of every package under it, so a change to a test file or to testdata alone reaches
-no image target. A package whose rules are written by hand declares its `context_files` the same
-way, from CONTEXT_EXCLUDED.
+no image target.
+
+Each also declares its package's `go_files`, once: every non-test Go file of the package, whatever
+its build constraint, by a glob, since a go_library's srcs leave out each file whose constraint
+Gazelle reads as false. A step that reads every non-test Go file of a module holds the `go_tree` of
+the module's directory (written by bazel/tree-aggregates.sh), which lists the `go_files` of every
+package under it outside a Go module of its own below it. A package whose rules are written by hand
+under such a directory calls all_files().
 
 go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
@@ -118,14 +124,14 @@ def _services_of(test):
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
 # (`packages/daemon/**/*_test.go`, `packages/envoy/**/*_test.go`). An image target takes a
-# package's context_files only where its context drops both, and
-# .github/scripts/check-image-trigger-paths.sh holds the target's data to every file the context
-# keeps, so a package whose kept file this leaves out fails that check.
+# package's context_files only where its context drops every file CONTEXT_EXCLUDED matches in that
+# package, and .github/scripts/check-image-trigger-paths.sh holds the target's data to every file
+# the context keeps, so a package whose kept file this leaves out fails that check.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
 def all_files():
-    """The package's `all_files` and `context_files`, each unless an earlier rule of the package
-    declared it."""
+    """The package's `all_files`, `context_files` and `go_files`, each unless an earlier rule of the
+    package declared it."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -136,6 +142,13 @@ def all_files():
         native.filegroup(
             name = "context_files",
             srcs = native.glob(["**"], exclude = CONTEXT_EXCLUDED),
+            visibility = ["//visibility:public"],
+        )
+    if not native.existing_rule("go_files"):
+        # Empty where the package holds only tests, or no Go at all.
+        native.filegroup(
+            name = "go_files",
+            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
 

@@ -67,6 +67,7 @@ go_test(
         "scope_plan_test.go",
         "session_left_closed_row_test.go",
         "setting_only_project_test.go",
+        "slow_pass_test.go",
         "stale_closed_test.go",
         "stale_row_test.go",
         "stale_scope_test.go",
@@ -106,19 +107,5 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-    ],
-)
-
-# Files read by //packages/envoy/internal/dispatch/api (legion_board_read_path_test.go).
-# keep
-exports_files(
-    [
-        "close.go",
-        "facts.go",
-        "store.go",
-        "stored_numbers.go",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

@@ -1,5 +1,4 @@
-# bazel query --output=label 'tests(//...)' at d14c128a, in the pod on 2026-12-02: the test targets the stand-in Bazel of bazel-select.test.sh answers from
-# (and //.github/ci/jobs:formal-models_steps, the formal-models job's step target, added beside them since)
+# The test targets the stand-in Bazel of bazel/bazel-select.test.sh answers its queries from, one label a line.
 //:browser_image
 //.github/actions/architecture-check:check_test
 //.github/ci/jobs:airlock-lean_steps
@@ -104,6 +103,7 @@
 //.github/scripts:dispatch_browser_run_reads_test
 //.github/scripts:dispatch_browser_samples_test
 //.github/scripts:dispatch_browser_shard_record_test
+//.github/scripts:dispatch_modules_mode_test
 //.github/scripts:edited_migrations_base_test
 //.github/scripts:fetch_depth_if_shallow_test
 //.github/scripts:find_pr_payload_test

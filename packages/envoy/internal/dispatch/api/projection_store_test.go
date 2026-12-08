@@ -55,10 +55,7 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // column of a projected table the census compares, as graphcensus's
 // TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires) to the store writer's
 // call path; and no migration writes a projected table. TestAProjectionRowCommitsOnlyWithItsNode
-// holds the Postgres halves, which are the proof. The scan reads every Go source of the
-// repository and needs no database, so its target (api_repository_walk_test, whose data is
-// //:tree) runs on every change with no database, and the Postgres halves run with the package's
-// other database tests.
+// holds the Postgres halves, which are the proof.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	sources := readProjectionWriters(t)
@@ -542,6 +539,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
 	// comment_deliveries or message_deliveries, neither of them projected.
 	"packages/envoy/internal/dispatch/api/post_history.go#api.queueDeletedPostSettlement: update read.table": {},
+	// The row of a project's delivery-rank setting its create writes (createProjectFrom):
+	// project_rank_orders (deliveryrank.SettingTable), not projected.
+	"packages/envoy/internal/dispatch/api/projects.go#api.*server.createProjectFrom: insert into deliveryrank.SettingTable": {},
 	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
 	// ask_block_refs, never block_refs, whose stamp is a statement of its own beside it.
 	"packages/envoy/internal/dispatch/refs/refs.go#refs.queueStamp: update tables.refs": {},
@@ -1500,7 +1500,8 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		name:  "the comment write",
 		table: "comments",
 		write: func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := commentStored(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), nil, &run.projectID, run.project, nil)
+			stored, err := commentStored(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(),
+				graphstore.VisibilityProject, nil, &run.projectID, run.project, nil)
 			if err != nil {
 				return err
 			}
@@ -1943,14 +1944,17 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 // kinds the store holds of people and agents and the two its block schema writes, which no
 // projection backs, and the four kinds whose nodes name the project a read is limited by
 // - an issue, a document, an ask and a message, each written at its own
-// create site, beside the rows it writes, which carry no node columns.
+// create site, beside the rows it writes, which carry no node columns - and the two kinds of the
+// lens catalogue its migrations seed (20261123174710), a lens kind and the constraint that holds
+// its source.
 func requireOnlyTheMovedKindsReachedTheStore(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	moved := []string{"block", "block_ref", "comment"}
 	allowed := append(slices.Clone(moved),
 		graphstore.KindPerson, graphstore.KindSession, graphstore.KindRole, graphstore.KindPage,
 		"supertag", "attribute",
-		graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage)
+		graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage,
+		graphstore.KindLensKind, graphstore.KindConstraint)
 	for _, column := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {
 		kinds, err := readStrings(ctx, run.database.Pool, column+" order by 1")
 		if err != nil {

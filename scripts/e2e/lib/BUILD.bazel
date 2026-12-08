@@ -106,18 +106,17 @@ bun_script_test(
         "scripts/e2e/lib",
     ],
     # The drivers' imports outside these packages: scripts/e2e/codegraph-text.ts imports the
-    # worker image's forbidden-text plugin and pi-shared's OMP harness and natives.
+    # worker image's forbidden-text plugin and pi-shared's OMP harness and natives, and the live
+    # stop drivers import claude-envoy's mod protocol and Claude rows.
     data = glob(["**"]) + [
+        "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon:docker/omp-plugins/codegraph-text-forbidden.ts",
         "//packages/dispatch:e2e_files",
-        "//packages/envoy-client:test_support",
         "//packages/pi-envoy:reads_scripts_e2e_lib",
         "//packages/pi-legion:reads_scripts_e2e_lib",
-        "//packages/pi-shared:srcs",
         "//packages/pi-shared:test_support",
-        "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",
     ],
     directory = "",

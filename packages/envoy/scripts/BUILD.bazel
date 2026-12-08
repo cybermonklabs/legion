@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "anchored")  # keep
+load("//bazel/go:defs.bzl", "all_files", "anchored")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -232,8 +232,9 @@ harness_test(
 # against both databases of the job's Postgres service: it runs in the checkout, outside the
 # sandbox, and holds what those runs compile and read: the sources of each package's tests and of
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; and the captured test.log of a go_test with
-# services, which its report row converts.
+# package's own files, its testdata among them; the captured test.log of a go_test with services,
+# which its report row converts; and bazel_patterns.py, which database-skips-targets.py, run by
+# control 7, imports.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -243,6 +244,7 @@ harness_test(
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
+        "//bazel:bazel_patterns.py",
         "//bazel:testdata/wrapped/part_test.skip.txt",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
@@ -599,6 +601,11 @@ harness_test(
     tags = ["block-network"],
 )
 
+# nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
+# a test that reads the file while the server writes it can read it empty
+# (testnats.AwaitConsumerStored). The `exclusive` tag runs this target alone, after the other
+# forced-order targets, as main's forced-order step for 2.10.29 ran it: beside three -race builds
+# and runs on four CPUs, a read of a consumer's state file came back empty.
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
@@ -622,7 +629,10 @@ harness_test(
         "@go_proxy_tree//:tree/MODULE_TREE",
     ],
     env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "exclusive",
+    ],
 )
 
 # The packages the forced-order runs compile, with every package their tests import.
@@ -1137,22 +1147,8 @@ go_srcs(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
 
 # Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
 # backend-count/database-skips/e2e-local step scripts, and the files
@@ -1164,6 +1160,7 @@ exports_files(
         "backend-count.sh",
         "build-dispatch-build.sh",
         "corpus-copy.sh",
+        "database-skips-targets.py",
         "database-skips.sh",
         "dev-postgres.sh",
         "e2e-local.sh",

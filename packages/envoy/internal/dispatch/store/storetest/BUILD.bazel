@@ -21,7 +21,9 @@ go_library(
         "log.go",
         "machine_login_revocations.go",
         "plans.go",
+        "question_map_revisions.go",
         "second.go",
+        "send_request_key_column.go",
         "sent.go",
         "server_template.go",
         "storetest.go",
@@ -41,6 +43,7 @@ go_library(
         "xidwindow_trace.go",
         "xidwindow_trace_other.go",
     ],
+    embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -96,6 +99,8 @@ go_test(
         "xidwindow_trace_linux_test.go",
         "xidwindow_tracepages_linux_test.go",
     ],
+    # server_template_test.go digests every file under ../migrations, the store's.
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":storetest"],
     services = ["postgres"],
     deps = [
@@ -158,6 +163,15 @@ go_test_part(
         "no-sandbox",
         "no-test-services",
     ],
+)
+
+# A file the tests of another package read, named in the data of that test:
+# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
+# migration's first text, which this package embeds, from its runfiles.
+# keep
+exports_files(
+    ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

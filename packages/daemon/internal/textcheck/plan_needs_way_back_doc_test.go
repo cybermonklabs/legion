@@ -1,8 +1,5 @@
 package textcheck
 
-// Reads packages/daemon/internal/store/plan_needs_way_back_extract.txt,
-// docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release that records each task's needs runs no migration, so no migration

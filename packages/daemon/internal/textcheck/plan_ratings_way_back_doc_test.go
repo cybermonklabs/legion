@@ -1,7 +1,5 @@
 package textcheck
 
-// Reads docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release that rates each plan stands in two files: the header of store

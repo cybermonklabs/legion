@@ -183,6 +183,18 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
+# The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
+# src/claude-rows.ts, and scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts), for
+# //scripts/e2e/lib:typecheck.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "hooks/mod-protocol.ts",
+        "src/claude-rows.ts",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
 # but its tests and build outputs, and the workspace packages they import. Its reader is

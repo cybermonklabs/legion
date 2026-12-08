@@ -85,6 +85,7 @@ go_test(
     ],  # keep
     embed = [":runner"],
     deps = [
+        "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
         "//tools/models/internal/modeltools",
@@ -95,7 +96,7 @@ go_test(
 )
 
 # TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
-# (its test file's link resolved, as the manifest package's repositoryRoot finds it), copies a
+# (the checkout's copy of this package, where the package's TestMain runs the tests), copies a
 # model's tree and runs `go run ./models/cmd/models select` there with the host go, which reads the
 # job's module cache and writes its build cache (.bazelrc's ci configuration says how the sandbox
 # allows both), and its data is the whole tree the manifest names paths of.

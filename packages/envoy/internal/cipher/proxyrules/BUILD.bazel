@@ -100,15 +100,3 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
-
-# The Lean toolchain pin, which formal-models' elan cache key hashes, for its step target
-# (//.github/ci/jobs).
-# keep
-exports_files(
-    [
-        "lean/lean-toolchain",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)

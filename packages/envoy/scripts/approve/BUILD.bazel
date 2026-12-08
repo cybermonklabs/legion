@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): `bun test scripts/approve/` from
 # packages/envoy. The scan tests spawn `bun scripts/approve/scan.ts`, which imports the broker
@@ -38,19 +38,5 @@ bun_script_test(
     directory = "packages/envoy-client",
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()

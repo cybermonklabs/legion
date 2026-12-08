@@ -81,6 +81,7 @@ jobs:
         run: |
           if compgen -G "$OUTPUTS/sjawhar-claude-envoy-*.tgz" > /dev/null; then
             echo "packed=true" >> "$GITHUB_OUTPUT"
+            echo "directory=$OUTPUTS" >> "$GITHUB_OUTPUT"
           else
             echo "the pack target did not run in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
             echo "packed=false" >> "$GITHUB_OUTPUT"
@@ -98,7 +99,7 @@ jobs:
         if: steps.packed.outputs.packed == 'true'
         uses: ./.github/actions/private-names-packed-plugin
         with:
-          directory: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1/testlogs/packages/claude-envoy/pack/test.outputs
+          directory: ${{ steps.packed.outputs.directory }}
           public-only: 'yes'
       # Both plugins' tarballs, for a person to download; nothing in CI reads them. `overwrite`
       # lets a re-run of this job replace its first attempt's copy.
@@ -106,7 +107,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: claude-envoy-pr
-          path: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1/testlogs/packages/claude-envoy/pack/test.outputs/*.tgz
+          path: ${{ steps.packed.outputs.directory }}/*.tgz
           overwrite: true
 
       - name: Report ci-ok when this job decides a merge-group run

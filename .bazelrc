@@ -15,10 +15,10 @@ build --symlink_prefix=/
 # rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).
 build --@rules_itest//:allow_configuring_tmpdir
 
-# The two fixture workspaces of tools/bazelci's tests, each with a MODULE.bazel of its own, which
-# those tests copy and run Bazel in. In this repository they are no packages, so //... holds none
-# of their targets (one fails and one times out on purpose), and their files are plain files of
-# //tools, which //tools:bazelci_testdata's glob holds for those tests.
+# The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
+# of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
+# files plain files of //tools, so //... holds none of their targets (one fails and one times out on
+# purpose), and //tools:bazelci_testdata leaves them out, since no test reads them.
 common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
 
 # A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.

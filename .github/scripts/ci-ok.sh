@@ -72,9 +72,7 @@
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs.
 #   MERGE_GROUP_ONLY   a JSON array of the SELECTED_BY jobs whose `if:` also holds
 #                      `github.event_name == 'merge_group'`: one is selected only when EVENT is
-#                      merge_group too, which it is on a merge_group run alone: EVENT is
-#                      `pull_request` only where the run selects as a pull request, which no
-#                      merge group does, and `github.event_name` on every other run.
+#                      merge_group too, which it is on a merge_group run alone (EVENT above).
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs. No pull request runs such a
 #                      job, so none holds it back, and its skip there gets no not-run line.
 #                      (A job an event must hold back in any other way needs no list: `changes`

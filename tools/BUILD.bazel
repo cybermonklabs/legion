@@ -36,13 +36,20 @@ exports_files(
 
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
 # //tools/bazelci's packages read beside their own directory (`../testdata` or
-# `../../testdata`), each named in the data of that test. The glob stops at capture-ws and
-# capture-ext, the capture workspaces, which hold a BUILD.bazel and a MODULE.bazel of their own
-# and which no test reads.
+# `../../testdata`), each named in the data of that test. The glob leaves out capture-ws and
+# capture-ext, the two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to
+# write those fixtures: .bazelrc's --deleted_packages makes their files plain files of this
+# package, and no test reads them.
 # keep
 filegroup(
     name = "bazelci_testdata",
-    srcs = glob(["bazelci/testdata/**"]),
+    srcs = glob(
+        ["bazelci/testdata/**"],
+        exclude = [
+            "bazelci/testdata/capture-ext/**",
+            "bazelci/testdata/capture-ws/**",
+        ],
+    ),
     visibility = ["//tools/bazelci:__subpackages__"],
 )
 
@@ -67,6 +74,7 @@ filegroup(
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/s3record:all_files",
+        "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",
@@ -77,7 +85,6 @@ filegroup(
         "//tools/models/internal/selection:all_files",
         "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
-        "//tools/moves/cmd/specifier-corpus:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
         "//tools/moves/internal/gitx:all_files",
@@ -86,6 +93,7 @@ filegroup(
         "//tools/moves/internal/splittest:all_files",
         "//tools/moves/internal/testrepo:all_files",
         "//tools/moves/internal/transform:all_files",
+        "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",

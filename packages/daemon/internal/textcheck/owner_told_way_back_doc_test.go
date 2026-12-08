@@ -1,8 +1,5 @@
 package textcheck
 
-// Reads packages/daemon/internal/store/owner_does_a_step_way_back_extract.txt,
-// docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release whose owner does a step stands in three places: the header of

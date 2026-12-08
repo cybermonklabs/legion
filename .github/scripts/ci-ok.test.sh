@@ -730,22 +730,11 @@ done
 
 echo "case: a dispatch naming as-pull-request-labels is judged as a pull request is"
 # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request.) The EVENT ci.yaml's verdict
-# step hands ci-ok.sh, evaluated as the runner evaluates it (ci_router_outputs.py's evaluator) over
-# the event and what changes wrote: pull_request where the changes job's pull_request output says
-# the run selects as one, the event's own name otherwise.
+# step hands ci-ok.sh, its expression read off ci.yaml and evaluated as the runner evaluates it
+# (ci_router_outputs.py --verdict-event) over the event and what changes wrote: pull_request where
+# the changes job's pull_request output says the run selects as one, the event's own name otherwise.
 event_of() { # event_of <event> <changes outputs>
-  python3 - "$script_dir" "$1" "$2" <<'PY'
-import json, sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, sys.argv[1])
-import yaml
-from ci_router_outputs import Evaluator, expression_of, text_of
-steps = yaml.safe_load(open(f"{sys.argv[1]}/../workflows/ci.yaml"))["jobs"]["ci-ok"]["steps"]
-event = next(step for step in steps if step.get("id") == "verdict")["env"]["EVENT"]
-context = {"github": {"event_name": sys.argv[2]},
-           "needs": {"changes": {"result": "success", "outputs": json.loads(sys.argv[3])}}}
-print(text_of(Evaluator(context).evaluate(expression_of(event))))
-PY
+  "$script_dir/ci_router_outputs.py" "$script_dir/../workflows/ci.yaml" --event "$1" --changes-outputs "$2" --verdict-event
 }
 check "a dispatch whose changes says it selects as a pull request is handed pull_request" \
   "$(is "$(event_of workflow_dispatch '{"pull_request": "true"}')" pull_request)"

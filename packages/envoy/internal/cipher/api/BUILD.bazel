@@ -248,21 +248,6 @@ go_test_part(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/cmd/cipher-refgen:__pkg__",
-    ],
-)
-
 # Files the tests of other packages read, each named in the data of that test, or of the
 # test-support library that reads it for them (unreadablekeysettest).
 # keep

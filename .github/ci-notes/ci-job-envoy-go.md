@@ -80,10 +80,8 @@ The sum is about 228 s, not a measured whole-binary duration.
 `api_pg_stat_test` measured up to 223 s.
 Eight minutes is twice the roughly 228 s allowance, rounded up, and `--test_timeout=480` enforces that test allowance.
 
-One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s for compilation.
-The step's 12 minutes allow 8 minutes for testing and about 4 minutes for compilation.
-The job's 27 minutes cover about 2 minutes for setup and the second Postgres's 3-minute bound.
-They also cover the Bazel step's 12 minutes, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
+One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
+Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
 
 ## What the natslive step runs
 

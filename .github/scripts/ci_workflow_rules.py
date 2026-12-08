@@ -1996,7 +1996,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 
     document = documents[WORKFLOW]
     dispatch = events(document).get("workflow_dispatch") or {}
-    limited = limited_dispatch("formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {}))
+    deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
+    limited = limited_dispatch(deep_dispatch)
     reconcile_if = reconcile_condition(limited)
     jobs = document.get("jobs") or {}
     env = document.get("env") or {}
@@ -2044,7 +2045,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                           f"and a scheduled run, which carry no pull request's text to check, report "
                           f"{job_id} (dispatch) and {job_id} (schedule)")
                 dispatched = ("a workflow_dispatch run of any ref but exactly refs/heads/main, or any formal-models-deep "
-                              "dispatch, which runs formal-models alone," if job_id == VERDICT_JOB and "formal-models-deep" in limited
+                              "dispatch, which runs formal-models alone," if job_id == VERDICT_JOB and deep_dispatch
                               else "a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's "
                                    "tree rather than a merge with the base,")
                 why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "

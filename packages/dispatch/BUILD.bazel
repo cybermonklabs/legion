@@ -450,6 +450,8 @@ filegroup(
         ],
     ) + [
         "package.json",
+        # The harness quotes each value it prints with the scripts' shellQuote.
+        "scripts/shell-quote.ts",
         "tsconfig.json",
         "//packages/proof-editor:srcs",
     ],
@@ -522,4 +524,16 @@ exports_files(
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/proof-editor:__pkg__",
     ],
+)
+
+# Files the Dispatch API's tests read from the checkout (//packages/envoy/internal/dispatch/api):
+# premortem_convert_test.go parses the captured pre-mortem, and interaction_credential_test.go
+# holds the web app's NODE_LABELS table to the node kinds the API declares.
+# keep
+exports_files(
+    [
+        "e2e/fixtures/acme-1098-premortem.json",
+        "web/src/features/refs/ReferencedBy.tsx",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )

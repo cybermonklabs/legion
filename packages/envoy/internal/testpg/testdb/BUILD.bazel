@@ -20,7 +20,10 @@ go_library(
 
 go_test(
     name = "testdb_test",
-    srcs = ["testdb_test.go"],
+    srcs = [
+        "drop_test.go",
+        "testdb_test.go",
+    ],
     embed = [":testdb"],
     services = ["postgres"],
     deps = [

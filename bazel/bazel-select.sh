@@ -114,7 +114,8 @@
 #       `{"<job>": {"<unit>": {"legs": n, "patterns": [...], "runs": [...]}}}`, where each run is
 #       a sub-job that writes the unit, with its workflow, its job id, its `runs-on`, whether it
 #       sets Bazel up (.github/actions/setup-bazel), and each .github/actions/bazel-test step of
-#       it that runs the unit, with its command and its flags as words. It is the one reader of
+#       it that runs the unit, with its command and its flags as words (a step with `list-only`
+#       only reads the leg's targets, and is not one). It is the one reader of
 #       the units for the other readers too, each of which runs this verb:
 #       .github/scripts/ci-bazel-jobs.test.sh holds the jobs to them,
 #       .github/scripts/go_name_lists.py holds the race units' packages to a plain run of their
@@ -344,13 +345,14 @@ def read_units(runs=None):
 def run_of(path, sub_id, sub, unit):
     """Where a sub-job runs a unit: its runner, whether it sets Bazel up and restores its Actions
     caches, and each bazel-test step of it whose `unit` is this unit, with that step's command and
-    flags."""
+    flags. A step with `list-only` runs no target, so it is none of them."""
     steps = [step for step in (sub.get("steps") or []) if isinstance(step, dict)]
     setup_steps = [step for step in steps if str(step.get("uses", "")).endswith("/actions/setup-bazel")]
     runs_unit = []
     for step in steps:
         given = step.get("with") or {}
-        if str(step.get("uses", "")).endswith("/actions/bazel-test") and str(given.get("unit", "")) == unit:
+        if (str(step.get("uses", "")).endswith("/actions/bazel-test") and str(given.get("unit", "")) == unit
+                and str(given.get("list-only", "false")).strip().lower() != "true"):
             runs_unit.append({"command": str(given.get("command") or "test"), "flags": str(given.get("flags") or "").split()})
     restore_cache = any(
         str((step.get("with") or {}).get("restore-cache", "true")).strip().lower() != "false"
@@ -515,7 +517,7 @@ def answer():
     mode = record["mode"] if record else "failed"
     if failure is None:
         if mode in ALONE:
-            wanted = {job for name, jobs in jobs_by_output.items() for job in jobs if name == ALONE[mode]}
+            wanted = set(jobs_by_output.get(ALONE[mode], []))
             missing = sorted(wanted - set(units))
         else:
             missing = sorted({job for jobs in jobs_by_output.values() for job in jobs} - set(units))
@@ -586,7 +588,7 @@ def answer():
             except Failed as error:
                 failure = str(error)
     elif failure is None and mode in ALONE:
-        for job in {job for job in jobs_by_output.get(ALONE[mode], [])}:
+        for job in jobs_by_output.get(ALONE[mode], []):
             whole[job] = record["why"]
     elif failure is None:
         whole = {job: record["why"] for job in units}

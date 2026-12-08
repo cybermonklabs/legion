@@ -35,14 +35,3 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
     ],
 )
-
-# File read by //packages/envoy/internal/dispatch/api (legion_board_read_path_test.go).
-# keep
-exports_files(
-    [
-        "legiontest.go",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)

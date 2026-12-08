@@ -1,9 +1,5 @@
 package api
 
-// Reads waiting_line_contract_extract.txt, packages/daemon/cmd/legion/main.go and main_test.go,
-// packages/daemon/internal/api/shaping.go and state.go,
-// and packages/daemon/internal/projection/project.go and project_test.go.
-
 import (
 	"encoding/json"
 	"fmt"

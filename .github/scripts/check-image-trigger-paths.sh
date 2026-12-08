@@ -1750,7 +1750,8 @@ if not builds:
 
 # Per pull request trigger path that starts a build, and per merge group trigger that outputs of
 # the changes job's answer select, its filters, the workflow whose trigger it is, the changes
-# job's answers that select it, and every file the builds it starts read: the reverse check below
+# job's answers that select it, every file the builds it starts read, the files their image
+# targets' data hold, and the directories a COPY of those builds reads: the reverse check below
 # reads them.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 # One gate decides every build of its job, so the allowance for a narrowed output is the job's:
@@ -2156,7 +2157,7 @@ for label, (filters, origin, selectors, read, declared, copy_dirs) in started.it
         continue
     problems.append(
         f"::error file={origin}::{label} matches {extra[0]}{more}, which no image build reads, "
-        f"so a pull request or a merge group touching only that builds an image for nothing; "
+        f"so a pull request touching only that builds an image for nothing; "
         f"narrow the filter so it matches only files the build reads (a `!` pattern after the "
         f"pattern that matches it excludes)"
     )

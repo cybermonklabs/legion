@@ -335,8 +335,8 @@ harness_test(
 
 # Job test: the Azure CLI lock check, which lint runs on every change. Every case copies the
 # worker image's requirements.in and its lock into a fixture of its own, and the first passes over
-# the two as they stand; stand-ins for uv, pip, curl and wget first on PATH hold that the check
-# runs none of them.
+# the two as they stand; stand-ins for uv, pip, pip3, curl and wget first on PATH hold that the
+# check runs none of them.
 harness_test(
     name = "check_azure_cli_lock_test",
     src = "check-azure-cli-lock.test.sh",
@@ -595,7 +595,7 @@ harness_test(
 
 # Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
 # of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
-# evaluates the verdict step's EVENT with ci_router_outputs.py's evaluator.
+# evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
@@ -754,6 +754,19 @@ harness_test(
     ],
 )
 
+# Job test: the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub):
+# dispatch-modules-mode.sh, which the lint job's step "Dispatch reaches Envoy through public
+# packages" runs first, fetches through fetch-depth-if-shallow.sh.
+harness_test(
+    name = "dispatch_modules_mode_test",
+    src = "dispatch-modules-mode.test.sh",
+    data = [
+        "dispatch-modules-mode.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the fetch of main's history and the release tags that the two-build jobs and the
 # browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
 harness_test(
@@ -874,7 +887,7 @@ harness_test(
     data = ["//:.github/workflows/worker-image.yaml"],
 )
 
-# Job test: e2e.yaml's head-worker-image step, which dispatches the worker image's build of the
+# Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
 # run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
 # captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
 harness_test(
@@ -1270,6 +1283,7 @@ exports_files(
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
+        "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",

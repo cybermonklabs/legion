@@ -91,6 +91,7 @@ import (
 // /varz and output. What the rows do share is read-only: the renders, the nats-server of the
 // test's runfiles and the password below.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
+	t.Parallel()
 	keys := newLiveHubKeys(t)
 	renders := map[string]*clusteredHubRender{}
 	for _, stage := range gcp.ClusteredHubRouteStages {

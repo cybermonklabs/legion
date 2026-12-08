@@ -585,7 +585,9 @@ job_steps_test(
     ],
 )
 
-# dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml.
+# dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml, both its jobs: dispatch-memory
+# (unit dispatch-memory) and dispatch-memory-cistore (unit cistore), whose steps read no file the
+# first job's do not. The target is in the first unit's patterns, and its reach runs both whole.
 job_steps_test(
     name = "dispatch-memory_steps",
     data = [
@@ -720,6 +722,9 @@ job_steps_test(
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//packages/envoy:go.mod",
+        # backend-count.sh counts a store for each non-test Go file of the registry, by its name
+        # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
+        "//packages/envoy/internal/cipher/secretstore/backends:go_files",
         "//packages/envoy/scripts:backend-count.sh",
         "//packages/envoy/scripts:database-skips.sh",
     ],
@@ -807,9 +812,11 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
         "//packages/contracts:api_documents",
-        # The PostgreSQL 18 client step of leg 2 reads ARG PGDG_KEY_SHA256 from it.
+        # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG
+        # PGDG_KEY_SHA256 from it.
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",
     ],
 )
@@ -910,19 +917,25 @@ job_steps_test(
 )
 
 # formal-models: .github/workflows/ci-job-formal-models.yaml. Its unit is the selection's alone: no
-# step runs it with bazel test, and the models command runs every model, one leg each, once the
-# tool reaches a target of the unit. So this target holds what that command reads beside the steps'
-# own files, each named in tests/models/manifest.json, the manifest itself among them:
+# step runs it with bazel test, and the models command runs every model, one leg each, once Bazel
+# reaches a target of the unit. So this target holds what that command reads beside the steps'
+# own files, each named in tests/models/manifest.json, the manifest itself among them. The
+# step-transitive-reads case of .github/scripts/ci-bazel-jobs.test.sh holds this list to the paths
+# the models command itself reads for each model, which its verb reads prints with their roles: it
+# fails on each such path this data does not hold by the rule of its role: a Go workspace module or
+# a Go replacement path by its go.mod and go.sum (//:go_work holds them for the workspace's
+# modules); every other path whole. The list holds:
 # - the manifest and every file of the fixture model's directory, tests/models/fixture, its fault
 #   patch included (//tests/models:tree);
-# - every file of the airlock model's directory, internal/cipher/proxyrules/lean, with the code
-#   path it lists, airlock.go, its fuzz input (testdata/fuzz/FuzzAirlock) and its fault patches
-#   (testdata/mutants), all of them the proxyrules package's (its all_files);
+# - every file of the airlock model's directory, internal/cipher/proxyrules/lean, its Lean
+#   toolchain pin among them, which the elan cache key hashes, with the code path it lists,
+#   airlock.go, its fuzz input (testdata/fuzz/FuzzAirlock) and its fault patches
+#   (testdata/mutants), all of them under the directory of its Go comparison, which the command
+#   copies whole, the package proxyrulestest below it included (internal/cipher/proxyrules' tree);
 # - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
 #   all_files) and the whole package internal/fold (its all_files);
-# - the airlock's axioms script, its Lean toolchain pin, which the elan cache key hashes, and the
-#   models command's Go sources, module files and the root workspace it runs a model's Go
-#   comparison under.
+# - the airlock's axioms script, and the models command's Go sources, module files and the root
+#   workspace it runs a model's Go comparison under.
 # The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
 # proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
 go_srcs(
@@ -941,8 +954,7 @@ job_steps_test(
         ":formal_models_go_srcs",
         ":postgres_service_settings",
         "//:go_work",
-        "//packages/envoy/internal/cipher/proxyrules:all_files",
-        "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
+        "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
@@ -1120,7 +1132,9 @@ job_steps_test(
     ],
 )
 
-# text-checks: .github/workflows/ci-job-text-checks.yaml.
+# text-checks: .github/workflows/ci-job-text-checks.yaml. setup-bazel's go-modules fills the host
+# go's module cache for packages/daemon, packages/envoy, packages/envoy/infra and tools, reading
+# the workspace and module files (//:go_work).
 job_steps_test(
     name = "text-checks_steps",
     data = [
@@ -1128,8 +1142,10 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_setup_bazel",
+        ":action_setup_bun",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//:go_work",
         "//packages/envoy:go.mod",
     ],
 )
@@ -1294,26 +1310,31 @@ job_steps_test(
     ],
 )
 
-# lint's boundary step, "Dispatch reaches Envoy through public packages"
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages): golangci-lint, at the
-# version tools/quality/internal/tools/golangci.go pins, run from packages/envoy with its
-# .golangci-boundaries.yml over ./internal/dispatch/... and ./cmd/dispatch/..., which loads and
-# type-checks those packages and every package they import. The target holds both directories'
-# tree aggregates, every file under them, the files where a denied import or a raw NATS handle
-# would be written, a package added later and the tests included; their go_tree aggregates, the
-# sources of every package of this repository those packages import, which the type check reads
-# (bazel/tree-aggregates.sh holds each aggregate to the packages under its directory, so a package
-# added there fails the tree-aggregates-complete case until the script writes it in); the
-# workspace and module files the host go reads; the configuration; and the pin file.
+# lint's boundary step, "Dispatch reaches Envoy through public packages": this data is the list of
+# what the step reads, with a comment on each entry whose name does not say why the step reads it.
 job_steps_test(
     name = "lint_boundary_steps",
     data = [
+        # The module notes, which check and prove read and prove copies whole.
+        "//:dispatch_architecture",
+        "//.github/scripts:dispatch-modules-mode.sh",
+        # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        # The workspace and module files the host go reads, packages/envoy/go.mod among them, whose
+        # ignore lines check reads.
         "//:go_work",
         "//packages/envoy:.golangci-boundaries.yml",
-        "//packages/envoy/cmd/dispatch:go_tree",
+        # The go_files (bazel/go/defs.bzl) of the module's packages, which check reads, and the
+        # files those packages embed and the sources of the packages they import, which
+        # golangci-lint loads and `go run ./cmd/dispatch-modules` builds.
+        "//packages/envoy:go_tree",
+        # This tree and internal/dispatch's, below, every file of Dispatch's server: where a denied
+        # import or a raw NATS handle would be written, and the list of the packages golangci-lint
+        # loads, internal/dispatch/tables/lint-packages.txt.
         "//packages/envoy/cmd/dispatch:tree",
-        "//packages/envoy/internal/dispatch:go_tree",
+        "//packages/envoy/cmd/dispatch-modules:baseline.txt",
         "//packages/envoy/internal/dispatch:tree",
+        # The pin the step reads golangci-lint's version from (GolangciVersion).
         "//tools/quality/internal/tools:golangci.go",
     ],
 )
@@ -1321,8 +1342,10 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
-# the tagged-test lister, the two builds' script, the service checks, and the install the twobuild
-# CLI rows run bun from.
+# the tagged-test lister, the two builds' script, the service checks, the install the twobuild
+# CLI rows run bun from, and the contracts that install's postinstall generates the API types from
+# and this tree's dispatch command imports there, so a change to the contracts alone runs the
+# rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
@@ -1331,6 +1354,7 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",
+        "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],

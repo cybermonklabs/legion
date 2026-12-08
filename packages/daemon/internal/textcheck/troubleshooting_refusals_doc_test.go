@@ -1,8 +1,5 @@
 package textcheck
 
-// Reads packages/daemon/cmd/legion/troubleshooting_refusals_extract.txt and
-// docs/site/src/content/docs/legion/troubleshooting.md.
-
 import (
 	"errors"
 	"fmt"

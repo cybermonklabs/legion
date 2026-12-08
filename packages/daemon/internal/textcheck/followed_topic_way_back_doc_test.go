@@ -1,8 +1,5 @@
 package textcheck
 
-// Reads packages/daemon/internal/store/followed_topic_way_back_extract.txt,
-// docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 func TestTheFollowedTopicWayBackExtractIsTheGuidesWayBackBlock(t *testing.T) {

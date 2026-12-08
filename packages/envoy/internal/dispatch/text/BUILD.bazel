@@ -67,6 +67,7 @@ filegroup(
     srcs = [
         "dashboard-pages.json",
         "testdata/dispatch-block-id-encodings.json",
+        "testdata/dispatch-code-ranges.json",
         "testdata/dispatch-href-references.json",
         "testdata/dispatch-text-references.json",
     ],

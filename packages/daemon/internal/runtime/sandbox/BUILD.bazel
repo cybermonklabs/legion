@@ -140,6 +140,7 @@ go_test(
         "layout_test.go",
         "leak_check_test.go",
         "lifecycle_test.go",
+        "listener_broker_test.go",
         "live_app_test.go",
         "live_cache_pure_test.go",
         "live_cache_test.go",
@@ -165,6 +166,7 @@ go_test(
         "manifest_test.go",
         "memory_guard_test.go",
         "memory_test.go",
+        "merged_heads_pod_test.go",
         "model_omp_test.go",
         "names_test.go",
         "observe_test.go",
@@ -210,6 +212,7 @@ go_test(
         "volume_report_test.go",
         "watch_test.go",
         "workspace_dir_test.go",
+        "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
     data = glob(["testdata/**"]) + [

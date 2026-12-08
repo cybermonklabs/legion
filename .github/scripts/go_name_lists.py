@@ -51,7 +51,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, expression  # noqa: E402
+from bazel_patterns import Graph, expression, flag_value  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
@@ -230,17 +230,6 @@ def go_tests() -> tuple:
         package, _, name = label[2:].partition(":")
         rules[label] = (package, name, args)
     return rules, services
-
-
-def flag_value(args: list, flag: str):
-    """The value of a go test flag (`-test.run`, `-test.skip`) in a target's args, Bazel's `$$`
-    read as `$`, or None."""
-    for i, arg in enumerate(args):
-        if arg == flag and i + 1 < len(args):
-            return args[i + 1].replace("$$", "$")
-        if arg.startswith(flag + "="):
-            return arg.split("=", 1)[1].replace("$$", "$")
-    return None
 
 
 def alternatives(pattern: str) -> list:

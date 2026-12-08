@@ -45,8 +45,8 @@
 # them all back, an empty input selects what the dispatch without it does, and no label list makes
 # the dispatch run a slow suite the plain dispatch would not, change any other output, or start any
 # job but the two only a pull request runs, each of which starts as on that pull request (with
-# dispatch-browser-pr's reference rows and lint's pull-request steps). The input is refused where
-# no pull request selects so. A gate of ci.yaml or
+# dispatch-browser-pr's reference rows), and lint runs the pull request's steps there. The input
+# is refused where no pull request selects so. A gate of ci.yaml or
 # a workflow it calls reads whether the run is a pull request, and its labels, through the changes
 # job: the one gate that reads the event's name alone is the base step's `if:`, which finds a
 # dispatch's base as any dispatch's, and each other gate that reads it reads the changes job's
@@ -61,8 +61,10 @@
 # harness, naming the text, when the text it is to change is not in the file exactly once.
 #
 # It holds the worker-image job across the events ci.yaml runs on and the tool's answers for its
-# unit. Each row is one run: the tool's answer for worker_image, the output the changes job
-# computes from it, whether the job's own if: runs it (ci_router_outputs.py --job-if), and
+# unit. On a merge group the workflow it calls runs its build and its report step, not its attest,
+# and its Bazel steps only where the answer lists the job's unit. Each row is one run: the tool's
+# answer for worker_image, the output the changes job computes from it, whether the job's own if:
+# runs it (ci_router_outputs.py --ci-jobs), and
 # ci-ok.sh's verdict over that run as the ci-ok job reaches it: the EVENT ci.yaml's verdict step
 # hands it, the classes ci-ok-classes.sh reads off ci.yaml, under the names the verdict step hands
 # them by, changes' outputs as computed, worker-image's result as its if: gave it, and success for
@@ -1306,13 +1308,6 @@ check "dispatch-browser-pr's legs run the reference rows the answer lists" \
   "$(is "$(running "$refs" | grep -c '^Browser-test the reference rows' || true)" 1)"
 check "  as on the pull request" \
   "$(is "$refs" "$(steps_of "$ci" dispatch-browser-pr --event pull_request --verdict "$units")")"
-check "on a merge group, worker-image's build runs and its attest does not" \
-  "$(is "$(jobs_of "$ci" worker-image --event merge_group | tr '\n' ' ')" "build=true attest=false ")"
-check "  its report step runs" \
-  "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c '^Report ci-ok when this job decides a merge-group run$' || true)" 1)"
-image_unit='bazel_units={"worker-image": {"worker-image": [1]}}'
-check "  and its Bazel steps run where the answer lists its unit, and on no other" \
-  "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group --verdict "$image_unit")" | grep -c -e '^Set up Bazel$' -e '^Build the image target with Bazel$' || true)/$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c -e '^Set up Bazel$' -e '^Build the image target with Bazel$' || true)" 2/0)"
 check "lint runs the pull request's steps" \
   "$(is "$(steps_of "$ci" lint "${args[@]}")" "$(steps_of "$ci" lint --event pull_request)")"
 check "  which the plain dispatch does not" \
@@ -1326,9 +1321,12 @@ printf 'labels=[]\n' > "$work/event-labels-only"
 unwritten=(--event pull_request --changes-result failure --step-outputs "event=$work/event-labels-only")
 check "the pull request's three steps run as on a pull request whose changes job succeeded" \
   "$(is "$(steps_of "$ci" lint "${unwritten[@]}")" "$(steps_of "$ci" lint --event pull_request)")"
+# The contract step's condition is the fetch step's too, so a copy that changes the contract
+# step's alone names the lines after it, which are the contract step's own.
+contract_env=$'\n        env:\n          JOB_STATUS'
 broken=$(copy_with "$work/lint-no-event-term" ci-job-lint.yaml \
-  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON" \
-  "(github.event_name == 'merge_group' || fromJSON")
+  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env" \
+  "(github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env")
 check "  and a step whose event term is gone skips there" \
   "$(is "$(steps_of "$broken" lint "${unwritten[@]}" | grep -c '^Check the daemon API contract.*=false$' || true)" 1)"
 
@@ -1414,8 +1412,8 @@ check "the one condition that reads the event alone is the base step's, which fi
 check "  and the six that read the event's pull_request read the changes job's pull_request output beside it" \
   "$(is "$(sed -n 's/^paired: //p' <<<"$reads")" "$(printf '%s\n' "${paired[@]}" | LC_ALL=C sort | paste -sd ' ')")"
 broken=$(copy_with "$work/event-term-alone" ci-job-lint.yaml \
-  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true')" \
-  "(github.event_name == 'merge_group' || github.event_name == 'pull_request')")
+  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env" \
+  "(github.event_name == 'merge_group' || github.event_name == 'pull_request') }}$contract_env")
 check "a condition that reads the event's pull_request without that output fails the rule" \
   "$(is "$(sed -n 's/^bare: //p' <<<"$(gate_reads "${broken%/.github/workflows/ci.yaml}")")" \
     ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[$contract_step].if .github/workflows/ci.yaml:jobs.changes.steps[base].if")"
@@ -1474,22 +1472,11 @@ import json, sys, yaml
 print(json.dumps(yaml.safe_load(open(sys.argv[1]))["jobs"]["ci-ok"]["needs"]))
 ' "$ci")
 # verdict_event <event> <outputs JSON>: the EVENT ci.yaml's verdict step hands ci-ok.sh on a run of
-# that event whose changes job wrote those outputs, its expression evaluated as the runner
-# evaluates it: pull_request where the run selects as a pull request, the event's own name
-# otherwise.
+# that event whose changes job wrote those outputs, its expression read off ci.yaml and
+# evaluated as the runner evaluates it (ci_router_outputs.py --verdict-event): pull_request where
+# the run selects as a pull request, the event's own name otherwise.
 verdict_event() {
-  python3 - "$script_dir" "$ci" "$1" "$2" <<'PY'
-import json, sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, sys.argv[1])
-import yaml
-from ci_router_outputs import Evaluator, expression_of, text_of
-steps = yaml.safe_load(open(sys.argv[2]))["jobs"]["ci-ok"]["steps"]
-event = next(step for step in steps if step.get("id") == "verdict")["env"]["EVENT"]
-context = {"github": {"event_name": sys.argv[3]},
-           "needs": {"changes": {"result": "success", "outputs": json.loads(sys.argv[4])}}}
-print(text_of(Evaluator(context).evaluate(expression_of(event))))
-PY
+  "$script_dir/ci_router_outputs.py" "$ci" --event "$1" --changes-outputs "$2" --verdict-event
 }
 # The stand-in GitHub of the verdict runs: the head carries no check run, so a failure is read as
 # a failure and never as a runner shutdown (runner-shutdown.sh), and any other call is refused.
@@ -1502,19 +1489,29 @@ case "$*" in
 esac
 GH
 chmod +x "$work/verdict-bin/gh"
-# image_verdict <event> <outputs JSON> <worker-image result>: ci-ok.sh run as ci.yaml's verdict
-# step runs it on that event, over verdict_needs; sets verdict_out and verdict_status.
+# image_verdict <EVENT> <outputs JSON> <worker-image result>: ci-ok.sh run as ci.yaml's verdict
+# step runs it with that EVENT (verdict_event's for the run), over verdict_needs; sets verdict_out
+# and verdict_status.
 image_verdict() {
   local needs_json
   needs_json=$(verdict_needs "$2" "$3")
   : > "$work/verdict-summary"
   set +e
   verdict_out=$(env "${verdict_env[@]}" PATH="$work/verdict-bin:$PATH" NEEDS="$needs_json" \
-    EVENT="$(verdict_event "$1" "$2")" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
+    EVENT="$1" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
     HEAD_SHA=abc123 GITHUB_STEP_SUMMARY="$work/verdict-summary" "$script_dir/ci-ok.sh" 2>&1)
   verdict_status=$?
   set -e
 }
+
+echo "case: on a merge group, worker-image's build and report step run, and its Bazel steps where the answer lists its unit"
+check "on a merge group, worker-image's build runs and its attest does not" \
+  "$(is "$(jobs_of "$ci" worker-image --event merge_group | tr '\n' ' ')" "build=true attest=false ")"
+check "  its report step runs" \
+  "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c '^Report ci-ok when this job decides a merge-group run$' || true)" 1)"
+image_unit='bazel_units={"worker-image": {"worker-image": [1]}}'
+check "  and its Bazel steps run where the answer lists its unit, and on no other" \
+  "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group --verdict "$image_unit")" | grep -c -e '^Set up Bazel$' -e '^Build the image target with Bazel$' || true)/$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c -e '^Set up Bazel$' -e '^Build the image target with Bazel$' || true)" 2/0)"
 
 echo "case: worker-image needs changes alone, and no job but ci-ok needs it"
 # The image job stands beside the suites: it waits for nothing but changes, and no work job waits
@@ -1545,6 +1542,8 @@ image_rows=(
   "workflow_dispatch|refs/heads/feature|-|true|true|false|"
   "workflow_dispatch|refs/heads/feature|as-pull-request-labels=[]|true|true|false|"
 )
+# The EVENT of the row that names as-pull-request-labels, which the check after the rows reads.
+as_pr_event=
 for row in "${image_rows[@]}"; do
   IFS='|' read -r event ref input answer want_output want_runs fails <<<"$row"
   args=(--event "$event" --verdicts false)
@@ -1566,18 +1565,20 @@ for row in "${image_rows[@]}"; do
   got=$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}")
   got_json=$(outputs_json "$got")
   check "$label: worker_image's output is $want_output" "$(is "$(value "$got" worker_image)" "$want_output")"
-  job_if=$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}" --job-if worker-image)
+  image_runs=$(value "$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}" --ci-jobs)" worker-image)
   check "$label: the job's if: $([ "$want_runs" = true ] && echo runs it || echo skips it)" \
-    "$(is "$job_if" "runs=$want_runs")"
+    "$(is "$image_runs" "$want_runs")"
+  row_event=$(verdict_event "$event" "$got_json")
+  [ "$input" = - ] || as_pr_event=$row_event
   image_result=skipped
-  [ "$job_if" != runs=true ] || image_result=success
-  image_verdict "$event" "$got_json" "$image_result"
+  [ "$image_runs" != true ] || image_result=success
+  image_verdict "$row_event" "$got_json" "$image_result"
   check "$label: ci-ok passes with worker-image $image_result" "$(is "$verdict_status" 0)"
   check "$label:   with no ::error:: line" "$(is "$(contains "$verdict_out" '^::error::')" false)"
   check "$label:   and no job named as not run at this head" "$(is "$(contains "$verdict_out" 'not run at this head')" false)"
   read -r -a fail_results <<<"$fails"
   for image_result in "${fail_results[@]}"; do
-    image_verdict "$event" "$got_json" "$image_result"
+    image_verdict "$row_event" "$got_json" "$image_result"
     check "$label: ci-ok fails with worker-image $image_result" "$(is "$verdict_status" 1)"
     check "$label:   its ::error:: naming worker-image $image_result, which changes selected" \
       "$(contains "$verdict_out" "^::error::worker-image ended $image_result, but changes selected it")"
@@ -1585,14 +1586,13 @@ for row in "${image_rows[@]}"; do
       "$(is "$(grep '^::error::' <<<"$verdict_out" | grep -vc '^::error::worker-image ' || true)" 0)"
   done
 done
-check "a dispatch naming as-pull-request-labels is judged as a pull request, where worker-image is not selected" \
-  "$(is "$(verdict_event workflow_dispatch "$(outputs_json "$("$script_dir/ci_router_outputs.py" "$ci" --event workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=[]')")")" pull_request)"
+check "a dispatch naming as-pull-request-labels is handed EVENT pull_request" "$(is "$as_pr_event" pull_request)"
 
 echo "case: the worker-image job does not run on a merge group's second attempt"
 # A re-run attempt hands the job changes' outputs again, so the job's run_attempt term alone holds
 # it back there; the first attempt above runs it.
 check "a second attempt of a merge group whose change reaches the image's target skips it" \
-  "$(is "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
-    --verdict worker_image=true --run-attempt 2 --job-if worker-image)" runs=false)"
+  "$(is "$(value "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
+    --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

@@ -60,6 +60,10 @@ step_test(
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        # cipher-refgen's parseDir follows imports and parses every non-test Go file of each
+        # directory it reads (source.go). Hold the module's go_tree (bazel/go/defs.bzl), so a
+        # new directory it reads needs no hand-kept list and its build constraints omit no file.
+        "//packages/envoy:go_tree",
         # cipher-refgen's storeExitCalls walks every non-test Go file under the secretstore
         # directory, its test-support packages (secretstoretest, aws/awstest, gcp/gcptest) included,
         # which no command's sources reach (packages/envoy/cmd/cipher-refgen/codes.go).

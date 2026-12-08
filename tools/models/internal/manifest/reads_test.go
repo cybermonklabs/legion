@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ func TestValidationPathsCoverThePathsValidateChecks(t *testing.T) {
 	if !slices.Contains(checked, target) {
 		t.Fatalf("validation did not record the fault target %s", target)
 	}
-	var declared []readPath
+	var declared []ReadPath
 	for _, item := range m.models {
 		paths, err := validationPaths(t.Context(), item.(object), f.root)
 		if err != nil {
@@ -55,9 +56,9 @@ func TestValidationPathsCoverThePathsValidateChecks(t *testing.T) {
 		declared = append(declared, paths...)
 	}
 	for _, p := range checked {
-		if !slices.ContainsFunc(declared, func(d readPath) bool {
-			return p == d.path || d.role != goModuleDirectory &&
-				fileKind(filepath.Join(f.root, d.path), "directory") && Within(d.path, p)
+		if !slices.ContainsFunc(declared, func(d ReadPath) bool {
+			return p == d.Path || d.Role != goModuleDirectory &&
+				fileKind(filepath.Join(f.root, d.Path), "directory") && Within(d.Path, p)
 		}) {
 			t.Errorf("undeclared read %s", p)
 		}
@@ -141,6 +142,93 @@ func validationInputs(t *testing.T, root string) []string {
 		t.Fatal(err)
 	}
 	return inputs
+}
+
+// Each model's share of the inputs is its own paths, each with its role, in
+// the manifest's order of the models, and ValidationInputs is those shares'
+// paths one after another.
+func TestValidationInputsByModelGivesEachModelItsOwnInputs(t *testing.T) {
+	f := newFixture(t)
+	f.addLean()
+	f.valid(2)
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ModelInputs{
+		{Model: "fixture", Paths: []ReadPath{{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"}}},
+		{Model: "lean", Paths: []ReadPath{{fixtureDir, "model directory"}, {fixtureDir + "/Proofs.lean", "Lean proofs file"}, {fixtureMain, "Lean axioms script path"}}},
+	}
+	if !reflect.DeepEqual(byModel, want) {
+		t.Fatalf("inputs by model: %v, want %v", byModel, want)
+	}
+	var paths []string
+	for _, model := range want {
+		for _, path := range model.Paths {
+			paths = append(paths, path.Path)
+		}
+	}
+	if inputs := validationInputs(t, f.root); !slices.Equal(inputs, paths) {
+		t.Fatalf("inputs: %v, want each model's paths in turn", inputs)
+	}
+}
+
+// A Go comparison's paths carry their roles too: its module's go.mod, its
+// package directory, each other module of its workspace, the root go.work's
+// members and the module a local replacement names alike, and the path each
+// local replacement declares.
+func TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/example", "./check"
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("packages/example/go.mod", "module example.com/example\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+	f.write("packages/example/check/check_test.go", "package check\n")
+	f.write("packages/lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	f.write("packages/other/go.mod", "module example.com/other\ngo 1.23\n")
+	f.write("go.work", "go 1.23\n\nuse (\n\t./packages/example\n\t./packages/other\n)\n")
+	f.save()
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{
+		{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"},
+		{"packages/example/go.mod", "Go module file"}, {"packages/example/check", "Go package directory"},
+		{"packages/lib", "Go workspace module"}, {"packages/other", "Go workspace module"}, {"packages/lib", "Go replacement path"},
+	}}}
+	if !reflect.DeepEqual(byModel, want) {
+		t.Fatalf("inputs by model: %v, want %v", byModel, want)
+	}
+}
+
+// A model that names no code, fault, input or Go test still reads its
+// directory, so no model's share is empty.
+func TestAModelThatNamesNothingElseReadsItsDirectory(t *testing.T) {
+	f := newFixture(t)
+	f.model["faults"] = []fields{}
+	f.valid(1)
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{{fixtureDir, "model directory"}}}}; !reflect.DeepEqual(byModel, want) {
+		t.Fatalf("inputs by model: %v, want %v", byModel, want)
+	}
+}
+
+// A manifest of no model has no share and no input.
+func TestAManifestOfNoModelHasNoInputs(t *testing.T) {
+	f := newFixture(t)
+	f.data["models"] = []fields{}
+	f.valid(0)
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil || len(byModel) != 0 {
+		t.Fatalf("inputs by model: %v, %v; want none", byModel, err)
+	}
+	if inputs := validationInputs(t, f.root); inputs != nil {
+		t.Fatalf("inputs: %v, want none", inputs)
+	}
 }
 
 // tlcRunCount groups the runs of tlcRuns by kind, which only this test needs.

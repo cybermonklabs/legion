@@ -401,7 +401,7 @@ GROUPS = [
         "TestBlockAskOptionsEditWritesAParsedList",
         "TestBlockLinksRefuseAnEndThatIsNotADocument",
         "TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn",
-        "TestBlockSchemaRouteServesEmbeddedSchema",
+        "TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes",
         "TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem",
         "TestBoardMoveStatusAndDependencyWriteDoNotDeadlock",
         "TestBodiesAreBoundedOnEveryWriteRoute",
@@ -1011,7 +1011,7 @@ GROUPS = [
         "TestAFrameLargerThanOneNotificationReachesAViewerOnTheOtherProcessWhole",
         "TestAGoingRequestRecordsItsWindowAndReadsBack",
         "TestAGoingRunTakesNoFrameOnceItHasEnded",
-        "TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding",
+        "TestAGoingTerminalWriteForAMissingRunFailsNoSweep",
         "TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws",
         "TestAHistoryThatCannotLoadReadsAsDocumentUnloadable",
         "TestAHubWithNoViewReadsNothingAndHoldsNoListener",
@@ -1065,8 +1065,8 @@ GROUPS = [
         "TestAParentInAnotherProjectPassesOnNoAssignee",
         "TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck",
         "TestAParkedLanesTimerStartsOnceNoGoroutineServesIt",
-        # In group 2: leg 2 of ci-job-envoy-go-race-api.yaml, which runs api_group2_test, alone
-        # installs the PostgreSQL 18 client this restore test runs.
+        # In group 2: the leg of ci-job-envoy-go-race-api.yaml whose targets hold api_group2_test
+        # alone installs the PostgreSQL 18 client this restore test runs.
         "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce",
         "TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling",
         "TestAPatchThatWaitedNeverMovesUpdatedAtBackward",
@@ -2080,7 +2080,7 @@ GROUPS = [
         "TestARouteStatusPageIsStillCutAfterTheRosterFilter",
         "TestARouteWhoseOwnLookupGoesUnansweredIsSuppressedForTheSessionItNames",
         "TestARunPastItsLimitStopsRenewingItsLease",
-        "TestARunRecordedBeforeTheMarkIsItsOwnCredentialsStill",
+        "TestARunRecordedBeforeTheProvenMarkIsItsOwnCredentialsStill",
         "TestASecondRunOfAStepAnswersAttemptTwo",
         "TestASecondStartOfTheFixChangesNothing",
         "TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame",
@@ -2781,7 +2781,7 @@ GROUPS = [
         "TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRelayStarts",
         "TestTheFixMovesNotStartedAncestorsIntoWorkOverTheLinksLeft",
         "TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess",
-        "TestTheGoingSweepDeletesARunPastItsTTL",
+        "TestTheGoingSweepEndsARunOverdueByMoreThanADay",
         "TestTheGraphListsTheCommentAReplyAnswers",
         "TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead",
         "TestTheInboxRouteDescriptionStatesTheRule",

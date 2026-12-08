@@ -571,6 +571,9 @@ func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserv
 	t.Helper()
 	for {
 		release, err := s.relay.hold(t, end)
+		// barrier and awaitServed fail t when end comes, which ends this goroutine before the
+		// release below; this one runs then, and is a no-op after it (sync.OnceFunc).
+		defer release()
 		if err == nil {
 			err = s.relay.barrier(t, end)
 		}
@@ -1536,6 +1539,7 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 // expects a refusal reads it from the error. It makes one try at each server uri names and no
 // second at any of them, so a server that counts its connects counts this one once; a caller may
 // replace the timeout by passing natsgo.Timeout among opts.
+// For a counted attempt, pass a single server URL. Use AwaitConnectSeed when retries are acceptable.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
 	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout(t)), natsgo.NoReconnect()}, seedOptions(t, seed)...)
@@ -1764,7 +1768,7 @@ func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
 // is then still ended by the binary's own -timeout. The same wait is the default expiry of a pull
 // subscription's Fetch and the time a KV watcher waits for its initial values, so neither ends
 // early either. A wait that sends a request again when it draws no answer bounds each send by
-// readWait instead (Connect, awaitInfo, awaitBucketOn): with this option a send the server never
+// readWait instead (Connect, awaitInfo, awaitStreamOn): with this option a send the server never
 // answers would hold that wait until its end. openKeyValue's open of a KV handle runs on the
 // JetStream context the handle keeps, one with this option, so it bounds by readWait its wait for
 // each open's answer instead.
