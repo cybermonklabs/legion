@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -159,16 +161,31 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 }
 
 // The proposed nodes of an issue are each answered with the excerpt an edge at it shows, the head
-// of the node's stored text: here a lens's verdict and a risk's heading. Each excerpt carries its
+// of the node's stored text: here a lens's verdict, a risk's heading and a paragraph of a document
+// that calls a footnote its document defines outside the paragraph. Each excerpt carries its
 // display tree when, and only when, the request holds `Dispatch-Trees: 1`, read in the mode of the
-// node it was cut from, and the emitted document declares it.
+// node it was cut from, and the emitted document declares it. The paragraph's excerpt is a cut of
+// its stored text, which holds no definition, and its tree holds the footnote reference right
+// after the words before it, as the reference graph's read answers an edge's excerpt of the same
+// block (TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds).
 func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
 	nodes := writeNodeModelNodes(t, rig)
 	rig.writeState(graphstore.KindLens+"/"+nodes.lens.ID, graphstore.StateProposed)
 	rig.writeState(graphstore.KindRisk+"/"+nodes.risk.ID, graphstore.StateProposed)
-	proposed := []string{nodes.lens.Address, nodes.risk.Address}
+	const footnoted = "A proposed paragraph reads the note[^k1] too."
+	notes := uploadIssueDocument(t, rig.handler, rig.issue, "notes.md", "Intro paragraph.\n\n"+footnoted+"\n\n"+footnoteDefinedOutside)
+	footnotedID := blockIDsByText(t, rig.handler, notes.ID)[footnoted]
+	if footnotedID == "" {
+		t.Fatalf("the notes list no block of the paragraph %q", footnoted)
+	}
+	if stored := storedBlockText(t, rig.database, notes.ID, footnotedID); strings.Contains(stored, "]:") {
+		t.Fatalf("the paragraph's stored text %q holds a footnote definition, want the call alone", stored)
+	}
+	paragraph := refs.BlockRef("dispatch://"+rig.issue+"/artifact/"+notes.Slug, footnotedID)
+	rig.writeState(paragraph, graphstore.StateProposed)
+	proposed := []string{nodes.lens.Address, nodes.risk.Address, paragraph}
 
 	target := "/api/v1/issues/" + rig.issue + "/proposed"
 	read := decodeBody[issueProposed](t, treesRequest(t, rig.handler, target, true))
@@ -181,8 +198,13 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 		if held.Excerpt == nil {
 			t.Fatalf("GET %s answers %s with no excerpt", target, held.Node.Ref)
 		}
-		requireTreeOf(t, "GET "+target+": the excerpt of "+held.Node.Ref, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text,
-			graphTextMode(held.Node))
+		what := "GET " + target + ": the excerpt of " + held.Node.Ref
+		if held.Node.Ref == paragraph {
+			requireFootnotedTree(t, what, json.RawMessage(held.Excerpt.TextTree),
+				&footnotedReference{label: "k1", follows: "A proposed paragraph reads the note"}, "A proposed paragraph reads the note", " too.")
+			continue
+		}
+		requireTreeOf(t, what, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text, graphTextMode(held.Node))
 	}
 	if slices.Sort(answered); !slices.Equal(answered, slices.Sorted(slices.Values(proposed))) {
 		t.Errorf("GET %s answers the proposed nodes %v, want %v", target, answered, proposed)
