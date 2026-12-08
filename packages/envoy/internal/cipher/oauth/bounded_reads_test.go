@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -190,10 +191,11 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	logtest.SetDefault(t, capture)
 	var set *hangingKeySet
 	var keys *oidc.Keys
+	age := clocktest.New(time.Now())
 	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		set = newHangingKeySet(t, id.cluster.URL)
 		keys = oidc.NewKeysAt(set.url)
-		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond
+		keys.Now = age.Now
 		id.cluster.Keys = keys
 	})
 	if _, err := keys.Key(context.Background(), f.clusterKey.KeyID(), "RS256"); err != nil {
@@ -202,7 +204,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	set.hang.Store(true)
 	// Past Lifetime + MinRefresh, the age at which a stale set no longer answers before it is read
 	// again (oidc.Keys.Key).
-	time.Sleep(keys.Lifetime + keys.MinRefresh + 100*time.Millisecond)
+	age.Advance(keys.Lifetime + keys.MinRefresh + time.Millisecond)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()

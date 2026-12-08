@@ -6,10 +6,9 @@ package main
 import (
 	"os"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
 // TestMain is main_test.go's off linux, where no test starts this binary as a session to register
-// with the helper: version_test.go's builds still need cmdtest.Main.
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// with the helper, and TestVersionNamesTheStampedRelease is the one test that links the stamped
+// build.
+func TestMain(m *testing.M) { os.Exit(runHelperTests(m, "TestVersionNamesTheStampedRelease")) }

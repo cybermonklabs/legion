@@ -134,6 +134,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it:
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
+- A boundary test that checks direct imports within the Envoy module takes `packages/envoy/internal/textcheck.ModuleImports`.
+  It reads the non-test files selected by Go's default build without loading dependencies or starting `go list`.
+  It leaves out nested modules and the directories that the module walk excludes, and fails when the root does not declare the expected module or lists no non-test package.
+  The boundary test still checks that its registry and implementation packages were listed, and applies its own forbidden-import rules.
+
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.

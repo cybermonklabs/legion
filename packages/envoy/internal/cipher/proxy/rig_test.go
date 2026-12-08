@@ -424,6 +424,11 @@ type logCapture struct {
 	logtest.Recorder
 	written *logtest.Buffer
 	broker  slog.Handler
+	// publishedMu orders each kept record with changed. A wait that finds too few lines makes
+	// changed under it, and the next kept record closes and clears it, so a record kept after the
+	// wait's reading wakes the wait. changed is nil while no wait is missing a line.
+	publishedMu sync.Mutex
+	changed     chan struct{}
 }
 
 // newLogCapture is a logCapture with nothing written yet.
@@ -439,7 +444,16 @@ func (c *logCapture) Handle(ctx context.Context, record slog.Record) error {
 	if err := c.broker.Handle(ctx, record); err != nil {
 		return err
 	}
-	return c.Recorder.Handle(ctx, record)
+	c.publishedMu.Lock()
+	defer c.publishedMu.Unlock()
+	if err := c.Recorder.Handle(ctx, record); err != nil {
+		return err
+	}
+	if c.changed != nil {
+		close(c.changed)
+		c.changed = nil
+	}
+	return nil
 }
 
 // The proxy logs with no attribute or group of a logger's own, and Recorder keeps none.
@@ -492,12 +506,21 @@ func (c *logCapture) dialFailuresAtLeast(t *testing.T, n int) []logLine {
 	return c.linesAtLeast(t, dialFailedMessage, n)
 }
 
-// linesAtLeast waits for n lines of one message.
+// linesAtLeast waits for n lines of one message. Publication wakes the wait only after both the
+// broker's JSON and the captured record are readable; the buffer's earlier write is not enough.
 func (c *logCapture) linesAtLeast(t *testing.T, message string, n int) []logLine {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d %q lines", n, message), func() ([]logLine, bool) {
+	return testwait.UntilChanged(t, fmt.Sprintf("the proxy to write at least %d %q lines", n, message), func() ([]logLine, bool, <-chan struct{}) {
+		c.publishedMu.Lock()
+		defer c.publishedMu.Unlock()
 		lines := c.lines(message)
-		return lines, len(lines) >= n
+		if len(lines) >= n {
+			return lines, true, nil
+		}
+		if c.changed == nil {
+			c.changed = make(chan struct{})
+		}
+		return lines, false, c.changed
 	})
 }
 

@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -14,7 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheHelperAnswersItsRunningVersion: `--version` reads the binary on disk, which after a pin
@@ -23,10 +24,7 @@ import (
 // (TestVersionNamesTheStampedRelease), so a client can say which helper it is talking to. The
 // exchange is read as JSON off the socket, the wire every client speaks.
 func TestTheHelperAnswersItsRunningVersion(t *testing.T) {
-	const tag = "legion-envoy-v0.0.0-test"
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "stamped", Flags: []string{
-		"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=" + tag,
-	}})
+	binary := buildStampedHelper(t)
 	dir := shortTempDir(t)
 	operator := filepath.Join(dir, "operator")
 	if err := os.WriteFile(operator, []byte("alice@example.com\n"), 0o600); err != nil {
@@ -43,17 +41,10 @@ func TestTheHelperAnswersItsRunningVersion(t *testing.T) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, "the helper to answer sessions on "+sock, func() (sessionsReading, bool) {
 		resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, time.Second)
-		if err == nil && resp.OK {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the helper did not answer on %s within 10 s: %+v %v", sock, resp, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return sessionsReading{resp: resp, err: err}, err == nil && resp.OK
+	})
 
 	conn, err := net.DialTimeout("unix", sock, time.Second)
 	if err != nil {
@@ -77,7 +68,16 @@ func TestTheHelperAnswersItsRunningVersion(t *testing.T) {
 	if err := json.Unmarshal(line, &answer); err != nil {
 		t.Fatalf("the answer %q: %v", line, err)
 	}
-	if !answer.OK || answer.Version != tag {
-		t.Fatalf("op version answered %s; want ok and version %q", line, tag)
+	if !answer.OK || answer.Version != helperTestTag {
+		t.Fatalf("op version answered %s; want ok and version %q", line, helperTestTag)
 	}
 }
+
+// sessionsReading is one readiness call's answer and error. The wait formats it only for the
+// failure it prints.
+type sessionsReading struct {
+	resp helper.Response
+	err  error
+}
+
+func (r sessionsReading) String() string { return fmt.Sprintf("%+v %v", r.resp, r.err) }

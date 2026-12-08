@@ -19,9 +19,7 @@ import (
 // never reaches the output, and in a run of the whole package on Linux the stamped build is the
 // only one this test adds.
 func TestVersionNamesTheStampedRelease(t *testing.T) {
-	stamped := cmdtest.BuildCommand(t, cmdtest.Command{Name: "stamped", Flags: []string{
-		"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-v9.9.9",
-	}})
+	stamped := buildStampedHelper(t)
 	local := cmdtest.Build(t, "agent-secrets-helper")
 
 	run := func(binary string) string {
@@ -34,7 +32,7 @@ func TestVersionNamesTheStampedRelease(t *testing.T) {
 		}
 		return string(out)
 	}
-	if got := run(stamped); got != "agent-secrets-helper legion-envoy-v9.9.9\n" {
+	if got := run(stamped); got != "agent-secrets-helper "+helperTestTag+"\n" {
 		t.Fatalf("stamped --version: %q", got)
 	}
 	if got := run(local); !strings.HasPrefix(got, "agent-secrets-helper devel") {

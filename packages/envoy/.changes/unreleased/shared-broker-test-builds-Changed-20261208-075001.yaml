@@ -12,4 +12,8 @@ body: |-
   Their tests advance fake clocks while keeping the route bound armed. Request reserve
   and grant-expiry tests retain their checks with shorter fixtures, and unknown-key
   controls share one unpublished signing key without changing its ID or algorithm.
+  Helper version checks share their stamped binary. Provider and store boundary checks
+  read default-build imports without loading dependencies and retain their import
+  restrictions. Proxy log waits wake after captured records are published; key-cache
+  ages and rate-counter resets use the clocks that their checks control.
 time: 2026-12-08T07:50:01Z

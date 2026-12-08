@@ -1,13 +1,12 @@
 package boot_test
 
 import (
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/textcheck"
 )
 
 const module = "github.com/sjawhar/envoy"
@@ -31,9 +30,10 @@ var forbiddenToProviders = []string{
 
 // TestEachProviderStaysInItsPackage: no code outside a provider's package names its kind (spec
 // R6). It lists each non-test package of the module with its direct imports and fails when a
-// package other than the provider's own and the two registries imports a provider package, and
-// when a provider package imports a consumer of identity. It fails when go list lists no package
-// or the registry holds no kind: a check that enumerated nothing has not passed.
+// package other than the provider's own and the registry (identity/boot) imports a provider
+// package, another provider package among them, and when a provider package imports a consumer of
+// identity. It fails when the module walk finds no package or the registry holds no kind: a check
+// that enumerated nothing has not passed.
 func TestEachProviderStaysInItsPackage(t *testing.T) {
 	kinds := boot.Kinds()
 	if len(kinds) == 0 {
@@ -47,24 +47,15 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := exec.Command("go", "list", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...")
-	list.Dir = root
-	out, err := list.Output()
+	packages, err := textcheck.ModuleImports(root, module)
 	if err != nil {
-		var stderr string
-		if exit, ok := err.(*exec.ExitError); ok {
-			stderr = string(exit.Stderr)
-		}
-		t.Fatalf("go list ./... in %s: %v\n%s", root, err, stderr)
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 || lines[0] == "" {
-		t.Fatalf("go list ./... in %s listed no package, so this check enumerated nothing", root)
+		t.Fatal(err)
 	}
 	var seenProvider int
-	for _, line := range lines {
-		fields := strings.Fields(line)
-		pkg, imports := fields[0], fields[1:]
+	listedPackages := make(map[string]bool, len(packages))
+	for _, listed := range packages {
+		pkg, imports := listed.ImportPath, listed.Imports
+		listedPackages[pkg] = true
 		if providers[pkg] {
 			seenProvider++
 			for _, imported := range imports {
@@ -72,7 +63,6 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 					t.Errorf("the provider package %s imports %s; a provider reaches no consumer of identity", pkg, imported)
 				}
 			}
-			continue
 		}
 		if slices.Contains(registryPackages, pkg) {
 			continue
@@ -83,7 +73,12 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 			}
 		}
 	}
+	for _, registry := range registryPackages {
+		if !listedPackages[registry] {
+			t.Errorf("the module walk omitted the registry %s", registry)
+		}
+	}
 	if seenProvider != len(providers) {
-		t.Errorf("go list listed %d of the %d provider packages %v", seenProvider, len(providers), kinds)
+		t.Errorf("the module walk listed %d of the %d provider packages %v", seenProvider, len(providers), kinds)
 	}
 }
